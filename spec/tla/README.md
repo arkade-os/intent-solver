@@ -259,8 +259,10 @@ stateDiagram-v2
 The `prepared` state represents the portion of `locking_evm` before a lock
 submission. The model tracks dispatch separately to check guarded refusal.
 `Dispatch` abstracts the final coverage observation and handoff, and receipt
-verification is an input. The model leaves corridor-specific timing, chain
-IO, and legacy database migration to their own checks.
+verification is an input. The model tracks which inputs a receipt can credit.
+It has no refund deadline or delayed indexer observations, so it cannot check
+whether a journaled attempt can be replayed as inputs age or must remain
+pending after the deadline. The EVM send tests cover those retry decisions.
 
 | Configuration | Invariant checked by the guard |
 | --- | --- |

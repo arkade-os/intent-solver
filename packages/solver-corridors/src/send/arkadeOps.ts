@@ -19,6 +19,7 @@ import {
   findLockupOutpoints,
   findLockups,
   findSweptLockups,
+  hasCompetingClaim,
   lockupProvablySpent,
   lockupSpendEvidence,
   refundSwapScript,
@@ -78,13 +79,14 @@ export const arkadeOpsFromContext = async (ctx: ArkadeContext, emulator: Emulato
     outputs: Parameters<ArkadeOps['claim']>[1],
     preimageHex: string,
     beforeSubmit?: Parameters<NonNullable<ArkadeOps['claimJournaled']>>[3],
+    retry?: Parameters<NonNullable<ArkadeOps['claimJournaled']>>[4],
   ) => {
     const mismatch = keyMismatch(row)
     if (mismatch) throw new Error(mismatch)
     const script = covenantScriptFromRow(row)
     assertScriptMatchesRow(script, row)
     const destination = await ctx.wallet.getAddress()
-    return claimSwapScriptDetailed(ctx, script, outputs, hex.decode(preimageHex), destination, beforeSubmit)
+    return claimSwapScriptDetailed(ctx, script, outputs, hex.decode(preimageHex), destination, beforeSubmit, retry)
   }
   return {
     providerPubkey,
@@ -114,6 +116,7 @@ export const arkadeOpsFromContext = async (ctx: ArkadeContext, emulator: Emulato
       assertScriptMatchesRow(script, row)
       return finalizePendingClaim(ctx, script, row.pkScript, hex.decode(preimageHex), expected)
     },
+    hasCompetingClaim: (expected) => hasCompetingClaim(ctx, expected),
     refund: async (row, outputs) => {
       const script = covenantScriptFromRow(row)
       assertScriptMatchesRow(script, row)

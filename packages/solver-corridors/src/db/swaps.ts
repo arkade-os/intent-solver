@@ -22,6 +22,7 @@ import { BaseSwapStore, addColumns, numberOrNull, text, type RawRow, type StoreS
 import * as sql from './swaps.sql.js'
 import { nowSeconds } from '@arkade-os/solver-core/util/poll.js'
 import { UniqueConstraintError } from '@arkade-os/solver-core/core/driver.js'
+import { LOCKTIME_THRESHOLD } from '@arkade-os/solver-core/core/timelocks.js'
 import { LnSendMachine, type LnSendSwapState } from '../machines/lnSend.js'
 
 export type SendSwapState = LnSendSwapState
@@ -470,6 +471,7 @@ export class SwapStore extends BaseSwapStore<SendSwapRow, SendSwapState> {
       quote.quotedRoutingFeeSats ?? null,
       quote.rfqId ?? null,
       quote.paymentHash,
+      quote.pkScript,
     ])
     // `WHERE NOT EXISTS`, not an index: a lost race is zero changes, never a driver error.
     if (inserted.changes !== 1) throw new UniqueConstraintError('UNIQUE constraint failed: send_swap.payment_hash')
@@ -494,6 +496,17 @@ export class SwapStore extends BaseSwapStore<SendSwapRow, SendSwapState> {
   override async findLiveByPaymentHash(paymentHash: string): Promise<SendSwapRow | null> {
     const raw = await this.driver.get<Raw>(sql.liveByPaymentHash, [paymentHash])
     return raw ? toRow(raw) : null
+  }
+
+  async quoteScriptHistory(
+    paymentHash: string,
+    pkScript: string,
+  ): Promise<{ used: number; blocks: number | null; seconds: number | null }> {
+    const row = await this.driver.get<{ used: number; blocks: number | null; seconds: number | null }>(
+      sql.quoteScriptHistory,
+      [paymentHash, pkScript, paymentHash, LOCKTIME_THRESHOLD, paymentHash, LOCKTIME_THRESHOLD],
+    )
+    return row ?? { used: 0, blocks: null, seconds: null }
   }
 
   /**

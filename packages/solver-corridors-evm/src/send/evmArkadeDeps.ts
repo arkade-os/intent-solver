@@ -40,6 +40,7 @@ export const evmSendArkadeDeps = (arkade: ArkadeOps, now: () => number = nowSeco
     if (!arkade.claimJournaled) return []
     const outputs = satsOutputs(distinctOutputs(await arkade.findLockups(row.pkScript)))
     const collateral = adoptedCollateral(evmClaimProgress(row.claimProgress))
+    // Missing wall-clock expiry cannot prove coverage through the payout's claim window.
     const available = outputs.filter(
       (output) =>
         Number.isSafeInteger(output.expiresAt) &&
@@ -55,7 +56,7 @@ export const evmSendArkadeDeps = (arkade: ArkadeOps, now: () => number = nowSeco
       const recovered = await arkade.finalizePendingClaim?.(covenant, preimage, progress.pending)
       if (recovered === progress.pending.txid) return recovered
     }
-    if (recoverOnly) return null
+    if (recoverOnly || now() >= row.refundLocktime) return null
 
     const live = distinctOutputs(await arkade.findLockups(row.pkScript))
     const unavailable = new Set([...progress.collected.map(evmClaimOutpoint), ...Object.keys(progress.unrolled)])
@@ -77,13 +78,20 @@ export const evmSendArkadeDeps = (arkade: ArkadeOps, now: () => number = nowSeco
     }
     if (inputs.length === 0) return null
 
-    const { txid } = await arkade.claimJournaled(covenant, inputs, preimage, async (attempt) => {
-      if (pending !== null) {
-        if (attempt.txid !== pending.txid) throw new Error('Arkade claim inputs changed while retrying')
-        return
-      }
-      await beforeSubmit(attempt)
-    })
+    const { txid } = await arkade.claimJournaled(
+      covenant,
+      inputs,
+      preimage,
+      async (attempt) => {
+        if (now() >= row.refundLocktime) throw new Error('Arkade claim deadline passed before submission')
+        if (pending !== null) {
+          if (attempt.txid !== pending.txid) throw new Error('Arkade claim inputs changed while retrying')
+          return
+        }
+        await beforeSubmit(attempt)
+      },
+      pending ?? undefined,
+    )
     return txid
   },
   lockFor: sendLockFromRow,

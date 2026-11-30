@@ -60,6 +60,7 @@ export interface ArkadeOps {
     outputs: FundedOutput[],
     preimageHex: string,
     beforeSubmit: (attempt: ArkadeClaimAttempt) => Promise<void>,
+    retry?: ArkadeClaimAttempt,
   ): Promise<{ txid: string; inputsActuallySubmitted: FundedOutput[] }>
   /** Finalize our claim arkd accepted without finalizing; its Arkade txid, or null when the lockup's spend is not that. */
   finalizePendingClaim?(
@@ -67,6 +68,7 @@ export interface ArkadeOps {
     preimageHex: string,
     expected?: ArkadeClaimAttempt,
   ): Promise<string | null>
+  hasCompetingClaim?(expected: ArkadeClaimAttempt): Promise<boolean>
   /** Push the covenant refund of the script the row describes. Needs no keys of ours. */
   refund(row: CovenantScriptRow, outputs: FundedOutput[]): Promise<string>
   findLockupOutpoints?(

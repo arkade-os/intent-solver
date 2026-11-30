@@ -233,6 +233,7 @@ export type EvmSendQuoteOutcome =
 export class EvmSendSwapService {
   private readonly inFlight = new Set<string>()
   private readonly lateLockReported = new Set<string>()
+  private readonly pendingClaimReported = new Set<string>()
   private sweepInFlight: Promise<EvmSendSwapRow[]> | undefined
   private lockSequence: Promise<void> = Promise.resolve()
   private readonly admission: AdmissionControl
@@ -468,17 +469,33 @@ export class EvmSendSwapService {
     if (row.state === 'claiming') {
       const progress = evmClaimProgress(row.claimProgress)
       if (totalValue(progress.collected) >= row.amountSats) {
+        this.pendingClaimReported.delete(row.id)
         await this.deps.store.transition(row.id, 'claiming', 'claimed')
         return false
       }
-      if (progress.pending !== null && row.preimage !== null && this.now() >= row.refundLocktime) {
-        if (await this.claimLockup(row, row.preimage, true)) return true
-      }
-      if (row.preimage !== null && this.now() >= row.refundLocktime && Object.keys(progress.unrolled).length > 0) {
-        const unrolled = await this.claimUnrolledLockup(row, row.preimage, true)
-        if (unrolled !== 'none') return unrolled === 'advanced'
+      if (row.preimage !== null && this.now() >= row.refundLocktime) {
+        if (progress.pending !== null && (await this.claimLockup(row, row.preimage, true))) return true
+        if (Object.keys(progress.unrolled).length > 0) {
+          const unrolled = await this.claimUnrolledLockup(row, row.preimage, true)
+          if (unrolled !== 'none') return unrolled === 'advanced'
+        }
+        if (progress.pending !== null) {
+          if (await this.deps.arkade.hasCompetingClaim?.(progress.pending)) {
+            const next = JSON.stringify({ ...progress, pending: null })
+            return this.deps.store.saveClaimProgress(row.id, row.claimProgress, next)
+          }
+          if (!this.pendingClaimReported.has(row.id)) {
+            this.pendingClaimReported.add(row.id)
+            this.deps.onTickError?.(
+              row.id,
+              new Error('Arkade claim receipt remains unresolved after the refund deadline'),
+            )
+          }
+          return false
+        }
       }
     }
+    this.pendingClaimReported.delete(row.id)
     let seen = await this.observe(row)
     let action: EvmSendAction = planEvmSend(row, seen)
     // Provider downtime must not withhold a chain-proven payout or revealed preimage.

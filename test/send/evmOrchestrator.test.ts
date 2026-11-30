@@ -821,6 +821,80 @@ describe('the preimage is persisted BEFORE the Arkade claim is attempted', () =>
     expect(submitArkadeClaim).toHaveBeenCalledOnce()
   })
 
+  it('keeps waiting for a recorded Arkade claim receipt after the refund deadline', async () => {
+    const inputs = adopted(quote().amountSats)
+    const pending = { txid: 'ark-txid', inputs }
+    const onTickError = vi.fn()
+    const submitArkadeClaim = vi
+      .fn<EvmSendServiceDeps['submitArkadeClaim']>()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(pending.txid)
+    const { store, service } = await build({ now: () => quote().refundLocktime, submitArkadeClaim, onTickError })
+    try {
+      await store.transition('swap-1', 'quoted', 'claiming', {
+        preimage: 'ab'.repeat(32),
+        claim_progress: JSON.stringify({ collateral: inputs, collected: [], pending, unrolled: {} }),
+      })
+      await expect(service.tick('swap-1')).resolves.toMatchObject({ state: 'claiming', claimArkTxid: null })
+      await expect(service.tick('swap-1')).resolves.toMatchObject({ state: 'claiming', claimArkTxid: null })
+      expect(onTickError).toHaveBeenCalledOnce()
+      await expect(service.tick('swap-1')).resolves.toMatchObject({ state: 'claimed', claimArkTxid: pending.txid })
+      expect(submitArkadeClaim.mock.calls.map(([, , , recoverOnly]) => recoverOnly)).toEqual([true, true, true])
+    } finally {
+      await store.close()
+    }
+  })
+
+  it('finishes expired recovery when a recorded claim input has a proven competing spend', async () => {
+    const inputs = adopted(quote().amountSats)
+    const pending = { txid: 'ark-txid', inputs }
+    const { store, deps, service } = await build({
+      now: () => quote().refundLocktime,
+      submitArkadeClaim: async () => null,
+    })
+    deps.arkade.hasCompetingClaim = vi.fn().mockResolvedValue(true)
+    try {
+      await store.transition('swap-1', 'quoted', 'claiming', {
+        preimage: 'ab'.repeat(32),
+        claim_progress: JSON.stringify({ collateral: inputs, collected: [], pending, unrolled: {} }),
+      })
+      await expect(service.tick('swap-1')).resolves.toMatchObject({ state: 'stuck', claimArkTxid: null })
+      expect(deps.arkade.hasCompetingClaim).toHaveBeenCalledWith(pending)
+    } finally {
+      await store.close()
+    }
+  })
+
+  it('resolves a recorded Arkade attempt when its Bitcoin recovery confirms', async () => {
+    const input = adopted(quote().amountSats)[0]!
+    const record = { txid: 'l1-txid', tx: null, feeRate: 1, broadcastAt: NOW, cpfpTxid: null }
+    const claimUnrolled = vi.fn().mockResolvedValue({ kind: 'confirmed', record })
+    const { store, deps, service } = await build({
+      now: () => quote().refundLocktime,
+      submitArkadeClaim: async () => null,
+    })
+    deps.arkade.findLockupOutpoints = vi.fn()
+    deps.arkade.claimUnrolled = claimUnrolled
+    try {
+      await store.transition('swap-1', 'quoted', 'claiming', {
+        preimage: 'ab'.repeat(32),
+        claim_progress: JSON.stringify({
+          collateral: [input],
+          collected: [],
+          pending: { txid: 'ark-txid', inputs: [input] },
+          unrolled: { [`${input.txid}:${input.vout}`]: { input, record } },
+        }),
+      })
+      const row = await service.tick('swap-1')
+      expect(row.state).toBe('claimed')
+      expect(JSON.parse(row.claimProgress!)).toMatchObject({ collected: [input], pending: null })
+      expect(deps.arkade.findLockupOutpoints).not.toHaveBeenCalled()
+    } finally {
+      await store.close()
+    }
+  })
+
   it('resumes recorded collection after reopening SQLite and completes when the remainder arrives', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'evm-send-'))
     const path = join(dir, 'swaps.db')

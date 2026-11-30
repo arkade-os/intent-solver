@@ -9,6 +9,7 @@ const row = {
   id: 'swap-1',
   pkScript: '5120' + 'ab'.repeat(32),
   amountSats: 100_000,
+  refundLocktime: CLAIM_BY,
   claimProgress: null,
 } as EvmSendSwapRow
 const deposit = (value: number, vout = 0, expiresAt = CLAIM_BY + 3600) => ({
@@ -106,5 +107,29 @@ describe('submitArkadeClaim', () => {
     expect(covenantRow.id).toBe('swap-1')
     expect(passedOutputs).toEqual(outputs)
     expect(passedPreimage).toBe(preimage)
+  })
+
+  it('passes the saved attempt with its current inputs to the wallet for a retry', async () => {
+    const output = deposit(100_000, 0, NOW + 60)
+    const { txid, vout, value } = output
+    const pending = { txid: 'ark-claim-txid', inputs: [{ txid, vout, value }] }
+    const recorded = {
+      ...row,
+      claimProgress: JSON.stringify({ collateral: pending.inputs, collected: [], pending, unrolled: {} }),
+    }
+    const ops = opsWith({ findLockups: vi.fn().mockResolvedValue([output]) })
+    const save = vi.fn()
+
+    await expect(evmSendArkadeDeps(ops, () => NOW).submitArkadeClaim(recorded, 'ff'.repeat(32), save)).resolves.toBe(
+      pending.txid,
+    )
+    expect(ops.claimJournaled).toHaveBeenCalledWith(
+      expect.anything(),
+      [output],
+      'ff'.repeat(32),
+      expect.any(Function),
+      pending,
+    )
+    expect(save).not.toHaveBeenCalled()
   })
 })

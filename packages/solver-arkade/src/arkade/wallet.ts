@@ -426,6 +426,41 @@ export interface ArkadeClaimAttempt {
   inputs: Pick<FundedOutput, 'txid' | 'vout' | 'value'>[]
 }
 
+const txidPattern = /^[0-9a-f]{64}$/i
+
+export const hasCompetingClaim = async (
+  ctx: Pick<ArkadeContext, 'wallet'>,
+  expected: ArkadeClaimAttempt,
+): Promise<boolean> => {
+  if (!txidPattern.test(expected.txid) || expected.inputs.length === 0) return false
+  const saved = new Map(expected.inputs.map(({ txid, vout, value }) => [`${txid.toLowerCase()}:${vout}`, value]))
+  const outpoints = expected.inputs.map(({ txid, vout }) => ({ txid, vout }))
+  const match = new Map<string, boolean>()
+  let namesExpected = false
+  try {
+    for await (const batch of vtxoPages(ctx.wallet.indexerProvider, { outpoints })) {
+      for (const coin of batch) {
+        const key = `${coin.txid.toLowerCase()}:${coin.vout}`
+        if (!saved.has(key)) continue
+        const spender =
+          coin.value === saved.get(key) &&
+          isVtxoSpent(coin) &&
+          txidPattern.test(coin.spentBy ?? '') &&
+          coin.arkTxId !== undefined &&
+          txidPattern.test(coin.arkTxId)
+            ? coin.arkTxId.toLowerCase()
+            : null
+        const original = spender === expected.txid.toLowerCase()
+        namesExpected ||= original
+        match.set(key, !match.has(key) && spender !== null && !original)
+      }
+    }
+  } catch {
+    return false
+  }
+  return !namesExpected && [...match.values()].some(Boolean)
+}
+
 /**
  * Every spendable output locked up at a script.
  *
@@ -691,9 +726,22 @@ export const claimSwapScriptDetailed = async (
   preimage: Uint8Array,
   destination: string,
   beforeSubmit?: (attempt: ArkadeClaimAttempt) => Promise<void>,
+  retry?: ArkadeClaimAttempt,
 ): Promise<{ txid: string; inputsActuallySubmitted: FundedOutput[] }> => {
   if (funded.length === 0) throw new Error('nothing to claim: no funded outputs')
-  const inputs = spendable(funded, 'claim')
+  if (
+    retry &&
+    (funded.length > MAX_LOCKUP_SPEND_INPUTS ||
+      funded.length !== retry.inputs.length ||
+      funded.some(({ txid, vout, value }, i) => {
+        const expected = retry.inputs[i]
+        return expected?.txid !== txid || expected.vout !== vout || expected.value !== value
+      }))
+  ) {
+    throw new Error('Arkade claim inputs differ from the recorded attempt')
+  }
+  // A retry already reserved these inputs. The caller has freshly checked that they remain spendable.
+  const inputs = retry ? [...funded] : spendable(funded, 'claim')
   // Anyone can add an asset to a lockup; without its packet arkd refuses the claim, after we already paid.
   const assetPacket = refundAssetPacket(inputs, 'aggregate')
   const spend = {
@@ -710,9 +758,10 @@ export const claimSwapScriptDetailed = async (
     ],
     serverUnrollScript: ctx.wallet.serverUnrollScript,
   }
-  if (beforeSubmit) {
+  if (beforeSubmit || retry) {
     const { arkTx } = buildOffchainTx(spend.inputs, spend.outputs, spend.serverUnrollScript)
-    await beforeSubmit({ txid: arkTx.id, inputs: inputs.map(({ txid, vout, value }) => ({ txid, vout, value })) })
+    if (retry && arkTx.id !== retry.txid) throw new Error('Arkade claim transaction differs from the recorded attempt')
+    await beforeSubmit?.({ txid: arkTx.id, inputs: inputs.map(({ txid, vout, value }) => ({ txid, vout, value })) })
   }
   const txid = await signAndSubmitOffchainTx({
     ...spend,
