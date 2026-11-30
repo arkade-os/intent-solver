@@ -20,6 +20,7 @@ import {
 } from '@arkade-os/sdk'
 import { CovenantSwapScript } from '@arkade-os/solver-arkade/arkade/covenant.js'
 import type { ArkadeContext, FundedOutput } from '@arkade-os/solver-arkade/arkade/wallet.js'
+import { withTaprootWitnessScript } from '../support/taprootWitnessScript.js'
 
 interface AssetGroupView {
   assetId: { toString(): string }
@@ -221,6 +222,23 @@ describe('refundSwapScript', () => {
     expect(hex.encode(fieldsA[0]!)).toBe(hex.encode(fundingA.bytes))
     expect(fieldsB).toHaveLength(1)
     expect(hex.encode(fieldsB[0]!)).toBe(hex.encode(fundingB.bytes))
+  })
+
+  it('refunds a lockup whose funding tx carries a witnessScript on its taproot input', async () => {
+    submitTx.mockClear()
+    const script = extendedScript()
+    const funding = buildFundingTx([{ script: script.pkScript, amount: 21_080n }])
+    const stray = base64.encode(withTaprootWitnessScript(base64.decode(funding.b64), script.refund()[1]))
+    await refundSwapScript(
+      ctx({ [funding.id]: stray }),
+      'http://emulator.test',
+      script,
+      [{ txid: funding.id, vout: 0, value: 21_080 }],
+      DEST,
+    )
+    const [arkadeTxB64] = submitTx.mock.calls[0] as [string, string[]]
+    const [prevArkTx] = getArkPsbtFields(Transaction.fromPSBT(base64.decode(arkadeTxB64)), 0, PrevArkTxField)
+    expect(hex.encode(prevArkTx!)).toBe(hex.encode(funding.bytes))
   })
 
   it('refuses to submit when the indexer cannot produce a funding tx the emulator will demand', async () => {
@@ -945,10 +963,7 @@ describe('findClaimPreimage', () => {
 
   /**
    * A spend transaction for OUTPOINT, base64-PSBT-encoded exactly like a real
-   * `getVirtualTxs` response (proven against the real SDK in wallet.ts's own
-   * `refundSwapScript`/`claimSwapScript`: `Transaction.fromPSBT(base64.decode(...))`
-   * with no options — see also the `getVirtualTxs` implementation these
-   * fixtures mirror, which does the identical round trip internally).
+   * `getVirtualTxs` response.
    *
    * `matchingInputIndex` lets a test put OUR outpoint at a non-zero index,
    * proving the reader searches for the right input rather than assuming 0.
@@ -958,6 +973,7 @@ describe('findClaimPreimage', () => {
     matchingInputIndex?: number
     conditionWitness?: Uint8Array[]
     finalScriptWitness?: Uint8Array[]
+    strayWitnessScript?: Uint8Array
   }): string => {
     const spends = opts.spends ?? OUTPOINT
     const matchingInputIndex = opts.matchingInputIndex ?? 0
@@ -976,7 +992,8 @@ describe('findClaimPreimage', () => {
     if (opts.finalScriptWitness) {
       tx.updateInput(matchingInputIndex, { finalScriptWitness: opts.finalScriptWitness }, true)
     }
-    return base64.encode(tx.toPSBT())
+    const psbt = tx.toPSBT()
+    return base64.encode(opts.strayWitnessScript ? withTaprootWitnessScript(psbt, opts.strayWitnessScript) : psbt)
   }
 
   /** A fake indexerProvider — getVtxos/getVirtualTxs are the only two calls findClaimPreimage makes. */
@@ -1062,6 +1079,12 @@ describe('findClaimPreimage', () => {
         [ARK_TXID]: buildSpendTxB64({ spends: { txid: SPEND_TXID, vout: 0 }, conditionWitness: [PREIMAGE] }),
       },
     })
+    await expect(findClaimPreimage(ctx, [OUTPOINT], PAYMENT_HASH)).resolves.toEqual(PREIMAGE)
+  })
+
+  it('reads the preimage off a claim whose wallet left a witnessScript on the taproot input', async () => {
+    const spendTx = buildSpendTxB64({ conditionWitness: [PREIMAGE], strayWitnessScript: new Uint8Array(68).fill(0xac) })
+    const ctx = indexerCtx({ spentBy: SPEND_TXID, virtualTxs: { [SPEND_TXID]: spendTx } })
     await expect(findClaimPreimage(ctx, [OUTPOINT], PAYMENT_HASH)).resolves.toEqual(PREIMAGE)
   })
 
