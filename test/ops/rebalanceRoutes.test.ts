@@ -21,6 +21,7 @@ import { forgeInvoice } from '@arkade-os/solver-rails-fake/ln/fake/bolt11.js'
 import type { Services } from '@arkade-os/solver-app/ops/services.js'
 import { createArkadeRebalanceSource } from '@arkade-os/solver-app/ops/rebalanceRoutes.js'
 import type { RebalanceSource } from '@arkade-os/solver-app/ops/rebalance.js'
+import { withTaprootWitnessScript } from '../support/taprootWitnessScript.js'
 
 const mocks = vi.hoisted(() => ({
   route: vi.fn(),
@@ -666,7 +667,7 @@ describe('Arkade rebalance source routes', () => {
     release()
   })
 
-  it('requires actual refund transaction output evidence beyond manager status', async () => {
+  const fundedAndRefunded = async () => {
     const receiving = lightningDeposit()
     mockRequest(receiving)
     const row = rowFrom(await source.quote(receiving, policy), receiving)
@@ -685,9 +686,6 @@ describe('Arkade rebalance source routes', () => {
     })
     refund.addOutput({ amount: 1_040n, script: ArkAddress.decode(refundAddress).pkScript })
     indexerCoins = row.inputs.map((input) => ({ ...input, arkTxId: funding.id }))
-    vi.mocked(services.arkade.wallet.indexerProvider.getVirtualTxs).mockImplementation(async (ids) => ({
-      txs: ids.includes(funding.id) ? [base64.encode(funding.toPSBT())] : [],
-    }))
     const stored = await driver.get<{ record_json: string }>('SELECT record_json FROM rebalance_rfq WHERE rfq_id = ?', [
       'rfq-1',
     ])
@@ -698,14 +696,28 @@ describe('Arkade rebalance source routes', () => {
       refundTxid: refund.id,
     }
     await driver.run('UPDATE rebalance_rfq SET record_json = ? WHERE rfq_id = ?', [JSON.stringify(record), 'rfq-1'])
+    const serve = (refundPsbt: Uint8Array | null) =>
+      vi.mocked(services.arkade.wallet.indexerProvider.getVirtualTxs).mockImplementation(async (ids) => ({
+        txs: ids.includes(funding.id)
+          ? [base64.encode(funding.toPSBT())]
+          : refundPsbt && ids.includes(refund.id)
+            ? [base64.encode(refundPsbt)]
+            : [],
+      }))
+    return { row, funding, refund, serve }
+  }
+
+  it('requires actual refund transaction output evidence beyond manager status', async () => {
+    const { row, funding, refund, serve } = await fundedAndRefunded()
+    serve(null)
     expect(await source.reconcile(row)).toEqual({ state: 'submitted', fundingTxid: funding.id })
-    vi.mocked(services.arkade.wallet.indexerProvider.getVirtualTxs).mockImplementation(async (ids) => ({
-      txs: ids.includes(funding.id)
-        ? [base64.encode(funding.toPSBT())]
-        : ids.includes(refund.id)
-          ? [base64.encode(refund.toPSBT())]
-          : [],
-    }))
+    serve(refund.toPSBT())
+    expect(await source.reconcile(row)).toEqual({ state: 'refunded' })
+  })
+
+  it('proves a refund whose wallet left a witnessScript on its taproot input', async () => {
+    const { row, refund, serve } = await fundedAndRefunded()
+    serve(withTaprootWitnessScript(refund.toPSBT(), new Uint8Array(68).fill(0xac)))
     expect(await source.reconcile(row)).toEqual({ state: 'refunded' })
   })
 
