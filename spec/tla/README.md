@@ -42,6 +42,7 @@ loudly under `grep` rather than pointing somewhere plausible and wrong.
 | `EvmSend.tla` | The planner/shell split and the height-vs-wall margin. F2, F3, F5 and F6 are FIXED, so `EvmSend_BlindScan`, `EvmSend_NoReceipt`, `EvmSend_LockStrand` and `EvmSend_LostRefund` all mutate guards the code really ships. F4, the late lock, is the one still open — `LockLandsPromptly` is an assumption, not a guard, so read the findings before trusting a pass. The shipped watch on a closed row makes a late lock an operator event rather than a silent one; it does not move `NoNetLoss`, and `EvmSend_LateLock.cfg` still fires it. |
 | `EvmReceive.tla` | The mirror corridor: the solver funds against a lock it does not control. The parked `refunding_arkade` with an unspent covenant (F4) is a double loss under a patient client. |
 | `OfferFill.tla` | Not a corridor and not on `SwapCore`: the fill both asset loops share, fillable (or funded) → filling → filled, with the `fill_phase` latch that makes a walk-back out of `filling` safe and the sweep that resolves a crashed attempt. One row, two processes, crashes, and a process still on the version before `fill_phase`. See [OfferFill](#offerfill-the-fill-latch). |
+| `SettlementCoverage.tla` | Shared collateral ownership across send corridors, coverage at dispatch, and verified EVM collection. See [Send settlement coverage](#send-settlement-coverage). |
 
 Bugs the models prove in the shipped TypeScript are named F1... per module in
 the module comments (each module numbers its own findings); the ones ranked
@@ -107,10 +108,9 @@ shipped — plus scenario and mutation cfgs:
 Every mutation cfg states its expected verdict in its header — normally an
 `EXPECTED RESULT` line, though `OnchainSend_RefundTiming.cfg` says `EXPECTED
 TO STAY GREEN` on its first line instead; the per-module green cfgs also say
-so in their first line. The full set is 66 cfgs — 18 green, 48 expected
-violations — and the green modules' checkpoint comments record the per-cfg
-results. That split is a count of the files as they stand, so re-count it from
-the headers rather than trusting this line after cfgs are added or removed.
+so in their first line. The modules' checkpoint comments record the per-cfg
+results. Read each header to classify the run, and run `_Sim.cfg` files only
+with simulation enabled.
 After touching a module or any of its cfgs, re-run the module's full set and
 confirm every result still matches its header.
 
@@ -237,3 +237,38 @@ symmetry rather than necessity.
 The cfgs carry `EXPECTED RESULT` headers that the tla-model skill's `sweep`
 also reads; run them from this directory like any other module, or sweep a
 directory holding only the `OfferFill*` files.
+
+## Send settlement coverage
+
+Two send rows share one lockup script in `SettlementCoverage`. A single
+owner persists across worker pauses and resumes. The prepared row carries a
+bounded set of equal-value funding units. The EVM row can record several
+receipts, and a unit contributes to the total only once.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Quoted
+    Quoted --> Reserved: acquire the script's owner
+    Reserved --> Prepared: record eligible inputs
+    Prepared --> Dispatched: recheck the recorded coverage
+    Prepared --> Refused: prove dispatch has never happened
+    Dispatched --> Dispatched: confirm disjoint collected inputs
+    Dispatched --> Complete: full EVM amount confirmed
+```
+
+The `prepared` state represents the portion of `locking_evm` before a lock
+submission. The model tracks dispatch separately to check guarded refusal.
+`Dispatch` abstracts the final coverage observation and handoff, and receipt
+verification is an input. The model leaves corridor-specific timing, chain
+IO, and legacy database migration to their own checks.
+
+| Configuration | Invariant checked by the guard |
+| --- | --- |
+| `_Ownership` | `ExclusivePayout` |
+| `_Cover` | `PayoutRequiresLiveCover` |
+| `_Collection` | `CompleteRequiresFullCollection` |
+| `_Refusal` | `RefusalRequiresUnsent` |
+
+Run `SettlementCoverage.cfg` with TLC for exhaustive safety checking. Each
+mutation cfg turns off one guard and is expected to violate the named
+invariant. `_Sim.cfg` widens the bounds to four rows and uses TLC simulation.
