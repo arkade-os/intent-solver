@@ -11,6 +11,7 @@
  */
 
 import {
+  ArkadeTweak,
   claimWithPreimageIdentity,
   setArkPsbtField,
   Transaction,
@@ -157,6 +158,7 @@ const spendTx = (
   destination: Uint8Array,
   fee: number,
   lockTime = 0,
+  arkadeTweaks?: Uint8Array[],
 ) => {
   const tx = new Transaction({ version: 3, lockTime })
   tx.addInput({
@@ -168,6 +170,7 @@ const spendTx = (
     tapLeafScript: [leaf],
   })
   setArkPsbtField(tx, 0, VtxoTaprootTree, tapTree)
+  if (arkadeTweaks?.length) setArkPsbtField(tx, 0, ArkadeTweak, arkadeTweaks)
   tx.addOutput({ script: destination, amount: BigInt(input.value - fee) })
   return tx
 }
@@ -373,8 +376,10 @@ export class UnrolledSpender {
     const value = Number(parent.getOutput(lockup.vout).amount)
     const feeRate = await feeRateNow(chain)
     const { leaf, lockTime, preimage } = leafOf(lockup)
+    const arkadeTweaks = lockup.script.arkadeTweaks(preimage ? 'claim' : 'refundWithoutReceiver')
     const input = { txid: lockup.txid, vout: lockup.vout, script: lockup.script.pkScript, value }
-    const build = (fee: number) => spendTx(input, leaf, lockup.script.encode(), boarding.pkScript, fee, lockTime)
+    const build = (fee: number) =>
+      spendTx(input, leaf, lockup.script.encode(), boarding.pkScript, fee, lockTime, arkadeTweaks)
     const vsize = signedVsize(build(0), leaf, preimage)
     const cap = value - ONCHAIN_DUST_SATS
     if (cap < vsize) throw new UnspendableLockup(`a ${value} sat lockup cannot pay for its own L1 spend`)
