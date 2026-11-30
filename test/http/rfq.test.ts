@@ -211,6 +211,48 @@ describe('POST /v1/swap with rfq_request', () => {
     expect(await response.json()).toMatchObject({ type: 'rfq_refusal', reason: 'quote_conflict' })
   })
 
+  it('retains the typed refusals for a wrong amount side or an emulator key on ArkadeHTLC', async () => {
+    const request = rfqRequest({ contract_versions: [RFQ_ARKADE_HTLC_V1] })
+    const wrongSide = await post({ ...request, amount_side: 'from' })
+    expect(wrongSide.status).toBe(400)
+    expect(await wrongSide.json()).toMatchObject({
+      reason: 'unsupported_payload',
+      error_code: 'amount_side_unsupported',
+      field: 'amount_side',
+    })
+    const emulator = await post({ ...request, profile: { ...request.profile, emulator_pubkey: key(9) } })
+    expect(emulator.status).toBe(422)
+    expect(await emulator.json()).toMatchObject({
+      reason: 'unsupported_payload',
+      error_code: 'unsupported_emulator_pubkey',
+      field: 'profile.emulator_pubkey',
+    })
+    expect(await store.findByRfqId(RFQ_ID)).toBeNull()
+  })
+
+  it('serves ArkadeHTLC on the Arkade leg of an onchain send', async () => {
+    const request = rfqRequest({
+      pair: 'arkade:BTC->onchain:BTC',
+      amount_side: 'from',
+      amount: '2100',
+      profile: {
+        payment_hash: 'dd'.repeat(32),
+        payout_pubkey: CLIENT_REFUND_PUBKEY,
+        refund_address: REFUND_ADDRESS,
+        client_refund_pubkey: CLIENT_REFUND_PUBKEY,
+      },
+    })
+    const unserved = await post({ ...request, contract_versions: ['onchain-htlc-v1'] })
+    expect(await unserved.json()).toMatchObject({ error_code: 'contract_version_unsupported' })
+    const response = await post({ ...request, contract_versions: [RFQ_ARKADE_HTLC_V1] })
+    expect(response.status).toBe(201)
+    expect(await response.json()).toMatchObject({
+      contract_version: RFQ_ARKADE_HTLC_V1,
+      from_amount: 2100,
+      profile: { amount: '2100', htlc_pubkey: expect.any(String), htlc_address: expect.any(String) },
+    })
+  })
+
   it('quotes: binding fields top-level, compare-only fields in profile, exact key set', async () => {
     const res = await post(rfqRequest())
     expect(res.status).toBe(201)

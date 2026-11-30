@@ -19,6 +19,7 @@
  */
 import { ArkAddress } from '@arkade-os/sdk'
 import { RFQ_ARKADE_HTLC_V1 } from '@arkade-os/solver-core/core/rfqContract.js'
+import { RFQ_CONTRACT_VERSION_KEY } from '@arkade-os/swap/rfq-contract'
 import { hex } from '@scure/base'
 import { lockupDeadlineFor } from '@arkade-os/solver-core/core/send.js'
 import {
@@ -47,6 +48,7 @@ import type { SwapStore } from '../db/swaps.js'
 import type { OnchainSendSwapStore } from '../db/onchainSwaps.js'
 import { RFQ_PAIR_SEND, RfqRequest, rfqQuotePayload, rfqRefusalPayload } from '../wire/payloads.js'
 import { RFQ_PAIR_ONCHAIN_SEND, OnchainRfqRequest, onchainRfqQuotePayload } from '../wire/onchainPayloads.js'
+import { RFQ_CONTRACT_SCHEMAS } from '../wire/rfqContractSchemas.js'
 
 const INVOICE_ERROR_CODES: Record<InvoiceRejection, RfqRefusalErrorCode> = {
   too_long: 'invoice_too_long',
@@ -95,6 +97,53 @@ export const parseRfq = <T extends { rfq_id: string; pair: string }>(
   return { request: parsed.data }
 }
 
+type WireValidator = Pick<ZodType, 'safeParse'>
+
+const arkadeHtlcWire = (contract: {
+  request: { omit(mask: { contract_versions: true }): WireValidator }
+  quote: WireValidator
+}) => {
+  // Negotiation validates and removes the preference list before dispatch.
+  const schema = contract.request.omit({ contract_versions: true })
+  return {
+    requestError(
+      payload: unknown,
+      request: { rfq_id: string; profile: { emulator_pubkey?: string } },
+      options?: QuoteOptions,
+    ): RfqOutcome | undefined {
+      if (options?.contractVersion !== RFQ_ARKADE_HTLC_V1) return
+      // Keep the typed refusal for a legacy key sent with the single-operator version.
+      if (request.profile.emulator_pubkey !== undefined) {
+        return {
+          kind: 'refused',
+          payload: rfqRefusalPayload(request.rfq_id, 'unsupported_emulator_pubkey'),
+          detail: 'unsupported_emulator_pubkey',
+        }
+      }
+      const parsed = schema.safeParse(payload)
+      if (!parsed.success) {
+        return {
+          kind: 'invalid',
+          payload: rfqRefusalPayload(request.rfq_id, 'unsupported_payload'),
+          detail: `ArkadeHTLC request schema: ${zodDetail(parsed.error)}`,
+        }
+      }
+    },
+    quote(payload: Record<string, unknown>, options?: QuoteOptions): RfqOutcome {
+      if (options?.contractVersion === RFQ_ARKADE_HTLC_V1) {
+        const parsed = contract.quote.safeParse({ ...payload, [RFQ_CONTRACT_VERSION_KEY]: options.contractVersion })
+        // The transport's pricing_unavailable path reports a solver failure without returning invalid terms.
+        if (!parsed.success) throw new Error(`ArkadeHTLC quote schema: ${zodDetail(parsed.error)}`)
+      }
+      return { kind: 'quote', payload }
+    },
+  }
+}
+
+const lightningSendHtlc = arkadeHtlcWire(RFQ_CONTRACT_SCHEMAS['arkade-htlc-v1.lightning-send'])
+const lightningReceiveHtlc = arkadeHtlcWire(RFQ_CONTRACT_SCHEMAS['arkade-htlc-v1.lightning-receive'])
+const onchainSendHtlc = arkadeHtlcWire(RFQ_CONTRACT_SCHEMAS['arkade-htlc-v1.onchain-send'])
+
 export const respondToLightningReceiveRfqRequest = async (
   service: ReceiveSwapService,
   payload: unknown,
@@ -103,6 +152,8 @@ export const respondToLightningReceiveRfqRequest = async (
   const parsed = parseRfq(LightningReceiveRfqRequest, payload, RFQ_PAIR_RECEIVE)
   if ('invalid' in parsed) return parsed.invalid
   const { request } = parsed
+  const invalid = lightningReceiveHtlc.requestError(payload, request, options)
+  if (invalid) return invalid
 
   const outcome = await service.quote({
     paymentHash: request.profile.payment_hash,
@@ -117,10 +168,10 @@ export const respondToLightningReceiveRfqRequest = async (
     contractVersion: options?.contractVersion,
   })
   if (outcome.accepted) {
-    return {
-      kind: 'quote',
-      payload: lightningReceiveRfqQuotePayload(outcome.swap, outcome.validUntil, request.rfq_id),
-    }
+    return lightningReceiveHtlc.quote(
+      lightningReceiveRfqQuotePayload(outcome.swap, outcome.validUntil, request.rfq_id),
+      options,
+    )
   }
   return { kind: 'refused', payload: rfqRefusalPayload(request.rfq_id, outcome.reason), detail: outcome.reason }
 }
@@ -146,6 +197,8 @@ export const respondToLightningRfqRequest = async (
       detail: `amount_side is '${request.amount_side}', must be 'to' — a client bolt11 forces exact-out`,
     }
   }
+  const invalid = lightningSendHtlc.requestError(payload, request, options)
+  if (invalid) return invalid
 
   // Decode locally for the natural key and the amount cross-check. Decode
   // failures are payload failures — the closed enum never leaks onto the RFQ
@@ -217,7 +270,7 @@ export const respondToLightningRfqRequest = async (
     throw error
   }
   if (outcome.accepted) {
-    return { kind: 'quote', payload: rfqQuotePayload(outcome.swap, outcome.lockupDeadline, request.rfq_id) }
+    return lightningSendHtlc.quote(rfqQuotePayload(outcome.swap, outcome.lockupDeadline, request.rfq_id), options)
   }
 
   if (outcome.reason === 'duplicate_swap') {
@@ -251,14 +304,14 @@ export const respondToLightningRfqRequest = async (
           existing.emulatorPubkey !== null &&
           existing.emulatorPubkey === (await service.cosignerKey(request.profile.emulator_pubkey)))
     ) {
-      return {
-        kind: 'quote',
-        payload: rfqQuotePayload(
+      return lightningSendHtlc.quote(
+        rfqQuotePayload(
           existing,
           lockupDeadlineFor(existing.createdAt, existing.invoiceExpiresAt, service.lockupTimeout),
           request.rfq_id,
         ),
-      }
+        options,
+      )
     }
   }
   return {
@@ -279,6 +332,8 @@ export const respondToOnchainRfqRequest = async (
   const parsed = parseRfq(OnchainRfqRequest, payload, RFQ_PAIR_ONCHAIN_SEND)
   if ('invalid' in parsed) return parsed.invalid
   const { request } = parsed
+  const invalid = onchainSendHtlc.requestError(payload, request, options)
+  if (invalid) return invalid
   // Unlike the BOLT11 profile, nothing implies the amount here: `amount` is
   // required by the zod schema, and `amount_side` decides what it names — the
   // corridor resolves exact-out into the give against its own fee.
@@ -305,7 +360,7 @@ export const respondToOnchainRfqRequest = async (
     contractVersion: options?.contractVersion,
   })
   if (outcome.accepted) {
-    return { kind: 'quote', payload: onchainRfqQuotePayload(outcome.swap, outcome.lockupDeadline, request.rfq_id) }
+    return onchainSendHtlc.quote(onchainRfqQuotePayload(outcome.swap, outcome.lockupDeadline, request.rfq_id), options)
   }
   return { kind: 'refused', payload: rfqRefusalPayload(request.rfq_id, outcome.reason), detail: outcome.reason }
 }

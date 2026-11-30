@@ -9,6 +9,7 @@
  */
 import { describe, expect, it, vi } from 'vitest'
 import { respondToRfqRequest } from '@arkade-os/solver-transport/ingress/rfq.js'
+import { RFQ_ARKADE_HTLC_V1 } from '@arkade-os/solver-core/core/rfqContract.js'
 import { setFrom, type RfqServices } from '../support/corridorSet.js'
 import { RFQ_PAIR_RECEIVE } from '@arkade-os/solver-corridors/wire/lightningReceivePayloads.js'
 
@@ -38,6 +39,21 @@ const lightningReceivePayload = (over: Record<string, unknown> = {}) => ({
 })
 
 const dispatch = (services: RfqServices, payload: unknown) => respondToRfqRequest(setFrom(services, stores), payload)
+
+const receiveQuote = {
+  accepted: true,
+  validUntil: 1_800_000_000,
+  swap: {
+    amountSats: 5000,
+    payoutSats: 5000,
+    solverPubkey: XONLY,
+    refundLocktime: 1_800_003_600,
+    paymentHash: HEX32,
+    invoice: 'lnbcrt50u1p',
+    lockupAddress: 'tark1qlockup',
+    solverRefundPkScript: '5120' + 'c'.repeat(64),
+  },
+}
 
 describe('rfq dispatch — receive pairs', () => {
   it('routes lightning:BTC->arkade:BTC to the receive service', async () => {
@@ -77,22 +93,27 @@ describe('rfq dispatch — receive pairs', () => {
   })
 
   it('passes an accepted quote back as a quote', async () => {
-    const quote = vi.fn().mockResolvedValue({
-      accepted: true,
-      validUntil: 1_800_000_000,
-      swap: {
-        amountSats: 5000,
-        payoutSats: 5000,
-        solverPubkey: XONLY,
-        refundLocktime: 1_800_003_600,
-        paymentHash: HEX32,
-        invoice: 'lnbcrt50u1p',
-        lockupAddress: 'tark1qlockup',
-        solverRefundPkScript: '5120' + 'c'.repeat(64),
-      },
-    })
+    const quote = vi.fn().mockResolvedValue(receiveQuote)
     const outcome = await dispatch({ ...sendServices, receive: { quote } as never }, lightningReceivePayload())
     expect(outcome.kind).toBe('quote')
     expect(outcome.payload).toMatchObject({ pair: RFQ_PAIR_RECEIVE, to_amount: 5000 })
+  })
+
+  it('validates the negotiated ArkadeHTLC receive quote before returning it', async () => {
+    const quote = vi.fn().mockResolvedValue({
+      ...receiveQuote,
+      swap: { ...receiveQuote.swap, contractVersion: RFQ_ARKADE_HTLC_V1 },
+    })
+    const services = { ...sendServices, receive: { quote } as never }
+    const request = lightningReceivePayload({ contract_versions: [RFQ_ARKADE_HTLC_V1] })
+    const outcome = await dispatch(services, request)
+    expect(outcome.payload).toMatchObject({
+      contract_version: RFQ_ARKADE_HTLC_V1,
+      profile: { amount: '5000', solver_refund_pk_script: receiveQuote.swap.solverRefundPkScript },
+    })
+
+    // A mistakenly loaded baseline row has no profile.amount under the new version.
+    quote.mockResolvedValueOnce(receiveQuote)
+    await expect(dispatch(services, request)).rejects.toThrow(/ArkadeHTLC quote schema: .*profile.amount/)
   })
 })
