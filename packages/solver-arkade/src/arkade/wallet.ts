@@ -926,7 +926,8 @@ export const refundSwapScript = async (
   const { txs: fundingTxs } = await ctx.wallet.indexerProvider.getVirtualTxs(fundingTxids)
   const fundingByTxid = new Map<string, Uint8Array>()
   for (const raw of fundingTxs) {
-    const tx = Transaction.fromPSBT(base64.decode(raw))
+    // Read-only, for the raw bytes: client wallets may leave a witnessScript on a P2TR input, which scure rejects.
+    const tx = Transaction.fromPSBT(base64.decode(raw), { disableScriptCheck: true })
     fundingByTxid.set(tx.id, tx.toBytes(true))
   }
   inputs.forEach((output, vin) => {

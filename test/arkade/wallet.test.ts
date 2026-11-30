@@ -121,6 +121,25 @@ const buildFundingTx = (
   return { id: tx.id, b64: base64.encode(tx.toPSBT()), bytes: tx.toBytes(true) }
 }
 
+/** scure refuses to encode a witnessScript on a P2TR input, so it is spliced into the raw first input map. */
+const withTaprootWitnessScript = (psbt: Uint8Array, witnessScript: Uint8Array): Uint8Array => {
+  const compactSize = (at: number): [value: number, next: number] =>
+    psbt[at]! < 0xfd ? [psbt[at]!, at + 1] : [psbt[at + 1]! | (psbt[at + 2]! << 8), at + 3]
+  const mapTerminator = (from: number): number => {
+    let at = from
+    for (;;) {
+      const [keyLength, afterKeyLength] = compactSize(at)
+      if (keyLength === 0) return at
+      const [valueLength, afterValueLength] = compactSize(afterKeyLength + keyLength)
+      at = afterValueLength + valueLength
+    }
+  }
+  const firstInputMap = mapTerminator(5) + 1
+  const insertAt = mapTerminator(firstInputMap)
+  const witnessScriptField = Uint8Array.from([0x01, 0x05, witnessScript.length, ...witnessScript])
+  return Uint8Array.from([...psbt.slice(0, insertAt), ...witnessScriptField, ...psbt.slice(insertAt)])
+}
+
 const FUNDING = buildFundingTx([{ script: DEST, amount: 50_000n }])
 const FUNDED: FundedOutput[] = [{ txid: FUNDING.id, vout: 0, value: 50_000 }]
 
@@ -221,6 +240,23 @@ describe('refundSwapScript', () => {
     expect(hex.encode(fieldsA[0]!)).toBe(hex.encode(fundingA.bytes))
     expect(fieldsB).toHaveLength(1)
     expect(hex.encode(fieldsB[0]!)).toBe(hex.encode(fundingB.bytes))
+  })
+
+  it('refunds a lockup whose funding tx carries a witnessScript on its taproot input', async () => {
+    submitTx.mockClear()
+    const script = extendedScript()
+    const funding = buildFundingTx([{ script: script.pkScript, amount: 21_080n }])
+    const stray = base64.encode(withTaprootWitnessScript(base64.decode(funding.b64), script.refund()[1]))
+    await refundSwapScript(
+      ctx({ [funding.id]: stray }),
+      'http://emulator.test',
+      script,
+      [{ txid: funding.id, vout: 0, value: 21_080 }],
+      DEST,
+    )
+    const [arkadeTxB64] = submitTx.mock.calls[0] as [string, string[]]
+    const [prevArkTx] = getArkPsbtFields(Transaction.fromPSBT(base64.decode(arkadeTxB64)), 0, PrevArkTxField)
+    expect(hex.encode(prevArkTx!)).toBe(hex.encode(funding.bytes))
   })
 
   it('refuses to submit when the indexer cannot produce a funding tx the emulator will demand', async () => {
