@@ -1,0 +1,49 @@
+{
+  "name": "@arkade-os/solver",
+  "version": "0.7.1",
+  "description": "Part of the Arkade intent-solver: solutions of legs, strategies and rails.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/arkade-os/intent-solver.git",
+    "directory": "packages/solver"
+  },
+  "homepage": "https://github.com/arkade-os/intent-solver#readme",
+  "type": "module",
+  "exports": {
+    "./*.js": {
+      "types": "./dist/*.d.ts",
+      "default": "./dist/*.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "test:e2e": "vitest run --config e2e/vitest.config.ts",
+    "start": "node --enable-source-maps --experimental-eventsource dist/interface/cli.js"
+  },
+  "dependencies": {
+    "@arkade-os/sdk": "0.5.11",
+    "@arkade-os/solver-core": "workspace:*",
+    "@arkade-os/solver-db": "workspace:*",
+    "@arkade-os/solver-transport": "workspace:*",
+    "@hono/node-server": "^2.1.0",
+    "@scure/base": "^2.0.0",
+    "better-sqlite3": "^12.11.1",
+    "hono": "^4.13.0",
+    "light-bolt11-decoder": "^3.2.0",
+    "lightning": "^12.2.3",
+    "zod": "^3.24.1"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.12"
+  },
+  "bin": {
+    "arkade-solver": "dist/interface/cli.js"
+  }
+}

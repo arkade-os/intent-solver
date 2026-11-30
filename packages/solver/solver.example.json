@@ -1,0 +1,33 @@
+{
+  "network": "regtest",
+  "http": { "host": "127.0.0.1", "port": 8080 },
+  "admin": { "host": "127.0.0.1", "port": 8081, "token": "replace-with-a-long-random-token" },
+  "database": "./data/solver.sqlite",
+  "arkade": {
+    "serverUrl": "http://localhost:7070",
+    "privateKey": "replace with 64 hex chars: our key, the solver_pubkey of every quote",
+    "walletDatabase": "./data/wallet.sqlite"
+  },
+  "executor": {
+    "url": "http://localhost:7380",
+    "contract": "artifact_vhtlc from e2e/stack/up.sh",
+    "templates": {
+      "claim": "template_claim",
+      "refund": "template_refund",
+      "claimOnchain": "template_claim_onchain",
+      "refundOnchain": "template_refund_onchain"
+    },
+    "delays": { "claim": 4194312, "refund": 4194328, "refundWithoutReceiver": 4194344 },
+    "maxFee": { "arkade": 0, "bitcoin": 1000 }
+  },
+  "bitcoin": { "esploraUrl": "http://localhost:3000/api", "minConfirmations": 1 },
+  "lightning": {
+    "socket": "localhost:10010",
+    "cert": "base64 of tls.cert",
+    "macaroon": "base64 of admin.macaroon",
+    "maxFee": 100,
+    "blockSeconds": { "fastest": 60, "slowest": 60 }
+  },
+  "pricing": { "feeBps": 100, "quoteForSeconds": 600, "lockForSeconds": 7200, "collectWindowSeconds": 600 },
+  "scheduler": { "everyMs": 1000 }
+}

@@ -59,8 +59,8 @@ export default defineConfig({
        * artifact that does not exist yet.
        */
       {
-        find: /^@arkade-os\/solver-([a-z-]+)\/(.*)\.js$/,
-        replacement: new URL('packages/solver-', import.meta.url).pathname + '$1/src/$2.ts',
+        find: /^@arkade-os\/(solver(?:-[a-z-]+)?)\/(.*)\.js$/,
+        replacement: new URL('packages/', import.meta.url).pathname + '$1/src/$2.ts',
       },
     ],
   },
