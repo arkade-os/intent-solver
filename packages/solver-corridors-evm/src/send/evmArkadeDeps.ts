@@ -1,3 +1,4 @@
+import { z } from 'zod'
 import type { ArkadeOps } from '@arkade-os/solver-arkade/arkade/arkadeOps.js'
 import {
   boundedSpendInputs,
@@ -10,6 +11,7 @@ import {
 import type { UnrolledSpendRecord } from '@arkade-os/solver-arkade/arkade/unrolledSpend.js'
 import { nowSeconds } from '@arkade-os/solver-core/util/poll.js'
 import type { EvmSendServiceDeps } from './evmOrchestrator.js'
+import type { EvmSendSwapRow } from '../db/evmSendSwaps.js'
 import { evmSendCovenantRowFor } from '../evm/covenantRow.js'
 import { sendLockFromRow } from '../evm/lockFromRow.js'
 
@@ -22,10 +24,39 @@ interface ClaimProgress {
   unrolled: Record<string, { input: ArkadeClaimAttempt['inputs'][number]; record: UnrolledSpendRecord }>
 }
 
-export const evmClaimProgress = (saved: string | null): ClaimProgress =>
-  saved === null
-    ? { collateral: null, collected: [], pending: null, unrolled: {} }
-    : (JSON.parse(saved) as ClaimProgress)
+const claimInput = z.object({
+  txid: z.string().min(1),
+  vout: z.number().int().safe().nonnegative(),
+  value: z.number().int().safe().positive(),
+})
+const recoveryRecord = z
+  .object({
+    txid: z.string().min(1),
+    tx: z.string().nullable(),
+    feeRate: z.number().finite().nonnegative(),
+    broadcastAt: z.number().int().safe().nonnegative(),
+    cpfpTxid: z.string().nullable(),
+  })
+  .passthrough()
+const claimProgressSchema = z.object({
+  collateral: z.array(claimInput).nullable(),
+  collected: z.array(claimInput),
+  pending: z.object({ txid: z.string().min(1), inputs: z.array(claimInput).nonempty() }).nullable(),
+  unrolled: z.record(z.object({ input: claimInput, record: recoveryRecord })),
+})
+
+export const evmClaimProgress = (row: Pick<EvmSendSwapRow, 'id' | 'claimProgress'>): ClaimProgress => {
+  if (row.claimProgress === null) return { collateral: null, collected: [], pending: null, unrolled: {} }
+  let value: unknown
+  try {
+    value = JSON.parse(row.claimProgress)
+  } catch {
+    throw new Error(`swap ${row.id}: invalid claim_progress JSON`)
+  }
+  const parsed = claimProgressSchema.safeParse(value)
+  if (!parsed.success) throw new Error(`swap ${row.id}: invalid claim_progress structure`)
+  return parsed.data
+}
 
 export const evmClaimOutpoint = (output: Pick<FundedOutput, 'txid' | 'vout'>): string => `${output.txid}:${output.vout}`
 
@@ -39,7 +70,7 @@ export const evmSendArkadeDeps = (arkade: ArkadeOps, now: () => number = nowSeco
   eligibleArkadeCollateral: async (row, claimBy) => {
     if (!arkade.claimJournaled) return []
     const outputs = satsOutputs(distinctOutputs(await arkade.findLockups(row.pkScript)))
-    const collateral = adoptedCollateral(evmClaimProgress(row.claimProgress))
+    const collateral = adoptedCollateral(evmClaimProgress(row))
     // Missing wall-clock expiry cannot prove coverage through the payout's claim window.
     const available = outputs.filter(
       (output) =>
@@ -51,7 +82,7 @@ export const evmSendArkadeDeps = (arkade: ArkadeOps, now: () => number = nowSeco
   submitArkadeClaim: async (row, preimage, beforeSubmit, recoverOnly) => {
     if (!arkade.claimJournaled) throw new Error('journaled Arkade claim unavailable')
     const covenant = evmSendCovenantRowFor(row)
-    const progress = evmClaimProgress(row.claimProgress)
+    const progress = evmClaimProgress(row)
     if (progress.pending !== null) {
       const recovered = await arkade.finalizePendingClaim?.(covenant, preimage, progress.pending)
       if (recovered === progress.pending.txid) return recovered

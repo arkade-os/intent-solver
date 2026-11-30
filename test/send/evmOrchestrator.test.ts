@@ -821,6 +821,26 @@ describe('the preimage is persisted BEFORE the Arkade claim is attempted', () =>
     expect(submitArkadeClaim).toHaveBeenCalledOnce()
   })
 
+  it.each([
+    ['JSON', '{"fixture-content":'],
+    ['structure', '{"collateral":null,"collected":[{"value":"fixture-content"}],"pending":null,"unrolled":{}}'],
+  ])('reports invalid claim progress %s without attempting settlement', async (kind, saved) => {
+    const submitArkadeClaim = vi.fn(claimInFull)
+    const onTickError = vi.fn()
+    const { store, service } = await build({ submitArkadeClaim, onTickError })
+    try {
+      await store.transition('swap-1', 'quoted', 'claiming', {
+        preimage: 'ab'.repeat(32),
+        claim_progress: saved,
+      })
+      await expect(service.tickAll()).resolves.toMatchObject([{ state: 'claiming', claimProgress: saved }])
+      expect(submitArkadeClaim).not.toHaveBeenCalled()
+      expect(onTickError).toHaveBeenCalledWith('swap-1', new Error(`swap swap-1: invalid claim_progress ${kind}`))
+    } finally {
+      await store.close()
+    }
+  })
+
   it('keeps waiting for a recorded Arkade claim receipt after the refund deadline', async () => {
     const inputs = adopted(quote().amountSats)
     const pending = { txid: 'ark-txid', inputs }

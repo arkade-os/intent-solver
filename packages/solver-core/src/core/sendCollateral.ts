@@ -24,7 +24,7 @@ export const openSendCollateral = async (
     const previous = await priorOwners(pkScript)
     if (previous.length > 1) return false
     const selected = previous[0] ?? owner
-    // The binding is immutable, including after ambiguous failures and restarts.
+    // The binding survives failures and completion. A new swap must use a distinct script.
     await driver.run('INSERT INTO send_collateral VALUES (?, ?) ON CONFLICT(pk_script) DO NOTHING', [
       pkScript,
       selected,

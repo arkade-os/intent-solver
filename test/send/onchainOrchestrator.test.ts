@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { AdmissionControl } from '@arkade-os/solver-core/core/admission.js'
+import { COLLATERAL_ALREADY_ASSIGNED, type ClaimCollateral } from '@arkade-os/solver-core/core/sendCollateral.js'
 import { schnorr } from '@noble/curves/secp256k1.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { hex } from '@scure/base'
@@ -1157,11 +1158,12 @@ describe('OnchainSendSwapService', () => {
       expect(attempts).toHaveLength(0)
     })
 
-    const secondWorker = () =>
+    const secondWorker = (claimCollateral?: ClaimCollateral) =>
       new OnchainSendSwapService({
         store: deps.store,
         onchain: deps.onchain,
         arkade: deps.arkade,
+        claimCollateral,
         limits: { minSats: 1_000, maxSats: 1_000_000 },
         maxExposedSats: 1_000_000,
         totalCommitted: () => deps.store.committedSats(),
@@ -1289,6 +1291,79 @@ describe('OnchainSendSwapService', () => {
       expect(signs.mock.calls).toHaveLength(0)
       expect(funded.state).toBe('awaiting_claim')
       expect(await deps.onchain.findOutputs({ address: row.onchainAddress })).toHaveLength(1)
+    })
+
+    it('parks an unrecorded payout when the lockup is assigned elsewhere', async () => {
+      const { row, attempts } = await stalled()
+      const denied = secondWorker(async () => false)
+      const parked = await denied.tick(row.id)
+      expect(parked.state).toBe('stuck')
+      expect(parked.failureReason).toBe(COLLATERAL_ALREADY_ASSIGNED)
+      expect(parked.fundingTxid).toBeNull()
+      expect(attempts).toHaveLength(0)
+      expect(await denied.tickAll()).toEqual([])
+      expect(await denied.refundSweep()).toEqual([])
+    })
+
+    it('keeps the signed transaction for recovery when its payout is held', async () => {
+      const { row, signForReal } = await stalled()
+      deps.onchain.signFunding = signForReal
+      const broadcast = vi.spyOn(deps.onchain, 'broadcastRaw').mockRejectedValueOnce(new Error('ECONNRESET'))
+      await expect(service.tick(row.id)).rejects.toThrow('ECONNRESET')
+      const journaled = await deps.store.get(row.id)
+
+      const parked = await secondWorker(async () => false).tick(row.id)
+      const tx = Transaction.fromRaw(hex.decode(journaled.fundingTx!), {
+        allowUnknownInputs: true,
+        allowUnknownOutputs: true,
+      })
+      expect(parked.state).toBe('stuck')
+      expect(parked.failureReason).toContain(COLLATERAL_ALREADY_ASSIGNED)
+      expect(parked.fundingTx).toBe(journaled.fundingTx)
+      expect(parked.fundingTxid).toBe(tx.id)
+      expect(parked.fundingVout).toBe(0)
+      expect(broadcast).toHaveBeenCalledTimes(1)
+    })
+
+    it('does not park an unrecorded payout over a concurrent journal write', async () => {
+      const { row, signForReal } = await stalled()
+      const signed = await signForReal({
+        address: row.onchainAddress,
+        amountSats: row.payoutSats,
+        feeRateSatPerVbyte: 1,
+      })
+      const denied = secondWorker(
+        vi
+          .fn<ClaimCollateral>()
+          .mockImplementationOnce(async () => {
+            expect(await deps.store.recordFundingTx(row.id, signed.tx)).toBe(true)
+            return false
+          })
+          .mockResolvedValue(false),
+      )
+
+      expect((await denied.tick(row.id)).state).toBe('funding_onchain')
+      const parked = await denied.tick(row.id)
+      expect(parked.state).toBe('stuck')
+      expect(parked.fundingTx).toBe(signed.tx)
+      expect(parked.fundingTxid).toBe(signed.txid)
+    })
+
+    it('recovers the outpoint of a known payout after an interrupted journal update', async () => {
+      const { row, signForReal } = await stalled()
+      deps.onchain.signFunding = signForReal
+      const broadcast = vi.spyOn(deps.onchain, 'broadcastRaw')
+      vi.spyOn(deps.store, 'transition').mockRejectedValueOnce(new Error('journal unavailable'))
+      await expect(service.tick(row.id)).rejects.toThrow('journal unavailable')
+      const [paid] = await deps.onchain.findOutputs({ address: row.onchainAddress })
+
+      const denied = secondWorker(async () => false)
+      const recovered = await denied.tick(row.id)
+      expect(recovered.state).toBe('awaiting_claim')
+      expect(recovered.fundingTxid).toBe(paid!.txid)
+      expect(recovered.fundingVout).toBe(paid!.vout)
+      expect(broadcast).toHaveBeenCalledTimes(1)
+      await expect(denied.refundNow(row.id)).rejects.toThrow(COLLATERAL_ALREADY_ASSIGNED)
     })
 
     it('parks a recorded funding no chain has seen once the gates have closed, broadcasting nothing', async () => {

@@ -338,7 +338,7 @@ export class EvmSendSwapService {
   }
 
   private async collateralStillCovers(row: EvmSendSwapRow, clock: TimelockHeight): Promise<boolean> {
-    const collateral = evmClaimProgress(row.claimProgress).collateral
+    const collateral = evmClaimProgress(row).collateral
     if (collateral === null) return false
     const adopted = new Map(collateral.map((input) => [evmClaimOutpoint(input), input.value]))
     const eligible = await this.eligibleCollateral(row, clock)
@@ -467,7 +467,7 @@ export class EvmSendSwapService {
   /** One step. Returns true when the row moved, so the caller can try again. */
   private async step(row: EvmSendSwapRow): Promise<boolean> {
     if (row.state === 'claiming') {
-      const progress = evmClaimProgress(row.claimProgress)
+      const progress = evmClaimProgress(row)
       if (totalValue(progress.collected) >= row.amountSats) {
         this.pendingClaimReported.delete(row.id)
         await this.deps.store.transition(row.id, 'claiming', 'claimed')
@@ -565,7 +565,7 @@ export class EvmSendSwapService {
           }
           // Exposure precedes even the approval, preserving recovery after a crash.
           await store.transition(current.id, current.state, 'locking_evm', {
-            claim_progress: JSON.stringify({ ...evmClaimProgress(current.claimProgress), collateral }),
+            claim_progress: JSON.stringify({ ...evmClaimProgress(current), collateral }),
           })
           if (this.deps.payoutFunding !== undefined) {
             await this.ensurePayoutFunding(await store.get(current.id), 'start')
@@ -577,6 +577,7 @@ export class EvmSendSwapService {
           if (calls.length === 0) {
             throw new Error(`lockCalls returned no calls for swap ${current.id}; the lock call is never optional`)
           }
+          // A refused swap can still have paid approval gas before the final coverage check.
           for (const approve of calls.slice(0, -1)) await this.deps.broadcast(approve)
           const locked = await store.get(current.id)
           if (
@@ -639,7 +640,7 @@ export class EvmSendSwapService {
   private async claimLockup(row: EvmSendSwapRow, preimage: string, recoverOnly?: boolean): Promise<boolean> {
     const { store } = this.deps
     let saved = row.claimProgress
-    const progress = evmClaimProgress(saved)
+    const progress = evmClaimProgress(row)
     const txid = await this.deps.submitArkadeClaim(
       row,
       preimage,
@@ -685,7 +686,7 @@ export class EvmSendSwapService {
     const { arkade, store } = this.deps
     if (!arkade.claimUnrolled || !arkade.findLockupOutpoints) return 'none'
     let saved = row.claimProgress
-    const progress = evmClaimProgress(saved)
+    const progress = evmClaimProgress(row)
     const candidates = new Map(Object.entries(progress.unrolled).map(([key, { input }]) => [key, input]))
     const settled = new Set(progress.collected.map(evmClaimOutpoint))
     const adopted =

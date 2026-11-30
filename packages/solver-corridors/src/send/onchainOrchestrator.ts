@@ -961,12 +961,7 @@ export class OnchainSendSwapService {
     const { store } = this.deps
     const next = await planOnchainSend(row, this.readsFor(row))
     if (next.do === 'record_funded') return store.transition(row.id, 'funding_onchain', 'awaiting_claim', {})
-    if (next.do === 'publish_recorded' && row.fundingTx) {
-      if (this.deps.claimCollateral && !(await this.deps.claimCollateral(row))) {
-        throw new Error(COLLATERAL_ALREADY_ASSIGNED)
-      }
-      return this.publishFunding(row, row.fundingTx, true)
-    }
+    if (next.do === 'publish_recorded' && row.fundingTx) return this.publishFunding(row, row.fundingTx, true)
     if (next.do === 'adopt_funding') {
       return store.transition(row.id, 'funding_onchain', 'awaiting_claim', {
         funding_txid: next.txid,
@@ -980,9 +975,6 @@ export class OnchainSendSwapService {
   /** `fresh`: this tick's `enterFunding` took the lease with the entry, so no `fund()` can have run for the row. */
   private async submitFunding(row: OnchainSendSwapRow, fresh: boolean): Promise<boolean> {
     const { store, onchain } = this.deps
-    if (!fresh && this.deps.claimCollateral && !(await this.deps.claimCollateral(row))) {
-      throw new Error(COLLATERAL_ALREADY_ASSIGNED)
-    }
     // The HTLC carries the PAYOUT — the locked amount minus this corridor's
     // fee, persisted at quote time — never the full `amountSats` the client
     // locked at the Arkade covenant.
@@ -994,16 +986,15 @@ export class OnchainSendSwapService {
     // Losing is not a failure: another worker holds this swap, so yield.
     if (!fresh && !(await store.claimFundLease(row.id, 'funding_onchain'))) return false
 
-    // Asked AGAIN here, not only on the `funded` edge that got the row this far:
-    // nothing else bounds a `fund()` that keeps throwing. AFTER the lease and
-    // after `recoverFunding`'s read, both deliberately — a check before either
-    // would let one worker park a row another is inside `fund()` on, or park a
-    // funding that really went out, losing the outpoint `reclaimOnchainHtlc` needs.
-    const refusal = this.fundingRefusal(row)
-    if (refusal) return this.refuseFunding(row, fresh, refusal)
-
     let signed
     try {
+      if (!fresh && this.deps.claimCollateral && !(await this.deps.claimCollateral(row))) {
+        await store.parkUnrecorded(row.id, COLLATERAL_ALREADY_ASSIGNED)
+        return false
+      }
+      // Recheck after the lease and the recovery read, which may have adopted an existing payout.
+      const refusal = this.fundingRefusal(row)
+      if (refusal) return this.refuseFunding(row, fresh, refusal)
       const shortfallP = this.lockupShortfall(row)
       const feeP = capture(onchain.estimateFeeRate())
       const shortfall = await shortfallP
@@ -1042,15 +1033,20 @@ export class OnchainSendSwapService {
     const { store, onchain } = this.deps
     const { txid, vout } = fundingOutputOf(tx, row)
     if ((await onchain.transactionOutcome(txid)) === 'unknown') {
-      const refusal = recheck ? (this.fundingRefusal(row) ?? (await this.lockupShortfall(row))) : null
-      if (refusal) {
-        // An earlier broadcast may still land: its outpoint is what reclaims that leg.
-        await store.transition(row.id, 'funding_onchain', 'stuck', {
-          funding_txid: txid,
-          funding_vout: vout,
-          failure_reason: `${refusal}; recorded funding ${txid} was never seen on chain`,
-        })
-        return false
+      if (recheck) {
+        const ownsCollateral = this.deps.claimCollateral === undefined || (await this.deps.claimCollateral(row))
+        const refusal = ownsCollateral
+          ? (this.fundingRefusal(row) ?? (await this.lockupShortfall(row)))
+          : COLLATERAL_ALREADY_ASSIGNED
+        if (refusal) {
+          // An earlier broadcast may still land: its outpoint is what reclaims that leg.
+          await store.transition(row.id, 'funding_onchain', 'stuck', {
+            funding_txid: txid,
+            funding_vout: vout,
+            failure_reason: `${refusal}; recorded funding ${txid} was never seen on chain`,
+          })
+          return false
+        }
       }
       await onchain.broadcastRaw(tx)
     }
