@@ -1559,9 +1559,9 @@ derived, but only to settle deposits quoted before this, and a stored
 offers on the packet path (§ 7.2) are unchanged. The watcher skips packets
 directed at another solver and leaves nonce-bearing deposits to the RFQ handler.
 
-To pause new nonce-bearing quotes, remove `asset-swap-directed-nonce` from the
-configured version list. Keep a solver build that can read the new version
-while those deposits can still settle or be recovered.
+To pause new nonce-bearing quotes, remove `asset-swap-directed-nonce` and
+`asset-swap-directed-nonce-v2` from `rfq.contractVersions`. Keep a solver build
+that can read both versions while existing deposits can still settle or be recovered.
 
 **Contract version `asset-swap-directed-nonce-v2`.** The same nonce covenant,
 read with a single operator key. `fulfill` takes the `taker` signature and one
