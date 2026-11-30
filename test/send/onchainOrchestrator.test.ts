@@ -1325,25 +1325,29 @@ describe('OnchainSendSwapService', () => {
       expect(broadcast).toHaveBeenCalledTimes(1)
     })
 
-    it('does not park an unrecorded payout over a concurrent journal write', async () => {
+    it.each([
+      { ownsCollateral: false, reason: 'ownership denial' },
+      { ownsCollateral: true, reason: 'lockup shortfall' },
+    ])('preserves a concurrent funding record after $reason', async ({ ownsCollateral }) => {
       const { row, signForReal } = await stalled()
       const signed = await signForReal({
         address: row.onchainAddress,
         amountSats: row.payoutSats,
         feeRateSatPerVbyte: 1,
       })
-      const denied = secondWorker(
+      vi.spyOn(deps.arkade, 'findLockups').mockResolvedValue([])
+      const recovering = secondWorker(
         vi
           .fn<ClaimCollateral>()
           .mockImplementationOnce(async () => {
             expect(await deps.store.recordFundingTx(row.id, signed.tx)).toBe(true)
-            return false
+            return ownsCollateral
           })
           .mockResolvedValue(false),
       )
 
-      expect((await denied.tick(row.id)).state).toBe('funding_onchain')
-      const parked = await denied.tick(row.id)
+      expect((await recovering.tick(row.id)).state).toBe('funding_onchain')
+      const parked = await recovering.tick(row.id)
       expect(parked.state).toBe('stuck')
       expect(parked.fundingTx).toBe(signed.tx)
       expect(parked.fundingTxid).toBe(signed.txid)

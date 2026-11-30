@@ -1060,7 +1060,7 @@ export class OnchainSendSwapService {
   private async refuseFunding(row: OnchainSendSwapRow, fresh: boolean, reason: string): Promise<false> {
     const { store } = this.deps
     if (!fresh) {
-      await store.fail(row.id, 'funding_onchain', reason)
+      await store.parkUnrecorded(row.id, reason)
       return false
     }
     if (await store.refuseUnrecorded(row.id, reason)) await store.releaseFundLease(row.id)
