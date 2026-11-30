@@ -84,7 +84,7 @@
  * repo asked for it specifically.
  */
 
-import { ArkadeHTLC, arkade, VHTLC, type TapLeafScript } from '@arkade-os/sdk'
+import { arkade, UnifiedHTLC, VHTLC, type TapLeafScript } from '@arkade-os/sdk'
 import { hex } from '@scure/base'
 import {
   absoluteLocktimeUnit,
@@ -245,10 +245,12 @@ interface LockupParams {
 }
 
 export type LockupCovenant =
-  | { nonInteractiveParameters: NonInteractiveParameters; arkadeHtlc?: never }
+  | { nonInteractiveParameters: NonInteractiveParameters; unifiedHtlc?: never }
   | {
       nonInteractiveParameters?: never
-      arkadeHtlc: Pick<NonInteractiveParameters, 'receiverPkScript' | 'senderPkScript'> & { amountSats: number }
+      unifiedHtlc: Pick<NonInteractiveParameters, 'receiverPkScript' | 'senderPkScript'> & {
+        amountSats: number
+      }
       asset?: never
     }
 
@@ -274,7 +276,7 @@ export class CovenantSwapScript {
   readonly senderPkScript: Uint8Array
   readonly receiverPkScript: Uint8Array
   readonly emulatorKey: Uint8Array | undefined
-  readonly arkadeHtlc: ReturnType<typeof ArkadeHTLC.script> | undefined
+  readonly unifiedHtlc: ReturnType<typeof UnifiedHTLC.script> | undefined
   private readonly extended?: InstanceType<typeof VHTLC.ScriptV2>
 
   get vhtlcOptions(): VHTLC.Options {
@@ -282,18 +284,18 @@ export class CovenantSwapScript {
   }
 
   private get legacy(): InstanceType<typeof VHTLC.ScriptV2> {
-    if (!this.extended) throw new Error('ArkadeHTLC has no VHTLC options')
+    if (!this.extended) throw new Error('UnifiedHTLC has no VHTLC options')
     return this.extended
   }
 
-  private arkadePath(name: string): arkade.CompiledProgramFunction {
-    const path = this.arkadeHtlc?.functionByName(name)
-    if (!path) throw new Error(`missing ArkadeHTLC leaf ${name}`)
+  private unifiedPath(name: string): arkade.CompiledProgramFunction {
+    const path = this.unifiedHtlc?.functionByName(name)
+    if (!path) throw new Error(`missing UnifiedHTLC leaf ${name}`)
     return path
   }
 
   arkadeTweaks(name: string): Uint8Array[] | undefined {
-    return this.arkadeHtlc?.arkadeTweaks(this.arkadePath(name))
+    return this.unifiedHtlc?.operatorKeyTweaks(this.unifiedPath(name))
   }
 
   constructor(params: CovenantSwapParams) {
@@ -304,7 +306,7 @@ export class CovenantSwapScript {
     // stops the two disagreeing.
     assertAbsoluteLocktime(params.refundLocktime, 'refundLocktime', absoluteLocktimeUnit(params.refundLocktime))
     assertEncodableDelay('claimDelay', params.claimDelay)
-    const covenants = params.arkadeHtlc ?? params.nonInteractiveParameters
+    const covenants = params.unifiedHtlc ?? params.nonInteractiveParameters
     if (
       'emulatorPubkey' in covenants &&
       covenants.emulatorPubkey.length !== 32 &&
@@ -359,15 +361,27 @@ export class CovenantSwapScript {
       unilateralRefundDelay: delay(params.refundWithoutServerDelay),
       unilateralRefundWithoutReceiverDelay: delay(params.clientRefundDelay),
     }
-    if (params.arkadeHtlc) {
-      this.arkadeHtlc = ArkadeHTLC.script({
-        ...options,
-        amount: BigInt(params.arkadeHtlc.amountSats),
+    if (params.unifiedHtlc) {
+      const payout = {
         receiverScript: covenants.receiverPkScript.slice(2),
         senderScript: covenants.senderPkScript.slice(2),
+      }
+      this.unifiedHtlc = UnifiedHTLC.script({
+        rail: 'arkade',
+        sender: options.sender,
+        receiver: options.receiver,
+        operatorKey: options.server,
+        preimageHash: options.preimageHash,
+        refundLocktime: options.refundLocktime,
+        claimDelay: options.unilateralClaimDelay,
+        jointRefundDelay: options.unilateralRefundDelay,
+        soloRefundDelay: options.unilateralRefundWithoutReceiverDelay,
+        ...payout,
+        minClaimSat: BigInt(params.unifiedHtlc.amountSats),
+        claimFeeCapSat: 0n,
       })
-      const leaf = (name: string) => hex.encode(this.arkadePath(name).leafScript)
-      this.pkScript = this.arkadeHtlc.pkScript
+      const leaf = (name: string) => hex.encode(this.unifiedPath(name).leafScript)
+      this.pkScript = this.unifiedHtlc.pkScript
       this.claimScript = leaf('claim')
       this.refundScript = leaf('nonInteractiveRefund')
       this.unilateralClaimScript = leaf('unilateralClaim')
@@ -376,8 +390,8 @@ export class CovenantSwapScript {
       this.refundWithoutServerScript = leaf('unilateralRefund')
       this.refundWithoutReceiverScript = leaf('refundWithoutReceiver')
       this.nonInteractiveClaimScript = leaf('nonInteractiveClaim')
-      this.refundArkadeScript = this.arkadePath('nonInteractiveRefund').arkadeScript!
-      this.nonInteractiveClaimArkadeScript = this.arkadePath('nonInteractiveClaim').arkadeScript!
+      this.refundArkadeScript = this.unifiedPath('nonInteractiveRefund').arkadeScript!
+      this.nonInteractiveClaimArkadeScript = this.unifiedPath('nonInteractiveClaim').arkadeScript!
       return
     }
     this.extended = new VHTLC.ScriptV2({
@@ -404,39 +418,39 @@ export class CovenantSwapScript {
   }
 
   address(hrp: string, serverKey: Uint8Array): ReturnType<InstanceType<typeof arkade.ArkadeProgramScript>['address']> {
-    return (this.arkadeHtlc ?? this.legacy).address(hrp, serverKey)
+    return (this.unifiedHtlc ?? this.legacy).address(hrp, serverKey)
   }
 
   encode(): Uint8Array {
-    return (this.arkadeHtlc ?? this.legacy).encode()
+    return (this.unifiedHtlc ?? this.legacy).encode()
   }
 
   claim(): TapLeafScript {
-    return this.arkadeHtlc ? this.arkadePath('claim').tapLeafScript : this.legacy.claim()
+    return this.unifiedHtlc ? this.unifiedPath('claim').tapLeafScript : this.legacy.claim()
   }
 
   refund(): TapLeafScript {
-    return this.arkadeHtlc
-      ? this.arkadePath('nonInteractiveRefund').tapLeafScript
+    return this.unifiedHtlc
+      ? this.unifiedPath('nonInteractiveRefund').tapLeafScript
       : this.legacy.nonInteractiveRefund()[0]
   }
 
   unilateralClaim(): TapLeafScript {
-    return this.arkadeHtlc ? this.arkadePath('unilateralClaim').tapLeafScript : this.legacy.unilateralClaim()
+    return this.unifiedHtlc ? this.unifiedPath('unilateralClaim').tapLeafScript : this.legacy.unilateralClaim()
   }
 
   refundUnilateral(): TapLeafScript {
-    return this.arkadeHtlc
-      ? this.arkadePath('unilateralRefundWithoutReceiver').tapLeafScript
+    return this.unifiedHtlc
+      ? this.unifiedPath('unilateralRefundWithoutReceiver').tapLeafScript
       : this.legacy.unilateralRefundWithoutReceiver()
   }
 
   refundCollaborative(): TapLeafScript {
-    return this.arkadeHtlc ? this.arkadePath('refund').tapLeafScript : this.legacy.refund()
+    return this.unifiedHtlc ? this.unifiedPath('refund').tapLeafScript : this.legacy.refund()
   }
 
   refundWithoutServer(): TapLeafScript {
-    return this.arkadeHtlc ? this.arkadePath('unilateralRefund').tapLeafScript : this.legacy.unilateralRefund()
+    return this.unifiedHtlc ? this.unifiedPath('unilateralRefund').tapLeafScript : this.legacy.unilateralRefund()
   }
 
   /**
@@ -454,13 +468,15 @@ export class CovenantSwapScript {
    * new timing rule.
    */
   refundWithoutReceiver(): TapLeafScript {
-    return this.arkadeHtlc
-      ? this.arkadePath('refundWithoutReceiver').tapLeafScript
+    return this.unifiedHtlc
+      ? this.unifiedPath('refundWithoutReceiver').tapLeafScript
       : this.legacy.refundWithoutReceiver()
   }
 
   nonInteractiveClaim(): TapLeafScript {
-    return this.arkadeHtlc ? this.arkadePath('nonInteractiveClaim').tapLeafScript : this.legacy.nonInteractiveClaim()[0]
+    return this.unifiedHtlc
+      ? this.unifiedPath('nonInteractiveClaim').tapLeafScript
+      : this.legacy.nonInteractiveClaim()[0]
   }
 
   /**
@@ -474,6 +490,6 @@ export class CovenantSwapScript {
    * `pkScript` actually commits to.
    */
   get leafCount(): number {
-    return (this.arkadeHtlc ?? this.legacy).leaves.length
+    return (this.unifiedHtlc ?? this.legacy).leaves.length
   }
 }

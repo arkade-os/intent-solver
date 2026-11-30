@@ -4,7 +4,7 @@ import { sha256 } from '@noble/hashes/sha2.js'
 import { ripemd160 } from '@noble/hashes/legacy.js'
 import { schnorr } from '@noble/curves/secp256k1.js'
 import {
-  ArkadeTweak,
+  OperatorKeyTweak,
   ConditionWitness,
   DefaultVtxo,
   type ExitPackage,
@@ -189,7 +189,7 @@ const pushed = async (): Promise<UnrolledSpendRecord> => {
 
 describe('UnrolledSpender', () => {
   it.each(['claim', 'refundWithoutReceiver'] as const)(
-    'reveals ArkadeHTLC covenants when unrolled via %s',
+    'reveals UnifiedHTLC covenants when unrolled via %s',
     async (name) => {
       const ownKey = await solver.xOnlyPublicKey()
       const counterparty = await keyOf(1)
@@ -203,7 +203,7 @@ describe('UnrolledSpender', () => {
         client: refunding ? ownKey : counterparty,
         clientRefundDelay: EXIT_DELAY * 2,
         refundWithoutServerDelay: EXIT_DELAY,
-        arkadeHtlc: { amountSats: VALUE, receiverPkScript: p2tr(await keyOf(13)), senderPkScript: p2tr(ownKey) },
+        unifiedHtlc: { amountSats: VALUE, receiverPkScript: p2tr(await keyOf(13)), senderPkScript: p2tr(ownKey) },
       })
       const unroll = new Transaction({ version: 3 })
       unroll.addInput({ txid: 'cd'.repeat(32), index: 0 })
@@ -217,7 +217,7 @@ describe('UnrolledSpender', () => {
         now: () => now,
         pause: async () => {},
         cosign: async (psbt) => {
-          const revealed = getArkPsbtFields(Transaction.fromPSBT(base64.decode(psbt)), 0, ArkadeTweak).flat()
+          const revealed = getArkPsbtFields(Transaction.fromPSBT(base64.decode(psbt)), 0, OperatorKeyTweak).flat()
           expect(revealed).toHaveLength(2)
           expect(revealed).toEqual(script.arkadeTweaks(name))
           return cosign(psbt)

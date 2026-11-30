@@ -262,8 +262,6 @@ export const covenantRowFor = (row: OnchainSendSwapRow): CovenantScriptRow => ({
   refundLocktime: row.refundLocktime,
   claimDelay: row.claimDelay,
   emulatorPubkey: row.emulatorPubkey,
-  contractVersion: row.contractVersion,
-  amountSats: row.amountSats,
   refundPkScript: row.refundPkScript,
   pkScript: row.pkScript,
   clientRefundPubkey: row.clientRefundPubkey,

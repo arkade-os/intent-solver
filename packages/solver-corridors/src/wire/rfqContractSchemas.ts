@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { RFQ_UNIFIED_HTLC_V1 } from '@arkade-os/solver-core/core/rfqContract.js'
 import { RFQ_CONTRACT_VERSIONS_FIELD, RFQ_ID } from '@arkade-os/solver-core/core/rfqProtocol.js'
 import {
   LOCKTIME_THRESHOLD,
@@ -8,8 +9,6 @@ import {
 import { LightningReceiveRfqRequest, RFQ_PAIR_RECEIVE } from './lightningReceivePayloads.js'
 import { OnchainRfqRequest, RFQ_PAIR_ONCHAIN_SEND } from './onchainPayloads.js'
 import { RfqRequest, RFQ_PAIR_SEND } from './payloads.js'
-
-const ARKADE_HTLC_V1 = 'arkade-htlc-v1'
 
 const PositiveDecimal = z.string().regex(/^[1-9][0-9]*$/)
 const NonnegativeDecimal = z.string().regex(/^(0|[1-9][0-9]*)$/)
@@ -114,10 +113,14 @@ const wireContract = <
 
 /** Wire shape for each pair and contract version, before negotiation or semantic validation. */
 export const RFQ_CONTRACT_SCHEMAS = {
-  [`${ARKADE_HTLC_V1}.lightning-send` as const]: wireContract(ARKADE_HTLC_V1, SendRequest, SendQuoteProfile),
-  [`${ARKADE_HTLC_V1}.lightning-receive` as const]: wireContract(ARKADE_HTLC_V1, ReceiveRequest, ReceiveQuoteProfile),
-  [`${ARKADE_HTLC_V1}.onchain-send` as const]: wireContract(
-    ARKADE_HTLC_V1,
+  [`${RFQ_UNIFIED_HTLC_V1}.lightning-send` as const]: wireContract(RFQ_UNIFIED_HTLC_V1, SendRequest, SendQuoteProfile),
+  [`${RFQ_UNIFIED_HTLC_V1}.lightning-receive` as const]: wireContract(
+    RFQ_UNIFIED_HTLC_V1,
+    ReceiveRequest,
+    ReceiveQuoteProfile,
+  ),
+  [`${RFQ_UNIFIED_HTLC_V1}.onchain-send` as const]: wireContract(
+    RFQ_UNIFIED_HTLC_V1,
     OnchainSendRequest,
     OnchainSendQuoteProfile,
   ),

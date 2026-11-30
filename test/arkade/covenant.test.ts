@@ -3,7 +3,7 @@ import { hex } from '@scure/base'
 import { schnorr } from '@noble/curves/secp256k1.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { ripemd160 } from '@noble/hashes/legacy.js'
-import { ArkadeHTLC, ArkAddress, arkade, contractHandlers, VHTLC, VHTLCV2ContractHandler } from '@arkade-os/sdk'
+import { ArkAddress, arkade, contractHandlers, UnifiedHTLC, VHTLC, VHTLCV2ContractHandler } from '@arkade-os/sdk'
 import { CovenantSwapScript, enforcePayTo, preimageCondition } from '@arkade-os/solver-arkade/arkade/covenant.js'
 import { lockupContractRegistration } from '@arkade-os/solver-arkade/arkade/vtxoLifecycle.js'
 
@@ -52,31 +52,36 @@ const params = () => ({
 
 const paramsV2 = params
 
-describe('ArkadeHTLC', () => {
-  it('rebuilds the same lockup and co-signing reveals as the SDK, binding its amount', () => {
+describe('UnifiedHTLC', () => {
+  it('rebuilds the unified tree, its operator reveals and its registered contract', () => {
     const { nonInteractiveParameters, ...base } = params()
     const { receiverPkScript, senderPkScript } = nonInteractiveParameters
+    const profile = { amountSats: 5000, receiverPkScript, senderPkScript }
     const script = new CovenantSwapScript({
       ...base,
-      arkadeHtlc: { amountSats: 5000, receiverPkScript, senderPkScript },
+      unifiedHtlc: profile,
     })
-    const expected = ArkadeHTLC.script({
-      ...base,
+    const expected = UnifiedHTLC.script({
+      rail: 'arkade',
       sender: CLIENT,
+      receiver: RECEIVER,
+      operatorKey: SERVER,
+      preimageHash: PREIMAGE_HASH,
       refundLocktime: BigInt(REFUND_LOCKTIME),
-      unilateralClaimDelay: { type: 'seconds', value: BigInt(CLAIM_DELAY) },
-      unilateralRefundDelay: { type: 'seconds', value: BigInt(REFUND_WITHOUT_SERVER_DELAY) },
-      unilateralRefundWithoutReceiverDelay: { type: 'seconds', value: BigInt(CLIENT_REFUND_DELAY) },
+      claimDelay: { type: 'seconds', value: BigInt(CLAIM_DELAY) },
+      jointRefundDelay: { type: 'seconds', value: BigInt(REFUND_WITHOUT_SERVER_DELAY) },
+      soloRefundDelay: { type: 'seconds', value: BigInt(CLIENT_REFUND_DELAY) },
       receiverScript: RECEIVER_PAYOUT.slice(2),
       senderScript: DEST.slice(2),
-      amount: 5000n,
+      minClaimSat: 5000n,
+      claimFeeCapSat: 0n,
     })
-    expect(script.pkScript).toEqual(expected.pkScript)
     expect(script.encode()).toEqual(expected.encode())
-    expect(script.claim()).toEqual(expected.functionByName('claim')!.tapLeafScript)
-    expect(script.arkadeTweaks('claim')).toEqual(expected.arkadeTweaks(expected.functionByName('claim')!))
-    expect(script.arkadeTweaks('claim')).toHaveLength(2)
+    expect(script.pkScript).toEqual(expected.pkScript)
     expect(script.pkScript).not.toEqual(new CovenantSwapScript(params()).pkScript)
+    expect(script.arkadeTweaks('refundWithoutReceiver')).toEqual(
+      expected.operatorKeyTweaks(expected.functionByName('refundWithoutReceiver')!),
+    )
     const registration = lockupContractRegistration(script, script.address('ark', SERVER).encode())
     const restored = contractHandlers.get(registration.type)!.createScript(registration.params)
     expect(restored.pkScript).toEqual(expected.pkScript)

@@ -12,7 +12,7 @@
  */
 
 import { z } from 'zod'
-import { RFQ_ARKADE_HTLC_V1 } from '@arkade-os/solver-core/core/rfqContract.js'
+import { RFQ_UNIFIED_HTLC_V1 } from '@arkade-os/solver-core/core/rfqContract.js'
 import type { SendSwapRow } from '../db/swaps.js'
 import { amountSatsOf } from '@arkade-os/solver-core/invoice/decode.js'
 import { isLockupRefusal, LOCKUP_REFUSAL } from '@arkade-os/solver-core/core/clientLockup.js'
@@ -98,7 +98,7 @@ export const rfqQuotePayload = (row: SendSwapRow, validUntil: number, rfqId: str
   valid_until: validUntil,
   refund_locktime: row.refundLocktime,
   profile: {
-    ...(row.contractVersion === RFQ_ARKADE_HTLC_V1 ? { amount: String(row.amountSats) } : {}),
+    ...(row.contractVersion === RFQ_UNIFIED_HTLC_V1 ? { amount: String(row.amountSats) } : {}),
     payment_hash: row.paymentHash,
     lockup_address: row.lockupAddress,
     refund_without_receiver_delay: row.refundWithoutReceiverDelay,

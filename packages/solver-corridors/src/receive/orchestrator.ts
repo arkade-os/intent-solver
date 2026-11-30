@@ -50,7 +50,7 @@ import { fixedFeePricing, type PricingStrategy } from '@arkade-os/solver-core/co
 import { RFQ_PAIR_RECEIVE } from '../wire/lightningReceivePayloads.js'
 import { scriptHashFromPaymentHash } from '@arkade-os/solver-core/core/preimage.js'
 import { CovenantSwapScript } from '@arkade-os/solver-arkade/arkade/covenant.js'
-import { RFQ_ARKADE_HTLC_V1 } from '@arkade-os/solver-core/core/rfqContract.js'
+import { RFQ_UNIFIED_HTLC_V1 } from '@arkade-os/solver-core/core/rfqContract.js'
 import { arkadeAddressPkScript, lockupCovenant } from '@arkade-os/solver-arkade/arkade/quoteLockup.js'
 import { satsOutputs, type FundedOutput } from '@arkade-os/solver-arkade/arkade/wallet.js'
 import { quoteCosignerKey } from '@arkade-os/solver-arkade/arkade/cosignerKey.js'
@@ -396,12 +396,12 @@ export class ReceiveSwapService {
     if (request.requesterKey !== undefined && !this.quoteLimiter.take(request.requesterKey)) {
       return { accepted: false, reason: 'rate_limited' }
     }
-    const arkadeHtlc = request.contractVersion === RFQ_ARKADE_HTLC_V1
-    if (arkadeHtlc && request.emulatorPubkey !== undefined) {
+    const unifiedHtlc = request.contractVersion === RFQ_UNIFIED_HTLC_V1
+    if (unifiedHtlc && request.emulatorPubkey !== undefined) {
       return { accepted: false, reason: 'unsupported_emulator_pubkey' }
     }
-    const emulatorPubkey = arkadeHtlc ? null : await quoteCosignerKey(arkade, request.emulatorPubkey)
-    if (!arkadeHtlc && emulatorPubkey === null) return { accepted: false, reason: 'unsupported_emulator_pubkey' }
+    const emulatorPubkey = unifiedHtlc ? null : await quoteCosignerKey(arkade, request.emulatorPubkey)
+    if (!unifiedHtlc && emulatorPubkey === null) return { accepted: false, reason: 'unsupported_emulator_pubkey' }
     // `totalCommitted()`, not this store's own `committedSats()`: the cap is
     // the HOUSE's, so a corridor must not be able to spend it four times over.
     // Kept across the merge with main's coupled-send check above, which is a
@@ -463,7 +463,7 @@ export class ReceiveSwapService {
             emulatorPubkey,
             receiverPkScript: payoutPkScript,
             senderPkScript: hex.decode(arkade.solverRefundPkScript),
-            amountSats: arkadeHtlc ? payoutSats : undefined,
+            amountSats: unifiedHtlc ? payoutSats : undefined,
           }),
         })
 
@@ -568,11 +568,11 @@ export class ReceiveSwapService {
           refundDelay: arkade.delays.unilateralRefundDelay,
           refundWithoutReceiverDelay: arkade.delays.unilateralRefundWithoutReceiverDelay,
           emulatorPubkey,
-          contractVersion: arkadeHtlc ? RFQ_ARKADE_HTLC_V1 : undefined,
+          contractVersion: unifiedHtlc ? RFQ_UNIFIED_HTLC_V1 : undefined,
           pkScript: hex.encode(script.pkScript),
           lockupAddress: script.address(arkade.hrp, serverKey).encode(),
           solverRefundPkScript: arkade.solverRefundPkScript,
-          nonInteractiveParameters: !arkadeHtlc,
+          nonInteractiveParameters: !unifiedHtlc,
           rfqId: request.rfqId,
         })
         try {

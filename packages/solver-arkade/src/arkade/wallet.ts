@@ -702,7 +702,7 @@ export const claimSwapScriptDetailed = async (
       value: output.value,
       tapLeafScript: script.claim(),
       tapTree: script.encode(),
-      arkadeTweaks: script.arkadeTweaks?.('claim'),
+      operatorKeyTweaks: script.arkadeTweaks?.('claim'),
     })),
     outputs: [
       { script: ArkAddress.decode(destination).pkScript, amount: BigInt(totalValue(inputs)) },
@@ -915,7 +915,7 @@ export const refundSwapScript = async (
       value: output.value,
       tapLeafScript: script.refund(),
       tapTree: script.encode(),
-      arkadeTweaks: script.arkadeTweaks('nonInteractiveRefund'),
+      operatorKeyTweaks: script.arkadeTweaks('nonInteractiveRefund'),
     })),
     // One output PER input, index-aligned: the covenant inspects the output at
     // the CURRENT INPUT'S index (PUSHCURRENTINPUTINDEX ... INSPECTOUTPUTSCRIPTPUBKEY),
@@ -974,7 +974,7 @@ export const refundSwapScript = async (
 
   const covenantKey = script.emulatorKey
   if (
-    script.arkadeHtlc ||
+    script.unifiedHtlc ||
     (covenantKey && operatorHolds(hex.encode(covenantKey), await ctx.wallet.arkProvider.getInfo()))
   ) {
     const response = await ctx.wallet.arkProvider.submitTx(
@@ -1060,7 +1060,7 @@ export const refundWithoutReceiverSwapScript = async (
       value: output.value,
       tapLeafScript: script.refundWithoutReceiver(),
       tapTree: script.encode(),
-      arkadeTweaks: script.arkadeTweaks('refundWithoutReceiver'),
+      operatorKeyTweaks: script.arkadeTweaks('refundWithoutReceiver'),
     })),
     outputs: [
       { script: refundPkScript, amount: BigInt(totalValue(inputs)) },

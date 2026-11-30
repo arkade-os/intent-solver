@@ -93,28 +93,28 @@ export const LOCKUP_CONTRACT_TYPE = 'vhtlc-v2'
 const ARKADE_HTLC_CONTRACT_TYPE = 'solver-arkade-htlc'
 export const LOCKUP_CONTRACT_TYPES = [LOCKUP_CONTRACT_TYPE, ARKADE_HTLC_CONTRACT_TYPE]
 
-const arkadeHtlcHandler: typeof ArkadeContractHandler = {
+const unifiedHtlcHandler: typeof ArkadeContractHandler = {
   ...ArkadeContractHandler,
   type: ARKADE_HTLC_CONTRACT_TYPE,
   deriveTapscripts(script) {
     const path = script.functionByName('refundWithoutReceiver')
-    if (!path) throw new Error('ArkadeHTLC is missing its sender refund leaf')
+    if (!path) throw new Error('UnifiedHTLC is missing its sender refund leaf')
     return {
       forfeitTapLeafScript: path.tapLeafScript,
       proofTapLeafScript: path.tapLeafScript,
       tapTree: script.encode(),
-      arkadeTweaks: script.arkadeTweaks(path),
+      operatorKeyTweaks: script.operatorKeyTweaks(path),
     }
   },
   assertSpendableNow(script, contract, context) {
     const refund = script.functionByName('refundWithoutReceiver')?.tapLeafScript
     const paths = ArkadeContractHandler.getSpendablePaths!(script, contract, context)
     if (!context.walletDescriptor || !paths.some((path) => path.leaf === refund)) {
-      throw new Error(`ArkadeHTLC ${contract.script} requires its sender and a mature refund locktime`)
+      throw new Error(`UnifiedHTLC ${contract.script} requires its sender and a mature refund locktime`)
     }
   },
 }
-if (!contractHandlers.get(ARKADE_HTLC_CONTRACT_TYPE)) contractHandlers.register(arkadeHtlcHandler)
+if (!contractHandlers.get(ARKADE_HTLC_CONTRACT_TYPE)) contractHandlers.register(unifiedHtlcHandler)
 
 /** Names these rows in an operator's contract listing; carries no behaviour. */
 export const LOCKUP_CONTRACT_LABEL = 'Lightning swap lockup'
@@ -128,11 +128,11 @@ export const LOCKUP_CONTRACT_KIND = 'lnswap-lockup'
  * derived from and the contract that gets stored cannot disagree.
  */
 export const lockupContractRegistration = (script: CovenantSwapScript, address: string): CreateContractParams => {
-  const htlc = script.arkadeHtlc
+  const htlc = script.unifiedHtlc
   return {
     type: htlc ? ARKADE_HTLC_CONTRACT_TYPE : LOCKUP_CONTRACT_TYPE,
     params: htlc
-      ? arkadeHtlcHandler.serializeParams({ program: htlc.program, args: htlc.args, serverKey: htlc.keys.serverKey })
+      ? unifiedHtlcHandler.serializeParams({ program: htlc.program, args: htlc.args, serverKey: htlc.keys.serverKey })
       : VHTLCV2ContractHandler.serializeParams(script.vhtlcOptions),
     script: hex.encode(script.pkScript),
     address,

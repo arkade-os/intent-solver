@@ -52,7 +52,7 @@ import {
   type DroppedHint,
 } from '@arkade-os/solver-core/invoice/decode.js'
 import { preimageMatchesHash } from '@arkade-os/solver-core/core/preimage.js'
-import { RFQ_ARKADE_HTLC_V1 } from '@arkade-os/solver-core/core/rfqContract.js'
+import { RFQ_UNIFIED_HTLC_V1 } from '@arkade-os/solver-core/core/rfqContract.js'
 import { arkadeAddressPkScript, clientFundedLockupScript } from '@arkade-os/solver-arkade/arkade/quoteLockup.js'
 import { quoteCosignerKey } from '@arkade-os/solver-arkade/arkade/cosignerKey.js'
 import { claimOutputs, satsOutputs } from '@arkade-os/solver-arkade/arkade/wallet.js'
@@ -605,12 +605,12 @@ export class SendSwapService {
     if (options.requesterKey !== undefined && !this.quoteLimiter.take(options.requesterKey)) {
       return { accepted: false, reason: 'rate_limited' }
     }
-    const arkadeHtlc = options.contractVersion === RFQ_ARKADE_HTLC_V1
-    if (arkadeHtlc && options.emulatorPubkey !== undefined) {
+    const unifiedHtlc = options.contractVersion === RFQ_UNIFIED_HTLC_V1
+    if (unifiedHtlc && options.emulatorPubkey !== undefined) {
       return { accepted: false, reason: 'unsupported_emulator_pubkey' }
     }
-    const emulatorPubkey = arkadeHtlc ? null : await this.cosignerKey(options.emulatorPubkey)
-    if (!arkadeHtlc && emulatorPubkey === null) return { accepted: false, reason: 'unsupported_emulator_pubkey' }
+    const emulatorPubkey = unifiedHtlc ? null : await this.cosignerKey(options.emulatorPubkey)
+    if (!unifiedHtlc && emulatorPubkey === null) return { accepted: false, reason: 'unsupported_emulator_pubkey' }
     // The Lightning receive corridor, asked FIRST and by name, because its
     // answer is the one that can be something other than a refusal: a live row
     // there means this client is refreshing Arkade funds through us.
@@ -741,7 +741,7 @@ export class SendSwapService {
           clientRefundPubkey: options.clientRefundPubkey,
           refundPkScript,
         },
-        arkadeHtlc ? lockupSats : undefined,
+        unifiedHtlc ? lockupSats : undefined,
       )
 
       try {
@@ -771,10 +771,10 @@ export class SendSwapService {
           lockupAddress: script.address(arkade.hrp, serverKey).encode(),
           refundPkScript: hex.encode(refundPkScript),
           emulatorPubkey,
-          contractVersion: arkadeHtlc ? RFQ_ARKADE_HTLC_V1 : undefined,
+          contractVersion: unifiedHtlc ? RFQ_UNIFIED_HTLC_V1 : undefined,
           clientRefundPubkey: options.clientRefundPubkey,
           receiverPkScript: arkade.receiverPkScript,
-          nonInteractiveParameters: !arkadeHtlc,
+          nonInteractiveParameters: !unifiedHtlc,
           quotedRoutingFeeSats: coupled ? undefined : routingFeeSats,
           rfqId: options.rfqId,
         })

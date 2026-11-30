@@ -114,7 +114,7 @@ const claimCoins = (
         forfeitTapLeafScript: leaf,
         intentTapLeafScript: leaf,
         extraWitness: [preimage],
-        arkadeTweaks: script.arkadeTweaks('claim'),
+        operatorKeyTweaks: script.arkadeTweaks('claim'),
       }) as unknown as ExtendedVirtualCoin,
   )
   return feeCoin ? [...lockups, feeCoin] : lockups

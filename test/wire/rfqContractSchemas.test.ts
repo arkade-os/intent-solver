@@ -28,17 +28,17 @@ const onchainQuote = {
 }
 const onchainRequest = { ...refund, payment_hash: paymentHash, payout_pubkey: pubkey }
 const fixtures = {
-  'arkade-htlc-v1.lightning-send': {
+  'unified-htlc-v1.lightning-send': {
     pair: 'arkade:BTC->lightning:BTC',
     request: { ...refund, invoice },
     quote: sendQuote,
   },
-  'arkade-htlc-v1.lightning-receive': {
+  'unified-htlc-v1.lightning-receive': {
     pair: 'lightning:BTC->arkade:BTC',
     request: { payment_hash: paymentHash, payout_pubkey: pubkey, payout_address: address },
     quote: { invoice, solver_refund_pk_script: pkScript },
   },
-  'arkade-htlc-v1.onchain-send': {
+  'unified-htlc-v1.onchain-send': {
     pair: 'arkade:BTC->onchain:BTC',
     request: { ...onchainRequest, payout_pk_script: pkScript, max_network_fee: '1000' },
     quote: {
@@ -53,9 +53,9 @@ const fixtures = {
 
 type Contract = keyof typeof RFQ_CONTRACT_SCHEMAS
 const contracts = Object.keys(fixtures) as Contract[]
-const send = 'arkade-htlc-v1.lightning-send'
-const receive = 'arkade-htlc-v1.lightning-receive'
-const l1 = 'arkade-htlc-v1.onchain-send'
+const send = 'unified-htlc-v1.lightning-send'
+const receive = 'unified-htlc-v1.lightning-receive'
+const l1 = 'unified-htlc-v1.onchain-send'
 
 const request = (id: Contract) => ({
   v: 1,
@@ -63,7 +63,7 @@ const request = (id: Contract) => ({
   rfq_id: '12'.repeat(32),
   pair: fixtures[id].pair,
   amount_side: 'to',
-  ...(id === send ? {} : { amount: '9000' }),
+  ...(id.endsWith('.lightning-send') ? {} : { amount: '9000' }),
   contract_versions: ['unknown-v2', RFQ_CONTRACT_SCHEMAS[id].version],
   profile: fixtures[id].request,
 })
@@ -80,7 +80,7 @@ const quote = (id: Contract) => ({
   valid_until: 1_799_999_500,
   refund_locktime: 1_800_000_000,
   profile: {
-    amount: id === receive ? '9000' : '10000',
+    amount: id.endsWith('.lightning-receive') ? '9000' : '10000',
     payment_hash: paymentHash,
     lockup_address: address,
     ...fixtures[id].quote,

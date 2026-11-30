@@ -14,7 +14,7 @@
  */
 import { hex } from '@scure/base'
 import { scriptHashFromPaymentHash } from '@arkade-os/solver-core/core/preimage.js'
-import { RFQ_ARKADE_HTLC_V1 } from '@arkade-os/solver-core/core/rfqContract.js'
+import { RFQ_UNIFIED_HTLC_V1 } from '@arkade-os/solver-core/core/rfqContract.js'
 import { CovenantSwapScript } from './covenant.js'
 import { lockupCovenant } from './quoteLockup.js'
 /**
@@ -147,22 +147,22 @@ export const assertCovenantScriptRow = (row: unknown, source: string): CovenantS
   if (version !== undefined && version !== null && typeof version !== 'string') {
     throw new Error(`${source} supplied a live lockup with an invalid contract version`)
   }
-  if (version === RFQ_ARKADE_HTLC_V1 && typeof candidate.amountSats !== 'number') {
-    throw new Error(`${source} supplied an ArkadeHTLC lockup without its quoted amount`)
+  if (version === RFQ_UNIFIED_HTLC_V1 && typeof candidate.amountSats !== 'number') {
+    throw new Error(`${source} supplied a ${version} lockup without its quoted amount`)
   }
   return candidate as unknown as CovenantScriptRow
 }
 
 /** Rebuild the exact covenant script a row's lockup was funded against. */
 export const covenantScriptFromRow = (row: CovenantScriptRow): CovenantSwapScript => {
-  if (row.contractVersion != null && row.contractVersion !== RFQ_ARKADE_HTLC_V1) {
+  if (row.contractVersion != null && row.contractVersion !== RFQ_UNIFIED_HTLC_V1) {
     throw new Error(`swap ${row.id} has an unsupported lockup version ${row.contractVersion}`)
   }
-  const arkadeHtlc = row.contractVersion === RFQ_ARKADE_HTLC_V1
-  if (arkadeHtlc && row.amountSats === undefined) {
-    throw new Error(`swap ${row.id} is missing the ArkadeHTLC amount`)
+  const unifiedHtlc = row.contractVersion === RFQ_UNIFIED_HTLC_V1
+  if (unifiedHtlc && row.amountSats === undefined) {
+    throw new Error(`swap ${row.id} is missing the ${RFQ_UNIFIED_HTLC_V1} amount`)
   }
-  if (!row.refundPkScript || (!arkadeHtlc && !row.emulatorPubkey)) {
+  if (!row.refundPkScript || (!unifiedHtlc && !row.emulatorPubkey)) {
     throw new Error(`swap ${row.id} is not a covenant swap: missing refund destination or emulator key`)
   }
   // A null client key used to select the base three-leaf script. That shape is
@@ -190,7 +190,7 @@ export const covenantScriptFromRow = (row: CovenantScriptRow): CovenantSwapScrip
       emulatorPubkey: row.emulatorPubkey,
       receiverPkScript: hex.decode(row.receiverPkScript),
       senderPkScript: hex.decode(row.refundPkScript),
-      amountSats: arkadeHtlc ? row.amountSats : undefined,
+      amountSats: unifiedHtlc ? row.amountSats : undefined,
       // What the row says, not what today's code would choose: null (a row
       // that predates the current suite shape) means "rebuild the
       // pre-timelocked-refund shape", exactly the shape that row was actually

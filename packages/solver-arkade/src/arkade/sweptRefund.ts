@@ -162,7 +162,7 @@ const intentCoinsFor = (
         tapTree,
         forfeitTapLeafScript: leaf,
         intentTapLeafScript: leaf,
-        arkadeTweaks: script.arkadeTweaks('nonInteractiveRefund'),
+        operatorKeyTweaks: script.arkadeTweaks('nonInteractiveRefund'),
       }) as unknown as ExtendedVirtualCoin,
   )
   return feeCoin ? [...lockups, feeCoin] : lockups
@@ -331,7 +331,7 @@ export const refundSweptSwapScript = async (
     const covenantKey = script.emulatorKey
     // arkd introspects an Arkade proof itself once it holds the covenant's co-signer key.
     const introSignedProof =
-      script.arkadeHtlc || (covenantKey && operatorHolds(hex.encode(covenantKey), info))
+      script.unifiedHtlc || (covenantKey && operatorHolds(hex.encode(covenantKey), info))
         ? base64.encode(signedProof.toPSBT())
         : await new RestEmulatorProvider(emulatorUrl).submitIntent({
             proof: base64.encode(signedProof.toPSBT()),

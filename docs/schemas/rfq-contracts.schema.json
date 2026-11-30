@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "Arkade RFQ requests and quotes for versioned HTLC contracts",
   "definitions": {
-    "arkade-htlc-v1.lightning-send.request": {
+    "unified-htlc-v1.lightning-send.request": {
       "type": "object",
       "properties": {
         "v": {
@@ -77,7 +77,7 @@
           "maxItems": 16,
           "uniqueItems": true,
           "contains": {
-            "const": "arkade-htlc-v1"
+            "const": "unified-htlc-v1"
           }
         }
       },
@@ -92,7 +92,7 @@
       ],
       "additionalProperties": false
     },
-    "arkade-htlc-v1.lightning-send.quote": {
+    "unified-htlc-v1.lightning-send.quote": {
       "type": "object",
       "properties": {
         "v": {
@@ -157,7 +157,7 @@
         },
         "contract_version": {
           "type": "string",
-          "const": "arkade-htlc-v1"
+          "const": "unified-htlc-v1"
         },
         "profile": {
           "type": "object",
@@ -224,7 +224,7 @@
       ],
       "additionalProperties": false
     },
-    "arkade-htlc-v1.lightning-receive.request": {
+    "unified-htlc-v1.lightning-receive.request": {
       "type": "object",
       "properties": {
         "v": {
@@ -308,7 +308,7 @@
           "maxItems": 16,
           "uniqueItems": true,
           "contains": {
-            "const": "arkade-htlc-v1"
+            "const": "unified-htlc-v1"
           }
         }
       },
@@ -324,7 +324,7 @@
       ],
       "additionalProperties": false
     },
-    "arkade-htlc-v1.lightning-receive.quote": {
+    "unified-htlc-v1.lightning-receive.quote": {
       "type": "object",
       "properties": {
         "v": {
@@ -389,7 +389,7 @@
         },
         "contract_version": {
           "type": "string",
-          "const": "arkade-htlc-v1"
+          "const": "unified-htlc-v1"
         },
         "profile": {
           "type": "object",
@@ -446,7 +446,7 @@
       ],
       "additionalProperties": false
     },
-    "arkade-htlc-v1.onchain-send.request": {
+    "unified-htlc-v1.onchain-send.request": {
       "type": "object",
       "properties": {
         "v": {
@@ -544,7 +544,7 @@
           "maxItems": 16,
           "uniqueItems": true,
           "contains": {
-            "const": "arkade-htlc-v1"
+            "const": "unified-htlc-v1"
           }
         }
       },
@@ -560,7 +560,7 @@
       ],
       "additionalProperties": false
     },
-    "arkade-htlc-v1.onchain-send.quote": {
+    "unified-htlc-v1.onchain-send.quote": {
       "type": "object",
       "properties": {
         "v": {
@@ -625,7 +625,7 @@
         },
         "contract_version": {
           "type": "string",
-          "const": "arkade-htlc-v1"
+          "const": "unified-htlc-v1"
         },
         "profile": {
           "type": "object",
@@ -746,22 +746,22 @@
   },
   "anyOf": [
     {
-      "$ref": "#/definitions/arkade-htlc-v1.lightning-send.request"
+      "$ref": "#/definitions/unified-htlc-v1.lightning-send.request"
     },
     {
-      "$ref": "#/definitions/arkade-htlc-v1.lightning-send.quote"
+      "$ref": "#/definitions/unified-htlc-v1.lightning-send.quote"
     },
     {
-      "$ref": "#/definitions/arkade-htlc-v1.lightning-receive.request"
+      "$ref": "#/definitions/unified-htlc-v1.lightning-receive.request"
     },
     {
-      "$ref": "#/definitions/arkade-htlc-v1.lightning-receive.quote"
+      "$ref": "#/definitions/unified-htlc-v1.lightning-receive.quote"
     },
     {
-      "$ref": "#/definitions/arkade-htlc-v1.onchain-send.request"
+      "$ref": "#/definitions/unified-htlc-v1.onchain-send.request"
     },
     {
-      "$ref": "#/definitions/arkade-htlc-v1.onchain-send.quote"
+      "$ref": "#/definitions/unified-htlc-v1.onchain-send.quote"
     }
   ]
 }

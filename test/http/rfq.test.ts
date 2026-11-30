@@ -8,7 +8,7 @@
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { AdmissionControl } from '@arkade-os/solver-core/core/admission.js'
-import { RFQ_ARKADE_HTLC_V1, RFQ_CONTRACT_VERSIONS } from '@arkade-os/solver-core/core/rfqContract.js'
+import { RFQ_CONTRACT_VERSIONS, RFQ_UNIFIED_HTLC_V1 } from '@arkade-os/solver-core/core/rfqContract.js'
 import { schnorr } from '@noble/curves/secp256k1.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { hex } from '@scure/base'
@@ -157,7 +157,7 @@ beforeEach(async () => {
     onchainService,
     onchainStore,
     network: 'bitcoin',
-    rfqContractVersions: new Set([...RFQ_CONTRACT_VERSIONS, RFQ_ARKADE_HTLC_V1]),
+    rfqContractVersions: new Set([...RFQ_CONTRACT_VERSIONS, RFQ_UNIFIED_HTLC_V1]),
   })
 })
 afterEach(async () => {
@@ -190,29 +190,33 @@ const shapeOf = (payload: Record<string, unknown>): Record<string, string> =>
   )
 
 describe('POST /v1/swap with rfq_request', () => {
-  it('opts into an ArkadeHTLC send and persists the version needed to reload it', async () => {
-    const request = rfqRequest({ contract_versions: [RFQ_ARKADE_HTLC_V1] })
+  it('persists and restores a unified HTLC send', async () => {
+    const request = rfqRequest({ contract_versions: [RFQ_UNIFIED_HTLC_V1] })
     const response = await post(request)
     expect(response.status).toBe(201)
     const quote = (await response.json()) as { profile: { lockup_address: string } }
-    expect(quote).toMatchObject({ contract_version: RFQ_ARKADE_HTLC_V1, profile: { amount: '2100' } })
+    expect(quote).toMatchObject({ contract_version: RFQ_UNIFIED_HTLC_V1, profile: { amount: '2100' } })
     expect(quote.profile).not.toHaveProperty('emulator_pubkey')
     const row = await store.findByRfqId(RFQ_ID)
-    expect(row).toMatchObject({ contractVersion: RFQ_ARKADE_HTLC_V1, emulatorPubkey: null })
+    expect(row).toMatchObject({ contractVersion: RFQ_UNIFIED_HTLC_V1, emulatorPubkey: null })
     const lockup = covenantScriptFromRow(row!)
     expect(lockup.address('ark', keyBytes(3)).encode()).toEqual(quote.profile.lockup_address)
     expect(lockup.arkadeTweaks('claim')).toHaveLength(2)
     expect(await (await post(request)).json()).toEqual(quote)
+    expect(await (await post(rfqRequest())).json()).toMatchObject({
+      type: 'rfq_refusal',
+      reason: 'quote_conflict',
+    })
   })
 
-  it('does not substitute a baseline lockup when the request opts into ArkadeHTLC on the same invoice', async () => {
+  it('does not substitute a baseline lockup when the request opts into UnifiedHTLC on the same invoice', async () => {
     expect((await post(rfqRequest())).status).toBe(201)
-    const response = await post(rfqRequest({ contract_versions: [RFQ_ARKADE_HTLC_V1] }))
+    const response = await post(rfqRequest({ contract_versions: [RFQ_UNIFIED_HTLC_V1] }))
     expect(await response.json()).toMatchObject({ type: 'rfq_refusal', reason: 'quote_conflict' })
   })
 
-  it('retains the typed refusals for a wrong amount side or an emulator key on ArkadeHTLC', async () => {
-    const request = rfqRequest({ contract_versions: [RFQ_ARKADE_HTLC_V1] })
+  it('refuses a wrong amount side or an emulator key on UnifiedHTLC', async () => {
+    const request = rfqRequest({ contract_versions: [RFQ_UNIFIED_HTLC_V1] })
     const wrongSide = await post({ ...request, amount_side: 'from' })
     expect(wrongSide.status).toBe(400)
     expect(await wrongSide.json()).toMatchObject({
@@ -230,7 +234,7 @@ describe('POST /v1/swap with rfq_request', () => {
     expect(await store.findByRfqId(RFQ_ID)).toBeNull()
   })
 
-  it('refuses the new onchain contract until both legs are available and still quotes the baseline', async () => {
+  it('refuses onchain UnifiedHTLC and still quotes the baseline', async () => {
     const profile = {
       payment_hash: 'dd'.repeat(32),
       payout_pubkey: CLIENT_REFUND_PUBKEY,
@@ -245,7 +249,7 @@ describe('POST /v1/swap with rfq_request', () => {
     })
     const unserved = await post({
       ...request,
-      contract_versions: [RFQ_ARKADE_HTLC_V1],
+      contract_versions: [RFQ_UNIFIED_HTLC_V1],
       profile: { ...profile, payout_pk_script: `5120${CLIENT_REFUND_PUBKEY}`, max_network_fee: '300' },
     })
     expect(await unserved.json()).toMatchObject({

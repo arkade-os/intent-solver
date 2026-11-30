@@ -29,7 +29,7 @@
  */
 
 import { z } from 'zod'
-import { RFQ_ARKADE_HTLC_V1 } from '@arkade-os/solver-core/core/rfqContract.js'
+import { RFQ_UNIFIED_HTLC_V1 } from '@arkade-os/solver-core/core/rfqContract.js'
 import { WIRE_AMOUNT } from '@arkade-os/solver-core/core/wireAmount.js'
 import { MAX_PAIR_LENGTH } from '@arkade-os/solver-core/core/marketKey.js'
 import { EMULATOR_PUBKEY } from '@arkade-os/solver-core/core/rfqProtocol.js'
@@ -99,7 +99,7 @@ export const lightningReceiveRfqQuotePayload = (
   valid_until: validUntil,
   refund_locktime: row.refundLocktime,
   profile: {
-    ...(row.contractVersion === RFQ_ARKADE_HTLC_V1 ? { amount: String(row.payoutSats) } : {}),
+    ...(row.contractVersion === RFQ_UNIFIED_HTLC_V1 ? { amount: String(row.payoutSats) } : {}),
     payment_hash: row.paymentHash,
     invoice: row.invoice,
     lockup_address: row.lockupAddress,

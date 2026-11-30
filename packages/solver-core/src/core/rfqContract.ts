@@ -8,10 +8,10 @@
  * schema or storage migration.
  */
 import {
-  ARKADE_HTLC_V1 as RFQ_ARKADE_HTLC_V1,
   ASSET_SWAP_DIRECTED as RFQ_ASSET_SWAP_DIRECTED,
   ASSET_SWAP_DIRECTED_NONCE as RFQ_ASSET_SWAP_DIRECTED_NONCE,
   ASSET_SWAP_V2 as RFQ_ASSET_SWAP_V2,
+  UNIFIED_HTLC_V1 as RFQ_UNIFIED_HTLC_V1,
 } from '@arkade-os/swap/rfq-contract'
 import type { AssetPair } from './assetRfq.js'
 
@@ -24,7 +24,7 @@ export const assetRfqContractVersionsFor = (pair: AssetPair): readonly string[] 
 export const RFQ_LIGHTNING_SEND_V2 = 'lightning-send-v2'
 export const RFQ_LIGHTNING_RECEIVE_V2 = 'lightning-receive-v2'
 export const RFQ_ONCHAIN_SEND_V2 = 'onchain-send-v2'
-export { RFQ_ARKADE_HTLC_V1 }
+export { RFQ_UNIFIED_HTLC_V1 }
 export const RFQ_EVM_SEND_V1 = 'evm-send-v1'
 export const RFQ_EVM_RECEIVE_V1 = 'evm-receive-v1'
 

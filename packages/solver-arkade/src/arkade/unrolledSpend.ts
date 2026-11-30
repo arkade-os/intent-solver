@@ -11,7 +11,7 @@
  */
 
 import {
-  ArkadeTweak,
+  OperatorKeyTweak,
   claimWithPreimageIdentity,
   setArkPsbtField,
   Transaction,
@@ -170,7 +170,7 @@ const spendTx = (
     tapLeafScript: [leaf],
   })
   setArkPsbtField(tx, 0, VtxoTaprootTree, tapTree)
-  if (arkadeTweaks?.length) setArkPsbtField(tx, 0, ArkadeTweak, arkadeTweaks)
+  if (arkadeTweaks?.length) setArkPsbtField(tx, 0, OperatorKeyTweak, arkadeTweaks)
   tx.addOutput({ script: destination, amount: BigInt(input.value - fee) })
   return tx
 }

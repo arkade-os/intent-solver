@@ -16,7 +16,6 @@
  */
 
 import { z } from 'zod'
-import { RFQ_ARKADE_HTLC_V1 } from '@arkade-os/solver-core/core/rfqContract.js'
 import { WIRE_AMOUNT } from '@arkade-os/solver-core/core/wireAmount.js'
 import { MAX_PAIR_LENGTH } from '@arkade-os/solver-core/core/marketKey.js'
 import { isLockupRefusal, LOCKUP_REFUSAL } from '@arkade-os/solver-core/core/clientLockup.js'
@@ -79,7 +78,6 @@ export const onchainRfqQuotePayload = (
   valid_until: validUntil,
   refund_locktime: row.refundLocktime,
   profile: {
-    ...(row.contractVersion === RFQ_ARKADE_HTLC_V1 ? { amount: String(row.amountSats) } : {}),
     payment_hash: row.paymentHash,
     htlc_pubkey: row.htlcPubkey,
     htlc_locktime: row.htlcLocktime,

@@ -18,7 +18,7 @@
  * third-party code from the host's point of view.
  */
 import { ArkAddress } from '@arkade-os/sdk'
-import { RFQ_ARKADE_HTLC_V1 } from '@arkade-os/solver-core/core/rfqContract.js'
+import { RFQ_UNIFIED_HTLC_V1 } from '@arkade-os/solver-core/core/rfqContract.js'
 import { RFQ_CONTRACT_VERSION_KEY } from '@arkade-os/swap/rfq-contract'
 import { hex } from '@scure/base'
 import { lockupDeadlineFor } from '@arkade-os/solver-core/core/send.js'
@@ -99,11 +99,12 @@ export const parseRfq = <T extends { rfq_id: string; pair: string }>(
 
 type WireValidator = Pick<ZodType, 'safeParse'>
 
-const arkadeHtlcWire = (contract: {
+type HtlcWireContract = {
   request: { omit(mask: { contract_versions: true }): WireValidator }
   quote: WireValidator
-}) => {
-  // Negotiation validates and removes the preference list before dispatch.
+}
+
+const htlcWire = (contract: HtlcWireContract) => {
   const schema = contract.request.omit({ contract_versions: true })
   return {
     requestError(
@@ -111,7 +112,7 @@ const arkadeHtlcWire = (contract: {
       request: { rfq_id: string; profile: { emulator_pubkey?: string } },
       options?: QuoteOptions,
     ): RfqOutcome | undefined {
-      if (options?.contractVersion !== RFQ_ARKADE_HTLC_V1) return
+      if (options?.contractVersion !== RFQ_UNIFIED_HTLC_V1) return
       // Keep the typed refusal for a legacy key sent with the single-operator version.
       if (request.profile.emulator_pubkey !== undefined) {
         return {
@@ -125,23 +126,23 @@ const arkadeHtlcWire = (contract: {
         return {
           kind: 'invalid',
           payload: rfqRefusalPayload(request.rfq_id, 'unsupported_payload'),
-          detail: `ArkadeHTLC request schema: ${zodDetail(parsed.error)}`,
+          detail: `UnifiedHTLC request schema: ${zodDetail(parsed.error)}`,
         }
       }
     },
     quote(payload: Record<string, unknown>, options?: QuoteOptions): RfqOutcome {
-      if (options?.contractVersion === RFQ_ARKADE_HTLC_V1) {
-        const parsed = contract.quote.safeParse({ ...payload, [RFQ_CONTRACT_VERSION_KEY]: options.contractVersion })
+      if (options?.contractVersion === RFQ_UNIFIED_HTLC_V1) {
+        const parsed = contract.quote.safeParse({ ...payload, [RFQ_CONTRACT_VERSION_KEY]: RFQ_UNIFIED_HTLC_V1 })
         // The transport's pricing_unavailable path reports a solver failure without returning invalid terms.
-        if (!parsed.success) throw new Error(`ArkadeHTLC quote schema: ${zodDetail(parsed.error)}`)
+        if (!parsed.success) throw new Error(`UnifiedHTLC quote schema: ${zodDetail(parsed.error)}`)
       }
       return { kind: 'quote', payload }
     },
   }
 }
 
-const lightningSendHtlc = arkadeHtlcWire(RFQ_CONTRACT_SCHEMAS['arkade-htlc-v1.lightning-send'])
-const lightningReceiveHtlc = arkadeHtlcWire(RFQ_CONTRACT_SCHEMAS['arkade-htlc-v1.lightning-receive'])
+const lightningSendHtlc = htlcWire(RFQ_CONTRACT_SCHEMAS['unified-htlc-v1.lightning-send'])
+const lightningReceiveHtlc = htlcWire(RFQ_CONTRACT_SCHEMAS['unified-htlc-v1.lightning-receive'])
 
 export const respondToLightningReceiveRfqRequest = async (
   service: ReceiveSwapService,
@@ -297,8 +298,8 @@ export const respondToLightningRfqRequest = async (
       existing?.state === 'quoted' &&
       existing.clientRefundPubkey === request.profile.client_refund_pubkey &&
       existing.refundPkScript === hex.encode(ArkAddress.decode(request.profile.refund_address).pkScript) &&
-      (options?.contractVersion === RFQ_ARKADE_HTLC_V1
-        ? existing.contractVersion === RFQ_ARKADE_HTLC_V1 && request.profile.emulator_pubkey === undefined
+      (options?.contractVersion === RFQ_UNIFIED_HTLC_V1
+        ? existing.contractVersion === RFQ_UNIFIED_HTLC_V1 && request.profile.emulator_pubkey === undefined
         : existing.contractVersion == null &&
           existing.emulatorPubkey !== null &&
           existing.emulatorPubkey === (await service.cosignerKey(request.profile.emulator_pubkey)))

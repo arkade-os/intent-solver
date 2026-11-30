@@ -70,10 +70,11 @@ export const lockupCovenant = ({
   legacy?: 'preTimelockedRefund'
 }): LockupCovenant => {
   if (amountSats !== undefined) {
-    if (!Number.isSafeInteger(amountSats) || amountSats <= 0) throw new Error(`invalid ArkadeHTLC amount ${amountSats}`)
-    if (emulatorPubkey !== null) throw new Error('ArkadeHTLC does not use an emulator key')
+    if (!Number.isSafeInteger(amountSats) || amountSats <= 0)
+      throw new Error(`invalid UnifiedHTLC amount ${amountSats}`)
+    if (emulatorPubkey !== null) throw new Error('UnifiedHTLC does not use an emulator key')
     const { receiverPkScript, senderPkScript } = scripts
-    return { arkadeHtlc: { amountSats, receiverPkScript, senderPkScript } }
+    return { unifiedHtlc: { amountSats, receiverPkScript, senderPkScript } }
   }
   if (!emulatorPubkey) throw new Error('missing VHTLC emulator key')
   return { nonInteractiveParameters: { ...scripts, emulatorPubkey: hex.decode(emulatorPubkey) } }
