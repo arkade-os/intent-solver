@@ -75,11 +75,17 @@ const build = async (over: Partial<EvmSendServiceDeps> = {}) => {
     store,
     broadcast: vi.fn().mockResolvedValue(TXID),
     payoutFunding: adapter,
-    arkadeLockupFunded: vi.fn().mockResolvedValue(true),
-    claimArkade: vi.fn().mockResolvedValue('ark-tx'),
+    eligibleArkadeCollateral: async (row) => [{ txid: 'cc'.repeat(32), vout: 0, value: row.amountSats }],
+    submitArkadeClaim: vi
+      .fn<EvmSendServiceDeps['submitArkadeClaim']>()
+      .mockImplementation(async (row, _preimage, prepare) => {
+        const txid = 'ark-tx'
+        await prepare({ txid, inputs: [{ txid: 'cc'.repeat(32), vout: 0, value: row.amountSats }] })
+        return txid
+      }),
     lockFor: sendLockFromRow,
     blockHeight: vi.fn().mockResolvedValue(20_000_000),
-    timelockHeight: vi.fn().mockResolvedValue(20_000_000),
+    timelockHeight: vi.fn().mockResolvedValue(20_999_000),
     solverEvmAddress: new Uint8Array(20).fill(0x44),
     arkade: {} as EvmSendServiceDeps['arkade'],
     admission: new AdmissionControl(),
@@ -118,7 +124,7 @@ describe('alternate EVM payout funding', () => {
     expect(ensure.mock.calls.map(([, mode]) => mode)).toEqual(['start', 'reconcile'])
     expect(deps.evm.allowance).not.toHaveBeenCalled()
     expect(deps.broadcast).not.toHaveBeenCalled()
-    expect(deps.claimArkade).not.toHaveBeenCalled()
+    expect(deps.submitArkadeClaim).not.toHaveBeenCalled()
   })
 
   it('reconciles after a dispatch crash without another start', async () => {
@@ -130,6 +136,15 @@ describe('alternate EVM payout funding', () => {
     expect(vi.mocked(adapter.ensure).mock.calls.map(([, mode]) => mode)).toEqual(['start', 'reconcile'])
   })
 
+  it('uses the recovery path if a prepared payout loses its recorded collateral', async () => {
+    const { service, deps, adapter } = await build()
+    await service.tick('swap-1')
+    vi.spyOn(deps, 'eligibleArkadeCollateral').mockResolvedValue([])
+    vi.mocked(adapter.ensure).mockClear()
+    expect(await service.tick('swap-1')).toMatchObject({ state: 'locking_evm' })
+    expect(vi.mocked(adapter.ensure).mock.calls.map(([, mode]) => mode)).toEqual(['recover'])
+  })
+
   it('waits for exact lock presence and finality, then learns the preimage from the chain', async () => {
     const { store, deps, service } = await build()
     await service.tick('swap-1')
@@ -138,7 +153,7 @@ describe('alternate EVM payout funding', () => {
     expect((await service.tick('swap-1')).state).toBe('locking_evm')
     vi.mocked(deps.evm.isLockedAt).mockResolvedValue(true)
     expect((await service.tick('swap-1')).state).toBe('awaiting_claim')
-    expect(deps.claimArkade).not.toHaveBeenCalled()
+    expect(deps.submitArkadeClaim).not.toHaveBeenCalled()
     vi.mocked(deps.evm.findClaimPreimage).mockResolvedValue(new Uint8Array(32).fill(0x55))
     expect((await service.tick('swap-1')).state).toBe('claimed')
     expect((await store.get('swap-1')).preimage).toBe('55'.repeat(32))

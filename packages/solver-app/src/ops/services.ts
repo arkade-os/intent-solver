@@ -99,6 +99,8 @@ import { createSwapSummaryReader } from './swapSummary.js'
 import { fundSources, type FundSource } from './fundSources.js'
 import { assetSource, describeAssetId } from '../admin/assets.js'
 import { approvalGateFor } from './approvals.js'
+import { sendCollateralFor } from './sendCollateral.js'
+import type { ClaimCollateral } from '@arkade-os/solver-core/core/sendCollateral.js'
 import { formatSats, type CorridorStates, type TransitionHook } from '@arkade-os/solver-core/core/businessEvent.js'
 import { LN_SEND } from '@arkade-os/solver-corridors/corridors/lnSend.js'
 import { LN_RECEIVE } from '@arkade-os/solver-corridors/corridors/lnReceive.js'
@@ -147,6 +149,7 @@ import { largestOfferOutpoint, liveOfferOutpoints } from '@arkade-os/solver-arka
 import { quotedOfferSettleFor } from '@arkade-os/solver-arkade/arkade/quotedOfferSettle.js'
 
 export interface Services {
+  claimLightningCollateral?: ClaimCollateral
   /**
    * The ENVIRONMENT's configuration, exactly as `loadConfig()` read it.
    *
@@ -519,8 +522,10 @@ export const createServices = async (
     throw new Error(undrainedOnchainReceiveMessage(undrained))
   }
   const store = await SwapStore.open(swapFile)
-  const onchainStore = await OnchainSendSwapStore.open(shared ?? layout.onchainSend)
-  const receiveStore = await ReceiveSwapStore.open(shared ?? layout.receive)
+  const onchainFile = shared ?? betterSqliteDriver(layout.onchainSend)
+  const receiveFile = shared ?? betterSqliteDriver(layout.receive)
+  const onchainStore = await OnchainSendSwapStore.open(onchainFile)
+  const receiveStore = await ReceiveSwapStore.open(receiveFile)
   // NOT opened unconditionally, unlike the three above. A deployment serving no
   // token would otherwise get EVM tables it never asked for, which is a visible
   // change for a solver that has never heard of an ERC20. One store per
@@ -528,6 +533,8 @@ export const createServices = async (
   const servesEvm = config.evmCorridors.length > 0
   const evmSendStore = servesEvm ? await EvmSendSwapStore.open(swapFile) : null
   const evmReceiveStore = servesEvm ? await EvmReceiveSwapStore.open(swapFile) : null
+  const claimCollateral = await sendCollateralFor(swapFile, onchainFile, receiveFile)
+  const evmSendPeers = evmSendStore ? [evmSendStore] : []
   // Opened unconditionally, even when the console is off: the audit log is
   // written by operator actions the CLI can run too, and a store that exists
   // only sometimes is a branch every caller would have to think about.
@@ -1094,6 +1101,7 @@ export const createServices = async (
     ? new SendSwapService({
         quoteLimiter,
         store,
+        claimCollateral: claimCollateral('lightning'),
         chainTip,
         ln: rail!.ln,
         arkade: arkadeOps,
@@ -1119,7 +1127,9 @@ export const createServices = async (
         // at once, the loop would re-refuse every coupling. In neither, the
         // duplicate check against that store would silently disappear, so with
         // coupling off it stays here, exactly as it always was.
-        peerStores: selfPaymentCoupling ? [onchainStore] : [onchainStore, receiveStore],
+        peerStores: selfPaymentCoupling
+          ? [onchainStore, ...evmSendPeers]
+          : [onchainStore, receiveStore, ...evmSendPeers],
         // Recognise-and-collect, wired as one unit: the store that spots a
         // coupling, plus the two indexer reads that later recover `P` from the
         // client's claim on our payout. Half of this would mean accepting
@@ -1173,6 +1183,7 @@ export const createServices = async (
     onchainService = new OnchainSendSwapService({
       quoteLimiter,
       store: onchainStore,
+      claimCollateral: claimCollateral('onchain'),
       onchain: rail!.onchain,
       arkade: arkadeOps,
       limits: policy.corridorLimits['arkade:BTC->onchain:BTC'],
@@ -1195,7 +1206,7 @@ export const createServices = async (
       signer: { sign: (tx, inputIndexes) => arkade.identity.sign(tx, inputIndexes) },
       refundDestinationScript: onchainRefundDestinationScript,
       approvalGate: gateFor('arkade:BTC->onchain:BTC'),
-      peerStores: [store, receiveStore],
+      peerStores: [store, receiveStore, ...evmSendPeers],
       feeRate: onchainFeeRate ?? undefined,
       float: onchainFloat && {
         read: () => onchainFloat.read(),
@@ -1256,6 +1267,7 @@ export const createServices = async (
         // Gated on the SAME value the send corridor's `coupling` is, so the
         // pay half can never be wired without the collect half.
         coupledSendStore: selfPaymentCoupling ? store : undefined,
+        claimCoupledCollateral: selfPaymentCoupling ? claimCollateral('lightning') : undefined,
       })
     : undefined
   if (receiveService) wireTickErrors(receiveService, 'receive tick')
@@ -1411,6 +1423,7 @@ export const createServices = async (
     evmSendService = new EvmSendSwapService({
       quoteLimiter,
       store: evmSendStore,
+      claimCollateral: claimCollateral('evm'),
       evm,
       broadcast,
       payoutFunding: payoutFundingRegistration?.adapter,
@@ -1639,6 +1652,7 @@ export const createServices = async (
     policy,
     bootPolicy: policy,
     bootOverrides,
+    claimLightningCollateral: claimCollateral('lightning'),
     assetMarkets: assetMarkets.pricing,
     store,
     onchainStore,

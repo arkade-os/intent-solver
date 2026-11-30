@@ -24,6 +24,7 @@ import { assertCovenantScriptRow } from '@arkade-os/solver-arkade/arkade/covenan
 import { covenantScriptFromRow } from '@arkade-os/solver-corridors/send/arkadeOps.js'
 import { EXPOSED } from '@arkade-os/solver-corridors/db/swaps.js'
 import { nowSeconds } from '@arkade-os/solver-core/util/poll.js'
+import { COLLATERAL_ALREADY_ASSIGNED } from '@arkade-os/solver-core/core/sendCollateral.js'
 import { paymentVerdict } from './paymentVerdict.js'
 import type { Services } from './services.js'
 
@@ -77,6 +78,9 @@ export const refundNow = async (services: Services, id: string): Promise<RefundO
   const script = covenantScriptFromRow(row)
   const pkScript = hex.encode(script.pkScript)
   const claimRefund = async (found: readonly { value: number }[]) => {
+    if (services.claimLightningCollateral && !(await services.claimLightningCollateral(row))) {
+      throw new Error(COLLATERAL_ALREADY_ASSIGNED)
+    }
     if (row.state === 'refused') return
     // Claim before spending so a funded tick cannot start paying after the verdict.
     const observed = found.reduce((total, output) => total + output.value, 0)
