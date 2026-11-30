@@ -20,6 +20,7 @@ import {
 } from '@arkade-os/sdk'
 import { CovenantSwapScript } from '@arkade-os/solver-arkade/arkade/covenant.js'
 import type { ArkadeContext, FundedOutput } from '@arkade-os/solver-arkade/arkade/wallet.js'
+import { withTaprootWitnessScript } from '../support/taprootWitnessScript.js'
 
 interface AssetGroupView {
   assetId: { toString(): string }
@@ -119,25 +120,6 @@ const buildFundingTx = (
   tx.addInput({ txid: 'c'.repeat(64), index: 0, witnessUtxo: { script: DEST, amount: 100_000n } })
   for (const output of outputs) tx.addOutput(output)
   return { id: tx.id, b64: base64.encode(tx.toPSBT()), bytes: tx.toBytes(true) }
-}
-
-/** scure refuses to encode a witnessScript on a P2TR input, so it is spliced into the raw first input map. */
-const withTaprootWitnessScript = (psbt: Uint8Array, witnessScript: Uint8Array): Uint8Array => {
-  const compactSize = (at: number): [value: number, next: number] =>
-    psbt[at]! < 0xfd ? [psbt[at]!, at + 1] : [psbt[at + 1]! | (psbt[at + 2]! << 8), at + 3]
-  const mapTerminator = (from: number): number => {
-    let at = from
-    for (;;) {
-      const [keyLength, afterKeyLength] = compactSize(at)
-      if (keyLength === 0) return at
-      const [valueLength, afterValueLength] = compactSize(afterKeyLength + keyLength)
-      at = afterValueLength + valueLength
-    }
-  }
-  const firstInputMap = mapTerminator(5) + 1
-  const insertAt = mapTerminator(firstInputMap)
-  const witnessScriptField = Uint8Array.from([0x01, 0x05, witnessScript.length, ...witnessScript])
-  return Uint8Array.from([...psbt.slice(0, insertAt), ...witnessScriptField, ...psbt.slice(insertAt)])
 }
 
 const FUNDING = buildFundingTx([{ script: DEST, amount: 50_000n }])
@@ -981,10 +963,7 @@ describe('findClaimPreimage', () => {
 
   /**
    * A spend transaction for OUTPOINT, base64-PSBT-encoded exactly like a real
-   * `getVirtualTxs` response (proven against the real SDK in wallet.ts's own
-   * `refundSwapScript`/`claimSwapScript`: `Transaction.fromPSBT(base64.decode(...))`
-   * with no options — see also the `getVirtualTxs` implementation these
-   * fixtures mirror, which does the identical round trip internally).
+   * `getVirtualTxs` response.
    *
    * `matchingInputIndex` lets a test put OUR outpoint at a non-zero index,
    * proving the reader searches for the right input rather than assuming 0.
@@ -994,6 +973,7 @@ describe('findClaimPreimage', () => {
     matchingInputIndex?: number
     conditionWitness?: Uint8Array[]
     finalScriptWitness?: Uint8Array[]
+    strayWitnessScript?: Uint8Array
   }): string => {
     const spends = opts.spends ?? OUTPOINT
     const matchingInputIndex = opts.matchingInputIndex ?? 0
@@ -1012,7 +992,8 @@ describe('findClaimPreimage', () => {
     if (opts.finalScriptWitness) {
       tx.updateInput(matchingInputIndex, { finalScriptWitness: opts.finalScriptWitness }, true)
     }
-    return base64.encode(tx.toPSBT())
+    const psbt = tx.toPSBT()
+    return base64.encode(opts.strayWitnessScript ? withTaprootWitnessScript(psbt, opts.strayWitnessScript) : psbt)
   }
 
   /** A fake indexerProvider — getVtxos/getVirtualTxs are the only two calls findClaimPreimage makes. */
@@ -1098,6 +1079,12 @@ describe('findClaimPreimage', () => {
         [ARK_TXID]: buildSpendTxB64({ spends: { txid: SPEND_TXID, vout: 0 }, conditionWitness: [PREIMAGE] }),
       },
     })
+    await expect(findClaimPreimage(ctx, [OUTPOINT], PAYMENT_HASH)).resolves.toEqual(PREIMAGE)
+  })
+
+  it('reads the preimage off a claim whose wallet left a witnessScript on the taproot input', async () => {
+    const spendTx = buildSpendTxB64({ conditionWitness: [PREIMAGE], strayWitnessScript: new Uint8Array(68).fill(0xac) })
+    const ctx = indexerCtx({ spentBy: SPEND_TXID, virtualTxs: { [SPEND_TXID]: spendTx } })
     await expect(findClaimPreimage(ctx, [OUTPOINT], PAYMENT_HASH)).resolves.toEqual(PREIMAGE)
   })
 

@@ -58,7 +58,8 @@ export const offerFromFundingTx = (rawArkadeTx: string): DiscoveredOfferTx | nul
   let tx: Transaction
   let offer: Offer
   try {
-    tx = Transaction.fromPSBT(base64.decode(rawArkadeTx))
+    // Read-only: a maker's wallet may leave a witnessScript on a P2TR input, which scure rejects.
+    tx = Transaction.fromPSBT(base64.decode(rawArkadeTx), { disableScriptCheck: true })
     const packet = Extension.fromTx(tx).getPacketByType(OFFER_PACKET_TYPE)
     if (packet === null) return null
     offer = decodeOffer(packet.serialize())
