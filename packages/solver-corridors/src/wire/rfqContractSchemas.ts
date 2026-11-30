@@ -10,7 +10,6 @@ import { OnchainRfqRequest, RFQ_PAIR_ONCHAIN_SEND } from './onchainPayloads.js'
 import { RfqRequest, RFQ_PAIR_SEND } from './payloads.js'
 
 const ARKADE_HTLC_V1 = 'arkade-htlc-v1'
-const ONCHAIN_HTLC_V1 = 'onchain-htlc-v1'
 
 const PositiveDecimal = z.string().regex(/^[1-9][0-9]*$/)
 const NonnegativeDecimal = z.string().regex(/^(0|[1-9][0-9]*)$/)
@@ -45,11 +44,7 @@ const ReceiveRequest = LightningReceiveRfqRequest.extend({
 const OnchainSendRequest = OnchainRfqRequest.extend({
   pair: z.literal(RFQ_PAIR_ONCHAIN_SEND),
   amount: AtomicAmount,
-  profile: OnchainRfqRequest.shape.profile.omit({ emulator_pubkey: true }),
-})
-
-const OnchainHtlcRequest = OnchainSendRequest.extend({
-  profile: OnchainSendRequest.shape.profile.extend({
+  profile: OnchainRfqRequest.shape.profile.omit({ emulator_pubkey: true }).extend({
     payout_pk_script: P2trPkScript,
     max_network_fee: NonnegativeDecimal,
   }),
@@ -91,9 +86,6 @@ const OnchainSendQuoteProfile = SendQuoteProfile.extend({
   htlc_locktime: Locktime.min(LOCKTIME_THRESHOLD),
   min_confirmations: PositiveInteger,
   htlc_address: RfqRequest.shape.profile.shape.refund_address,
-})
-
-const OnchainHtlcQuoteProfile = OnchainSendQuoteProfile.extend({
   htlc_refund_pk_script: P2trPkScript,
   htlc_refund_delay: CsvSeconds,
   htlc_claim_delay: CsvSeconds,
@@ -128,10 +120,5 @@ export const RFQ_CONTRACT_SCHEMAS = {
     ARKADE_HTLC_V1,
     OnchainSendRequest,
     OnchainSendQuoteProfile,
-  ),
-  [`${ONCHAIN_HTLC_V1}.onchain-send` as const]: wireContract(
-    ONCHAIN_HTLC_V1,
-    OnchainHtlcRequest,
-    OnchainHtlcQuoteProfile,
   ),
 }

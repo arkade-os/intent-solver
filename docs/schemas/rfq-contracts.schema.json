@@ -512,13 +512,25 @@
               "minLength": 64,
               "maxLength": 64,
               "pattern": "^[0-9a-f]{64}$"
+            },
+            "payout_pk_script": {
+              "type": "string",
+              "minLength": 68,
+              "maxLength": 68,
+              "pattern": "^5120[0-9a-f]{64}$"
+            },
+            "max_network_fee": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
             }
           },
           "required": [
             "payment_hash",
             "payout_pubkey",
             "refund_address",
-            "client_refund_pubkey"
+            "client_refund_pubkey",
+            "payout_pk_script",
+            "max_network_fee"
           ],
           "additionalProperties": false
         },
@@ -674,277 +686,6 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 200
-            }
-          },
-          "required": [
-            "amount",
-            "payment_hash",
-            "lockup_address",
-            "refund_without_receiver_delay",
-            "receiver_pk_script",
-            "htlc_pubkey",
-            "htlc_locktime",
-            "min_confirmations",
-            "htlc_address"
-          ],
-          "additionalProperties": false
-        }
-      },
-      "required": [
-        "v",
-        "type",
-        "rfq_id",
-        "from_amount",
-        "to_amount",
-        "solver_pubkey",
-        "valid_until",
-        "refund_locktime",
-        "pair",
-        "contract_version",
-        "profile"
-      ],
-      "additionalProperties": false
-    },
-    "onchain-htlc-v1.onchain-send.request": {
-      "type": "object",
-      "properties": {
-        "v": {
-          "type": "number",
-          "const": 1
-        },
-        "type": {
-          "type": "string",
-          "const": "rfq_request"
-        },
-        "rfq_id": {
-          "type": "string",
-          "minLength": 64,
-          "maxLength": 64,
-          "pattern": "^[0-9a-f]{64}$"
-        },
-        "pair": {
-          "type": "string",
-          "const": "arkade:BTC->onchain:BTC"
-        },
-        "amount_side": {
-          "type": "string",
-          "enum": [
-            "from",
-            "to"
-          ]
-        },
-        "amount": {
-          "anyOf": [
-            {
-              "type": "string",
-              "pattern": "^[1-9][0-9]*$"
-            },
-            {
-              "type": "integer",
-              "minimum": 1,
-              "maximum": 9007199254740991
-            }
-          ]
-        },
-        "profile": {
-          "type": "object",
-          "properties": {
-            "payment_hash": {
-              "type": "string",
-              "minLength": 64,
-              "maxLength": 64,
-              "pattern": "^[0-9a-f]{64}$"
-            },
-            "payout_pubkey": {
-              "type": "string",
-              "minLength": 64,
-              "maxLength": 64,
-              "pattern": "^[0-9a-f]{64}$"
-            },
-            "refund_address": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 200
-            },
-            "client_refund_pubkey": {
-              "type": "string",
-              "minLength": 64,
-              "maxLength": 64,
-              "pattern": "^[0-9a-f]{64}$"
-            },
-            "payout_pk_script": {
-              "type": "string",
-              "minLength": 68,
-              "maxLength": 68,
-              "pattern": "^5120[0-9a-f]{64}$"
-            },
-            "max_network_fee": {
-              "type": "string",
-              "pattern": "^(0|[1-9][0-9]*)$"
-            }
-          },
-          "required": [
-            "payment_hash",
-            "payout_pubkey",
-            "refund_address",
-            "client_refund_pubkey",
-            "payout_pk_script",
-            "max_network_fee"
-          ],
-          "additionalProperties": false
-        },
-        "contract_versions": {
-          "type": "array",
-          "items": {
-            "type": "string",
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
-          },
-          "minItems": 1,
-          "maxItems": 16,
-          "uniqueItems": true,
-          "contains": {
-            "const": "onchain-htlc-v1"
-          }
-        }
-      },
-      "required": [
-        "v",
-        "type",
-        "rfq_id",
-        "pair",
-        "amount_side",
-        "amount",
-        "profile",
-        "contract_versions"
-      ],
-      "additionalProperties": false
-    },
-    "onchain-htlc-v1.onchain-send.quote": {
-      "type": "object",
-      "properties": {
-        "v": {
-          "type": "number",
-          "const": 1
-        },
-        "type": {
-          "type": "string",
-          "const": "rfq_quote"
-        },
-        "rfq_id": {
-          "type": "string",
-          "minLength": 64,
-          "maxLength": 64,
-          "pattern": "^[0-9a-f]{64}$"
-        },
-        "from_amount": {
-          "anyOf": [
-            {
-              "type": "string",
-              "pattern": "^[1-9][0-9]*$"
-            },
-            {
-              "type": "integer",
-              "minimum": 1,
-              "maximum": 9007199254740991
-            }
-          ]
-        },
-        "to_amount": {
-          "anyOf": [
-            {
-              "type": "string",
-              "pattern": "^[1-9][0-9]*$"
-            },
-            {
-              "type": "integer",
-              "minimum": 1,
-              "maximum": 9007199254740991
-            }
-          ]
-        },
-        "solver_pubkey": {
-          "type": "string",
-          "minLength": 64,
-          "maxLength": 64,
-          "pattern": "^[0-9a-f]{64}$"
-        },
-        "valid_until": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 9007199254740991
-        },
-        "refund_locktime": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 4294967295
-        },
-        "pair": {
-          "type": "string",
-          "const": "arkade:BTC->onchain:BTC"
-        },
-        "contract_version": {
-          "type": "string",
-          "const": "onchain-htlc-v1"
-        },
-        "profile": {
-          "type": "object",
-          "properties": {
-            "amount": {
-              "type": "string",
-              "pattern": "^[1-9][0-9]*$"
-            },
-            "payment_hash": {
-              "type": "string",
-              "minLength": 64,
-              "maxLength": 64,
-              "pattern": "^[0-9a-f]{64}$"
-            },
-            "lockup_address": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 200
-            },
-            "refund_without_receiver_delay": {
-              "anyOf": [
-                {
-                  "type": "integer",
-                  "minimum": 1,
-                  "exclusiveMaximum": 512
-                },
-                {
-                  "type": "integer",
-                  "minimum": 512,
-                  "maximum": 33553920,
-                  "multipleOf": 512
-                }
-              ]
-            },
-            "receiver_pk_script": {
-              "type": "string",
-              "minLength": 68,
-              "maxLength": 68,
-              "pattern": "^5120[0-9a-f]{64}$"
-            },
-            "htlc_pubkey": {
-              "type": "string",
-              "minLength": 64,
-              "maxLength": 64,
-              "pattern": "^[0-9a-f]{64}$"
-            },
-            "htlc_locktime": {
-              "type": "integer",
-              "minimum": 500000000,
-              "maximum": 4294967295
-            },
-            "min_confirmations": {
-              "type": "integer",
-              "minimum": 1,
-              "maximum": 9007199254740991
-            },
-            "htlc_address": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 200
             },
             "htlc_refund_pk_script": {
               "type": "string",
@@ -1021,12 +762,6 @@
     },
     {
       "$ref": "#/definitions/arkade-htlc-v1.onchain-send.quote"
-    },
-    {
-      "$ref": "#/definitions/onchain-htlc-v1.onchain-send.request"
-    },
-    {
-      "$ref": "#/definitions/onchain-htlc-v1.onchain-send.quote"
     }
   ]
 }

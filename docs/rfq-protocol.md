@@ -501,10 +501,9 @@ one.
   client that can also derive the baseline retries without it.
 - **Version-specific fields** _(specified; NOT yet implemented, § 7.1)_. Some
   contract versions take request fields the baseline does not:
-  `onchain-htlc-v1` takes `profile.payout_pk_script` and
-  `profile.max_network_fee` (§ 7.1.3.1), and both HTLC versions take
-  `profile.asset` on a pair with an Arkade-asset leg, which none of the pairs
-  they serve has.
+  `arkade-htlc-v1` takes `profile.payout_pk_script` and
+  `profile.max_network_fee` on `arkade:BTC->onchain:BTC` (§ 7.1.3.1).
+  Its three pairs are BTC only and omit `profile.asset`.
   Negotiation strips only `contract_versions` before the corridor's strict
   schema reads the rest (`negotiatingContractVersion`,
   `packages/solver-core/src/core/corridor.ts`). A solver that negotiates but
@@ -522,9 +521,8 @@ one.
   does not take it as it refuses an unknown field. A solver that predates
   negotiation, predates a field, or serves none of the listed versions
   therefore answers an opt-in with one of the two refusals that trigger the
-  fallback. A list naming `onchain-htlc-v1` before `arkade-htlc-v1`, sent with
-  the L1 fields, can be quoted only at `onchain-htlc-v1`; reaching
-  `arkade-htlc-v1` takes a request without them.
+  fallback. For `arkade:BTC->onchain:BTC`, the opt-in carries both L1 fields
+  and the fallback removes both with the version list.
 
 #### Versioned wire schemas
 
@@ -533,7 +531,7 @@ A supported `(pair, contract_version)` has separate JSON Schemas for the
 and define the required fields, accepted encodings and allowed profile
 properties for that pair and version. The
 [RFQ contract schema bundle](schemas/rfq-contracts.schema.json) publishes the
-four negotiated BTC combinations under Draft-07 `definitions`. The root
+three negotiated BTC pairs under Draft-07 `definitions`. The root
 accepts the union of those message shapes. To check the selected version,
 use its named `.request` or `.quote` definition.
 
@@ -602,16 +600,16 @@ requires a new version identifier.
 - The top-level fields `solver_pubkey`, `valid_until`, `from_amount`,
   `to_amount` and `refund_locktime` are **binding fields**. HTLC send quotes
   also bind `profile.refund_without_receiver_delay`: the exact BIP68 delay the
-  client must put in its solo-refund leaf. Quotes under `arkade-htlc-v1` and
-  `onchain-htlc-v1` (§ 7.1) also bind `profile.amount`, `profile.asset` when
-  present and, on `onchain-htlc-v1`, `profile.max_network_fee`,
+  client must put in its solo-refund leaf. Quotes under `arkade-htlc-v1`
+  (§ 7.1) also bind `profile.amount`, `profile.asset` when present and,
+  for `arkade:BTC->onchain:BTC`, `profile.max_network_fee`,
   `profile.htlc_refund_delay` and `profile.htlc_claim_delay`. Each is a
   contract argument, so each moves the address, and none can be compare-only.
   `profile.amount` is REQUIRED there, a canonical decimal string (§ 2.1) that
   MUST equal, as an integer, the § 7.1.1.2 derivation from `from_amount` or
   `to_amount`; `profile.asset` and `profile.max_network_fee` MUST echo the
-  request's. The two delays are REQUIRED on `onchain-htlc-v1`. The solver
-  chooses each, an exact BIP68 delay, as it chooses
+  request's. The two L1 delays are REQUIRED for `arkade-htlc-v1` onchain
+  sends. The solver chooses each as an exact BIP68 delay, as it chooses
   `profile.refund_without_receiver_delay`, and the client checks them against
   its own `/v1/info` (§ 7.1.3.1). A client MUST refuse a quote that omits a
   required field or where any of them does not match or check out. Other
@@ -895,19 +893,20 @@ for the server's key. And a receive leg's non-interactive claim by covclaimd
 (§ 7.1.2) works on a server-key lockup only if covclaimd submits that claim
 to the Arkade server; the client's own interactive claim works either way.
 
-**Under `arkade-htlc-v1` and `onchain-htlc-v1`** _(specified; NOT yet
+**Under `arkade-htlc-v1`** _(specified; NOT yet
 implemented, § 7.1)_ no emulator key exists. Each covenant leaf's co-signer is
 the Arkade server's own key `X` tweaked by that leaf's covenant, `t(X, fn)`,
 and `X` is the `signerPubkey` the client reads from its own `/v1/info`.
 `profile.emulator_pubkey` MUST be absent: a request naming it is refused
 `unsupported_payload`, `error_code` `unsupported_emulator_pubkey`. arkd has
 signed for `t(X, fn)` since `ArkLabsHQ/arkd#127`, so a solver whose Arkade
-server predates it serves neither version. covclaimd, which is deprecated,
-cannot claim either version: it signs through the emulator, which cannot sign
+server predates it declines the version. covclaimd, which is deprecated,
+cannot claim these lockups: it signs through the emulator, which cannot sign
 for `t(X, fn)`. An `ArkadeHTLC` claim template for `arkade-os/executor` is to
 replace it as the claim service; until one is registered, a receiving client
-(§ 7.1.2) claims for itself. On `onchain-htlc-v1` arkd also co-signs the L1
-HTLC, so every L1 path that opens before a CSV needs it (§ 7.1.3.1).
+(§ 7.1.2) claims for itself. On `arkade-htlc-v1` onchain sends arkd also
+co-signs the L1 HTLC, so every L1 path that opens before a CSV needs it
+(§ 7.1.3.1).
 
 ## 7. Settlement profiles
 
@@ -934,21 +933,23 @@ signature and carrying no timelock. § 7.2.)
 
 **Contract versions** _(specified; NOT yet implemented — the reference solver
 serves only the baselines)_. A request naming no `contract_versions` gets each
-pair's baseline (§ 4.1). Two further versions move the lockups onto contracts
-whose covenant leaves the Arkade server co-signs alone (§ 6):
+pair's baseline (§ 4.1). The `arkade-htlc-v1` upgrade selects the following
+settlement contracts by pair. The Arkade server co-signs their covenant
+leaves alone (§ 6).
 
-| version                                                                   | pairs                     | Arkade lockup                | L1 HTLC                   |
-| ------------------------------------------------------------------------- | ------------------------- | ---------------------------- | ------------------------- |
-| baselines: `lightning-send-v2`, `lightning-receive-v2`, `onchain-send-v2` | § 7.1.1, § 7.1.2, § 7.1.3 | `VHTLC.ScriptV2` (§ 7.1.1.1) | two-leaf P2TR (§ 7.1.3)   |
-| `arkade-htlc-v1`                                                          | all three                 | `ArkadeHTLC` (§ 7.1.1.2)     | as the baseline           |
-| `onchain-htlc-v1`                                                         | `arkade:BTC->onchain:BTC` | `ArkadeHTLC` (§ 7.1.1.2)     | `OnchainHTLC` (§ 7.1.3.1) |
+| version                                                                   | pairs                      | Arkade lockup                | L1 HTLC                   |
+| ------------------------------------------------------------------------- | -------------------------- | ---------------------------- | ------------------------- |
+| baselines: `lightning-send-v2`, `lightning-receive-v2`, `onchain-send-v2` | § 7.1.1, § 7.1.2, § 7.1.3  | `VHTLC.ScriptV2` (§ 7.1.1.1) | two-leaf P2TR (§ 7.1.3)   |
+| `arkade-htlc-v1`                                                          | Lightning send and receive | `ArkadeHTLC` (§ 7.1.1.2)     |                           |
+| `arkade-htlc-v1`                                                          | `arkade:BTC->onchain:BTC`  | `ArkadeHTLC` (§ 7.1.1.2)     | `OnchainHTLC` (§ 7.1.3.1) |
 
-`onchain-htlc-v1` names both of its pair's contracts because a quote carries
-exactly one `contract_version` (§ 4.2). Each id pins its contract by the
-compiled artifact's `codeHash`, given beside each contract below; a contract
-with another `codeHash` needs another id. Neither version changes the quote's
-amounts or the spread: the fee stays inside `from_amount − to_amount`. A
-request naming no `contract_versions` gets byte for byte what it gets today,
+`(pair, contract_version)` pins all of a quote's contracts by their compiled
+`codeHash` values, listed beside the contracts below (§ 4.2). Onchain send
+binds both artifacts under `arkade-htlc-v1` and requires both settlement paths
+before the solver can serve that version for the pair. A different artifact
+hash requires a different version for that pair. The corridor fee remains
+`from_amount − to_amount`. A request naming no `contract_versions` gets
+byte for byte what it gets today,
 and a lockup already funded keeps the tree it was funded with.
 
 The contracts are `ArkadeHTLC`
@@ -1164,8 +1165,8 @@ there.
 
 ##### 7.1.1.2 The `arkade-htlc-v1` lockup: `ArkadeHTLC`, nine leaves
 
-_Specified; NOT yet implemented (§ 7.1)._ Under `arkade-htlc-v1`, and on the
-Arkade side of `onchain-htlc-v1`, the lockup of each pair served is
+_Specified; NOT yet implemented (§ 7.1)._ Under `arkade-htlc-v1` the lockup
+on the Arkade leg of each pair is
 `ArkadeHTLC` from `@arkade-os/sdk`, artifact `codeHash`
 `sha256:5d58e749e6ddcd46b30add050f3a2d13537a991e063974034d2d5c3d5b8bc11b`.
 As in § 7.1.1.1, `receiver` claims with `P`, `sender` is refunded, and the six
@@ -1205,10 +1206,10 @@ a covenant spend can neither strip assets sent to the lockup nor mix others in.
 
 `amount` is the funding the quote expects, so even a lockup funded short pays
 its receiver at least `amount` through the covenant. The quote states it as
-`profile.amount` (§ 4.2), including on `onchain-htlc-v1`, whose L1 HTLC has its
-own floor (§ 7.1.3.1). `profile.asset` is
+`profile.amount` (§ 4.2). Onchain send's L1 HTLC has its own floor
+(§ 7.1.3.1). `profile.asset` is
 `{ "id": <asset id, § 2>, "amount": <atomic units, § 2.1> }`. The three pairs
-these versions serve are BTC on both legs, so it is absent and the contract
+this version serves are BTC on both legs, so it is absent and the contract
 binds no asset.
 
 Spend rules:
@@ -1311,13 +1312,13 @@ Arkade lockup.
   quote time. A quote whose payout would be below the onchain dust floor is
   refused (`pricing_unavailable`), never funded.
 - **Under `arkade-htlc-v1`** _(specified; NOT yet implemented, § 7.1)_ the
-  Arkade lockup is the `ArkadeHTLC` tree of § 7.1.1.2 in § 7.1.1's roles, with
-  `amount` = `from_amount`. The onchain HTLC stays the two-leaf P2TR.
+  Arkade lockup is the `ArkadeHTLC` tree of § 7.1.1.2 in § 7.1.1's roles,
+  with `amount` = `from_amount`. The Bitcoin lockup is the `OnchainHTLC`
+  tree below.
 
-##### 7.1.3.1 The `onchain-htlc-v1` L1 HTLC: `OnchainHTLC`, six leaves
+##### 7.1.3.1 The `arkade-htlc-v1` Bitcoin lockup: `OnchainHTLC`, six leaves
 
-_Specified; NOT yet implemented (§ 7.1)._ Under `onchain-htlc-v1` the Arkade
-lockup is as under `arkade-htlc-v1`, and the solver funds `OnchainHTLC` from
+_Specified; NOT yet implemented (§ 7.1)._ The solver funds `OnchainHTLC` from
 `@arkade-os/sdk` on L1 instead of the two-leaf P2TR, artifact `codeHash`
 `sha256:99cbb4e5997fc46247dbb667af143e4bd5706ed4abb0145409140403c107ea7d`. The
 solver is `sender` and the client is `receiver`. arkd co-signs its spends
@@ -1982,7 +1983,7 @@ Additionally:
   `<CORRIDOR>_FEE_BPS`/`_FEE_FLAT_SATS`, and `<CORRIDOR>_ENABLED` to darken a
   corridor entirely — an unserved corridor refuses `unsupported_pair`); the
   fee lives in the quote's two amounts per § 4.2 and is fixed at quote time.
-- **`onchain-htlc-v1`'s L1 HTLC** _(specified; NOT yet implemented,
+- **`arkade-htlc-v1` onchain sends** _(specified; NOT yet implemented,
   § 7.1.3.1)_. Up to `max_network_fee` of the L1 payout may go to miners or
   to whoever builds the claim; the refund covenant takes nothing from the coin,
   and its pusher adds the fee. The L1 ladder holds: `htlc_refund_delay` is at
@@ -2048,7 +2049,7 @@ fixed by the code; `unit`, when present, is `blocks`, `characters` or `sats`.
 | `invoice_sub_satoshi_amount`   | use an invoice whose amount is a whole number of sats                                                 |
 | `invoice_too_long`             | use an invoice no longer than `limit` characters                                                      |
 | `invoice_wrong_network`        | use an invoice for the pair's network                                                                 |
-| `payout_not_taproot`           | use a v1 P2TR `payout_pk_script`, or request without `onchain-htlc-v1` (§ 7.1.3.1)                    |
+| `payout_not_taproot`           | use a v1 P2TR `payout_pk_script`, or request the baseline (§ 7.1.3.1)                                 |
 | `unsupported_emulator_pubkey`  | omit `emulator_pubkey`, or on a baseline contract name a server signer key with no cutoff (§ 6)       |
 
 Solvers MUST NOT return free-form diagnostic text, raw request values, backend
@@ -2081,7 +2082,7 @@ The reference implementation's internal refusal names map onto the closed set
 | `provider_at_capacity`       | `exposure_cap`        |
 | `rate_limited`               | `rate_limited`        |
 
-`payout_not_taproot` is specified for `onchain-htlc-v1` (§ 7.1.3.1) and NOT
+`payout_not_taproot` is specified for `arkade-htlc-v1` onchain sends (§ 7.1.3.1) and NOT
 yet implemented: no corridor raises it today.
 
 `payable_amount_unmatchable` is the Lightning receive leg's exact-in guard: a
@@ -2230,6 +2231,5 @@ have a tested reference in this repo.
   decreasing timelock ladder whose per-hop cost on an Arkade leg is bounded
   below by the operator's own unilateral exit delay. Neither the
   representation nor the ladder is specified here.
-- **`onchain-htlc-v1`'s L1 claim packet.** No claim packet yet lets a claim
-  service push the client's L1 claim while it is offline, so on that version
-  the client claims L1 itself.
+- **L1 claim packet for `arkade-htlc-v1`.** The client claims the Bitcoin
+  payout itself until there is a claim packet for a third-party service.

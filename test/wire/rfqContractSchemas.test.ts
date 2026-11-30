@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { Ajv } from 'ajv'
 import { describe, expect, it } from 'vitest'
 import { RFQ_CONTRACT_SCHEMAS } from '@arkade-os/solver-corridors/wire/rfqContractSchemas.js'
+import { OnchainRfqRequest } from '@arkade-os/solver-corridors/wire/onchainPayloads.js'
 import { RfqRequest } from '@arkade-os/solver-corridors/wire/payloads.js'
 import { rfqContractsJsonSchema } from '../../scripts/gen-rfq-contract-schemas.mjs'
 
@@ -39,11 +40,6 @@ const fixtures = {
   },
   'arkade-htlc-v1.onchain-send': {
     pair: 'arkade:BTC->onchain:BTC',
-    request: onchainRequest,
-    quote: onchainQuote,
-  },
-  'onchain-htlc-v1.onchain-send': {
-    pair: 'arkade:BTC->onchain:BTC',
     request: { ...onchainRequest, payout_pk_script: pkScript, max_network_fee: '1000' },
     quote: {
       ...onchainQuote,
@@ -59,7 +55,7 @@ type Contract = keyof typeof RFQ_CONTRACT_SCHEMAS
 const contracts = Object.keys(fixtures) as Contract[]
 const send = 'arkade-htlc-v1.lightning-send'
 const receive = 'arkade-htlc-v1.lightning-receive'
-const l1 = 'onchain-htlc-v1.onchain-send'
+const l1 = 'arkade-htlc-v1.onchain-send'
 
 const request = (id: Contract) => ({
   v: 1,
@@ -158,11 +154,28 @@ it('preserves the original request schema and invoice-priced request semantics',
   )
 })
 
-it('confines the composite L1 fields to its onchain request shape', () => {
-  const plainOnchain = 'arkade-htlc-v1.onchain-send'
-  expectValidity(plainOnchain, 'request', { ...request(plainOnchain), profile: fixtures[l1].request }, false)
-  expectValidity(l1, 'request', { ...request(l1), profile: fixtures[plainOnchain].request }, false)
+it('requires the L1 fields for onchain send and rejects them on Lightning', () => {
+  expectValidity(l1, 'request', { ...request(l1), profile: onchainRequest }, false)
+  const partialQuote = quote(l1)
+  const {
+    htlc_refund_pk_script: _,
+    htlc_refund_delay: __,
+    htlc_claim_delay: ___,
+    max_network_fee: ____,
+    ...partialProfile
+  } = { ...partialQuote.profile, ...fixtures[l1].quote }
+  expectValidity(l1, 'quote', { ...partialQuote, profile: partialProfile }, false)
+  const lightning = request(send)
+  expectValidity(
+    send,
+    'request',
+    { ...lightning, profile: { ...lightning.profile, payout_pk_script: pkScript } },
+    false,
+  )
   const { profile, ...envelope } = request(l1)
+  const { contract_versions: _legacyVersions, ...legacyEnvelope } = envelope
+  expect(OnchainRfqRequest.safeParse({ ...legacyEnvelope, profile: onchainRequest }).success).toBe(true)
+  expect(OnchainRfqRequest.safeParse({ ...legacyEnvelope, profile }).success).toBe(false)
   expectValidity(
     l1,
     'request',
