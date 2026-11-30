@@ -92,8 +92,33 @@ describe('eligibleArkadeCollateral', () => {
 describe('submitArkadeClaim', () => {
   it('waits on an empty read', async () => {
     const ops = opsWith({ findLockups: vi.fn().mockResolvedValue([]) })
-    await expect(evmSendArkadeDeps(ops).submitArkadeClaim(row, 'ff'.repeat(32), vi.fn())).resolves.toBeNull()
+    await expect(evmSendArkadeDeps(ops, () => NOW).submitArkadeClaim(row, 'ff'.repeat(32), vi.fn())).resolves.toBeNull()
+    expect(ops.findLockups).toHaveBeenCalledWith(row.pkScript)
     expect(ops.claimJournaled).not.toHaveBeenCalled()
+  })
+
+  it('keeps the journaled attempt without dispatching if the write crosses the deadline', async () => {
+    let now = NOW
+    const txid = 'ark-claim-txid'
+    const dispatch = vi.fn()
+    const saved = vi.fn(async () => {
+      await Promise.resolve()
+      now = row.refundLocktime
+    })
+    const ops = opsWith({
+      findLockups: vi.fn().mockResolvedValue([deposit(100_000)]),
+      claimJournaled: async (_row, inputs, _preimage, prepare) => {
+        await prepare({ txid, inputs })
+        dispatch()
+        return { txid, inputsActuallySubmitted: inputs }
+      },
+    })
+
+    await expect(evmSendArkadeDeps(ops, () => now).submitArkadeClaim(row, 'ff'.repeat(32), saved)).rejects.toThrow(
+      'Arkade claim deadline passed before submission',
+    )
+    expect(saved).toHaveBeenCalledOnce()
+    expect(dispatch).not.toHaveBeenCalled()
   })
 
   it('claims against the covenant row rebuilt from the swap row, with the solver as receiver', async () => {

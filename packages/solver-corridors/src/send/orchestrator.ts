@@ -1000,16 +1000,14 @@ export class SendSwapService {
   private async pushRefund(row: SendSwapRow): Promise<boolean> {
     const { store, arkade } = this.deps
     const outputs = await arkade.findLockups(row.pkScript)
+    if (outputs.length === 0 && !(await arkade.lockupProvablySpent(row.pkScript))) return false
+    if (this.deps.claimCollateral && !(await this.deps.claimCollateral(row))) {
+      throw new Error(COLLATERAL_ALREADY_ASSIGNED)
+    }
     if (outputs.length === 0) {
-      if (
-        (await arkade.lockupProvablySpent(row.pkScript)) &&
-        (!this.deps.claimCollateral || (await this.deps.claimCollateral(row)))
-      ) {
-        await store.patch(row.id, { refund_outcome: 'external' })
-      }
+      await store.patch(row.id, { refund_outcome: 'external' })
       return false
     }
-    if (this.deps.claimCollateral && !(await this.deps.claimCollateral(row))) return false
     const txid = await arkade.refund(row, outputs)
     await store.patch(row.id, refundRecord(outputs, txid, this.now()))
     return true
@@ -1350,7 +1348,19 @@ export class SendSwapService {
    */
   private async refundAfterTerminalFailure(row: SendSwapRow): Promise<boolean> {
     const { store, arkade } = this.deps
-    if (this.deps.claimCollateral && !(await this.deps.claimCollateral(row))) return false
+    let ownsCollateral: boolean
+    try {
+      ownsCollateral = !this.deps.claimCollateral || (await this.deps.claimCollateral(row))
+    } catch (error) {
+      this.onTickError?.(row.id, error)
+      return false
+    }
+    if (!ownsCollateral) {
+      await store.patch(row.id, { refund_attempt: 'collateral-assigned-elsewhere' }).catch((error: unknown) => {
+        this.onTickError?.(row.id, error)
+      })
+      return false
+    }
     // Only the two ARKADE calls belong in the try. A store fault is not a
     // refund failure, and recording it as one describes the opposite of what
     // happened — an empty script written up as a broken refund, or worse, a

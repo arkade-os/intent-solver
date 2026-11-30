@@ -136,7 +136,7 @@ export interface SendSwapRow {
    * as one. This tells the OPERATOR what happened, on a row that is on its way
    * to `stuck` where nothing revisits it and they are the retry.
    *
-   * `'pushed'` | `'nothing-at-script'` | `'failed: <reason>'` | null (never ran).
+   * `'pushed'` | `'nothing-at-script'` | `'collateral-assigned-elsewhere'` | `'failed: <reason>'` | null (never ran).
    */
   refundAttempt: string | null
   /**

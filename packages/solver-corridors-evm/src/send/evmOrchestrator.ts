@@ -474,11 +474,13 @@ export class EvmSendSwapService {
         return false
       }
       if (row.preimage !== null && this.now() >= row.refundLocktime) {
-        if (progress.pending !== null && (await this.claimLockup(row, row.preimage, true))) return true
+        const recovered = progress.pending === null ? 'waiting' : await this.claimLockup(row, row.preimage, true)
+        if (recovered === 'advanced') return true
         if (Object.keys(progress.unrolled).length > 0) {
           const unrolled = await this.claimUnrolledLockup(row, row.preimage, true)
           if (unrolled !== 'none') return unrolled === 'advanced'
         }
+        if (recovered === 'unavailable') return false
         if (progress.pending !== null) {
           if (await this.deps.arkade.hasCompetingClaim?.(progress.pending)) {
             const next = JSON.stringify({ ...progress, pending: null })
@@ -615,7 +617,7 @@ export class EvmSendSwapService {
         if (current.state !== 'claiming') {
           await store.transition(row.id, current.state, 'claiming', { preimage: action.preimage })
         }
-        return this.claimLockup(await store.get(row.id), action.preimage)
+        return (await this.claimLockup(await store.get(row.id), action.preimage)) === 'advanced'
       }
 
       case 'refund_evm': {
@@ -637,45 +639,54 @@ export class EvmSendSwapService {
     }
   }
 
-  private async claimLockup(row: EvmSendSwapRow, preimage: string, recoverOnly?: boolean): Promise<boolean> {
+  private async claimLockup(
+    row: EvmSendSwapRow,
+    preimage: string,
+    recoverOnly?: boolean,
+  ): Promise<'advanced' | 'waiting' | 'unavailable'> {
     const { store } = this.deps
     let saved = row.claimProgress
     const progress = evmClaimProgress(row)
-    const txid = await this.deps.submitArkadeClaim(
-      row,
-      preimage,
-      async (attempt) => {
-        if (progress.pending !== null) throw new Error('an Arkade claim is already pending')
-        const previous = progress.collected.map(evmClaimOutpoint)
-        const proposed = attempt.inputs.map(evmClaimOutpoint)
-        const adopted =
-          progress.collateral && new Map(progress.collateral.map((input) => [evmClaimOutpoint(input), input.value]))
-        if (
-          !attempt.txid ||
-          proposed.length === 0 ||
-          new Set([...previous, ...proposed]).size !== previous.length + proposed.length ||
-          attempt.inputs.some(
-            (input) =>
-              !Number.isSafeInteger(input.value) ||
-              input.value <= 0 ||
-              (adopted !== null && adopted.get(evmClaimOutpoint(input)) !== input.value),
-          )
-        ) {
-          throw new Error('Arkade claim has invalid or already collected inputs')
-        }
-        const next = JSON.stringify({ ...progress, pending: attempt })
-        if (!(await store.saveClaimProgress(row.id, saved, next))) throw new Error('Arkade claim progress changed')
-        saved = next
-        progress.pending = attempt
-      },
-      recoverOnly,
-    )
-    if (txid === null) return recoverOnly ? false : (await this.claimUnrolledLockup(row, preimage)) === 'advanced'
+    const beforeSubmit = async (attempt: ArkadeClaimAttempt) => {
+      if (progress.pending !== null) throw new Error('an Arkade claim is already pending')
+      const previous = progress.collected.map(evmClaimOutpoint)
+      const proposed = attempt.inputs.map(evmClaimOutpoint)
+      const adopted =
+        progress.collateral && new Map(progress.collateral.map((input) => [evmClaimOutpoint(input), input.value]))
+      if (
+        !attempt.txid ||
+        proposed.length === 0 ||
+        new Set([...previous, ...proposed]).size !== previous.length + proposed.length ||
+        attempt.inputs.some(
+          (input) =>
+            !Number.isSafeInteger(input.value) ||
+            input.value <= 0 ||
+            (adopted !== null && adopted.get(evmClaimOutpoint(input)) !== input.value),
+        )
+      ) {
+        throw new Error('Arkade claim has invalid or already collected inputs')
+      }
+      const next = JSON.stringify({ ...progress, pending: attempt })
+      if (!(await store.saveClaimProgress(row.id, saved, next))) throw new Error('Arkade claim progress changed')
+      saved = next
+      progress.pending = attempt
+    }
+    let txid: string | null
+    try {
+      txid = await this.deps.submitArkadeClaim(row, preimage, beforeSubmit, recoverOnly)
+    } catch (error) {
+      if (!recoverOnly) throw error
+      this.deps.onTickError?.(row.id, error)
+      return 'unavailable'
+    }
+    if (txid === null) {
+      return !recoverOnly && (await this.claimUnrolledLockup(row, preimage)) === 'advanced' ? 'advanced' : 'waiting'
+    }
     if (progress.pending?.txid !== txid) throw new Error('Arkade claim receipt does not match the recorded attempt')
     const collected = [...progress.collected, ...progress.pending.inputs]
     for (const input of progress.pending.inputs) delete progress.unrolled[evmClaimOutpoint(input)]
     const next = JSON.stringify({ ...progress, collected, pending: null })
-    return store.saveClaimProgress(row.id, saved, next, txid)
+    return (await store.saveClaimProgress(row.id, saved, next, txid)) ? 'advanced' : 'waiting'
   }
 
   private async claimUnrolledLockup(

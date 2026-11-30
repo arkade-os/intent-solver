@@ -1343,7 +1343,7 @@ describe('OnchainSendSwapService', () => {
             expect(await deps.store.recordFundingTx(row.id, signed.tx)).toBe(true)
             return ownsCollateral
           })
-          .mockResolvedValue(false),
+          .mockResolvedValue(ownsCollateral),
       )
 
       expect((await recovering.tick(row.id)).state).toBe('funding_onchain')
@@ -1351,6 +1351,8 @@ describe('OnchainSendSwapService', () => {
       expect(parked.state).toBe('stuck')
       expect(parked.fundingTx).toBe(signed.tx)
       expect(parked.fundingTxid).toBe(signed.txid)
+      const failure = ownsCollateral ? 'lockup holds 0 of' : COLLATERAL_ALREADY_ASSIGNED
+      expect(parked.failureReason).toContain(failure)
     })
 
     it('recovers the outpoint of a known payout after an interrupted journal update', async () => {

@@ -120,6 +120,7 @@ export const evmSendArkadeDeps = (arkade: ArkadeOps, now: () => number = nowSeco
           return
         }
         await beforeSubmit(attempt)
+        if (now() >= row.refundLocktime) throw new Error('Arkade claim deadline passed before submission')
       },
       pending ?? undefined,
     )

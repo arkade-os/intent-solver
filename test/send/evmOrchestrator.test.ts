@@ -886,13 +886,40 @@ describe('the preimage is persisted BEFORE the Arkade claim is attempted', () =>
     }
   })
 
-  it('resolves a recorded Arkade attempt when its Bitcoin recovery confirms', async () => {
+  it('retains a pending attempt when its receipt lookup fails after the deadline', async () => {
+    const inputs = adopted(quote().amountSats)
+    const pending = { txid: 'ark-txid', inputs }
+    const error = new Error('Arkade receipt lookup unavailable')
+    const onTickError = vi.fn()
+    const { store, deps, service } = await build({
+      now: () => quote().refundLocktime,
+      submitArkadeClaim: vi.fn().mockRejectedValue(error),
+      onTickError,
+    })
+    deps.arkade.hasCompetingClaim = vi.fn()
+    try {
+      const saved = JSON.stringify({ collateral: inputs, collected: [], pending, unrolled: {} })
+      await store.transition('swap-1', 'quoted', 'claiming', { preimage: 'ab'.repeat(32), claim_progress: saved })
+      await expect(service.tick('swap-1')).resolves.toMatchObject({ state: 'claiming', claimProgress: saved })
+      expect(onTickError).toHaveBeenCalledWith('swap-1', error)
+      expect(deps.arkade.hasCompetingClaim).not.toHaveBeenCalled()
+    } finally {
+      await store.close()
+    }
+  })
+
+  it.each([
+    ['is not visible', null],
+    ['lookup fails', new Error('Arkade checkpoint unavailable')],
+  ])('reconciles a confirmed Bitcoin recovery when the Arkade receipt %s', async (_label, error) => {
     const input = adopted(quote().amountSats)[0]!
     const record = { txid: 'l1-txid', tx: null, feeRate: 1, broadcastAt: NOW, cpfpTxid: null }
     const claimUnrolled = vi.fn().mockResolvedValue({ kind: 'confirmed', record })
+    const onTickError = vi.fn()
     const { store, deps, service } = await build({
       now: () => quote().refundLocktime,
-      submitArkadeClaim: async () => null,
+      submitArkadeClaim: error === null ? async () => null : vi.fn().mockRejectedValue(error),
+      onTickError,
     })
     deps.arkade.findLockupOutpoints = vi.fn()
     deps.arkade.claimUnrolled = claimUnrolled
@@ -910,6 +937,7 @@ describe('the preimage is persisted BEFORE the Arkade claim is attempted', () =>
       expect(row.state).toBe('claimed')
       expect(JSON.parse(row.claimProgress!)).toMatchObject({ collected: [input], pending: null })
       expect(deps.arkade.findLockupOutpoints).not.toHaveBeenCalled()
+      if (error !== null) expect(onTickError).toHaveBeenCalledWith('swap-1', error)
     } finally {
       await store.close()
     }

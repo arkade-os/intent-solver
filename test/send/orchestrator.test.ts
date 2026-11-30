@@ -9,6 +9,7 @@ import {
   SendSwapService,
   type ArkadeOps,
   type CoupledReceiveRow,
+  type SendServiceDeps,
 } from '@arkade-os/solver-corridors/send/orchestrator.js'
 import { CovenantSwapScript } from '@arkade-os/solver-arkade/arkade/covenant.js'
 import { scriptHashFromPaymentHash } from '@arkade-os/solver-core/core/preimage.js'
@@ -17,7 +18,7 @@ import { maxRoutingFeeSats } from '@arkade-os/solver-core/core/limits.js'
 import { forgeInvoice, forgeInvoiceWithPreimage } from '@arkade-os/solver-rails-fake/ln/fake/bolt11.js'
 import { SwapStore } from '@arkade-os/solver-corridors/db/swaps.js'
 import { betterSqliteDriver } from '@arkade-os/solver-corridors/db/driver.js'
-import { openSendCollateral } from '@arkade-os/solver-core/core/sendCollateral.js'
+import { COLLATERAL_ALREADY_ASSIGNED, openSendCollateral } from '@arkade-os/solver-core/core/sendCollateral.js'
 import {
   DEFAULT_LOCKUP_TIMEOUT,
   MIN_CLAIM_WINDOW,
@@ -267,12 +268,8 @@ let ln: FakeLn
 let arkade: FakeArkade
 let service: SendSwapService
 
-beforeEach(async () => {
-  clock = INVOICE_TIMESTAMP + 100
-  store = await SwapStore.open(':memory:', () => clock)
-  ln = new FakeLn()
-  arkade = fakeArkade()
-  service = new SendSwapService({
+const makeService = (over: Partial<SendServiceDeps> = {}) =>
+  new SendSwapService({
     store,
     ln,
     arkade,
@@ -282,7 +279,15 @@ beforeEach(async () => {
     totalCommitted: () => store.committedSats(),
     admission: new AdmissionControl(),
     now: () => clock,
+    ...over,
   })
+
+beforeEach(async () => {
+  clock = INVOICE_TIMESTAMP + 100
+  store = await SwapStore.open(':memory:', () => clock)
+  ln = new FakeLn()
+  arkade = fakeArkade()
+  service = makeService()
 })
 afterEach(() => store.close())
 
@@ -2084,6 +2089,48 @@ describe('tick: refusals before money moves', () => {
 })
 
 describe('tick: failure and recovery', () => {
+  it.each([false, true])(
+    'records a terminal failure despite a refund ownership failure (store error %s)',
+    async (unavailable) => {
+      const claimError = new Error('allocation store unavailable')
+      service = makeService({
+        claimCollateral: async () => {
+          if (ln.payCalls.length === 0) return true
+          if (unavailable) throw claimError
+          return false
+        },
+      })
+      const reported = vi.fn()
+      service.onTickError = reported
+      const { swap } = await quoted()
+      arkade.lockups = [{ txid: 'f1', vout: 0, value: AMOUNT }]
+      ln.payResult = { id: 'pay-1', status: 'failed' }
+
+      expect(await service.tick(swap.id)).toMatchObject({
+        state: 'stuck',
+        refundOutcome: null,
+        refundAttempt: unavailable ? null : 'collateral-assigned-elsewhere',
+      })
+      expect(arkade.refundCalls).toHaveLength(0)
+      if (unavailable) expect(reported).toHaveBeenCalledWith(swap.id, claimError)
+      else expect(reported).not.toHaveBeenCalled()
+    },
+  )
+
+  it('keeps an unpaid self-payment refused and reports that its refund was held', async () => {
+    service = makeService({ claimCollateral: async () => ln.payCalls.length === 0 })
+    const reported = vi.fn()
+    service.onTickError = reported
+    const { swap } = await quoted()
+    arkade.lockups = [{ txid: 'f1', vout: 0, value: AMOUNT }]
+    ln.payResult = { id: 'pay-1', status: 'failed' }
+    ln.ownInvoiceState = { status: 'pending', expiresAt: null, amountSats: AMOUNT }
+
+    expect(await service.tick(swap.id)).toMatchObject({ state: 'refused', refundOutcome: null })
+    expect(arkade.refundCalls).toHaveLength(0)
+    expect(reported).toHaveBeenCalledExactlyOnceWith(swap.id, new Error(COLLATERAL_ALREADY_ASSIGNED))
+  })
+
   it('CLOSES a terminally failed payment once the client has been refunded', async () => {
     const { swap } = await quoted()
     arkade.lockups = [{ txid: 'f1', vout: 0, value: AMOUNT }]
@@ -3319,6 +3366,25 @@ describe('tick: failure and recovery', () => {
 })
 
 describe('refundSweep', () => {
+  it.each([false, true])(
+    'reports a non-owner without refunding or booking external spend (spent %s)',
+    async (spent) => {
+      service = makeService({ claimCollateral: async () => false })
+      const reported = vi.fn()
+      service.onTickError = reported
+      const { swap } = await quoted()
+      await store.transition(swap.id, 'quoted', 'funded', { lockup_value: AMOUNT })
+      await store.fail(swap.id, 'funded', 'refund required')
+      arkade.lockups = spent ? [] : [{ txid: 'f1', vout: 0, value: AMOUNT }]
+      arkade.lockupsSpent = spent
+
+      expect(await service.refundSweep()).toEqual([])
+      expect((await store.get(swap.id)).refundOutcome).toBeNull()
+      expect(arkade.refundCalls).toHaveLength(0)
+      expect(reported).toHaveBeenCalledExactlyOnceWith(swap.id, new Error(COLLATERAL_ALREADY_ASSIGNED))
+    },
+  )
+
   /** Drive a quoted fixture swap into `refused` with money still at the script. */
   const refusedWithLockup = async () => {
     const { swap } = await quoted()
