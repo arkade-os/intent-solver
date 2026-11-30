@@ -8,6 +8,10 @@ import { sha256 } from '@noble/hashes/sha2.js'
 import { base64, hex } from '@scure/base'
 import { ArkAddress } from '@arkade-os/sdk'
 import { appendArkadeScript } from '@arkade-os/swap'
+import { deriveLightningReceive, type RfqQuote } from '@arkade-os/swap/protocol'
+import { RFQ_ARKADE_HTLC_V1 } from '@arkade-os/solver-core/core/rfqContract.js'
+import { deriveUnilateralDelays } from '@arkade-os/solver-core/core/timelocks.js'
+import { lightningReceiveRfqQuotePayload } from '@arkade-os/solver-corridors/wire/lightningReceivePayloads.js'
 import {
   EMPTY_LOCKUP_GRACE,
   REFUND_CENSORSHIP_GRACE,
@@ -224,6 +228,32 @@ const quoteRequest = (over: Partial<Parameters<ReceiveSwapService['quote']>[0]> 
 })
 
 describe('ReceiveSwapService.quote', () => {
+  it('binds the negotiated payout as the claim floor and reloads the client-derived script', async () => {
+    arkade.ops.delays = deriveUnilateralDelays(2048)
+    const request = quoteRequest({ contractVersion: RFQ_ARKADE_HTLC_V1 })
+    const outcome = await service.quote(request)
+    if (!outcome.accepted) throw new Error(`quote refused: ${outcome.reason}`)
+    const row = await store.get(outcome.swap.id)
+    const quote = lightningReceiveRfqQuotePayload(row, outcome.validUntil, 'receive-quote') as unknown as RfqQuote
+    expect(row).toMatchObject({ contractVersion: RFQ_ARKADE_HTLC_V1, emulatorPubkey: null })
+    expect(quote.profile.amount).toBe(String(row.payoutSats))
+    const client = deriveLightningReceive(
+      {
+        quote,
+        paymentHash: request.paymentHash,
+        payoutPubkey: hex.decode(request.payoutPubkey),
+        payoutAddress: request.payoutAddress,
+        operatorPubkey: hex.decode(row.serverPubkey),
+        emulatorPubkey: new Uint8Array(),
+        claimDelay: row.claimDelay,
+        hrp: HRP,
+      },
+      RFQ_ARKADE_HTLC_V1,
+    )
+    expect(client.swapPkScript).toEqual(covenantScriptFromRow(receiveCovenantRowFor(row)).pkScript)
+    expect(client.address).toBe(row.lockupAddress)
+  })
+
   it('persists the wallet that minted the hold invoice', async () => {
     Object.defineProperty(ln, 'walletFingerprint', { value: async () => 'probe-wallet' })
     Object.defineProperty(ln, 'getKnownInvoiceState', { value: async () => ({ status: 'pending', expiresAt: null }) })

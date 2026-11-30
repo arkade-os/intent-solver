@@ -100,7 +100,8 @@ export interface OnchainSendSwapRow {
   pkScript: string
   lockupAddress: string
   refundPkScript: string
-  emulatorPubkey: string
+  emulatorPubkey: string | null
+  contractVersion?: string | null
   /**
    * The client's own refund key, hex x-only pubkey. Required on every row
    * created after the client-unilateral refund leaf shipped — the onchain
@@ -189,9 +190,10 @@ const toRow = (raw: Raw): OnchainSendSwapRow => ({
   pkScript: String(raw.pk_script),
   lockupAddress: String(raw.lockup_address),
   refundPkScript: String(raw.refund_pk_script),
-  emulatorPubkey: String(raw.emulator_pubkey),
+  emulatorPubkey: raw.emulator_pubkey === '' ? null : text(raw.emulator_pubkey),
   clientRefundPubkey: String(raw.client_refund_pubkey),
   receiverPkScript: String(raw.receiver_pk_script),
+  contractVersion: text(raw.contract_version),
   nonInteractiveParameters:
     raw.non_interactive_parameters === null || raw.non_interactive_parameters === undefined
       ? null
@@ -238,7 +240,8 @@ export interface OnchainQuoteRecord {
   pkScript: string
   lockupAddress: string
   refundPkScript: string
-  emulatorPubkey: string
+  emulatorPubkey: string | null
+  contractVersion?: string | null
   /**
    * The client's own refund key, hex x-only pubkey. Required on every row
    * created after the client-unilateral refund leaf shipped — the onchain
@@ -372,7 +375,7 @@ export class OnchainSendSwapStore extends BaseSwapStore<OnchainSendSwapRow, Onch
       quote.pkScript,
       quote.lockupAddress,
       quote.refundPkScript,
-      quote.emulatorPubkey,
+      quote.emulatorPubkey ?? '',
       quote.clientRefundPubkey,
       quote.receiverPkScript,
       quote.nonInteractiveParameters ? '1' : null,
@@ -383,6 +386,7 @@ export class OnchainSendSwapStore extends BaseSwapStore<OnchainSendSwapRow, Onch
       quote.onchainAddress,
       quote.onchainPkScript,
       quote.rfqId ?? null,
+      quote.contractVersion ?? null,
     ])
     await this.recordEvent(quote.id, null, 'quoted', null)
     return this.get(quote.id)

@@ -130,14 +130,16 @@ export const cardOmissions = (source: CardSource): string[] => {
     )
     .map((policy) => `${policy.corridor} requires the open-RFQ inline card; the legacy published card stays version 0`)
   return [
-    ...CORRIDORS.filter(
-      (corridor) =>
-        source.bootPolicy.corridorEnabled[corridor] &&
-        !rfqContractEnabled(source.bootPolicy.rfqContractVersions, descriptorFor(corridor).contractVersion),
-    ).map(
-      (corridor) =>
-        `${corridor} is enabled but omitted: contract version ${descriptorFor(corridor).contractVersion} is not in rfq.contractVersions`,
-    ),
+    ...CORRIDORS.flatMap((corridor) => {
+      const { contractVersion, contractVersions } = descriptorFor(corridor)
+      const enabled = (version: string) => rfqContractEnabled(source.bootPolicy.rfqContractVersions, version)
+      if (!source.bootPolicy.corridorEnabled[corridor] || enabled(contractVersion)) return []
+      const explicit = contractVersions?.filter(enabled) ?? []
+      if (explicit.length > 0) {
+        return [`${corridor} is omitted from the legacy card. Explicit RFQs can negotiate ${explicit.join(', ')}.`]
+      }
+      return [`${corridor} is enabled but omitted: contract version ${contractVersion} is not in rfq.contractVersions`]
+    }),
     ...(unavailableRfq.some((market) => !isTwoAssetMarket(market))
       ? [`asset RFQ markets are omitted: none of ${ASSET_RFQ_CONTRACT_VERSIONS.join(', ')} is in rfq.contractVersions`]
       : []),

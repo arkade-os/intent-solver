@@ -162,6 +162,7 @@ const intentCoinsFor = (
         tapTree,
         forfeitTapLeafScript: leaf,
         intentTapLeafScript: leaf,
+        arkadeTweaks: script.arkadeTweaks('nonInteractiveRefund'),
       }) as unknown as ExtendedVirtualCoin,
   )
   return feeCoin ? [...lockups, feeCoin] : lockups
@@ -282,8 +283,7 @@ export const refundSweptSwapScript = async (
   refundPkScript: Uint8Array,
 ): Promise<string> => {
   if (swept.length === 0) throw new Error('nothing to refund: no swept outputs')
-  const committed = script.vhtlcOptions.nonInteractiveParameters?.senderPkScript
-  if (!committed || hex.encode(committed) !== hex.encode(refundPkScript)) {
+  if (hex.encode(script.senderPkScript) !== hex.encode(refundPkScript)) {
     throw new Error(`refund destination ${hex.encode(refundPkScript)} is not the one this covenant pays out to`)
   }
   // REFUSED, not carried: an asset packet declares a per-output split this
@@ -328,10 +328,10 @@ export const refundSweptSwapScript = async (
     ])
     const signedProof = await ctx.identity.sign(proof)
 
-    const covenantKey = script.vhtlcOptions.nonInteractiveParameters?.emulatorPubkey
+    const covenantKey = script.emulatorKey
     // arkd introspects an Arkade proof itself once it holds the covenant's co-signer key.
     const introSignedProof =
-      covenantKey && operatorHolds(hex.encode(covenantKey), info)
+      script.arkadeHtlc || (covenantKey && operatorHolds(hex.encode(covenantKey), info))
         ? base64.encode(signedProof.toPSBT())
         : await new RestEmulatorProvider(emulatorUrl).submitIntent({
             proof: base64.encode(signedProof.toPSBT()),

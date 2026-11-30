@@ -18,6 +18,7 @@
  * third-party code from the host's point of view.
  */
 import { ArkAddress } from '@arkade-os/sdk'
+import { RFQ_ARKADE_HTLC_V1 } from '@arkade-os/solver-core/core/rfqContract.js'
 import { hex } from '@scure/base'
 import { lockupDeadlineFor } from '@arkade-os/solver-core/core/send.js'
 import {
@@ -113,6 +114,7 @@ export const respondToLightningReceiveRfqRequest = async (
     emulatorPubkey: request.profile.emulator_pubkey,
     rfqId: request.rfq_id,
     requesterKey: options?.requesterKey,
+    contractVersion: options?.contractVersion,
   })
   if (outcome.accepted) {
     return {
@@ -128,7 +130,7 @@ export const respondToLightningRfqRequest = async (
   store: SwapStore,
   payload: unknown,
   /** The transport's requester identity, for quote admission control. */
-  options?: { requesterKey?: string },
+  options?: QuoteOptions,
 ): Promise<RfqOutcome> => {
   const parsed = parseRfq(RfqRequest, payload, RFQ_PAIR_SEND, 'rfq_request schema')
   if ('invalid' in parsed) return parsed.invalid
@@ -200,6 +202,7 @@ export const respondToLightningRfqRequest = async (
     outcome = await service.quote(request.profile.invoice, request.profile.refund_address, {
       rfqId: request.rfq_id,
       requesterKey: options?.requesterKey,
+      contractVersion: options?.contractVersion,
       clientRefundPubkey: request.profile.client_refund_pubkey,
       emulatorPubkey: request.profile.emulator_pubkey,
     })
@@ -242,9 +245,11 @@ export const respondToLightningRfqRequest = async (
       existing?.state === 'quoted' &&
       existing.clientRefundPubkey === request.profile.client_refund_pubkey &&
       existing.refundPkScript === hex.encode(ArkAddress.decode(request.profile.refund_address).pkScript) &&
-      // A refused key is null too, and must not match a row quoted before the column existed.
-      existing.emulatorPubkey !== null &&
-      existing.emulatorPubkey === (await service.cosignerKey(request.profile.emulator_pubkey))
+      (options?.contractVersion === RFQ_ARKADE_HTLC_V1
+        ? existing.contractVersion === RFQ_ARKADE_HTLC_V1 && request.profile.emulator_pubkey === undefined
+        : existing.contractVersion == null &&
+          existing.emulatorPubkey !== null &&
+          existing.emulatorPubkey === (await service.cosignerKey(request.profile.emulator_pubkey)))
     ) {
       return {
         kind: 'quote',
@@ -297,6 +302,7 @@ export const respondToOnchainRfqRequest = async (
     emulatorPubkey: request.profile.emulator_pubkey,
     rfqId: request.rfq_id,
     requesterKey: options?.requesterKey,
+    contractVersion: options?.contractVersion,
   })
   if (outcome.accepted) {
     return { kind: 'quote', payload: onchainRfqQuotePayload(outcome.swap, outcome.lockupDeadline, request.rfq_id) }

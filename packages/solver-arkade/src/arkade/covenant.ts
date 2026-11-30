@@ -84,7 +84,8 @@
  * repo asked for it specifically.
  */
 
-import { arkade, VHTLC, type TapLeafScript } from '@arkade-os/sdk'
+import { ArkadeHTLC, arkade, VHTLC, type TapLeafScript } from '@arkade-os/sdk'
+import { hex } from '@scure/base'
 import {
   absoluteLocktimeUnit,
   assertAbsoluteLocktime,
@@ -214,7 +215,7 @@ export interface NonInteractiveParameters {
   legacy?: 'preTimelockedRefund'
 }
 
-export interface CovenantSwapParams {
+interface LockupParams {
   /** Provider x-only key — the receiver on this leg. */
   receiver: XOnlyKey
   /** Arkade server x-only key. */
@@ -241,14 +242,18 @@ export interface CovenantSwapParams {
    * three-tier ladder `claimDelay`/`clientRefundDelay` already come from.
    */
   refundWithoutServerDelay: number
-  /**
-   * The emulator covenant suite. REQUIRED — this service's lockup is
-   * definitionally the covenant one; there is no six-leaf shape here.
-   */
-  nonInteractiveParameters: NonInteractiveParameters
 }
 
-/** A `VHTLC.ScriptV2` under this file's accessor names — see the mapping table in the header. */
+export type LockupCovenant =
+  | { nonInteractiveParameters: NonInteractiveParameters; arkadeHtlc?: never }
+  | {
+      nonInteractiveParameters?: never
+      arkadeHtlc: Pick<NonInteractiveParameters, 'receiverPkScript' | 'senderPkScript'> & { amountSats: number }
+      asset?: never
+    }
+
+export type CovenantSwapParams = LockupParams & LockupCovenant
+
 export class CovenantSwapScript {
   readonly pkScript: Uint8Array
   readonly claimScript: string
@@ -264,15 +269,32 @@ export class CovenantSwapScript {
   readonly nonInteractiveClaimScript: string | undefined
   /** The ArkadeScript `nonInteractiveClaim`'s covenant key commits to. */
   readonly nonInteractiveClaimArkadeScript: Uint8Array | undefined
-  /**
-   * The `VHTLC.ScriptV2` options this script was built from, for CONTRACT
-   * REGISTRATION only: `ContractManager` refuses a row whose stored params do
-   * not re-derive its script, so it must get these exact options rather than a
-   * second set assembled from the same row.
-   */
-  readonly vhtlcOptions: VHTLC.Options
+  readonly serverKey: Uint8Array
+  readonly preimageHash: Uint8Array
+  readonly senderPkScript: Uint8Array
+  readonly receiverPkScript: Uint8Array
+  readonly emulatorKey: Uint8Array | undefined
+  readonly arkadeHtlc: ReturnType<typeof ArkadeHTLC.script> | undefined
+  private readonly extended?: InstanceType<typeof VHTLC.ScriptV2>
 
-  private readonly extended: InstanceType<typeof VHTLC.ScriptV2>
+  get vhtlcOptions(): VHTLC.Options {
+    return this.legacy.options
+  }
+
+  private get legacy(): InstanceType<typeof VHTLC.ScriptV2> {
+    if (!this.extended) throw new Error('ArkadeHTLC has no VHTLC options')
+    return this.extended
+  }
+
+  private arkadePath(name: string): arkade.CompiledProgramFunction {
+    const path = this.arkadeHtlc?.functionByName(name)
+    if (!path) throw new Error(`missing ArkadeHTLC leaf ${name}`)
+    return path
+  }
+
+  arkadeTweaks(name: string): Uint8Array[] | undefined {
+    return this.arkadeHtlc?.arkadeTweaks(this.arkadePath(name))
+  }
 
   constructor(params: CovenantSwapParams) {
     // The locktime's unit is whatever its own magnitude says: this validates the value
@@ -282,8 +304,12 @@ export class CovenantSwapScript {
     // stops the two disagreeing.
     assertAbsoluteLocktime(params.refundLocktime, 'refundLocktime', absoluteLocktimeUnit(params.refundLocktime))
     assertEncodableDelay('claimDelay', params.claimDelay)
-    const covenants = params.nonInteractiveParameters
-    if (covenants.emulatorPubkey.length !== 32 && covenants.emulatorPubkey.length !== 33) {
+    const covenants = params.arkadeHtlc ?? params.nonInteractiveParameters
+    if (
+      'emulatorPubkey' in covenants &&
+      covenants.emulatorPubkey.length !== 32 &&
+      covenants.emulatorPubkey.length !== 33
+    ) {
       throw new Error(`emulator pubkey must be 32 or 33 bytes, got ${covenants.emulatorPubkey.length}`)
     }
     if (params.preimageHash.length !== 20) {
@@ -318,9 +344,12 @@ export class CovenantSwapScript {
       type: relativeDelayFrom(value).unit,
       value: BigInt(value),
     })
-    this.extended = new VHTLC.ScriptV2({
-      // Kept as one object literal, read back below through the script's own
-      // `options`, so registration can never be handed a second, drifted copy.
+    this.serverKey = params.server
+    this.preimageHash = params.preimageHash
+    this.senderPkScript = covenants.senderPkScript
+    this.receiverPkScript = covenants.receiverPkScript
+    this.emulatorKey = params.nonInteractiveParameters?.emulatorPubkey
+    const options = {
       sender: params.client,
       receiver: params.receiver,
       server: params.server,
@@ -329,7 +358,31 @@ export class CovenantSwapScript {
       unilateralClaimDelay: delay(params.claimDelay),
       unilateralRefundDelay: delay(params.refundWithoutServerDelay),
       unilateralRefundWithoutReceiverDelay: delay(params.clientRefundDelay),
-      nonInteractiveParameters: covenants,
+    }
+    if (params.arkadeHtlc) {
+      this.arkadeHtlc = ArkadeHTLC.script({
+        ...options,
+        amount: BigInt(params.arkadeHtlc.amountSats),
+        receiverScript: covenants.receiverPkScript.slice(2),
+        senderScript: covenants.senderPkScript.slice(2),
+      })
+      const leaf = (name: string) => hex.encode(this.arkadePath(name).leafScript)
+      this.pkScript = this.arkadeHtlc.pkScript
+      this.claimScript = leaf('claim')
+      this.refundScript = leaf('nonInteractiveRefund')
+      this.unilateralClaimScript = leaf('unilateralClaim')
+      this.refundUnilateralScript = leaf('unilateralRefundWithoutReceiver')
+      this.refundCollaborativeScript = leaf('refund')
+      this.refundWithoutServerScript = leaf('unilateralRefund')
+      this.refundWithoutReceiverScript = leaf('refundWithoutReceiver')
+      this.nonInteractiveClaimScript = leaf('nonInteractiveClaim')
+      this.refundArkadeScript = this.arkadePath('nonInteractiveRefund').arkadeScript!
+      this.nonInteractiveClaimArkadeScript = this.arkadePath('nonInteractiveClaim').arkadeScript!
+      return
+    }
+    this.extended = new VHTLC.ScriptV2({
+      ...options,
+      nonInteractiveParameters: params.nonInteractiveParameters,
       // CANONICAL order, the same name the SDK gives these bytes: it reverses
       // them for `INSPECTOUTASSETLOOKUP` itself, and pre-reversing here fails
       // the covenant as a bare `OP_VERIFY failed`.
@@ -348,39 +401,42 @@ export class CovenantSwapScript {
     this.refundWithoutReceiverScript = this.extended.refundWithoutReceiverScript
     this.nonInteractiveClaimScript = this.extended.nonInteractiveClaimScript
     this.nonInteractiveClaimArkadeScript = this.extended.nonInteractiveClaimArkadeScript
-    this.vhtlcOptions = this.extended.options
   }
 
   address(hrp: string, serverKey: Uint8Array): ReturnType<InstanceType<typeof arkade.ArkadeProgramScript>['address']> {
-    return this.extended.address(hrp, serverKey)
+    return (this.arkadeHtlc ?? this.legacy).address(hrp, serverKey)
   }
 
   encode(): Uint8Array {
-    return this.extended.encode()
+    return (this.arkadeHtlc ?? this.legacy).encode()
   }
 
   claim(): TapLeafScript {
-    return this.extended.claim()
+    return this.arkadeHtlc ? this.arkadePath('claim').tapLeafScript : this.legacy.claim()
   }
 
   refund(): TapLeafScript {
-    return this.extended.nonInteractiveRefund()[0]
+    return this.arkadeHtlc
+      ? this.arkadePath('nonInteractiveRefund').tapLeafScript
+      : this.legacy.nonInteractiveRefund()[0]
   }
 
   unilateralClaim(): TapLeafScript {
-    return this.extended.unilateralClaim()
+    return this.arkadeHtlc ? this.arkadePath('unilateralClaim').tapLeafScript : this.legacy.unilateralClaim()
   }
 
   refundUnilateral(): TapLeafScript {
-    return this.extended.unilateralRefundWithoutReceiver()
+    return this.arkadeHtlc
+      ? this.arkadePath('unilateralRefundWithoutReceiver').tapLeafScript
+      : this.legacy.unilateralRefundWithoutReceiver()
   }
 
   refundCollaborative(): TapLeafScript {
-    return this.extended.refund()
+    return this.arkadeHtlc ? this.arkadePath('refund').tapLeafScript : this.legacy.refund()
   }
 
   refundWithoutServer(): TapLeafScript {
-    return this.extended.unilateralRefund()
+    return this.arkadeHtlc ? this.arkadePath('unilateralRefund').tapLeafScript : this.legacy.unilateralRefund()
   }
 
   /**
@@ -398,11 +454,13 @@ export class CovenantSwapScript {
    * new timing rule.
    */
   refundWithoutReceiver(): TapLeafScript {
-    return this.extended.refundWithoutReceiver()
+    return this.arkadeHtlc
+      ? this.arkadePath('refundWithoutReceiver').tapLeafScript
+      : this.legacy.refundWithoutReceiver()
   }
 
   nonInteractiveClaim(): TapLeafScript {
-    return this.extended.nonInteractiveClaim()[0]
+    return this.arkadeHtlc ? this.arkadePath('nonInteractiveClaim').tapLeafScript : this.legacy.nonInteractiveClaim()[0]
   }
 
   /**
@@ -416,6 +474,6 @@ export class CovenantSwapScript {
    * `pkScript` actually commits to.
    */
   get leafCount(): number {
-    return this.extended.leaves.length
+    return (this.arkadeHtlc ?? this.legacy).leaves.length
   }
 }

@@ -31,6 +31,7 @@ const SEND_SWAP_COLUMNS = `
   client_refund_pubkey          TEXT,
   receiver_pk_script            TEXT,
   non_interactive_parameters TEXT,
+  contract_version               TEXT,
   refund_ark_txid               TEXT,
   refund_outcome                TEXT,
   refund_attempt                TEXT,
@@ -122,6 +123,7 @@ export const ADDED_COLUMNS: readonly (readonly [column: string, type: string])[]
   ['payment_evidence', 'TEXT'],
   ['payment_failure_reason', 'TEXT'],
   ['non_interactive_parameters', 'TEXT'],
+  ['contract_version', 'TEXT'],
   ['quoted_routing_fee_sats', 'INTEGER'],
   // Nothing reads or writes it; kept because dropping a column is a table rebuild.
   ['fee_handle', 'TEXT'],
@@ -180,8 +182,8 @@ export const insertQuote = `INSERT INTO send_swap (
         quoted_refund_deadline, refund_locktime, sender_pubkey, receiver_pubkey, server_pubkey,
         claim_delay, refund_delay, refund_without_receiver_delay, pk_script, lockup_address,
         refund_pk_script, emulator_pubkey, client_refund_pubkey, receiver_pk_script,
-        non_interactive_parameters, quoted_routing_fee_sats, rfq_id
-      ) SELECT ?, 'quoted', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        non_interactive_parameters, quoted_routing_fee_sats, rfq_id, contract_version
+      ) SELECT ?, 'quoted', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
       WHERE NOT EXISTS (
         SELECT 1 FROM send_swap WHERE payment_hash = ?
         AND (state != 'refused' OR (COALESCE(lockup_value, 0) > 0 AND refund_outcome IS NULL))

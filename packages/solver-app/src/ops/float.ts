@@ -44,7 +44,7 @@ import {
   registeredLockupDeadlines,
   renewExpiringVtxos,
   runVtxoLifecycle,
-  LOCKUP_CONTRACT_TYPE,
+  LOCKUP_CONTRACT_TYPES,
   RENEWAL_THRESHOLD_MS,
   type BlockedLockupOutput,
   type LockupDeadline,
@@ -116,7 +116,7 @@ export const lockupDeadlinesOf = async (services: Services): Promise<readonly Lo
   // `getContracts`, never `getContractsWithVtxos`: that one re-syncs against
   // the indexer (every call, with `vtxoSyncMaxAgeMs` unset) and rethrows a
   // non-retryable answer. Only the stored params are read here, already local.
-  const registered = await manager.getContracts({ type: [LOCKUP_CONTRACT_TYPE] })
+  const registered = await manager.getContracts({ type: LOCKUP_CONTRACT_TYPES })
   return [
     ...rows.map((row) => ({
       script: row.pkScript,

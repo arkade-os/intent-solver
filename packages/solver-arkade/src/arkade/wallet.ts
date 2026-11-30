@@ -64,6 +64,8 @@ import { createReservationLedger, type ReservationLedger } from './reservations.
 export interface ClaimableScript {
   claim(): TapLeafScript
   encode(): Uint8Array
+  arkadeTweaks?(name: string): Uint8Array[] | undefined
+  readonly serverKey?: Uint8Array
   readonly vhtlcOptions: { readonly server: Uint8Array }
 }
 
@@ -701,6 +703,7 @@ export const claimSwapScriptDetailed = async (
       value: output.value,
       tapLeafScript: script.claim(),
       tapTree: script.encode(),
+      arkadeTweaks: script.arkadeTweaks?.('claim'),
     })),
     outputs: [
       { script: ArkAddress.decode(destination).pkScript, amount: BigInt(totalValue(inputs)) },
@@ -708,7 +711,7 @@ export const claimSwapScriptDetailed = async (
     ],
     serverUnrollScript: ctx.wallet.serverUnrollScript,
     // The leaf's own key, not the wallet's live one: a lockup quoted before a signer rotation is co-signed under it.
-    verifyServerSignatures: { serverPubkey: script.vhtlcOptions.server },
+    verifyServerSignatures: { serverPubkey: script.serverKey ?? script.vhtlcOptions.server },
   })
   return { txid, inputsActuallySubmitted: inputs }
 }
@@ -913,6 +916,7 @@ export const refundSwapScript = async (
       value: output.value,
       tapLeafScript: script.refund(),
       tapTree: script.encode(),
+      arkadeTweaks: script.arkadeTweaks('nonInteractiveRefund'),
     })),
     // One output PER input, index-aligned: the covenant inspects the output at
     // the CURRENT INPUT'S index (PUSHCURRENTINPUTINDEX ... INSPECTOUTPUTSCRIPTPUBKEY),
@@ -968,8 +972,11 @@ export const refundSwapScript = async (
     }
   }
 
-  const covenantKey = script.vhtlcOptions.nonInteractiveParameters?.emulatorPubkey
-  if (covenantKey && operatorHolds(hex.encode(covenantKey), await ctx.wallet.arkProvider.getInfo())) {
+  const covenantKey = script.emulatorKey
+  if (
+    script.arkadeHtlc ||
+    (covenantKey && operatorHolds(hex.encode(covenantKey), await ctx.wallet.arkProvider.getInfo()))
+  ) {
     const response = await ctx.wallet.arkProvider.submitTx(
       base64.encode(signedArkTx.toPSBT()),
       checkpoints.map((c) => base64.encode(c.toPSBT())),
@@ -1053,12 +1060,13 @@ export const refundWithoutReceiverSwapScript = async (
       value: output.value,
       tapLeafScript: script.refundWithoutReceiver(),
       tapTree: script.encode(),
+      arkadeTweaks: script.arkadeTweaks('refundWithoutReceiver'),
     })),
     outputs: [
       { script: refundPkScript, amount: BigInt(totalValue(inputs)) },
       ...(assetPacket ? [Extension.create([assetPacket]).txOut()] : []),
     ],
     serverUnrollScript: ctx.wallet.serverUnrollScript,
-    verifyServerSignatures: { serverPubkey: script.vhtlcOptions.server },
+    verifyServerSignatures: { serverPubkey: script.serverKey },
   })
 }

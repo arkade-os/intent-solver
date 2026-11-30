@@ -8,6 +8,7 @@
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { AdmissionControl } from '@arkade-os/solver-core/core/admission.js'
+import { RFQ_ARKADE_HTLC_V1, RFQ_CONTRACT_VERSIONS } from '@arkade-os/solver-core/core/rfqContract.js'
 import { schnorr } from '@noble/curves/secp256k1.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { hex } from '@scure/base'
@@ -15,6 +16,7 @@ import { SendSwapService, type ArkadeOps } from '@arkade-os/solver-corridors/sen
 import { OnchainSendSwapService } from '@arkade-os/solver-corridors/send/onchainOrchestrator.js'
 import { CovenantSwapScript } from '@arkade-os/solver-arkade/arkade/covenant.js'
 import { SwapStore } from '@arkade-os/solver-corridors/db/swaps.js'
+import { covenantScriptFromRow } from '@arkade-os/solver-arkade/arkade/covenantRow.js'
 import { QUOTE_RATE_LIMIT, QUOTE_RATE_WINDOW_SECONDS, RateLimiter } from '@arkade-os/solver-core/core/rateLimit.js'
 import { OnchainSendSwapStore } from '@arkade-os/solver-corridors/db/onchainSwaps.js'
 import { ReceiveSwapStore } from '@arkade-os/solver-corridors/db/receiveSwaps.js'
@@ -149,7 +151,14 @@ beforeEach(async () => {
     refundDestinationScript: Uint8Array.from([0x51, 0x20, ...new Uint8Array(32).fill(1)]),
     now: () => clock,
   })
-  app = buildAppFrom({ service, store, onchainService, onchainStore, network: 'bitcoin' })
+  app = buildAppFrom({
+    service,
+    store,
+    onchainService,
+    onchainStore,
+    network: 'bitcoin',
+    rfqContractVersions: new Set([...RFQ_CONTRACT_VERSIONS, RFQ_ARKADE_HTLC_V1]),
+  })
 })
 afterEach(async () => {
   await store.close()
@@ -181,6 +190,27 @@ const shapeOf = (payload: Record<string, unknown>): Record<string, string> =>
   )
 
 describe('POST /v1/swap with rfq_request', () => {
+  it('opts into an ArkadeHTLC send and persists the version needed to reload it', async () => {
+    const request = rfqRequest({ contract_versions: [RFQ_ARKADE_HTLC_V1] })
+    const response = await post(request)
+    expect(response.status).toBe(201)
+    const quote = (await response.json()) as { profile: { lockup_address: string } }
+    expect(quote).toMatchObject({ contract_version: RFQ_ARKADE_HTLC_V1, profile: { amount: '2100' } })
+    expect(quote.profile).not.toHaveProperty('emulator_pubkey')
+    const row = await store.findByRfqId(RFQ_ID)
+    expect(row).toMatchObject({ contractVersion: RFQ_ARKADE_HTLC_V1, emulatorPubkey: null })
+    const lockup = covenantScriptFromRow(row!)
+    expect(lockup.address('ark', keyBytes(3)).encode()).toEqual(quote.profile.lockup_address)
+    expect(lockup.arkadeTweaks('claim')).toHaveLength(2)
+    expect(await (await post(request)).json()).toEqual(quote)
+  })
+
+  it('does not substitute a baseline lockup when the request opts into ArkadeHTLC on the same invoice', async () => {
+    expect((await post(rfqRequest())).status).toBe(201)
+    const response = await post(rfqRequest({ contract_versions: [RFQ_ARKADE_HTLC_V1] }))
+    expect(await response.json()).toMatchObject({ type: 'rfq_refusal', reason: 'quote_conflict' })
+  })
+
   it('quotes: binding fields top-level, compare-only fields in profile, exact key set', async () => {
     const res = await post(rfqRequest())
     expect(res.status).toBe(201)

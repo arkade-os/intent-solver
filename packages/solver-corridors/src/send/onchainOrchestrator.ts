@@ -35,6 +35,7 @@ import type { Limits } from '@arkade-os/solver-core/core/limits.js'
 import { FREE, type Fee } from '@arkade-os/solver-core/core/corridorPolicy.js'
 import { fixedFeePricing, type PricingStrategy } from '@arkade-os/solver-core/core/pricing.js'
 import { paymentHashFromPreimage } from '@arkade-os/solver-core/core/preimage.js'
+import { RFQ_ARKADE_HTLC_V1 } from '@arkade-os/solver-core/core/rfqContract.js'
 import { arkadeAddressPkScript, clientFundedLockupScript } from '@arkade-os/solver-arkade/arkade/quoteLockup.js'
 import { claimOutputs, satsOutputs, type FundedOutput } from '@arkade-os/solver-arkade/arkade/wallet.js'
 import { quoteCosignerKey } from '@arkade-os/solver-arkade/arkade/cosignerKey.js'
@@ -173,6 +174,7 @@ export interface OnchainQuoteRequest {
   clientRefundPubkey: string
   /** The co-signer key the client derived with, x-only. Absent: the default. */
   emulatorPubkey?: string
+  contractVersion?: string
   rfqId?: string
 }
 
@@ -259,6 +261,8 @@ export const covenantRowFor = (row: OnchainSendSwapRow): CovenantScriptRow => ({
   refundLocktime: row.refundLocktime,
   claimDelay: row.claimDelay,
   emulatorPubkey: row.emulatorPubkey,
+  contractVersion: row.contractVersion,
+  amountSats: row.amountSats,
   refundPkScript: row.refundPkScript,
   pkScript: row.pkScript,
   clientRefundPubkey: row.clientRefundPubkey,
@@ -364,8 +368,12 @@ export class OnchainSendSwapService {
     if (request.requesterKey !== undefined && !this.quoteLimiter.take(request.requesterKey)) {
       return { accepted: false, reason: 'rate_limited' }
     }
-    const emulatorPubkey = await quoteCosignerKey(arkade, request.emulatorPubkey)
-    if (emulatorPubkey === null) return { accepted: false, reason: 'unsupported_emulator_pubkey' }
+    const arkadeHtlc = request.contractVersion === RFQ_ARKADE_HTLC_V1
+    if (arkadeHtlc && request.emulatorPubkey !== undefined) {
+      return { accepted: false, reason: 'unsupported_emulator_pubkey' }
+    }
+    const emulatorPubkey = arkadeHtlc ? null : await quoteCosignerKey(arkade, request.emulatorPubkey)
+    if (!arkadeHtlc && emulatorPubkey === null) return { accepted: false, reason: 'unsupported_emulator_pubkey' }
     // RESERVED, not merely observed: the row below is what makes this swap
     // visible to `totalCommitted()`, and until it lands a concurrent quote
     // would read the same headroom and take it too. Held until the
@@ -382,7 +390,11 @@ export class OnchainSendSwapService {
     }
     try {
       // The client's solo refund leaf has no CLTV: opening before our last claim, they could unroll, refund, then claim the HTLC.
-      const ladder = unilateralLadderFor(arkade.delays, arkadeClaimDeadline(acceptance.htlcLocktime), this.now())
+      const ladder = unilateralLadderFor(
+        arkade.delays,
+        arkadeHtlc ? acceptance.refundLocktime : arkadeClaimDeadline(acceptance.htlcLocktime),
+        this.now(),
+      )
       const serverKey = hex.decode(arkade.serverPubkey)
       const arkadeScript = clientFundedLockupScript(
         { ...arkade, emulatorPubkey },
@@ -393,6 +405,7 @@ export class OnchainSendSwapService {
           clientRefundPubkey: request.clientRefundPubkey,
           refundPkScript,
         },
+        arkadeHtlc ? giveSats : undefined,
       )
 
       // acceptance.htlcLocktime is ALREADY an absolute unix-seconds CLTV
@@ -435,9 +448,10 @@ export class OnchainSendSwapService {
           lockupAddress: arkadeScript.address(arkade.hrp, serverKey).encode(),
           refundPkScript: hex.encode(refundPkScript),
           emulatorPubkey,
+          contractVersion: arkadeHtlc ? RFQ_ARKADE_HTLC_V1 : undefined,
           clientRefundPubkey: request.clientRefundPubkey,
           receiverPkScript: arkade.receiverPkScript,
-          nonInteractiveParameters: true,
+          nonInteractiveParameters: !arkadeHtlc,
           payoutPubkey: request.payoutPubkey,
           htlcPubkey,
           htlcLocktime: acceptance.htlcLocktime,

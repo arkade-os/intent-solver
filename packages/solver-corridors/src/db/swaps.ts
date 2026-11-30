@@ -99,6 +99,7 @@ export interface SendSwapRow {
   refundPkScript: string | null
   /** Emulator pubkey the refund covenant was built against, hex. Null on legacy rows. */
   emulatorPubkey: string | null
+  contractVersion?: string | null
   /**
    * The client's own refund key, hex x-only pubkey. Present only for rows
    * quoted via the RFQ family after the client-unilateral refund leaf
@@ -243,6 +244,7 @@ const toRow = (raw: Raw): SendSwapRow => ({
   emulatorPubkey: raw.emulator_pubkey === null ? null : String(raw.emulator_pubkey),
   clientRefundPubkey: text(raw.client_refund_pubkey),
   receiverPkScript: text(raw.receiver_pk_script),
+  contractVersion: text(raw.contract_version),
   nonInteractiveParameters:
     raw.non_interactive_parameters === null || raw.non_interactive_parameters === undefined
       ? null
@@ -290,7 +292,8 @@ export interface QuoteRecord {
   pkScript: string
   lockupAddress: string
   refundPkScript?: string
-  emulatorPubkey?: string
+  emulatorPubkey?: string | null
+  contractVersion?: string
   clientRefundPubkey?: string
   receiverPkScript?: string
   /**
@@ -469,6 +472,7 @@ export class SwapStore extends BaseSwapStore<SendSwapRow, SendSwapState> {
       quote.nonInteractiveParameters ? '1' : null,
       quote.quotedRoutingFeeSats ?? null,
       quote.rfqId ?? null,
+      quote.contractVersion ?? null,
       quote.paymentHash,
     ])
     // `WHERE NOT EXISTS`, not an index: a lost race is zero changes, never a driver error.

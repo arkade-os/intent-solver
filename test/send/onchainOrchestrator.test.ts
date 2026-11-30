@@ -4,6 +4,8 @@ import { schnorr } from '@noble/curves/secp256k1.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { hex } from '@scure/base'
 import { SigHash, Transaction } from '@scure/btc-signer'
+import { deriveOnchainSend, type RfqQuote } from '@arkade-os/swap/protocol'
+import { RFQ_ARKADE_HTLC_V1 } from '@arkade-os/solver-core/core/rfqContract.js'
 import {
   OnchainSendSwapService,
   covenantRowFor,
@@ -224,6 +226,35 @@ describe('OnchainSendSwapService', () => {
     if (!quoted.accepted) throw new Error('expected acceptance')
     return quoted.swap
   }
+
+  it('negotiates the Arkade lockup and keeps the baseline L1 address', async () => {
+    const request = { paymentHash, amountSats: 50_000, payoutPubkey, refundAddress: REFUND_ADDRESS, clientRefundPubkey }
+    deps.arkade.delays = deriveUnilateralDelays(2048)
+    const outcome = await service.quote({ ...request, contractVersion: RFQ_ARKADE_HTLC_V1 })
+    if (!outcome.accepted) throw new Error(`quote refused: ${outcome.reason}`)
+    const row = await deps.store.get(outcome.swap.id)
+    const quote = onchainRfqQuotePayload(row, outcome.lockupDeadline, 'onchain-quote') as unknown as RfqQuote
+    expect(row).toMatchObject({ contractVersion: RFQ_ARKADE_HTLC_V1, emulatorPubkey: null })
+    expect(quote.profile.amount).toBe(String(row.amountSats))
+    const client = deriveOnchainSend(
+      {
+        quote,
+        paymentHash,
+        payoutPubkey: hex.decode(payoutPubkey),
+        operatorPubkey: hex.decode(row.serverPubkey),
+        emulatorPubkey: new Uint8Array(),
+        claimDelay: row.claimDelay,
+        hrp: 'tark',
+        now,
+        l1Network: 'regtest',
+        refundAddress: REFUND_ADDRESS,
+        senderPubkey: hex.decode(clientRefundPubkey),
+      },
+      RFQ_ARKADE_HTLC_V1,
+    )
+    expect(client.swapPkScript).toEqual(covenantScriptFromRow(covenantRowFor(row)).pkScript)
+    expect(client.htlc.address).toBe(row.onchainAddress)
+  })
 
   it("keeps the client's solo refund shut until the last Arkade claim, however short the base ladder", async () => {
     const swap = await quoteSwap()

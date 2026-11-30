@@ -50,7 +50,8 @@ import { fixedFeePricing, type PricingStrategy } from '@arkade-os/solver-core/co
 import { RFQ_PAIR_RECEIVE } from '../wire/lightningReceivePayloads.js'
 import { scriptHashFromPaymentHash } from '@arkade-os/solver-core/core/preimage.js'
 import { CovenantSwapScript } from '@arkade-os/solver-arkade/arkade/covenant.js'
-import { arkadeAddressPkScript } from '@arkade-os/solver-arkade/arkade/quoteLockup.js'
+import { RFQ_ARKADE_HTLC_V1 } from '@arkade-os/solver-core/core/rfqContract.js'
+import { arkadeAddressPkScript, lockupCovenant } from '@arkade-os/solver-arkade/arkade/quoteLockup.js'
 import { satsOutputs, type FundedOutput } from '@arkade-os/solver-arkade/arkade/wallet.js'
 import { quoteCosignerKey } from '@arkade-os/solver-arkade/arkade/cosignerKey.js'
 import { unilateralExitRecourse } from '@arkade-os/solver-arkade/arkade/unilateralExit.js'
@@ -131,6 +132,8 @@ export const receiveCovenantRowFor = (row: ReceiveSwapRow): CovenantScriptRow =>
   refundLocktime: row.refundLocktime,
   claimDelay: row.claimDelay,
   emulatorPubkey: row.emulatorPubkey,
+  contractVersion: row.contractVersion,
+  amountSats: row.payoutSats,
   refundPkScript: row.solverRefundPkScript,
   pkScript: row.pkScript,
   clientRefundPubkey: row.solverPubkey,
@@ -261,6 +264,7 @@ export interface ReceiveQuoteRequest {
   claimPacket: string | null
   /** The co-signer key the client derived with, x-only. Absent: the default. */
   emulatorPubkey?: string
+  contractVersion?: string
   rfqId?: string
 }
 
@@ -392,8 +396,12 @@ export class ReceiveSwapService {
     if (request.requesterKey !== undefined && !this.quoteLimiter.take(request.requesterKey)) {
       return { accepted: false, reason: 'rate_limited' }
     }
-    const emulatorPubkey = await quoteCosignerKey(arkade, request.emulatorPubkey)
-    if (emulatorPubkey === null) return { accepted: false, reason: 'unsupported_emulator_pubkey' }
+    const arkadeHtlc = request.contractVersion === RFQ_ARKADE_HTLC_V1
+    if (arkadeHtlc && request.emulatorPubkey !== undefined) {
+      return { accepted: false, reason: 'unsupported_emulator_pubkey' }
+    }
+    const emulatorPubkey = arkadeHtlc ? null : await quoteCosignerKey(arkade, request.emulatorPubkey)
+    if (!arkadeHtlc && emulatorPubkey === null) return { accepted: false, reason: 'unsupported_emulator_pubkey' }
     // `totalCommitted()`, not this store's own `committedSats()`: the cap is
     // the HOUSE's, so a corridor must not be able to spend it four times over.
     // Kept across the merge with main's coupled-send check above, which is a
@@ -441,25 +449,23 @@ export class ReceiveSwapService {
         this.now,
         this.deps.chainTip,
       )
-      const script = new CovenantSwapScript({
-        receiver: hex.decode(request.payoutPubkey),
-        server: serverKey,
-        preimageHash: scriptHashFromPaymentHash(request.paymentHash),
-        refundLocktime,
-        claimDelay: arkade.delays.unilateralClaimDelay,
-        client: hex.decode(arkade.solverPubkey),
-        clientRefundDelay: arkade.delays.unilateralRefundWithoutReceiverDelay,
-        refundWithoutServerDelay: arkade.delays.unilateralRefundDelay,
-        // Every quote from here on carries the current, full covenant suite.
-        nonInteractiveParameters: {
-          emulatorPubkey: hex.decode(emulatorPubkey),
-          receiverPkScript: payoutPkScript,
-          senderPkScript: hex.decode(arkade.solverRefundPkScript),
-        },
-      })
-      if (request.claimPacket !== null && !claimPacketStamp(request.claimPacket, script)) {
-        return { accepted: false, reason: 'invalid_claim_packet' }
-      }
+      const scriptFor = () =>
+        new CovenantSwapScript({
+          receiver: hex.decode(request.payoutPubkey),
+          server: serverKey,
+          preimageHash: scriptHashFromPaymentHash(request.paymentHash),
+          refundLocktime,
+          claimDelay: arkade.delays.unilateralClaimDelay,
+          client: hex.decode(arkade.solverPubkey),
+          clientRefundDelay: arkade.delays.unilateralRefundWithoutReceiverDelay,
+          refundWithoutServerDelay: arkade.delays.unilateralRefundDelay,
+          ...lockupCovenant({
+            emulatorPubkey,
+            receiverPkScript: payoutPkScript,
+            senderPkScript: hex.decode(arkade.solverRefundPkScript),
+            amountSats: arkadeHtlc ? payoutSats : undefined,
+          }),
+        })
 
       // `E` is chosen here, not merely inspected at funding time. The final CLTV
       // delta is the one part of the htlc's deadline that is ours to set, and it
@@ -522,6 +528,10 @@ export class ReceiveSwapService {
         if (payoutSats <= 0) return { accepted: false, reason: 'fee_consumes_swap' }
         if (payoutSats < (arkade.minOutputSats ?? 0)) return { accepted: false, reason: 'payout_below_dust' }
       }
+      const script = scriptFor()
+      if (request.claimPacket !== null && !claimPacketStamp(request.claimPacket, script)) {
+        return { accepted: false, reason: 'invalid_claim_packet' }
+      }
       const held = await mint(holdSats)
       if (request.amountSide !== 'to' && held.payableSats !== giveSats) {
         await this.retireInvoice(request.paymentHash)
@@ -558,10 +568,11 @@ export class ReceiveSwapService {
           refundDelay: arkade.delays.unilateralRefundDelay,
           refundWithoutReceiverDelay: arkade.delays.unilateralRefundWithoutReceiverDelay,
           emulatorPubkey,
+          contractVersion: arkadeHtlc ? RFQ_ARKADE_HTLC_V1 : undefined,
           pkScript: hex.encode(script.pkScript),
           lockupAddress: script.address(arkade.hrp, serverKey).encode(),
           solverRefundPkScript: arkade.solverRefundPkScript,
-          nonInteractiveParameters: true,
+          nonInteractiveParameters: !arkadeHtlc,
           rfqId: request.rfqId,
         })
         try {

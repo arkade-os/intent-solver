@@ -1,6 +1,6 @@
 import type { Services } from './services.js'
 import { hex } from '@scure/base'
-import { LOCKUP_CONTRACT_TYPE, registeredLockupDeadlines } from '@arkade-os/solver-arkade/arkade/vtxoLifecycle.js'
+import { LOCKUP_CONTRACT_TYPES, registeredLockupDeadlines } from '@arkade-os/solver-arkade/arkade/vtxoLifecycle.js'
 import { json, messageOf, nowSeconds } from '@arkade-os/solver-core/util/poll.js'
 import { startCadence } from './cadence.js'
 import { createJoin, STALE_READ_MS, within } from './guardedRead.js'
@@ -809,7 +809,7 @@ export const recordBalanceCheckpoint = async (services: CheckpointServices): Pro
       // landing between the two reads skews one sample, and the one-checkpoint alert hold absorbs it.
       const lockups = await (
         await services.arkade.wallet.getContractManager()
-      ).getContractsWithVtxos({ type: [LOCKUP_CONTRACT_TYPE] }, undefined, {
+      ).getContractsWithVtxos({ type: LOCKUP_CONTRACT_TYPES }, undefined, {
         maxSyncAgeMs: Number.MAX_SAFE_INTEGER,
         unspentOnly: true,
       })
