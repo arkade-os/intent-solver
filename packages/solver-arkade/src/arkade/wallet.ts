@@ -530,9 +530,8 @@ export const findClaimPreimage = async (
   // transactions than one request carries back. A match stops the later chunks too.
   for await (const batch of virtualTxPages(ctx.wallet.indexerProvider, spendingTxids)) {
     for (const raw of batch) {
-      // No options object, as everywhere else in this file: confirmed against the
-      // pinned SDK that the default preserves ConditionWitness through this trip.
-      const tx = Transaction.fromPSBT(base64.decode(raw))
+      // Read-only: the claimer's wallet may leave a witnessScript on a P2TR input, which scure rejects.
+      const tx = Transaction.fromPSBT(base64.decode(raw), { disableScriptCheck: true })
       for (let i = 0; i < tx.inputsLength; i++) {
         const input = tx.getInput(i)
         if (!input.txid || !spent.has(`${hex.encode(input.txid)}:${input.index}`)) continue
@@ -930,7 +929,8 @@ export const refundSwapScript = async (
   const { txs: fundingTxs } = await ctx.wallet.indexerProvider.getVirtualTxs(fundingTxids)
   const fundingByTxid = new Map<string, Uint8Array>()
   for (const raw of fundingTxs) {
-    const tx = Transaction.fromPSBT(base64.decode(raw))
+    // Read-only, for the raw bytes: client wallets may leave a witnessScript on a P2TR input, which scure rejects.
+    const tx = Transaction.fromPSBT(base64.decode(raw), { disableScriptCheck: true })
     fundingByTxid.set(tx.id, tx.toBytes(true))
   }
   inputs.forEach((output, vin) => {

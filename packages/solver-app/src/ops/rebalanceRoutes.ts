@@ -298,7 +298,8 @@ export const createArkadeRebalanceSource = async (
     const script = hex.encode(ArkAddress.decode(address).pkScript)
     const { txs } = await indexer.getVirtualTxs([txid])
     for (const raw of txs) {
-      const tx = Transaction.fromPSBT(base64.decode(raw))
+      // Read-only: the counterparty's wallet may leave a witnessScript on a P2TR input, which scure rejects.
+      const tx = Transaction.fromPSBT(base64.decode(raw), { disableScriptCheck: true })
       if (tx.id !== txid) continue
       for (let i = 0; i < tx.outputsLength; i++) {
         const output = tx.getOutput(i)
