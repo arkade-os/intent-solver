@@ -1367,7 +1367,16 @@ either or breaks any of these:
 `htlc_locktime`, the contract's `refundLocktime`, stays a timestamp: an arkd on
 seconds refuses a block-height one. It MUST fall inside arkd's co-sign window,
 since arkd co-signs nothing once the coin's smallest CSV is within its margin
-of maturing.
+of maturing. A solver MUST allow for the oldest fill it could fund and the
+operator's configured safety margin.
+
+Before serving this version, the solver MUST bound when the L1 fill can
+confirm. Both the Arkade-side absolute refund and its earliest solo refund
+must give the solver time to confirm its L1 solo refund after that bound,
+with reorg headroom. The Arkade lockup must remain claimable over that window.
+If a fill runs late, the solver must resolve the outstanding funding
+transaction before relying on that bound. A solver unable to meet these
+requirements does not serve this version.
 
 The solver still reads `P` off the client's L1 claim and claims the Arkade
 lockup with it. No claim packet exists for that L1 claim yet (§ 12).
