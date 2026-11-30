@@ -4,7 +4,6 @@ import { schnorr } from '@noble/curves/secp256k1.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { hex } from '@scure/base'
 import { SigHash, Transaction } from '@scure/btc-signer'
-import { deriveOnchainSend, type RfqQuote } from '@arkade-os/swap/protocol'
 import { RFQ_ARKADE_HTLC_V1 } from '@arkade-os/solver-core/core/rfqContract.js'
 import {
   OnchainSendSwapService,
@@ -14,6 +13,7 @@ import {
 } from '@arkade-os/solver-corridors/send/onchainOrchestrator.js'
 import { FEE_BUMP_ALL_IN_SECONDS, FEE_BUMP_INTERVAL_SECONDS } from '@arkade-os/solver-rails/onchain/feeBump.js'
 import { deriveUnilateralDelays } from '@arkade-os/solver-core/core/timelocks.js'
+import { unilateralLadderFor } from '@arkade-os/solver-core/core/send.js'
 import { onchainRefundConfirmDeadline } from '@arkade-os/solver-core/core/onchainSend.js'
 import {
   ARKADE_CLAIM_WINDOW_SECONDS,
@@ -227,33 +227,13 @@ describe('OnchainSendSwapService', () => {
     return quoted.swap
   }
 
-  it('negotiates the Arkade lockup and keeps the baseline L1 address', async () => {
+  it('refuses direct quote calls for the unserved onchain contract', async () => {
     const request = { paymentHash, amountSats: 50_000, payoutPubkey, refundAddress: REFUND_ADDRESS, clientRefundPubkey }
-    deps.arkade.delays = deriveUnilateralDelays(2048)
-    const outcome = await service.quote({ ...request, contractVersion: RFQ_ARKADE_HTLC_V1 })
-    if (!outcome.accepted) throw new Error(`quote refused: ${outcome.reason}`)
-    const row = await deps.store.get(outcome.swap.id)
-    const quote = onchainRfqQuotePayload(row, outcome.lockupDeadline, 'onchain-quote') as unknown as RfqQuote
-    expect(row).toMatchObject({ contractVersion: RFQ_ARKADE_HTLC_V1, emulatorPubkey: null })
-    expect(quote.profile.amount).toBe(String(row.amountSats))
-    const client = deriveOnchainSend(
-      {
-        quote,
-        paymentHash,
-        payoutPubkey: hex.decode(payoutPubkey),
-        operatorPubkey: hex.decode(row.serverPubkey),
-        emulatorPubkey: new Uint8Array(),
-        claimDelay: row.claimDelay,
-        hrp: 'tark',
-        now,
-        l1Network: 'regtest',
-        refundAddress: REFUND_ADDRESS,
-        senderPubkey: hex.decode(clientRefundPubkey),
-      },
-      RFQ_ARKADE_HTLC_V1,
-    )
-    expect(client.swapPkScript).toEqual(covenantScriptFromRow(covenantRowFor(row)).pkScript)
-    expect(client.htlc.address).toBe(row.onchainAddress)
+    expect(await service.quote({ ...request, contractVersion: RFQ_ARKADE_HTLC_V1 })).toEqual({
+      accepted: false,
+      reason: 'contract_version_unsupported',
+    })
+    expect(await deps.store.committedSats()).toBe(0)
   })
 
   it("keeps the client's solo refund shut until the last Arkade claim, however short the base ladder", async () => {
@@ -1424,30 +1404,62 @@ describe('OnchainSendSwapService', () => {
     expect(outputs.find((o) => o.txid === row.fundingTxid)?.valueSats).toBe(50_000)
   })
 
-  it('drives awaiting_claim -> claiming -> claimed once the client reveals the preimage onchain', async () => {
-    const outcome = await service.quote({
-      paymentHash,
-      amountSats: 50_000,
-      payoutPubkey,
-      refundAddress: REFUND_ADDRESS,
-      clientRefundPubkey,
-    })
-    if (!outcome.accepted) throw new Error('expected acceptance')
-    deps.outputs.set(outcome.swap.pkScript, [{ txid: 'lockup-tx', vout: 0, value: 50_000 }])
-    let row = await service.tick(outcome.swap.id)
-    expect(row.state).toBe('awaiting_claim')
+  it.each([null, RFQ_ARKADE_HTLC_V1])(
+    'settles a stored onchain send with Arkade contract version %s',
+    async (version) => {
+      const outcome = await service.quote({
+        paymentHash,
+        amountSats: 50_000,
+        payoutPubkey,
+        refundAddress: REFUND_ADDRESS,
+        clientRefundPubkey,
+      })
+      if (!outcome.accepted) throw new Error('expected acceptance')
+      let pkScript = outcome.swap.pkScript
+      if (version !== null) {
+        const refundWithoutReceiverDelay = unilateralLadderFor(
+          deps.arkade.delays,
+          outcome.swap.refundLocktime,
+          now,
+        ).unilateralRefundWithoutReceiverDelay
+        const script = covenantScriptFromRow({
+          ...covenantRowFor(outcome.swap),
+          contractVersion: version,
+          emulatorPubkey: null,
+          nonInteractiveParameters: null,
+          refundWithoutReceiverDelay,
+        })
+        pkScript = hex.encode(script.pkScript)
+        const lockupAddress = script.address('tark', hex.decode(serverPubkey)).encode()
+        await deps.driver.run(
+          `UPDATE send_onchain_swap SET contract_version = ?, emulator_pubkey = '', non_interactive_parameters = NULL,
+          refund_without_receiver_delay = ?, pk_script = ?, lockup_address = ? WHERE id = ?`,
+          [version, refundWithoutReceiverDelay, pkScript, lockupAddress, outcome.swap.id],
+        )
+      }
+      deps.outputs.set(pkScript, [{ txid: 'lockup-tx', vout: 0, value: 50_000 }])
+      let row = await service.tick(outcome.swap.id)
+      expect(row.state).toBe('awaiting_claim')
+      expect(row.onchainAddress).toBe(outcome.swap.onchainAddress)
 
-    // simulate the client's onchain claim: witness = [signature, P, claimScript, controlBlock]
-    deps.onchain.spendClaim(row.fundingTxid!, 0, [
-      new Uint8Array([0xaa]),
-      P,
-      new Uint8Array([0xbb]),
-      new Uint8Array([0xcc]),
-    ])
-    row = await service.tick(outcome.swap.id)
-    expect(row.state).toBe('claimed')
-    expect(row.claimArkTxid).toBe('claim-ark-txid')
-  })
+      deps.arkade.claim = async (lockup) => {
+        expect(lockup.contractVersion ?? null).toBe(version)
+        expect(hex.encode(covenantScriptFromRow(lockup).pkScript)).toBe(pkScript)
+        return 'claim-ark-txid'
+      }
+
+      // simulate the client's onchain claim: witness = [signature, P, claimScript, controlBlock]
+      deps.onchain.spendClaim(row.fundingTxid!, 0, [
+        new Uint8Array([0xaa]),
+        P,
+        new Uint8Array([0xbb]),
+        new Uint8Array([0xcc]),
+      ])
+      row = await service.tick(outcome.swap.id)
+      expect(row.state).toBe('claimed')
+      expect(row.claimArkTxid).toBe('claim-ark-txid')
+    },
+  )
 
   it('refuses at once a lockup whose sats arrive on an asset-carrying vtxo', async () => {
     const outcome = await service.quote({

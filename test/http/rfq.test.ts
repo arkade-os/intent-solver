@@ -230,27 +230,39 @@ describe('POST /v1/swap with rfq_request', () => {
     expect(await store.findByRfqId(RFQ_ID)).toBeNull()
   })
 
-  it('serves ArkadeHTLC on the Arkade leg of an onchain send', async () => {
+  it('refuses the new onchain contract until both legs are available and still quotes the baseline', async () => {
+    const profile = {
+      payment_hash: 'dd'.repeat(32),
+      payout_pubkey: CLIENT_REFUND_PUBKEY,
+      refund_address: REFUND_ADDRESS,
+      client_refund_pubkey: CLIENT_REFUND_PUBKEY,
+    }
     const request = rfqRequest({
       pair: 'arkade:BTC->onchain:BTC',
       amount_side: 'from',
       amount: '2100',
-      profile: {
-        payment_hash: 'dd'.repeat(32),
-        payout_pubkey: CLIENT_REFUND_PUBKEY,
-        refund_address: REFUND_ADDRESS,
-        client_refund_pubkey: CLIENT_REFUND_PUBKEY,
-      },
+      profile,
     })
-    const unserved = await post({ ...request, contract_versions: ['onchain-htlc-v1'] })
-    expect(await unserved.json()).toMatchObject({ error_code: 'contract_version_unsupported' })
-    const response = await post({ ...request, contract_versions: [RFQ_ARKADE_HTLC_V1] })
+    const unserved = await post({
+      ...request,
+      contract_versions: [RFQ_ARKADE_HTLC_V1],
+      profile: { ...profile, payout_pk_script: `5120${CLIENT_REFUND_PUBKEY}`, max_network_fee: '300' },
+    })
+    expect(await unserved.json()).toMatchObject({
+      reason: 'unsupported_payload',
+      error_code: 'contract_version_unsupported',
+    })
+    expect(await onchainStore.findByRfqId(RFQ_ID)).toBeNull()
+    const response = await post({ ...request, rfq_id: OTHER_RFQ_ID })
     expect(response.status).toBe(201)
-    expect(await response.json()).toMatchObject({
-      contract_version: RFQ_ARKADE_HTLC_V1,
+    const quote = await response.json()
+    expect(quote).toMatchObject({
+      rfq_id: OTHER_RFQ_ID,
       from_amount: 2100,
-      profile: { amount: '2100', htlc_pubkey: expect.any(String), htlc_address: expect.any(String) },
+      profile: { htlc_pubkey: expect.any(String), htlc_address: expect.any(String) },
     })
+    expect(quote).not.toHaveProperty('contract_version')
+    expect(quote).not.toHaveProperty('profile.amount')
   })
 
   it('quotes: binding fields top-level, compare-only fields in profile, exact key set', async () => {

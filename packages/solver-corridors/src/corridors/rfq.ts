@@ -142,7 +142,6 @@ const arkadeHtlcWire = (contract: {
 
 const lightningSendHtlc = arkadeHtlcWire(RFQ_CONTRACT_SCHEMAS['arkade-htlc-v1.lightning-send'])
 const lightningReceiveHtlc = arkadeHtlcWire(RFQ_CONTRACT_SCHEMAS['arkade-htlc-v1.lightning-receive'])
-const onchainSendHtlc = arkadeHtlcWire(RFQ_CONTRACT_SCHEMAS['arkade-htlc-v1.onchain-send'])
 
 export const respondToLightningReceiveRfqRequest = async (
   service: ReceiveSwapService,
@@ -332,8 +331,6 @@ export const respondToOnchainRfqRequest = async (
   const parsed = parseRfq(OnchainRfqRequest, payload, RFQ_PAIR_ONCHAIN_SEND)
   if ('invalid' in parsed) return parsed.invalid
   const { request } = parsed
-  const invalid = onchainSendHtlc.requestError(payload, request, options)
-  if (invalid) return invalid
   // Unlike the BOLT11 profile, nothing implies the amount here: `amount` is
   // required by the zod schema, and `amount_side` decides what it names — the
   // corridor resolves exact-out into the give against its own fee.
@@ -360,7 +357,7 @@ export const respondToOnchainRfqRequest = async (
     contractVersion: options?.contractVersion,
   })
   if (outcome.accepted) {
-    return onchainSendHtlc.quote(onchainRfqQuotePayload(outcome.swap, outcome.lockupDeadline, request.rfq_id), options)
+    return { kind: 'quote', payload: onchainRfqQuotePayload(outcome.swap, outcome.lockupDeadline, request.rfq_id) }
   }
   return { kind: 'refused', payload: rfqRefusalPayload(request.rfq_id, outcome.reason), detail: outcome.reason }
 }
