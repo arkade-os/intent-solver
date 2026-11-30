@@ -22,6 +22,7 @@
     "format": "prettier --write test packages",
     "format:check": "prettier --check test packages",
     "gen:config-schema": "node scripts/gen-config-schema.mjs",
+    "gen:rfq-contract-schemas": "node scripts/gen-rfq-contract-schemas.mjs",
     "test:perf": "vitest run --config vitest.perf.config.ts"
   },
   "dependencies": {
@@ -55,6 +56,7 @@
     "@types/better-sqlite3": "^7.6.12",
     "@types/node": "^24.13.3",
     "@types/ws": "^8.18.1",
+    "ajv": "8.20.0",
     "prettier": "^3.9.6",
     "typescript": "^5.9.3",
     "vitest": "^3.2.7",
