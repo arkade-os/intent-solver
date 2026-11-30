@@ -36,6 +36,7 @@ import { FREE, type Fee } from '@arkade-os/solver-core/core/corridorPolicy.js'
 import { fixedFeePricing, type PricingStrategy } from '@arkade-os/solver-core/core/pricing.js'
 import { paymentHashFromPreimage } from '@arkade-os/solver-core/core/preimage.js'
 import { arkadeAddressPkScript, clientFundedLockupScript } from '@arkade-os/solver-arkade/arkade/quoteLockup.js'
+import { COLLATERAL_ALREADY_ASSIGNED, type ClaimCollateral } from '@arkade-os/solver-core/core/sendCollateral.js'
 import { claimOutputs, satsOutputs, type FundedOutput } from '@arkade-os/solver-arkade/arkade/wallet.js'
 import { quoteCosignerKey } from '@arkade-os/solver-arkade/arkade/cosignerKey.js'
 import { unilateralExitRecourse } from '@arkade-os/solver-arkade/arkade/unilateralExit.js'
@@ -84,6 +85,7 @@ import { UniqueConstraintError } from '@arkade-os/solver-core/core/driver.js'
 export type { ArkadeOps as OnchainArkadeOps } from './orchestrator.js'
 
 export interface OnchainSendServiceDeps {
+  claimCollateral?: ClaimCollateral
   quoteLimiter?: RateLimiter
   /**
    * How this corridor prices. Absent means the configured flat+bps `fee`,
@@ -572,6 +574,9 @@ export class OnchainSendSwapService {
       if (options.sweptToo) {
         const swept = (await arkade.findSweptLockups?.(row.pkScript)) ?? []
         if (swept.length > 0 && arkade.refundSwept) {
+          if (this.deps.claimCollateral && !(await this.deps.claimCollateral(row))) {
+            throw new Error(COLLATERAL_ALREADY_ASSIGNED)
+          }
           const txid = await arkade.refundSwept(covenantRowFor(row), swept)
           await store.patch(row.id, { refund_outcome: 'pushed', refund_ark_txid: txid })
           return txid
@@ -594,8 +599,14 @@ export class OnchainSendSwapService {
         const message = `swap ${row.id}: ${unrefundableReason(evidence, row, this.now())}`
         throw evidence === 'unknown' ? new UnknownLockupError(message) : new Error(message)
       }
+      if (this.deps.claimCollateral && !(await this.deps.claimCollateral(row))) {
+        throw new Error(COLLATERAL_ALREADY_ASSIGNED)
+      }
       await store.patch(row.id, { refund_outcome: 'external' })
       return null
+    }
+    if (this.deps.claimCollateral && !(await this.deps.claimCollateral(row))) {
+      throw new Error(COLLATERAL_ALREADY_ASSIGNED)
     }
     const txid = await arkade.refund(covenantRowFor(row), outputs)
     await store.patch(row.id, refundRecord(outputs, txid, this.now()))
@@ -658,8 +669,9 @@ export class OnchainSendSwapService {
     const { store, arkade } = this.deps
     const ops = sweptOpsFrom(arkade, covenantRowFor)
     if (!ops) return null
-    return refundSweptLockupFor(pkScript, {
+    return refundSweptLockupFor<OnchainSendSwapRow>(pkScript, {
       ...ops,
+      claimCollateral: this.deps.claimCollateral,
       find: (script) => store.findByPkScript(script),
       // No `lockup_value`: this store's only such column is the SOLVER's L1
       // HTLC value, which a client-side refund says nothing about.
@@ -927,6 +939,10 @@ export class OnchainSendSwapService {
     const next = await planOnchainSend(row, this.readsFor(row))
     if (next.do === 'fail') return this.failAs(row, next)
     if (next.do !== 'enter_funding') return false
+    if (this.deps.claimCollateral && !(await this.deps.claimCollateral(row))) {
+      await store.fail(row.id, 'funded', COLLATERAL_ALREADY_ASSIGNED)
+      return false
+    }
     if (!(await store.enterFunding(row.id))) return false
     return this.submitFunding(await store.get(row.id), true)
   }
@@ -945,7 +961,12 @@ export class OnchainSendSwapService {
     const { store } = this.deps
     const next = await planOnchainSend(row, this.readsFor(row))
     if (next.do === 'record_funded') return store.transition(row.id, 'funding_onchain', 'awaiting_claim', {})
-    if (next.do === 'publish_recorded' && row.fundingTx) return this.publishFunding(row, row.fundingTx, true)
+    if (next.do === 'publish_recorded' && row.fundingTx) {
+      if (this.deps.claimCollateral && !(await this.deps.claimCollateral(row))) {
+        throw new Error(COLLATERAL_ALREADY_ASSIGNED)
+      }
+      return this.publishFunding(row, row.fundingTx, true)
+    }
     if (next.do === 'adopt_funding') {
       return store.transition(row.id, 'funding_onchain', 'awaiting_claim', {
         funding_txid: next.txid,
@@ -959,6 +980,9 @@ export class OnchainSendSwapService {
   /** `fresh`: this tick's `enterFunding` took the lease with the entry, so no `fund()` can have run for the row. */
   private async submitFunding(row: OnchainSendSwapRow, fresh: boolean): Promise<boolean> {
     const { store, onchain } = this.deps
+    if (!fresh && this.deps.claimCollateral && !(await this.deps.claimCollateral(row))) {
+      throw new Error(COLLATERAL_ALREADY_ASSIGNED)
+    }
     // The HTLC carries the PAYOUT — the locked amount minus this corridor's
     // fee, persisted at quote time — never the full `amountSats` the client
     // locked at the Arkade covenant.

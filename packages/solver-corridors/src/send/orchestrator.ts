@@ -40,6 +40,7 @@ import { maxRoutingFeeSats, type Limits } from '@arkade-os/solver-core/core/limi
 import { askApproval, type ApprovalCheck } from '@arkade-os/solver-core/core/approvalGate.js'
 import { QUOTE_RATE_LIMIT, QUOTE_RATE_WINDOW_SECONDS, RateLimiter } from '@arkade-os/solver-core/core/rateLimit.js'
 import { FREE, giveSatsFor, payoutSatsFor, type Fee } from '@arkade-os/solver-core/core/corridorPolicy.js'
+import { COLLATERAL_ALREADY_ASSIGNED, type ClaimCollateral } from '@arkade-os/solver-core/core/sendCollateral.js'
 import type { UnilateralDelays } from '@arkade-os/solver-core/core/timelocks.js'
 import type { SwapNetwork } from '@arkade-os/solver-core/core/networks.js'
 import type { ChainTipProvider } from '@arkade-os/solver-rails/onchain/chainTip.js'
@@ -165,6 +166,7 @@ export type CoupledReceiveRow = Pick<
 > & { invoiceWalletFingerprint?: string | null; invoiceBackendName?: string | null }
 
 export interface SendServiceDeps {
+  claimCollateral?: ClaimCollateral
   store: SwapStore
   /**
    * The send half drives payments; `getOwnInvoiceState` is the receive half's
@@ -975,9 +977,15 @@ export class SendSwapService {
     const { store, arkade } = this.deps
     const outputs = await arkade.findLockups(row.pkScript)
     if (outputs.length === 0) {
-      if (await arkade.lockupProvablySpent(row.pkScript)) await store.patch(row.id, { refund_outcome: 'external' })
+      if (
+        (await arkade.lockupProvablySpent(row.pkScript)) &&
+        (!this.deps.claimCollateral || (await this.deps.claimCollateral(row)))
+      ) {
+        await store.patch(row.id, { refund_outcome: 'external' })
+      }
       return false
     }
+    if (this.deps.claimCollateral && !(await this.deps.claimCollateral(row))) return false
     const txid = await arkade.refund(row, outputs)
     await store.patch(row.id, refundRecord(outputs, txid, this.now()))
     return true
@@ -996,8 +1004,9 @@ export class SendSwapService {
     const { store, arkade } = this.deps
     const ops = sweptOpsFrom<SendSwapRow>(arkade, (row) => row)
     if (!ops) return null
-    return refundSweptLockupFor(pkScript, {
+    return refundSweptLockupFor<SendSwapRow>(pkScript, {
       ...ops,
+      claimCollateral: this.deps.claimCollateral,
       find: (script) => store.findByPkScript(script),
       record: (row, fields) => store.patch(row.id, { ...fields }),
       ...(decide ? { decide } : {}),
@@ -1109,6 +1118,10 @@ export class SendSwapService {
       return false
     }
     if (next.do !== 'start_paying') return false
+    if (this.deps.claimCollateral && !(await this.deps.claimCollateral(row))) {
+      await store.fail(row.id, 'funded', COLLATERAL_ALREADY_ASSIGNED)
+      return false
+    }
 
     // Commit intent before the irreversible call. The idempotency key is
     // derived from the payment hash, so even a retry from a different process
@@ -1313,6 +1326,7 @@ export class SendSwapService {
    */
   private async refundAfterTerminalFailure(row: SendSwapRow): Promise<boolean> {
     const { store, arkade } = this.deps
+    if (this.deps.claimCollateral && !(await this.deps.claimCollateral(row))) return false
     // Only the two ARKADE calls belong in the try. A store fault is not a
     // refund failure, and recording it as one describes the opposite of what
     // happened — an empty script written up as a broken refund, or worse, a
@@ -1407,6 +1421,9 @@ export class SendSwapService {
    */
   private async submitPayment(row: SendSwapRow, nothingCommitted: boolean): Promise<boolean> {
     const { store, ln } = this.deps
+    if (this.deps.claimCollateral && !(await this.deps.claimCollateral(row))) {
+      throw new Error(COLLATERAL_ALREADY_ASSIGNED)
+    }
     const next = await planPayment(row, nothingCommitted, this.readsFor(row))
     if (next.do === 'fail') {
       await store.fail(row.id, row.state, next.reason)

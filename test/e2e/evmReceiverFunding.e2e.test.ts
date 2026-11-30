@@ -10,7 +10,6 @@ import { betterSqliteDriver } from '@arkade-os/solver-corridors/db/driver.js'
 import { arkadeOpsFromContext } from '@arkade-os/solver-corridors/send/arkadeOps.js'
 import { evmSendArkadeDeps } from '@arkade-os/solver-corridors-evm/send/evmArkadeDeps.js'
 import { AdmissionControl } from '@arkade-os/solver-core/core/admission.js'
-import { EVM_ORDER_MARGIN_SECONDS } from '@arkade-os/solver-core/core/evmSend.js'
 import { createPriceFeed } from '@arkade-os/solver-core/price/feed.js'
 import type { SqlDriver } from '@arkade-os/solver-core/core/driver.js'
 import type { EvmPayoutFundingAdapter, EvmPayoutFundingBinding } from '@arkade-os/solver-core/ports/evmPayoutFunding.js'
@@ -53,6 +52,7 @@ const PROVIDER_KEY = new Uint8Array(32).fill(3)
 const RECEIVER_KEY = new Uint8Array(32).fill(4)
 const REFUND_KEY = new Uint8Array(32).fill(5)
 const MIN_CONFIRMATIONS = 2
+const ORDER_MARGIN_SECONDS = 600
 const hx = (bytes: Uint8Array): string => `0x${hex.encode(bytes)}`
 const bytes = (value: string): Uint8Array => hex.decode(value.replace(/^0x/, ''))
 const minedConfirmation = async (label: string, receiptBlock: bigint): Promise<void> => {
@@ -88,7 +88,7 @@ const receiverBinding = (binding: EvmPayoutFundingBinding): IntentReceiverBindin
   chainId: BigInt(binding.chainId),
   swapContract: bytes(binding.contractAddress),
   activationCutoff: BigInt(binding.evmTimeout) - 100n,
-  activationCutoffTimestamp: BigInt(binding.arkadeRefundLocktime - EVM_ORDER_MARGIN_SECONDS),
+  activationCutoffTimestamp: BigInt(binding.arkadeRefundLocktime - ORDER_MARGIN_SECONDS),
   lock: {
     tokenAddress: bytes(binding.tokenAddress),
     amount: BigInt(binding.amount),
@@ -295,6 +295,7 @@ beforeAll(async () => {
       cadence: { fastestSecondsPerBlock: 1, slowestSecondsPerBlock: 1 },
       timelockCadence: { fastestSecondsPerBlock: 1, slowestSecondsPerBlock: 1 },
       quoteValiditySeconds: 60,
+      orderMarginSeconds: ORDER_MARGIN_SECONDS,
     },
     onTickError: (id, error) => console.error(`EVM receiver funding ${id} failed:`, error),
   })

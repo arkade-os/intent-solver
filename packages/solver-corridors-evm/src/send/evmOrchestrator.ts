@@ -30,6 +30,7 @@ import {
 import { EVM_SEND_EXPOSED } from '@arkade-os/solver-core/core/evmSwapState.js'
 import type { Erc20SwapLock } from '@arkade-os/solver-rails-evm/evm/erc20Swap.js'
 import type { ArkadeOps } from '@arkade-os/solver-arkade/arkade/arkadeOps.js'
+import type { UnrolledSpendRecord } from '@arkade-os/solver-arkade/arkade/unrolledSpend.js'
 import {
   refundColumnsOnly,
   refundSweptLockupFor,
@@ -52,13 +53,14 @@ import {
   type EvmSendAcceptanceRefusal,
 } from '@arkade-os/solver-core/core/evmSend.js'
 import { arkadeAddressPkScript, clientFundedLockupScript } from '@arkade-os/solver-arkade/arkade/quoteLockup.js'
-import { refundRecord } from '@arkade-os/solver-arkade/arkade/wallet.js'
+import { refundRecord, totalValue, type ArkadeClaimAttempt } from '@arkade-os/solver-arkade/arkade/wallet.js'
 import { quoteCosignerKey } from '@arkade-os/solver-arkade/arkade/cosignerKey.js'
 import { evmSendCovenantRowFor } from '../evm/covenantRow.js'
 import { UniqueConstraintError } from '@arkade-os/solver-core/core/driver.js'
 import { EvmPayoutFundingQuarantinedError } from '@arkade-os/solver-core/ports/evmPayoutFunding.js'
 import { nowSeconds } from '@arkade-os/solver-core/util/poll.js'
 import { guardedTick, sweep } from '@arkade-os/solver-core/util/sweep.js'
+import { COLLATERAL_ALREADY_ASSIGNED, type ClaimCollateral } from '@arkade-os/solver-core/core/sendCollateral.js'
 import { hex } from '@scure/base'
 import {
   checkedActivationTxid,
@@ -66,6 +68,7 @@ import {
   type EvmPayoutFundingAdapter,
   type EvmPayoutFundingMode,
 } from './evmPayoutFunding.js'
+import { evmClaimOutpoint, evmClaimProgress } from './evmArkadeDeps.js'
 
 /** Signs and broadcasts one call, resolving to its transaction hash. */
 export type EvmBroadcaster = (call: EvmCall) => Promise<string>
@@ -79,9 +82,15 @@ export interface EvmSendServiceDeps {
   /** Pause new intake while tick/recovery continue serving existing obligations. */
   acceptingQuotes?: () => boolean
   /** Is the client's Arkade lockup funded for the quoted amount? */
-  arkadeLockupFunded(row: EvmSendSwapRow): Promise<boolean>
+  eligibleArkadeCollateral(row: EvmSendSwapRow, claimBy: number): Promise<ArkadeClaimAttempt['inputs']>
   /** Claim the Arkade lockup with the revealed preimage; resolves to the Arkade txid. */
-  claimArkade(row: EvmSendSwapRow, preimage: string): Promise<string>
+  submitArkadeClaim(
+    row: EvmSendSwapRow,
+    preimage: string,
+    beforeSubmit: (attempt: ArkadeClaimAttempt) => Promise<void>,
+    recoverOnly?: boolean,
+  ): Promise<string | null>
+  claimCollateral?: ClaimCollateral
   /** The lock as the contract keys it - built from the ROW, never from live config. */
   lockFor(row: EvmSendSwapRow): Erc20SwapLock
   /** `eth_blockNumber`: claim-scan floors and confirmations. */
@@ -318,6 +327,24 @@ export class EvmSendSwapService {
     return tip > blocks ? tip - blocks : 0n
   }
 
+  private eligibleCollateral(row: EvmSendSwapRow, clock: TimelockHeight): Promise<ArkadeClaimAttempt['inputs']> {
+    const remaining = row.evmTimeout - clock
+    const secondsPerBlock = this.deps.chain.timelockCadence.slowestSecondsPerBlock
+    const proofTime = Math.max(row.minAgeSeconds, row.minConfirmations * this.deps.chain.cadence.slowestSecondsPerBlock)
+    const claimBy = this.now() + Math.ceil(remaining * secondsPerBlock + proofTime)
+    if (remaining <= 0 || !Number.isSafeInteger(claimBy) || claimBy >= row.refundLocktime) return Promise.resolve([])
+    return this.deps.eligibleArkadeCollateral(row, row.refundLocktime)
+  }
+
+  private async collateralStillCovers(row: EvmSendSwapRow, clock: TimelockHeight): Promise<boolean> {
+    const collateral = evmClaimProgress(row.claimProgress).collateral
+    if (collateral === null) return false
+    const adopted = new Map(collateral.map((input) => [evmClaimOutpoint(input), input.value]))
+    const eligible = await this.eligibleCollateral(row, clock)
+    const cover = eligible.filter((input) => adopted.get(evmClaimOutpoint(input)) === input.value)
+    return totalValue(cover) >= row.amountSats
+  }
+
   /**
    * Everything the planner needs, gathered before any decision is taken.
    *
@@ -342,8 +369,7 @@ export class EvmSendSwapService {
       }
     }
     const lock = this.deps.lockFor(row)
-    const [funded, present, height, clock, lockReverted, refundOutcome, refundLanded] = await Promise.all([
-      this.deps.arkadeLockupFunded(row),
+    const [present, height, clock, lockReverted, refundOutcome, refundLanded] = await Promise.all([
       this.deps.evm.isLocked(lock),
       this.deps.blockHeight(),
       this.deps.timelockHeight(),
@@ -388,7 +414,9 @@ export class EvmSendSwapService {
       (error) => this.deps.onTickError?.(row.id, error),
     )
     return {
-      arkadeLockupFunded: funded,
+      arkadeLockupFunded:
+        (row.state === 'quoted' || row.state === 'funded') &&
+        totalValue(await this.eligibleCollateral(row, clock)) >= row.amountSats,
       evmLockPresent: present,
       evmLockReverted: lockReverted,
       evmRefundOutcome: refundOutcome,
@@ -408,6 +436,14 @@ export class EvmSendSwapService {
     if (adapter === undefined) return
     const binding = payoutFundingBinding(adapter.identity, row, this.deps.lockFor(row))
     const [blockHeight, timelockHeight] = await Promise.all([this.deps.blockHeight(), this.deps.timelockHeight()])
+    const cover =
+      mode !== 'recover' &&
+      (await this.collateralStillCovers(row, timelockHeight)) &&
+      (!this.deps.claimCollateral || (await this.deps.claimCollateral(row)))
+    if (mode === 'start' && (!cover || this.now() >= row.validUntil)) {
+      await this.deps.store.fail(row.id, 'locking_evm', 'collateral or quote window changed before payout')
+      return
+    }
     const result = await adapter.ensure(
       {
         binding,
@@ -415,7 +451,7 @@ export class EvmSendSwapService {
         blockHeight,
         timelockHeight,
       },
-      mode,
+      !cover && mode === 'reconcile' ? 'recover' : mode,
     )
     const txid = checkedActivationTxid(result)
     if (txid !== undefined) {
@@ -429,10 +465,29 @@ export class EvmSendSwapService {
 
   /** One step. Returns true when the row moved, so the caller can try again. */
   private async step(row: EvmSendSwapRow): Promise<boolean> {
+    if (row.state === 'claiming') {
+      const progress = evmClaimProgress(row.claimProgress)
+      if (totalValue(progress.collected) >= row.amountSats) {
+        await this.deps.store.transition(row.id, 'claiming', 'claimed')
+        return false
+      }
+      if (progress.pending !== null && row.preimage !== null && this.now() >= row.refundLocktime) {
+        if (await this.claimLockup(row, row.preimage, true)) return true
+      }
+      if (row.preimage !== null && this.now() >= row.refundLocktime && Object.keys(progress.unrolled).length > 0) {
+        const unrolled = await this.claimUnrolledLockup(row, row.preimage, true)
+        if (unrolled !== 'none') return unrolled === 'advanced'
+      }
+    }
     let seen = await this.observe(row)
     let action: EvmSendAction = planEvmSend(row, seen)
     // Provider downtime must not withhold a chain-proven payout or revealed preimage.
-    if (this.deps.payoutFunding !== undefined && row.state === 'locking_evm' && action.do === 'wait') {
+    if (
+      this.deps.payoutFunding !== undefined &&
+      row.state === 'locking_evm' &&
+      action.do === 'wait' &&
+      !seen.evmLockPresent
+    ) {
       await this.ensurePayoutFunding(row, 'reconcile')
       row = await this.deps.store.get(row.id)
       seen = await this.observe(row)
@@ -479,11 +534,22 @@ export class EvmSendSwapService {
           // Operator approval (not the ERC20 one below) precedes exposure; `planEvmSend`
           // refuses past the quote deadline, so an unanswered hold still terminates.
           if (!(await askApproval(this.deps.approvalGate, current.id, current.amountSats))) return false
+          const collateral = await this.eligibleCollateral(current, await this.deps.timelockHeight())
+          if (totalValue(collateral) < current.amountSats) return false
+          if (this.now() >= current.validUntil) return true
           if (this.deps.payoutFunding !== undefined) {
             payoutFundingBinding(this.deps.payoutFunding.identity, current, this.deps.lockFor(current))
           }
+          if (this.deps.claimCollateral && !(await this.deps.claimCollateral(current))) {
+            await store.transition(current.id, current.state, 'refused', {
+              failure_reason: COLLATERAL_ALREADY_ASSIGNED,
+            })
+            return false
+          }
           // Exposure precedes even the approval, preserving recovery after a crash.
-          await store.transition(current.id, current.state, 'locking_evm')
+          await store.transition(current.id, current.state, 'locking_evm', {
+            claim_progress: JSON.stringify({ ...evmClaimProgress(current.claimProgress), collateral }),
+          })
           if (this.deps.payoutFunding !== undefined) {
             await this.ensurePayoutFunding(await store.get(current.id), 'start')
             return true
@@ -494,8 +560,19 @@ export class EvmSendSwapService {
           if (calls.length === 0) {
             throw new Error(`lockCalls returned no calls for swap ${current.id}; the lock call is never optional`)
           }
-          let txid = ''
-          for (const call of calls) txid = await this.deps.broadcast(call)
+          for (const approve of calls.slice(0, -1)) await this.deps.broadcast(approve)
+          const locked = await store.get(current.id)
+          if (
+            !(await this.collateralStillCovers(locked, await this.deps.timelockHeight())) ||
+            this.now() >= current.validUntil
+          ) {
+            // Only the native dispatch owner reaches here, before the first lock submission.
+            await store.transition(current.id, 'locking_evm', 'refused', {
+              failure_reason: 'collateral or quote window changed before payout',
+            })
+            return false
+          }
+          const txid = await this.deps.broadcast(calls[calls.length - 1]!)
           // The last call is the lock; its receipt, not approval's, proves the payout.
           await store.patch(current.id, { evm_lock_txid: txid })
           return true
@@ -520,9 +597,7 @@ export class EvmSendSwapService {
         if (current.state !== 'claiming') {
           await store.transition(row.id, current.state, 'claiming', { preimage: action.preimage })
         }
-        const arkTxid = await this.deps.claimArkade(await store.get(row.id), action.preimage)
-        await store.transition(row.id, 'claiming', 'claimed', { claim_ark_txid: arkTxid })
-        return false
+        return this.claimLockup(await store.get(row.id), action.preimage)
       }
 
       case 'refund_evm': {
@@ -542,6 +617,100 @@ export class EvmSendSwapService {
         await store.transition(row.id, 'refunding_evm', 'refunded')
         return false
     }
+  }
+
+  private async claimLockup(row: EvmSendSwapRow, preimage: string, recoverOnly?: boolean): Promise<boolean> {
+    const { store } = this.deps
+    let saved = row.claimProgress
+    const progress = evmClaimProgress(saved)
+    const txid = await this.deps.submitArkadeClaim(
+      row,
+      preimage,
+      async (attempt) => {
+        if (progress.pending !== null) throw new Error('an Arkade claim is already pending')
+        const previous = progress.collected.map(evmClaimOutpoint)
+        const proposed = attempt.inputs.map(evmClaimOutpoint)
+        const adopted =
+          progress.collateral && new Map(progress.collateral.map((input) => [evmClaimOutpoint(input), input.value]))
+        if (
+          !attempt.txid ||
+          proposed.length === 0 ||
+          new Set([...previous, ...proposed]).size !== previous.length + proposed.length ||
+          attempt.inputs.some(
+            (input) =>
+              !Number.isSafeInteger(input.value) ||
+              input.value <= 0 ||
+              (adopted !== null && adopted.get(evmClaimOutpoint(input)) !== input.value),
+          )
+        ) {
+          throw new Error('Arkade claim has invalid or already collected inputs')
+        }
+        const next = JSON.stringify({ ...progress, pending: attempt })
+        if (!(await store.saveClaimProgress(row.id, saved, next))) throw new Error('Arkade claim progress changed')
+        saved = next
+        progress.pending = attempt
+      },
+      recoverOnly,
+    )
+    if (txid === null) return recoverOnly ? false : (await this.claimUnrolledLockup(row, preimage)) === 'advanced'
+    if (progress.pending?.txid !== txid) throw new Error('Arkade claim receipt does not match the recorded attempt')
+    const collected = [...progress.collected, ...progress.pending.inputs]
+    for (const input of progress.pending.inputs) delete progress.unrolled[evmClaimOutpoint(input)]
+    const next = JSON.stringify({ ...progress, collected, pending: null })
+    return store.saveClaimProgress(row.id, saved, next, txid)
+  }
+
+  private async claimUnrolledLockup(
+    row: EvmSendSwapRow,
+    preimage: string,
+    recoverOnly = false,
+  ): Promise<'advanced' | 'pending' | 'none'> {
+    const { arkade, store } = this.deps
+    if (!arkade.claimUnrolled || !arkade.findLockupOutpoints) return 'none'
+    let saved = row.claimProgress
+    const progress = evmClaimProgress(saved)
+    const candidates = new Map(Object.entries(progress.unrolled).map(([key, { input }]) => [key, input]))
+    const settled = new Set(progress.collected.map(evmClaimOutpoint))
+    const adopted =
+      progress.collateral && new Map(progress.collateral.map((input) => [evmClaimOutpoint(input), input.value]))
+    if (!recoverOnly) {
+      for (const coin of await arkade.findLockupOutpoints(row.pkScript)) {
+        const key = evmClaimOutpoint(coin)
+        const value = adopted === null ? coin.value : adopted.get(key)
+        if (coin.unrolled && !settled.has(key) && value !== undefined && Number.isSafeInteger(value) && value > 0) {
+          candidates.set(key, { txid: coin.txid, vout: coin.vout, value })
+        }
+      }
+    }
+    let advanced = false
+    for (const [key, input] of candidates) {
+      const persist = async () => {
+        const next = JSON.stringify(progress)
+        if (next === saved) return
+        if (!(await store.saveClaimProgress(row.id, saved, next))) throw new Error('Arkade claim progress changed')
+        saved = next
+      }
+      const record = progress.unrolled[key]?.record ?? null
+      const keep = async (record: UnrolledSpendRecord) => {
+        progress.unrolled[key] = { input, record }
+        await persist()
+      }
+      const step = await arkade.claimUnrolled(evmSendCovenantRowFor(row), input, record, keep, preimage)
+      if (step.kind === 'pending') {
+        await keep(step.record)
+      } else if (step.kind !== 'waiting') {
+        delete progress.unrolled[key]
+        if (step.kind === 'confirmed') {
+          progress.collected.push(input)
+          if (progress.pending?.inputs.some((candidate) => evmClaimOutpoint(candidate) === key)) {
+            progress.pending = null
+          }
+          advanced = true
+        }
+        await persist()
+      }
+    }
+    return advanced ? 'advanced' : Object.keys(progress.unrolled).length > 0 ? 'pending' : 'none'
   }
 
   /**
@@ -918,6 +1087,7 @@ export class EvmSendSwapService {
           await store.patch(row.id, { refund_outcome: 'external' })
           continue
         }
+        if (this.deps.claimCollateral && !(await this.deps.claimCollateral(row))) continue
         const txid = await arkade.refund(evmSendCovenantRowFor(row), outputs)
         await store.patch(row.id, refundRecord(outputs, txid, this.now()))
         pushed.push(row.id)
@@ -936,8 +1106,9 @@ export class EvmSendSwapService {
     const { store, arkade } = this.deps
     const ops = sweptOpsFrom(arkade, evmSendCovenantRowFor)
     if (!ops) return null
-    return refundSweptLockupFor(pkScript, {
+    return refundSweptLockupFor<EvmSendSwapRow>(pkScript, {
       ...ops,
+      claimCollateral: this.deps.claimCollateral,
       find: (script) => store.findByPkScript(script),
       record: (row, fields) => store.patch(row.id, refundColumnsOnly(fields)),
     })

@@ -46,6 +46,7 @@ import type { ChainTipProvider } from '@arkade-os/solver-rails/onchain/chainTip.
 import { absoluteLocktimeFor, refundDeadlineReached, refundDeadlineSeconds } from '../chainClock.js'
 import type { Limits } from '@arkade-os/solver-core/core/limits.js'
 import { FREE, type Fee } from '@arkade-os/solver-core/core/corridorPolicy.js'
+import { COLLATERAL_ALREADY_ASSIGNED, type ClaimCollateral } from '@arkade-os/solver-core/core/sendCollateral.js'
 import { fixedFeePricing, type PricingStrategy } from '@arkade-os/solver-core/core/pricing.js'
 import { RFQ_PAIR_RECEIVE } from '../wire/lightningReceivePayloads.js'
 import { scriptHashFromPaymentHash } from '@arkade-os/solver-core/core/preimage.js'
@@ -215,6 +216,7 @@ export interface ReceiveServiceDeps {
    * nothing ever claims their lockup back.
    */
   coupledSendStore?: { findLiveByPaymentHash(paymentHash: string): Promise<CoupledSendRow | null> }
+  claimCoupledCollateral?: ClaimCollateral
   /**
    * Where the chain tip is. Required only when this deployment's timelocks count blocks
    * — see `core/timelocks.ts`. Absent is correct for a seconds-typed deployment, which
@@ -234,7 +236,8 @@ export interface ReceiveServiceDeps {
 export type CoupledSendRow = Pick<
   SendSwapRow,
   'state' | 'pkScript' | 'amountSats' | 'refundLocktime' | 'refundWithoutReceiverDelay' | 'createdAt'
->
+> &
+  Partial<Pick<SendSwapRow, 'id'>>
 
 type HistoryOutpoint = LockupOutpoint & { unrolled: boolean }
 
@@ -242,6 +245,7 @@ type HistoryOutpoint = LockupOutpoint & { unrolled: boolean }
 interface TickReads extends ReceiveReads {
   outputs: FundedOutput[] | null
   history: HistoryOutpoint[] | null
+  coupledRow: CoupledSendRow | null
 }
 
 export interface ReceiveQuoteRequest {
@@ -678,11 +682,13 @@ export class ReceiveSwapService {
     const reads: TickReads = {
       outputs: null,
       history: null,
+      coupledRow: null,
       now: this.now,
       acceptsUnilateralGap: () => this.deps.acceptUnilateralGap,
       canRefundUnrolled: () => arkade.refundUnrolled !== undefined,
       hold: () => ln.getHoldState(row.paymentHash),
-      coupledSend: async () => (await coupledSendStore?.findLiveByPaymentHash(row.paymentHash)) ?? null,
+      coupledSend: async () =>
+        (reads.coupledRow = (await coupledSendStore?.findLiveByPaymentHash(row.paymentHash)) ?? null),
       coupledRefundDeadline: (send) => deadlineOf(send.refundLocktime),
       coupledLockupFunded: async (send) =>
         satsOutputs(await arkade.findLockups(send.pkScript)).some((o) => o.value === send.amountSats),
@@ -772,7 +778,8 @@ export class ReceiveSwapService {
   private async whenArmed(row: ReceiveSwapRow): Promise<boolean> {
     const { store, arkade } = this.deps
     const armedStarted = performance.now()
-    const next = await planReceive(row, this.readsFor(row))
+    const reads = this.readsFor(row)
+    const next = await planReceive(row, reads)
     if (next.do === 'adopt') {
       // Transition rather than wait in `armed`: `funded` already owns the
       // "learn P, or recover/refund past the deadline" obligation.
@@ -793,6 +800,13 @@ export class ReceiveSwapService {
     }
     if (next.do !== 'fund') return false
     const coupled = next.coupled
+    if (coupled && this.deps.claimCoupledCollateral) {
+      const send = reads.coupledRow
+      if (!send?.id || !(await this.deps.claimCoupledCollateral({ id: send.id, pkScript: send.pkScript }))) {
+        await store.fail(row.id, 'armed', COLLATERAL_ALREADY_ASSIGNED)
+        return false
+      }
+    }
 
     // The adoption read above closes the CRASH case; only the lease closes the
     // CONCURRENT one, where two workers both read an empty script and both spend.

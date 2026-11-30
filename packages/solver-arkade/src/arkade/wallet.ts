@@ -421,6 +421,11 @@ export interface FundedAsset {
   amount: bigint
 }
 
+export interface ArkadeClaimAttempt {
+  txid: string
+  inputs: Pick<FundedOutput, 'txid' | 'vout' | 'value'>[]
+}
+
 /**
  * Every spendable output locked up at a script.
  *
@@ -685,15 +690,13 @@ export const claimSwapScriptDetailed = async (
   funded: readonly FundedOutput[],
   preimage: Uint8Array,
   destination: string,
+  beforeSubmit?: (attempt: ArkadeClaimAttempt) => Promise<void>,
 ): Promise<{ txid: string; inputsActuallySubmitted: FundedOutput[] }> => {
   if (funded.length === 0) throw new Error('nothing to claim: no funded outputs')
   const inputs = spendable(funded, 'claim')
   // Anyone can add an asset to a lockup; without its packet arkd refuses the claim, after we already paid.
   const assetPacket = refundAssetPacket(inputs, 'aggregate')
-  const txid = await signAndSubmitOffchainTx({
-    // Signs every checkpoint before submit, so each carries the preimage arkd v0.9.24+ demands there.
-    identity: preimageSigner(ctx.identity, preimage),
-    provider: ctx.wallet.arkProvider,
+  const spend = {
     inputs: inputs.map((output) => ({
       txid: output.txid,
       vout: output.vout,
@@ -706,6 +709,16 @@ export const claimSwapScriptDetailed = async (
       ...(assetPacket ? [Extension.create([assetPacket]).txOut()] : []),
     ],
     serverUnrollScript: ctx.wallet.serverUnrollScript,
+  }
+  if (beforeSubmit) {
+    const { arkTx } = buildOffchainTx(spend.inputs, spend.outputs, spend.serverUnrollScript)
+    await beforeSubmit({ txid: arkTx.id, inputs: inputs.map(({ txid, vout, value }) => ({ txid, vout, value })) })
+  }
+  const txid = await signAndSubmitOffchainTx({
+    ...spend,
+    // Signs every checkpoint before submit, so each carries the preimage arkd v0.9.24+ demands there.
+    identity: preimageSigner(ctx.identity, preimage),
+    provider: ctx.wallet.arkProvider,
     // The leaf's own key, not the wallet's live one: a lockup quoted before a signer rotation is co-signed under it.
     verifyServerSignatures: { serverPubkey: script.vhtlcOptions.server },
   })
@@ -732,14 +745,26 @@ const finalizePendingSpend = async (
   tapTree: Uint8Array,
   pkScriptHex: string,
   signer: Pick<ArkadeContext['identity'], 'sign'>,
+  expected?: ArkadeClaimAttempt,
 ): Promise<string | null> => {
   const spent: VirtualCoin[] = []
-  for await (const batch of vtxoPages(ctx.wallet.indexerProvider, { scripts: [pkScriptHex] })) {
+  const query = expected ? { outpoints: expected.inputs } : { scripts: [pkScriptHex] }
+  for await (const batch of vtxoPages(ctx.wallet.indexerProvider, query)) {
     spent.push(...batch.filter((vtxo) => isVtxoSpent(vtxo)))
   }
   const arkadeTxids = new Set(spent.map((vtxo) => vtxo.arkTxId))
   const [arkTxid] = arkadeTxids
   if (spent.length === 0 || arkadeTxids.size !== 1 || !arkTxid) return null
+  if (
+    expected &&
+    (expected.txid !== arkTxid ||
+      spent.length !== expected.inputs.length ||
+      !expected.inputs.every((input) =>
+        spent.some((coin) => coin.txid === input.txid && coin.vout === input.vout && coin.value === input.value),
+      ))
+  ) {
+    return null
+  }
   const { checkpoints } = buildOffchainTx(
     spent.map(({ txid, vout, value }) => ({ txid, vout, value, tapLeafScript: leaf, tapTree })),
     [{ script: hex.decode(pkScriptHex), amount: BigInt(spent.reduce((sum, vtxo) => sum + vtxo.value, 0)) }],
@@ -779,8 +804,16 @@ export const finalizePendingClaim = (
   script: ClaimableScript,
   pkScriptHex: string,
   preimage: Uint8Array,
+  expected?: ArkadeClaimAttempt,
 ): Promise<string | null> =>
-  finalizePendingSpend(ctx, script.claim(), script.encode(), pkScriptHex, preimageSigner(ctx.identity, preimage))
+  finalizePendingSpend(
+    ctx,
+    script.claim(),
+    script.encode(),
+    pkScriptHex,
+    preimageSigner(ctx.identity, preimage),
+    expected,
+  )
 
 /** {@link finalizePendingSpend} through the `refundWithoutReceiver` leaf. */
 export const finalizePendingRefund = (

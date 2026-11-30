@@ -38,6 +38,7 @@ import {
   type TimeHeight,
 } from '@arkade-os/sdk'
 import { log, nowSeconds } from '@arkade-os/solver-core/util/poll.js'
+import { COLLATERAL_ALREADY_ASSIGNED } from '@arkade-os/solver-core/core/sendCollateral.js'
 import {
   liveLockupRows,
   recoverableVtxosFrom,
@@ -231,10 +232,17 @@ const refundBlockingSweptLockups = async (
     ]
     try {
       let outcome: SweptLockupRefund = null
+      let assignedElsewhere: SweptLockupRefund = null
       for (const attempt of attempts) {
         outcome = await attempt()
+        if (outcome && 'heldInState' in outcome && outcome.why === COLLATERAL_ALREADY_ASSIGNED) {
+          assignedElsewhere ??= outcome
+          outcome = null
+          continue
+        }
         if (outcome) break
       }
+      outcome ??= assignedElsewhere
       if (!outcome) {
         note(`swept lockup at ${script} blocks recovery and no send swap of ours owns it`)
         continue
