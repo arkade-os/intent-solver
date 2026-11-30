@@ -526,6 +526,31 @@ one.
   the L1 fields, can be quoted only at `onchain-htlc-v1`; reaching
   `arkade-htlc-v1` takes a request without them.
 
+#### Versioned wire schemas
+
+A supported `(pair, contract_version)` has separate JSON Schemas for the
+`rfq_request` and `rfq_quote` wire messages. The schemas share the RFQ envelope
+and define the required fields, accepted encodings and allowed profile
+properties for that pair and version. The
+[RFQ contract schema bundle](schemas/rfq-contracts.schema.json) publishes the
+four negotiated BTC combinations under Draft-07 `definitions`. The root
+accepts the union of those message shapes. To check the selected version,
+use its named `.request` or `.quote` definition.
+
+The solver selects the version under the rules above and validates the
+request against that version's schema. The client validates the quote
+against the schema identified by the quote's `pair` and `contract_version`.
+A request with no version list retains the baseline shape. A fallback to a
+different request shape uses a fresh `rfq_id`. Schema validation preserves
+the refusal codes in § 10, including `payout_not_taproot`.
+
+The JSON Schemas describe the wire shape. Both peers still enforce the
+binding checks in § 4.2 and derive the exact contracts in § 7.1. These checks
+include fee and amount equality, timelock ordering and address comparison.
+A version identifier fixes the artifact and its binding rules. A change
+that invalidates an existing valid message or changes contract derivation
+requires a new version identifier.
+
 ### 4.2 `rfq_quote`
 
 ```json
