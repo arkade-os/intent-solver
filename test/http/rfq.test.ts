@@ -6,9 +6,19 @@
  * versioned, not slipped.
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { AdmissionControl } from '@arkade-os/solver-core/core/admission.js'
-import { RFQ_CONTRACT_VERSIONS, RFQ_UNIFIED_HTLC_V1 } from '@arkade-os/solver-core/core/rfqContract.js'
+import {
+  RFQ_ASSET_SWAP_DIRECTED,
+  RFQ_ASSET_SWAP_DIRECTED_NONCE,
+  RFQ_EVM_RECEIVE_V1,
+  RFQ_EVM_SEND_V1,
+  RFQ_LIGHTNING_RECEIVE_V2,
+  RFQ_LIGHTNING_SEND_V2,
+  RFQ_ONCHAIN_SEND_V2,
+  RFQ_UNIFIED_HTLC_V1,
+} from '@arkade-os/solver-core/core/rfqContract.js'
+import { servedContractVersions } from '@arkade-os/solver-app/ops/corridorSet.js'
 import { schnorr } from '@noble/curves/secp256k1.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { hex } from '@scure/base'
@@ -108,16 +118,27 @@ const receiveQuote = {
 
 let clock: number
 let store: SwapStore
+let service: SendSwapService
 let onchainStore: OnchainSendSwapStore
 let onchainService: OnchainSendSwapService
 let quoteLimiter: RateLimiter
 let app: ReturnType<typeof buildAppFrom>
 
+const quoteApp = (versions: readonly string[] | null = null) =>
+  buildAppFrom({
+    service,
+    store,
+    onchainService,
+    onchainStore,
+    network: 'bitcoin',
+    rfqContractVersions: servedContractVersions(versions, []),
+  })
+
 beforeEach(async () => {
   clock = INVOICE_TIMESTAMP + 100
   quoteLimiter = new RateLimiter(QUOTE_RATE_LIMIT, QUOTE_RATE_WINDOW_SECONDS, () => clock)
   store = await SwapStore.open(':memory:', () => clock)
-  const service = new SendSwapService({
+  service = new SendSwapService({
     store,
     ln: {
       routeCltvBudgetBlocks: ROUTE_CLTV_BUDGET_BLOCKS,
@@ -134,8 +155,6 @@ beforeEach(async () => {
     admission: new AdmissionControl(),
     now: () => clock,
   })
-  // Not exercised by this file's tests — real store + fake chain backend,
-  // just enough to satisfy buildApp's HttpDeps.
   onchainStore = await OnchainSendSwapStore.open(':memory:', () => clock)
   onchainService = new OnchainSendSwapService({
     store: onchainStore,
@@ -151,14 +170,7 @@ beforeEach(async () => {
     refundDestinationScript: Uint8Array.from([0x51, 0x20, ...new Uint8Array(32).fill(1)]),
     now: () => clock,
   })
-  app = buildAppFrom({
-    service,
-    store,
-    onchainService,
-    onchainStore,
-    network: 'bitcoin',
-    rfqContractVersions: new Set(RFQ_CONTRACT_VERSIONS),
-  })
+  app = quoteApp()
 })
 afterEach(async () => {
   await store.close()
@@ -267,6 +279,114 @@ describe('POST /v1/swap with rfq_request', () => {
     })
     expect(quote).not.toHaveProperty('contract_version')
     expect(quote).not.toHaveProperty('profile.amount')
+  })
+
+  it('disables new legacy quotes while retaining unified quotes and funded swap status', async () => {
+    const baselineRequest = rfqRequest()
+    const newRequest = {
+      ...baselineRequest,
+      rfq_id: OTHER_RFQ_ID,
+      profile: { ...baselineRequest.profile, invoice: SECOND_INVOICE },
+    }
+    const onchainRequest = rfqRequest({
+      pair: 'arkade:BTC->onchain:BTC',
+      amount_side: 'from',
+      amount: '2100',
+      profile: {
+        payment_hash: 'dd'.repeat(32),
+        payout_pubkey: CLIENT_REFUND_PUBKEY,
+        refund_address: REFUND_ADDRESS,
+        client_refund_pubkey: CLIENT_REFUND_PUBKEY,
+      },
+    })
+
+    for (const [request, version] of [
+      [baselineRequest, RFQ_LIGHTNING_SEND_V2],
+      [onchainRequest, RFQ_ONCHAIN_SEND_V2],
+    ] as const) {
+      const response = await post({ ...request, contract_versions: [version] })
+      expect(response.status).toBe(201)
+      expect(await response.json()).toMatchObject({ contract_version: version })
+    }
+
+    const legacySend = (await store.findByRfqId(RFQ_ID))!
+    await store.transition(legacySend.id, 'quoted', 'funded', { lockup_value: 2100 })
+    app = quoteApp([
+      RFQ_UNIFIED_HTLC_V1,
+      RFQ_ASSET_SWAP_DIRECTED_NONCE,
+      RFQ_ASSET_SWAP_DIRECTED,
+      RFQ_EVM_SEND_V1,
+      RFQ_EVM_RECEIVE_V1,
+    ])
+
+    for (const [request, version] of [
+      [newRequest, RFQ_LIGHTNING_SEND_V2],
+      [{ ...onchainRequest, rfq_id: OTHER_RFQ_ID }, RFQ_ONCHAIN_SEND_V2],
+    ] as const) {
+      expect(await (await post(request)).json()).toMatchObject({ reason: 'unsupported_pair' })
+      expect(await (await post({ ...request, contract_versions: [version] })).json()).toMatchObject({
+        reason: 'unsupported_payload',
+        error_code: 'contract_version_unsupported',
+        field: 'contract_versions',
+      })
+    }
+    expect(await store.findByRfqId(OTHER_RFQ_ID)).toBeNull()
+    expect(await onchainStore.findByRfqId(OTHER_RFQ_ID)).toBeNull()
+    expect(await (await app.request(`/v1/rfq/${RFQ_ID}`)).json()).toMatchObject({
+      type: 'rfq_status',
+      state: 'funded',
+    })
+
+    const unified = await post({ ...newRequest, contract_versions: [RFQ_UNIFIED_HTLC_V1] })
+    expect(unified.status).toBe(201)
+    expect(await unified.json()).toMatchObject({ contract_version: RFQ_UNIFIED_HTLC_V1 })
+  })
+
+  it('disables implicit and explicit legacy Lightning receive quotes', async () => {
+    const request = rfqRequest({
+      pair: 'lightning:BTC->arkade:BTC',
+      amount: '4950',
+      profile: {
+        payment_hash: receiveQuote.paymentHash,
+        payout_address: receiveQuote.payoutAddress,
+        payout_pubkey: receiveQuote.payoutPubkey,
+        claim_packet: receiveQuote.claimPacket,
+      },
+    })
+    const receive = vi.fn().mockResolvedValue({
+      accepted: true,
+      validUntil: INVOICE_TIMESTAMP + 500,
+      swap: receiveQuote,
+    })
+    const receiveStore = await ReceiveSwapStore.open(':memory:', () => clock)
+    const receiveApp = (versions: readonly string[] | null) =>
+      buildAppFrom({
+        store,
+        onchainStore,
+        receiveStore,
+        receiveService: { quote: receive } as never,
+        network: 'bitcoin',
+        rfqContractVersions: servedContractVersions(versions, []),
+      })
+    const explicit = { ...request, contract_versions: [RFQ_LIGHTNING_RECEIVE_V2] }
+    try {
+      app = receiveApp(null)
+      const implicit = await post(request)
+      expect(implicit.status).toBe(201)
+      expect(await implicit.json()).not.toHaveProperty('contract_version')
+      expect(await (await post(explicit)).json()).toMatchObject({ contract_version: RFQ_LIGHTNING_RECEIVE_V2 })
+
+      app = receiveApp([RFQ_UNIFIED_HTLC_V1])
+      expect(await (await post(request)).json()).toMatchObject({ reason: 'unsupported_pair' })
+      expect(await (await post(explicit)).json()).toMatchObject({
+        reason: 'unsupported_payload',
+        error_code: 'contract_version_unsupported',
+        field: 'contract_versions',
+      })
+      expect(receive).toHaveBeenCalledTimes(2)
+    } finally {
+      await receiveStore.close()
+    }
   })
 
   it('quotes: binding fields top-level, compare-only fields in profile, exact key set', async () => {

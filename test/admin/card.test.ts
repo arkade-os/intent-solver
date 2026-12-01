@@ -6,6 +6,7 @@ import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js'
 import { buildAdminApp } from '@arkade-os/solver-app/admin/server.js'
 import { cardErrors, validateCard } from '@arkade-os/solver-discovery'
 import { cardOmissions, deploymentCard, type CardSource } from '@arkade-os/solver-app/admin/routes/card.js'
+import { openRfqPairs } from '@arkade-os/solver-app/ops/openRfq.js'
 import {
   RFQ_ASSET_SWAP_DIRECTED,
   RFQ_ASSET_SWAP_DIRECTED_NONCE,
@@ -741,14 +742,11 @@ describe('deploymentCard', () => {
     expect(verifyCardSig(card)).toBe(true)
   })
 
-  it.each([
-    [false, 'contract version lightning-send-v2 is not in rfq.contractVersions'],
-    [true, 'Explicit RFQs can negotiate unified-htlc-v1.'],
-  ] as const)('omits a direction whose baseline version is disabled (unified: %s)', async (unified, message) => {
+  it('omits a direction with no enabled version', async () => {
     const source = sourceOf(
       makeDeps({
         rfqContractVersions: RFQ_CONTRACT_VERSIONS.filter(
-          (version) => version !== RFQ_LIGHTNING_SEND_V2 && (unified || version !== RFQ_UNIFIED_HTLC_V1),
+          (version) => version !== RFQ_LIGHTNING_SEND_V2 && version !== RFQ_UNIFIED_HTLC_V1,
         ),
       }),
     )
@@ -757,7 +755,25 @@ describe('deploymentCard', () => {
       String((market.quote_asset as { id?: unknown }).id).includes('bolt11:'),
     )
     expect(lightning?.max_quote_amount).toBe('0')
-    expect(cardOmissions(source).join(' ')).toContain(message)
+    expect(cardOmissions(source)).toEqual([
+      'arkade:BTC->lightning:BTC is enabled but omitted: no supported version in rfq.contractVersions (unified-htlc-v1, lightning-send-v2)',
+    ])
+  })
+
+  it('advertises both unified-only Lightning directions on public and inline cards', async () => {
+    const source = sourceOf(makeDeps({ rfqContractVersions: [RFQ_UNIFIED_HTLC_V1] }))
+    const arkade = 'arkade:mutinynet/slip44:1'
+    const lightning = 'bolt11:mutinynet/slip44:1'
+    const pairs = [`${arkade}->${lightning}`, `${lightning}->${arkade}`]
+    for (const options of [{}, { includeEvm: true }]) {
+      const card = await deploymentCard(source, undefined, options)
+      expect(verifyCardSig(card)).toBe(true)
+      expect(validateCard(card).ok).toBe(true)
+      expect(openRfqPairs(card)).toEqual(pairs)
+    }
+    expect(cardOmissions(source)).toEqual([
+      'arkade:BTC->onchain:BTC is enabled but omitted: no supported version in rfq.contractVersions (onchain-send-v2)',
+    ])
   })
 
   it('reports omitted asset RFQ markets only when there are some to omit', () => {

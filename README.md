@@ -556,6 +556,19 @@ explicit allowlist, include `unified-htlc-v1` to serve new clients and keep the
 Lightning baseline versions to serve clients that omit version negotiation.
 Bitcoin sends continue to serve their baseline version for released clients.
 
+To retire the legacy HTLC versions, set this allowlist and restart the solver:
+
+```dotenv
+RFQ_CONTRACT_VERSIONS=unified-htlc-v1,asset-swap-directed-nonce,asset-swap-directed,evm-send-v1,evm-receive-v1
+```
+
+The equivalent JSON config is `rfq.contractVersions` with the same five IDs.
+Add any versions needed by injected corridors. Both Lightning directions remain
+discoverable on signed cards and through open RFQ. New Lightning quotes require
+clients to advertise `unified-htlc-v1`. Arkade-to-Bitcoin quotes are unavailable
+in this configuration until that corridor supports unified HTLCs. Existing swaps
+remain eligible for status, settlement and recovery under their original contract.
+
 The RFQ envelope's integer protocol version (`v: 1`) is separate: this setting
 selects which settlement contract an RFQ method uses, not which wire family it
 speaks.

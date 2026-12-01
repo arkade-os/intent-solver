@@ -969,9 +969,16 @@ describe('RFQ_CONTRACT_VERSIONS', () => {
     expect(configFromKnobs(process.env).rfqContractVersions).toBeNull()
   })
 
-  it('reads the RFQ contract versions the operator enables', () => {
-    process.env.RFQ_CONTRACT_VERSIONS = 'asset-swap-v2,evm-send-v1'
-    expect(configFromKnobs(process.env).rfqContractVersions).toEqual(['asset-swap-v2', 'evm-send-v1'])
+  it('reads the cutover allowlist with unified HTLCs, assets and EVM', () => {
+    process.env.RFQ_CONTRACT_VERSIONS =
+      'unified-htlc-v1,asset-swap-directed-nonce,asset-swap-directed,evm-send-v1,evm-receive-v1'
+    expect(configFromKnobs(process.env).rfqContractVersions).toEqual([
+      'unified-htlc-v1',
+      'asset-swap-directed-nonce',
+      'asset-swap-directed',
+      'evm-send-v1',
+      'evm-receive-v1',
+    ])
   })
 
   it('accepts a custom method name or content hash', () => {
