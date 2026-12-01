@@ -63,7 +63,7 @@ const clientWallet = () => ({
   // `createOffer` now reads server info off the wallet rather than a raw
   // `operatorUrl`; routed through the real provider so the stubbed `/v1/info`
   // still exercises the SDK's own parsing.
-  getArkadeInfo: async () => new RestArkProvider(ARKD_URL).getInfo(),
+  getOperatorInfo: async () => new RestArkProvider(ARKD_URL).getInfo(),
 })
 
 const clientOffer = async (
@@ -82,7 +82,7 @@ const clientOffer = async (
     wantAmount: terms.wantAmount,
     wantAsset: asset.AssetId.fromString(USDA),
     emulatorPubkey: '02' + hex.encode(EMULATOR),
-    contractVersion: 'asset-swap-v2', // a 0.0.12 client derives v2
+    contractVersion: 'asset-swap-v2', // the version derived by older clients
     ...over,
   })
 }
@@ -98,7 +98,7 @@ const solverOffer = (unilateralExitDelay: number) =>
 
 afterEach(() => vi.unstubAllGlobals())
 
-describe('offer address agreement with a 0.0.12 client', () => {
+describe('offer address agreement for legacy asset-swap-v2', () => {
   it.each([
     ['seconds-typed, as a public deployment advertises', 605_184],
     ['block-typed, as a regtest deployment advertises', 144],
