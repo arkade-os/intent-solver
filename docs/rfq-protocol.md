@@ -497,8 +497,8 @@ one.
   quotes the pair's baseline contract and the quote carries no
   `contract_version`, byte for byte what a client predating the field
   receives; an asset pair refuses it as `unsupported_pair` instead (§ 7.2.1).
-  A solver predating the field refuses it as an unknown field, so a
-  client that can also derive the baseline retries without it.
+  A solver predating the field refuses it as an unknown field. A client may
+  retry without it if it supports the baseline contract for new swaps.
 - **Version-specific fields** _(specified; NOT yet implemented, § 7.1)_. Some
   contract versions take request fields the baseline does not:
   `unified-htlc-v1` takes `profile.payout_pk_script` and
@@ -898,10 +898,10 @@ the Arkade server's own key `X` tweaked by that leaf's covenant, `t(X, fn)`,
 and `X` is the `signerPubkey` the client reads from its own `/v1/info`.
 `profile.emulator_pubkey` MUST be absent: a request naming it is refused
 `unsupported_payload`, `error_code` `unsupported_emulator_pubkey`. arkd has
-signed for `t(X, fn)` since `ArkLabsHQ/arkd#127`, so a solver whose Arkade
-server predates it declines the version. covclaimd, which is deprecated,
-cannot claim these lockups: it signs through the emulator, which cannot sign
-for `t(X, fn)`. A `UnifiedHTLC` claim template for `arkade-os/executor` is to
+signed for `t(X, fn)` since `ArkLabsHQ/arkd#127`. Deployments using an older
+signer must exclude `unified-htlc-v1` from `rfq.contractVersions`. The deprecated
+covclaimd signs through the emulator, which cannot sign for `t(X, fn)`. A
+`UnifiedHTLC` claim template for `arkade-os/executor` is to
 replace it as the claim service; until one is registered, a receiving client
 (§ 7.1.2) claims for itself. On `unified-htlc-v1` onchain sends arkd also
 co-signs the L1 HTLC, so every L1 path that opens before a CSV needs it
@@ -946,8 +946,9 @@ fee remains `from_amount − to_amount`. Funded lockups retain their original
 trees.
 
 The reference solver enables `unified-htlc-v1` for Lightning sends and receives
-by default. New swap clients request this version, and deployed clients that
-omit `contract_versions` still receive their baseline quote. A deployment with
+by default. The TypeScript swap client requires this version for new Lightning
+quotes. Deployed clients that omit `contract_versions` still receive their
+baseline quote. A deployment with
 an explicit `rfq.contractVersions` allowlist needs to include
 `unified-htlc-v1` to serve the new clients. Unified settlement needs an arkd
 that runs Arkade Script in its signer. The Bitcoin schema specifies both leg
