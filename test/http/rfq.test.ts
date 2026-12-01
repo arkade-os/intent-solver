@@ -157,7 +157,7 @@ beforeEach(async () => {
     onchainService,
     onchainStore,
     network: 'bitcoin',
-    rfqContractVersions: new Set([...RFQ_CONTRACT_VERSIONS, RFQ_UNIFIED_HTLC_V1]),
+    rfqContractVersions: new Set(RFQ_CONTRACT_VERSIONS),
   })
 })
 afterEach(async () => {

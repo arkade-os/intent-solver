@@ -945,14 +945,15 @@ rails, with terms bound independently to each funded leg.
 fee remains `from_amount − to_amount`. Funded lockups retain their original
 trees.
 
-The reference solver serves the unified version on Lightning send and receive
-only when enabled in `rfq.contractVersions`. For a pilot covering those two
-pairs and baseline Bitcoin sends, set
-`RFQ_CONTRACT_VERSIONS=lightning-send-v2,lightning-receive-v2,onchain-send-v2,unified-htlc-v1`.
-Keep any other versions that deployment serves in the same list. The Bitcoin
-schema specifies both leg derivations. The solver declines unified Bitcoin
-quotes until it can bound late funding, account for confirmation-relative
-CSV, and reconcile refunds against the unified tree.
+The reference solver enables `unified-htlc-v1` for Lightning sends and receives
+by default. New swap clients request this version, and deployed clients that
+omit `contract_versions` still receive their baseline quote. A deployment with
+an explicit `rfq.contractVersions` allowlist needs to include
+`unified-htlc-v1` to serve the new clients. Unified settlement needs an arkd
+that runs Arkade Script in its signer. The Bitcoin schema specifies both leg
+derivations. The solver declines unified Bitcoin quotes until it can bound
+late funding, account for confirmation-relative CSV, and reconcile refunds
+against the unified tree.
 
 #### 7.1.1 `arkade:BTC->lightning:BTC` — implemented today
 

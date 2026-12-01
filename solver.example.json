@@ -125,7 +125,8 @@
       "asset-swap-directed-nonce",
       "asset-swap-directed",
       "evm-send-v1",
-      "evm-receive-v1"
+      "evm-receive-v1",
+      "unified-htlc-v1"
     ]
   },
   "relay": {

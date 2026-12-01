@@ -10,6 +10,7 @@ import {
   RFQ_LIGHTNING_RECEIVE_V2,
   RFQ_LIGHTNING_SEND_V2,
   RFQ_ONCHAIN_SEND_V2,
+  RFQ_UNIFIED_HTLC_V1,
   rfqContractEnabled,
 } from '@arkade-os/solver-core/core/rfqContract.js'
 
@@ -23,6 +24,7 @@ describe('RFQ contract versions', () => {
       RFQ_ASSET_SWAP_DIRECTED,
       RFQ_EVM_SEND_V1,
       RFQ_EVM_RECEIVE_V1,
+      RFQ_UNIFIED_HTLC_V1,
     ])
   })
 
@@ -36,6 +38,7 @@ describe('RFQ contract versions', () => {
       'asset-swap-directed',
       'evm-send-v1',
       'evm-receive-v1',
+      'unified-htlc-v1',
     ])
   })
 
@@ -45,6 +48,8 @@ describe('RFQ contract versions', () => {
   })
 
   it('serves the build defaults while unset, and only the operator list once set', () => {
+    expect(rfqContractEnabled(null, RFQ_UNIFIED_HTLC_V1)).toBe(true)
+    expect(rfqContractEnabled([RFQ_LIGHTNING_SEND_V2], RFQ_UNIFIED_HTLC_V1)).toBe(false)
     expect(rfqContractEnabled(null, RFQ_ASSET_SWAP_DIRECTED)).toBe(true)
     expect(rfqContractEnabled(null, RFQ_ASSET_SWAP_V2)).toBe(false)
     expect(rfqContractEnabled(null, 'custom-v1')).toBe(false)

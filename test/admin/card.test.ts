@@ -10,6 +10,8 @@ import {
   RFQ_ASSET_SWAP_DIRECTED,
   RFQ_ASSET_SWAP_DIRECTED_NONCE,
   RFQ_CONTRACT_VERSIONS,
+  RFQ_LIGHTNING_SEND_V2,
+  RFQ_UNIFIED_HTLC_V1,
 } from '@arkade-os/solver-core/core/rfqContract.js'
 import { verifyCardSig, type SolverCard } from '@arkade-os/solver-core/core/registryCard.js'
 import { AdPublisher, type AdPublishMode } from '@arkade-os/solver-transport/relay/adPublisher.js'
@@ -739,10 +741,15 @@ describe('deploymentCard', () => {
     expect(verifyCardSig(card)).toBe(true)
   })
 
-  it('omits a direction whose RFQ contract version is disabled', async () => {
+  it.each([
+    [false, 'contract version lightning-send-v2 is not in rfq.contractVersions'],
+    [true, 'Explicit RFQs can negotiate unified-htlc-v1.'],
+  ] as const)('omits a direction whose baseline version is disabled (unified: %s)', async (unified, message) => {
     const source = sourceOf(
       makeDeps({
-        rfqContractVersions: RFQ_CONTRACT_VERSIONS.filter((version) => version !== 'lightning-send-v2'),
+        rfqContractVersions: RFQ_CONTRACT_VERSIONS.filter(
+          (version) => version !== RFQ_LIGHTNING_SEND_V2 && (unified || version !== RFQ_UNIFIED_HTLC_V1),
+        ),
       }),
     )
     const card = await deploymentCard(source)
@@ -750,7 +757,7 @@ describe('deploymentCard', () => {
       String((market.quote_asset as { id?: unknown }).id).includes('bolt11:'),
     )
     expect(lightning?.max_quote_amount).toBe('0')
-    expect(cardOmissions(source).join(' ')).toContain('lightning-send-v2')
+    expect(cardOmissions(source).join(' ')).toContain(message)
   })
 
   it('reports omitted asset RFQ markets only when there are some to omit', () => {
