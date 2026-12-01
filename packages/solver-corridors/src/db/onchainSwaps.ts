@@ -335,6 +335,10 @@ export class OnchainSendSwapStore extends BaseSwapStore<OnchainSendSwapRow, Onch
     return this.transitionWhere(id, 'funding_onchain', 'refused', { failure_reason: reason }, sql.fundingNotRecorded)
   }
 
+  async parkUnrecorded(id: string, reason: string): Promise<boolean> {
+    return this.transitionWhere(id, 'funding_onchain', 'stuck', { failure_reason: reason }, sql.fundingNotRecorded)
+  }
+
   /** Single-winner, so a worker that loses it never broadcasts the funding it signed. */
   async recordFundingTx(id: string, tx: string): Promise<boolean> {
     const result = await this.driver.run(sql.recordFundingTx, [tx, this.now(), id])

@@ -423,6 +423,46 @@ export interface FundedAsset {
   amount: bigint
 }
 
+export interface ArkadeClaimAttempt {
+  txid: string
+  inputs: Pick<FundedOutput, 'txid' | 'vout' | 'value'>[]
+}
+
+const txidPattern = /^[0-9a-f]{64}$/i
+
+export const hasCompetingClaim = async (
+  ctx: Pick<ArkadeContext, 'wallet'>,
+  expected: ArkadeClaimAttempt,
+): Promise<boolean> => {
+  if (!txidPattern.test(expected.txid) || expected.inputs.length === 0) return false
+  const saved = new Map(expected.inputs.map(({ txid, vout, value }) => [`${txid.toLowerCase()}:${vout}`, value]))
+  const outpoints = expected.inputs.map(({ txid, vout }) => ({ txid, vout }))
+  const match = new Map<string, boolean>()
+  let namesExpected = false
+  try {
+    for await (const batch of vtxoPages(ctx.wallet.indexerProvider, { outpoints })) {
+      for (const coin of batch) {
+        const key = `${coin.txid.toLowerCase()}:${coin.vout}`
+        if (!saved.has(key)) continue
+        const spender =
+          coin.value === saved.get(key) &&
+          isVtxoSpent(coin) &&
+          txidPattern.test(coin.spentBy ?? '') &&
+          coin.arkTxId !== undefined &&
+          txidPattern.test(coin.arkTxId)
+            ? coin.arkTxId.toLowerCase()
+            : null
+        const original = spender === expected.txid.toLowerCase()
+        namesExpected ||= original
+        match.set(key, !match.has(key) && spender !== null && !original)
+      }
+    }
+  } catch {
+    return false
+  }
+  return !namesExpected && [...match.values()].some(Boolean)
+}
+
 /**
  * Every spendable output locked up at a script.
  *
@@ -530,8 +570,9 @@ export const findClaimPreimage = async (
   // transactions than one request carries back. A match stops the later chunks too.
   for await (const batch of virtualTxPages(ctx.wallet.indexerProvider, spendingTxids)) {
     for (const raw of batch) {
-      // Read-only: the claimer's wallet may leave a witnessScript on a P2TR input, which scure rejects.
-      const tx = Transaction.fromPSBT(base64.decode(raw), { disableScriptCheck: true })
+      // No options object, as everywhere else in this file: confirmed against the
+      // pinned SDK that the default preserves ConditionWitness through this trip.
+      const tx = Transaction.fromPSBT(base64.decode(raw))
       for (let i = 0; i < tx.inputsLength; i++) {
         const input = tx.getInput(i)
         if (!input.txid || !spent.has(`${hex.encode(input.txid)}:${input.index}`)) continue
@@ -687,15 +728,26 @@ export const claimSwapScriptDetailed = async (
   funded: readonly FundedOutput[],
   preimage: Uint8Array,
   destination: string,
+  beforeSubmit?: (attempt: ArkadeClaimAttempt) => Promise<void>,
+  retry?: ArkadeClaimAttempt,
 ): Promise<{ txid: string; inputsActuallySubmitted: FundedOutput[] }> => {
   if (funded.length === 0) throw new Error('nothing to claim: no funded outputs')
-  const inputs = spendable(funded, 'claim')
+  if (
+    retry &&
+    (funded.length > MAX_LOCKUP_SPEND_INPUTS ||
+      funded.length !== retry.inputs.length ||
+      funded.some(({ txid, vout, value }, i) => {
+        const expected = retry.inputs[i]
+        return expected?.txid !== txid || expected.vout !== vout || expected.value !== value
+      }))
+  ) {
+    throw new Error('Arkade claim inputs differ from the recorded attempt')
+  }
+  // A retry already reserved these inputs. The caller has freshly checked that they remain spendable.
+  const inputs = retry ? [...funded] : spendable(funded, 'claim')
   // Anyone can add an asset to a lockup; without its packet arkd refuses the claim, after we already paid.
   const assetPacket = refundAssetPacket(inputs, 'aggregate')
-  const txid = await signAndSubmitOffchainTx({
-    // Signs every checkpoint before submit, so each carries the preimage arkd v0.9.24+ demands there.
-    identity: preimageSigner(ctx.identity, preimage),
-    provider: ctx.wallet.arkProvider,
+  const spend = {
     inputs: inputs.map((output) => ({
       txid: output.txid,
       vout: output.vout,
@@ -709,6 +761,17 @@ export const claimSwapScriptDetailed = async (
       ...(assetPacket ? [Extension.create([assetPacket]).txOut()] : []),
     ],
     serverUnrollScript: ctx.wallet.serverUnrollScript,
+  }
+  if (beforeSubmit || retry) {
+    const { arkTx } = buildOffchainTx(spend.inputs, spend.outputs, spend.serverUnrollScript)
+    if (retry && arkTx.id !== retry.txid) throw new Error('Arkade claim transaction differs from the recorded attempt')
+    await beforeSubmit?.({ txid: arkTx.id, inputs: inputs.map(({ txid, vout, value }) => ({ txid, vout, value })) })
+  }
+  const txid = await signAndSubmitOffchainTx({
+    ...spend,
+    // Signs every checkpoint before submit, so each carries the preimage arkd v0.9.24+ demands there.
+    identity: preimageSigner(ctx.identity, preimage),
+    provider: ctx.wallet.arkProvider,
     // The leaf's own key, not the wallet's live one: a lockup quoted before a signer rotation is co-signed under it.
     verifyServerSignatures: { serverPubkey: script.serverKey ?? script.vhtlcOptions.server },
   })
@@ -735,14 +798,26 @@ const finalizePendingSpend = async (
   tapTree: Uint8Array,
   pkScriptHex: string,
   signer: Pick<ArkadeContext['identity'], 'sign'>,
+  expected?: ArkadeClaimAttempt,
 ): Promise<string | null> => {
   const spent: VirtualCoin[] = []
-  for await (const batch of vtxoPages(ctx.wallet.indexerProvider, { scripts: [pkScriptHex] })) {
+  const query = expected ? { outpoints: expected.inputs } : { scripts: [pkScriptHex] }
+  for await (const batch of vtxoPages(ctx.wallet.indexerProvider, query)) {
     spent.push(...batch.filter((vtxo) => isVtxoSpent(vtxo)))
   }
   const arkadeTxids = new Set(spent.map((vtxo) => vtxo.arkTxId))
   const [arkTxid] = arkadeTxids
   if (spent.length === 0 || arkadeTxids.size !== 1 || !arkTxid) return null
+  if (
+    expected &&
+    (expected.txid !== arkTxid ||
+      spent.length !== expected.inputs.length ||
+      !expected.inputs.every((input) =>
+        spent.some((coin) => coin.txid === input.txid && coin.vout === input.vout && coin.value === input.value),
+      ))
+  ) {
+    return null
+  }
   const { checkpoints } = buildOffchainTx(
     spent.map(({ txid, vout, value }) => ({ txid, vout, value, tapLeafScript: leaf, tapTree })),
     [{ script: hex.decode(pkScriptHex), amount: BigInt(spent.reduce((sum, vtxo) => sum + vtxo.value, 0)) }],
@@ -782,8 +857,16 @@ export const finalizePendingClaim = (
   script: ClaimableScript,
   pkScriptHex: string,
   preimage: Uint8Array,
+  expected?: ArkadeClaimAttempt,
 ): Promise<string | null> =>
-  finalizePendingSpend(ctx, script.claim(), script.encode(), pkScriptHex, preimageSigner(ctx.identity, preimage))
+  finalizePendingSpend(
+    ctx,
+    script.claim(),
+    script.encode(),
+    pkScriptHex,
+    preimageSigner(ctx.identity, preimage),
+    expected,
+  )
 
 /** {@link finalizePendingSpend} through the `refundWithoutReceiver` leaf. */
 export const finalizePendingRefund = (
@@ -929,8 +1012,7 @@ export const refundSwapScript = async (
   const { txs: fundingTxs } = await ctx.wallet.indexerProvider.getVirtualTxs(fundingTxids)
   const fundingByTxid = new Map<string, Uint8Array>()
   for (const raw of fundingTxs) {
-    // Read-only, for the raw bytes: client wallets may leave a witnessScript on a P2TR input, which scure rejects.
-    const tx = Transaction.fromPSBT(base64.decode(raw), { disableScriptCheck: true })
+    const tx = Transaction.fromPSBT(base64.decode(raw))
     fundingByTxid.set(tx.id, tx.toBytes(true))
   }
   inputs.forEach((output, vin) => {

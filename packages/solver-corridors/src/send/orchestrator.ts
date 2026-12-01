@@ -40,7 +40,13 @@ import { maxRoutingFeeSats, type Limits } from '@arkade-os/solver-core/core/limi
 import { askApproval, type ApprovalCheck } from '@arkade-os/solver-core/core/approvalGate.js'
 import { QUOTE_RATE_LIMIT, QUOTE_RATE_WINDOW_SECONDS, RateLimiter } from '@arkade-os/solver-core/core/rateLimit.js'
 import { FREE, giveSatsFor, payoutSatsFor, type Fee } from '@arkade-os/solver-core/core/corridorPolicy.js'
-import type { UnilateralDelays } from '@arkade-os/solver-core/core/timelocks.js'
+import { COLLATERAL_ALREADY_ASSIGNED, type ClaimCollateral } from '@arkade-os/solver-core/core/sendCollateral.js'
+import {
+  absoluteLocktimeUnit,
+  NOMINAL_BLOCK_SECONDS,
+  relativeDelayFrom,
+  type UnilateralDelays,
+} from '@arkade-os/solver-core/core/timelocks.js'
 import type { SwapNetwork } from '@arkade-os/solver-core/core/networks.js'
 import type { ChainTipProvider } from '@arkade-os/solver-rails/onchain/chainTip.js'
 import { capture, unwrap } from '@arkade-os/solver-core/util/capture.js'
@@ -166,6 +172,7 @@ export type CoupledReceiveRow = Pick<
 > & { invoiceWalletFingerprint?: string | null; invoiceBackendName?: string | null }
 
 export interface SendServiceDeps {
+  claimCollateral?: ClaimCollateral
   store: SwapStore
   /**
    * The send half drives payments; `getOwnInvoiceState` is the receive half's
@@ -645,13 +652,10 @@ export class SendSwapService {
     // the receive store is handled above and deliberately kept OUT of it.
     // The fee probe stays AFTER this: `estimateSendFee` sends real HTLCs.
     if (unwrap(await peerHits).some(Boolean)) return { accepted: false, reason: 'duplicate_swap' }
-    // The quote's own ladder, not the deployment base: when the horizon
-    // overflows a block-typed ladder the whole thing re-clocks to seconds,
-    // and the script, the row and the absolute locktime below must all run
-    // on the flipped clock — a rung taken from base here would mix units.
+    let quotedRefundDeadline = acceptance.refundLocktime
     let ladder: UnilateralDelays
     try {
-      ladder = unilateralLadderFor(arkade.delays, acceptance.refundLocktime, quotedAt)
+      ladder = unilateralLadderFor(arkade.delays, quotedRefundDeadline, quotedAt)
     } catch (error) {
       return {
         accepted: false,
@@ -659,6 +663,58 @@ export class SendSwapService {
         detail: error instanceof Error ? error.message : String(error),
       }
     }
+    let refundLocktime = await absoluteLocktimeFor(
+      quotedRefundDeadline,
+      ladder.unilateralClaimDelay,
+      this.now,
+      this.deps.chainTip,
+    )
+    const prepareLockup = async (minimumClaimSats?: number) => {
+      const buildLockup = () =>
+        clientFundedLockupScript(
+          { ...arkade, emulatorPubkey },
+          {
+            paymentHash: decoded.paymentHash,
+            refundLocktime,
+            delays: ladder,
+            clientRefundPubkey: options.clientRefundPubkey,
+            refundPkScript,
+          },
+          minimumClaimSats,
+        )
+      let script = buildLockup()
+      let pkScript = hex.encode(script.pkScript)
+      const history = await store.quoteScriptHistory(decoded.paymentHash, pkScript)
+      if (history.used) {
+        // Older refused rows can still refund late deposits at their own script.
+        const unit = absoluteLocktimeUnit(refundLocktime)
+        const next = Math.max(history[unit] ?? refundLocktime, refundLocktime) + 1
+        if (absoluteLocktimeUnit(next) !== unit) return { accepted: false, reason: 'cltv_too_large' } as const
+        quotedRefundDeadline += (next - refundLocktime) * (unit === 'blocks' ? NOMINAL_BLOCK_SECONDS : 1)
+        try {
+          ladder = unilateralLadderFor(arkade.delays, quotedRefundDeadline, quotedAt)
+          if (unit === 'blocks' && relativeDelayFrom(ladder.unilateralClaimDelay).unit === 'seconds') {
+            quotedRefundDeadline = Math.max(quotedRefundDeadline, (history.seconds ?? 0) + 1)
+            ladder = unilateralLadderFor(arkade.delays, quotedRefundDeadline, quotedAt)
+            refundLocktime = quotedRefundDeadline
+          } else {
+            refundLocktime = next
+          }
+        } catch (error) {
+          return {
+            accepted: false,
+            reason: 'cltv_too_large',
+            detail: error instanceof Error ? error.message : String(error),
+          } as const
+        }
+        script = buildLockup()
+        pkScript = hex.encode(script.pkScript)
+      }
+      return { accepted: true, script, pkScript } as const
+    }
+    // The unified script binds the amount priced by the Lightning fee probe.
+    const baselineLockup = unifiedHtlc ? undefined : await prepareLockup()
+    if (baselineLockup?.accepted === false) return baselineLockup
     const feeEstimate = coupled
       ? null
       : ((await this.deps.ln.estimateSendFee?.({
@@ -696,6 +752,9 @@ export class SendSwapService {
             ),
           }
     const lockupSats = giveSatsFor(decoded.amountSats, quoteFee)
+    const lockup = baselineLockup ?? (await prepareLockup(lockupSats))
+    if (!lockup.accepted) return lockup
+    const { script, pkScript } = lockup
     // RESERVED, not merely observed: the row below is what makes this swap
     // visible to `totalCommitted()`, and until it lands a concurrent quote
     // reads the same headroom and takes it too. Handed back in the
@@ -719,30 +778,6 @@ export class SendSwapService {
     }
     try {
       const serverKey = hex.decode(arkade.serverPubkey)
-      // `acceptance.refundLocktime` is reasoned about in seconds, like every deadline in
-      // this service. It is converted to the unit the script is actually written in
-      // exactly HERE, once, and the SAME value goes into both the covenant and the row —
-      // they derive each other, so a second conversion anywhere would produce a script
-      // the row cannot spend.
-      const refundLocktime = await absoluteLocktimeFor(
-        acceptance.refundLocktime,
-        // The ladder's rung, not the base: on a flipped quote the deadline is
-        // written in seconds, on an unflipped one in the deployment's unit.
-        ladder.unilateralClaimDelay,
-        this.now,
-        this.deps.chainTip,
-      )
-      const script = clientFundedLockupScript(
-        { ...arkade, emulatorPubkey },
-        {
-          paymentHash: decoded.paymentHash,
-          refundLocktime,
-          delays: ladder,
-          clientRefundPubkey: options.clientRefundPubkey,
-          refundPkScript,
-        },
-        unifiedHtlc ? lockupSats : undefined,
-      )
 
       try {
         // Awaited inside the try, so the driver's rejection lands in the catch.
@@ -757,7 +792,7 @@ export class SendSwapService {
           // own invoice, which is authoritative for that.
           amountSats: lockupSats,
           invoiceExpiresAt: decoded.expiresAt,
-          quotedRefundDeadline: acceptance.refundLocktime,
+          quotedRefundDeadline,
           refundLocktime,
           // No sender key exists in the covenant script; the provider key fills
           // the legacy column so old rows and new rows read the same way.
@@ -767,7 +802,7 @@ export class SendSwapService {
           claimDelay: ladder.unilateralClaimDelay,
           refundDelay: ladder.unilateralRefundDelay,
           refundWithoutReceiverDelay: ladder.unilateralRefundWithoutReceiverDelay,
-          pkScript: hex.encode(script.pkScript),
+          pkScript,
           lockupAddress: script.address(arkade.hrp, serverKey).encode(),
           refundPkScript: hex.encode(refundPkScript),
           emulatorPubkey,
@@ -987,8 +1022,12 @@ export class SendSwapService {
   private async pushRefund(row: SendSwapRow): Promise<boolean> {
     const { store, arkade } = this.deps
     const outputs = await arkade.findLockups(row.pkScript)
+    if (outputs.length === 0 && !(await arkade.lockupProvablySpent(row.pkScript))) return false
+    if (this.deps.claimCollateral && !(await this.deps.claimCollateral(row))) {
+      throw new Error(COLLATERAL_ALREADY_ASSIGNED)
+    }
     if (outputs.length === 0) {
-      if (await arkade.lockupProvablySpent(row.pkScript)) await store.patch(row.id, { refund_outcome: 'external' })
+      await store.patch(row.id, { refund_outcome: 'external' })
       return false
     }
     const txid = await arkade.refund(row, outputs)
@@ -1009,8 +1048,9 @@ export class SendSwapService {
     const { store, arkade } = this.deps
     const ops = sweptOpsFrom<SendSwapRow>(arkade, (row) => row)
     if (!ops) return null
-    return refundSweptLockupFor(pkScript, {
+    return refundSweptLockupFor<SendSwapRow>(pkScript, {
       ...ops,
+      claimCollateral: this.deps.claimCollateral,
       find: (script) => store.findByPkScript(script),
       record: (row, fields) => store.patch(row.id, { ...fields }),
       ...(decide ? { decide } : {}),
@@ -1122,6 +1162,10 @@ export class SendSwapService {
       return false
     }
     if (next.do !== 'start_paying') return false
+    if (this.deps.claimCollateral && !(await this.deps.claimCollateral(row))) {
+      await store.fail(row.id, 'funded', COLLATERAL_ALREADY_ASSIGNED)
+      return false
+    }
 
     // Commit intent before the irreversible call. The idempotency key is
     // derived from the payment hash, so even a retry from a different process
@@ -1326,6 +1370,19 @@ export class SendSwapService {
    */
   private async refundAfterTerminalFailure(row: SendSwapRow): Promise<boolean> {
     const { store, arkade } = this.deps
+    let ownsCollateral: boolean
+    try {
+      ownsCollateral = !this.deps.claimCollateral || (await this.deps.claimCollateral(row))
+    } catch (error) {
+      this.onTickError?.(row.id, error)
+      return false
+    }
+    if (!ownsCollateral) {
+      await store.patch(row.id, { refund_attempt: 'collateral-assigned-elsewhere' }).catch((error: unknown) => {
+        this.onTickError?.(row.id, error)
+      })
+      return false
+    }
     // Only the two ARKADE calls belong in the try. A store fault is not a
     // refund failure, and recording it as one describes the opposite of what
     // happened — an empty script written up as a broken refund, or worse, a
@@ -1420,6 +1477,9 @@ export class SendSwapService {
    */
   private async submitPayment(row: SendSwapRow, nothingCommitted: boolean): Promise<boolean> {
     const { store, ln } = this.deps
+    if (this.deps.claimCollateral && !(await this.deps.claimCollateral(row))) {
+      throw new Error(COLLATERAL_ALREADY_ASSIGNED)
+    }
     const next = await planPayment(row, nothingCommitted, this.readsFor(row))
     if (next.do === 'fail') {
       await store.fail(row.id, row.state, next.reason)

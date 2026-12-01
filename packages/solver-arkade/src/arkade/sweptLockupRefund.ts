@@ -11,6 +11,7 @@
 import type { ArkadeOps } from './arkadeOps.js'
 import type { CovenantScriptRow } from './covenantRow.js'
 import type { FundedOutput } from './wallet.js'
+import { COLLATERAL_ALREADY_ASSIGNED } from '@arkade-os/solver-core/core/sendCollateral.js'
 
 export interface SweptRefundRow {
   id: string
@@ -36,6 +37,7 @@ export interface SweptLockupRefundDeps<Row extends SweptRefundRow> {
   find(pkScript: string): Promise<Row | null>
   swept(pkScript: string): Promise<readonly FundedOutput[]>
   refund(row: Row, swept: readonly FundedOutput[]): Promise<string>
+  claimCollateral?(row: Row): Promise<boolean>
   record(row: Row, fields: SweptRefundRecord): Promise<void>
   decide?(row: Row): Promise<SweptRefundDecision>
   close?(row: Row, reason: string): Promise<void>
@@ -69,6 +71,9 @@ export const refundSweptLockupFor = async <Row extends SweptRefundRow>(
   if (!row) return null
   const swept = await deps.swept(pkScript)
   if (swept.length === 0) return null
+  if (deps.claimCollateral && !(await deps.claimCollateral(row))) {
+    return { swapId: row.id, heldInState: row.state, why: COLLATERAL_ALREADY_ASSIGNED }
+  }
 
   let decision: SweptRefundDecision | undefined
   if (row.state !== 'refused') {

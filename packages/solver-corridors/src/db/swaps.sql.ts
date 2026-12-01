@@ -62,6 +62,7 @@ CREATE TABLE IF NOT EXISTS send_swap (${SEND_SWAP_COLUMNS});
 CREATE INDEX IF NOT EXISTS idx_send_swap_state ON send_swap(state);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_send_swap_live_hash
   ON send_swap(payment_hash) WHERE state != 'refused';
+CREATE INDEX IF NOT EXISTS idx_send_swap_hash_refund_time ON send_swap(payment_hash, refund_locktime);
 -- Both partial: the columns are nullable and NULL is never what we look up, so
 -- each index carries only the rows a lookup can match. rfq_id is the hot one --
 -- findByRfqId runs on EVERY inbound rfq_request and rfq_status_request
@@ -162,6 +163,11 @@ export const byLockupTxid = 'SELECT * FROM send_swap WHERE lockup_txid = ? ORDER
 export const liveByPaymentHash = `SELECT * FROM send_swap WHERE payment_hash = ?
        AND (state != 'refused' OR (COALESCE(lockup_value, 0) > 0 AND refund_outcome IS NULL)) LIMIT 1`
 
+export const quoteScriptHistory = `SELECT
+  EXISTS(SELECT 1 FROM send_swap WHERE payment_hash = ? AND pk_script = ?) AS used,
+  (SELECT MAX(refund_locktime) FROM send_swap WHERE payment_hash = ? AND refund_locktime < ?) AS blocks,
+  (SELECT MAX(refund_locktime) FROM send_swap WHERE payment_hash = ? AND refund_locktime >= ?) AS seconds`
+
 export const refundable = `SELECT * FROM send_swap
        WHERE state = 'refused'
          AND refund_outcome IS NULL
@@ -186,7 +192,7 @@ export const insertQuote = `INSERT INTO send_swap (
       ) SELECT ?, 'quoted', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
       WHERE NOT EXISTS (
         SELECT 1 FROM send_swap WHERE payment_hash = ?
-        AND (state != 'refused' OR (COALESCE(lockup_value, 0) > 0 AND refund_outcome IS NULL))
+        AND (pk_script = ? OR state != 'refused' OR (COALESCE(lockup_value, 0) > 0 AND refund_outcome IS NULL))
       )`
 
 export const createNext = `CREATE TABLE send_swap_next (${SEND_SWAP_COLUMNS})`
