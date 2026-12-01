@@ -1164,7 +1164,7 @@ there.
 
 Under `unified-htlc-v1` each leg uses
 `UnifiedHTLC` from `@arkade-os/sdk`, artifact `codeHash`
-`sha256:786f64c1bc799b3cff9f7561f332d68541e6ef78094a9dc98de5d4b049ae50a7`.
+`sha256:7083c06cdf430682c923fd759ef23bb114dd74a74285d84b54d33bd26ea13d1b`.
 As in § 7.1.1.1, `receiver` claims with `P`, `sender` is refunded, and the six
 signature leaves keep their roles. In the three covenant leaves the Arkade
 server and the emulator covenant key become one key, `X` tweaked by the leaf's
@@ -1182,11 +1182,16 @@ covenant:
 | `nonInteractiveRefund`                | receiver, `t(X, paySender)`                       | non-interactive refund            |
 | `nonInteractiveRefundWithoutReceiver` | `t(X, paySender)`, after `refund_locktime`        | timelocked non-interactive refund |
 
-Both covenants check only output `i`, the spent input's own index, and pay
-only a v1 witness program. `payReceiver` pays `receiverScript` at least
+On an ordinary spend, both covenants check output `i`, the spent input's
+own index. Batch registration proofs must use the first spent input
+(index 1 after the proof input) and pay output 0. The covenants reject
+delete proofs and registration proofs that mark an onchain output. The
+selected payout must be a v1 witness program.
+
+`payReceiver` pays `receiverScript` at least
 `max(minClaimSat, inputValue − claimFeeCapSat)`, with `claimFeeCapSat = 0` on
-Arkade, plus at least the bound amount of `asset` when one
-is bound. `paySender` pays `senderScript` at least the input value. Both carry
+Arkade, plus at least the bound amount of `asset` when one is bound.
+`paySender` pays `senderScript` at least the input value. Both carry
 the input's assets to output `i` exactly (`OP_TUNNEL` with the assets flag), so
 a covenant spend can neither strip assets sent to the lockup nor mix others in.
 

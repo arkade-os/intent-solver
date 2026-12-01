@@ -132,7 +132,11 @@ export const lockupContractRegistration = (script: CovenantSwapScript, address: 
   return {
     type: htlc ? ARKADE_HTLC_CONTRACT_TYPE : LOCKUP_CONTRACT_TYPE,
     params: htlc
-      ? unifiedHtlcHandler.serializeParams({ program: htlc.program, args: htlc.args, serverKey: htlc.keys.serverKey })
+      ? unifiedHtlcHandler.serializeParams({
+          program: htlc.program,
+          args: htlc.args,
+          operatorKey: htlc.keys.operatorKey,
+        })
       : VHTLCV2ContractHandler.serializeParams(script.vhtlcOptions),
     script: hex.encode(script.pkScript),
     address,

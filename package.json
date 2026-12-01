@@ -26,7 +26,7 @@
     "test:perf": "vitest run --config vitest.perf.config.ts"
   },
   "dependencies": {
-    "@arkade-os/sdk": "0.5.14",
+    "@arkade-os/sdk": "0.5.17",
     "@hono/node-server": "^2.1.0",
     "@noble/curves": "^2.2.0",
     "@noble/hashes": "^2.0.0",
@@ -52,7 +52,7 @@
   },
   "devDependencies": {
     "@arkade-os/solver-discovery": "0.3.0",
-    "@arkade-os/swap": "0.1.16",
+    "@arkade-os/swap": "0.1.19",
     "@types/better-sqlite3": "^7.6.12",
     "@types/node": "^24.13.3",
     "@types/ws": "^8.18.1",
@@ -67,8 +67,8 @@
   },
   "pnpm": {
     "overrides": {
-      "@arkade-os/sdk": "file:vendor/arkade-os-sdk-unified-d8f201ba.tgz",
-      "@arkade-os/swap": "file:vendor/arkade-os-swap-unified-d8f201ba.tgz"
+      "@arkade-os/sdk": "file:vendor/arkade-os-sdk-unified-7aee9e04.tgz",
+      "@arkade-os/swap": "file:vendor/arkade-os-swap-unified-7aee9e04.tgz"
     },
     "onlyBuiltDependencies": [
       "better-sqlite3",
