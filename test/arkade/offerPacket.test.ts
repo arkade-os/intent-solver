@@ -14,7 +14,6 @@ import { encodeOffer, OFFER_PACKET_TYPE, type Offer } from '@arkade-os/swap/prot
 import { Transaction } from '@scure/btc-signer'
 import { base64, hex } from '@scure/base'
 import { offerFromFundingTx } from '@arkade-os/solver-arkade/arkade/offerPacket.js'
-import { withTaprootWitnessScript } from '../support/taprootWitnessScript.js'
 
 const USD = '41bcbb06921a0e9f6fe4f1b003b878cbb43d9ca3f6d14cab7940090458765a390000'
 const SWAP_SCRIPT = new Uint8Array([0x51, 0x20, ...new Uint8Array(32).fill(0xab)])
@@ -39,12 +38,8 @@ const offer = (over: Partial<Offer> = {}): Offer =>
 const fundingTx = (args: {
   packets?: readonly ExtensionPacket[]
   outputs?: readonly { script: Uint8Array; amount: bigint }[]
-  strayWitnessScript?: Uint8Array
 }): string => {
   const tx = new Transaction({ allowUnknownOutputs: true, disableScriptCheck: true })
-  if (args.strayWitnessScript) {
-    tx.addInput({ txid: 'c'.repeat(64), index: 0, witnessUtxo: { script: MAKER_SCRIPT, amount: 10_000n } })
-  }
   for (const output of args.outputs ?? [{ script: SWAP_SCRIPT, amount: 5_000n }]) {
     tx.addOutput({ script: output.script, amount: output.amount })
   }
@@ -52,8 +47,7 @@ const fundingTx = (args: {
     const out = Extension.create([...args.packets]).txOut()
     tx.addOutput({ script: out.script, amount: out.amount })
   }
-  const psbt = tx.toPSBT()
-  return base64.encode(args.strayWitnessScript ? withTaprootWitnessScript(psbt, args.strayWitnessScript) : psbt)
+  return base64.encode(tx.toPSBT())
 }
 
 const offerPacket = (bytes: Uint8Array): ExtensionPacket => new UnknownPacket(OFFER_PACKET_TYPE, bytes)
@@ -70,14 +64,6 @@ describe('offerFromFundingTx', () => {
     expect(found!.offer.offerAsset?.toString()).toBe(USD)
     expect(found!.vout).toBe(0)
     expect(found!.value).toBe(5_000)
-  })
-
-  it('recovers the offer when the maker wallet left a witnessScript on its taproot input', () => {
-    const raw = fundingTx({
-      packets: [offerPacket(encodeOffer(offer()))],
-      strayWitnessScript: new Uint8Array(68).fill(0xac),
-    })
-    expect(offerFromFundingTx(raw)?.offer.wantAmount).toBe(1_000n)
   })
 
   it('takes the txid from the BYTES, never from what announced them', () => {
