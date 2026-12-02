@@ -483,7 +483,7 @@ const PAGES = {
   pnl: 'Profit & loss',
   reconciliation: 'Reconciliation',
   wallet: 'Wallet',
-  pricing: 'Pricing',
+  pricing: 'Swap Settings',
   health: 'Health',
   audit: 'Audit',
 }
@@ -661,7 +661,7 @@ const nav = () => {
         DOCK.includes(id) ? 'button' : 'button.secondary',
         { 'aria-current': String(state.view === id), onclick: () => go(id) },
         lens(state.view === id),
-        PAGES[id],
+        id === 'pricing' ? [h('span.nav-full', PAGES[id]), h('span.nav-compact', 'Settings')] : PAGES[id],
       ),
     ),
     h('span.spacer'),
@@ -3165,6 +3165,8 @@ const paintPricingChanges = () => {
 
 const pricingKnobField = (knob, label, explanation) => {
   const value = pricingOverrides()[knob.key] ?? String(knob.value)
+  const configValue =
+    typeof knob.envValue === 'boolean' ? (knob.envValue ? 'On' : 'Off') : knob.envValue?.toLocaleString('en-US')
   const change = (next) => {
     stagePricingOverride(knob.key, next)
     if (knob.key === 'ASSET_CARRIER_PRICING' && marketDraft) {
@@ -3179,15 +3181,23 @@ const pricingKnobField = (knob, label, explanation) => {
       h('input', {
         id: `pricing-${knob.key}`,
         'aria-label': label,
+        'aria-describedby': configValue === undefined ? undefined : `pricing-${knob.key}-config`,
         ...(typeof knob.value === 'boolean'
           ? { type: 'checkbox', checked: value === 'true', onchange: (event) => change(String(event.target.checked)) }
           : { value, inputmode: 'numeric', oninput: (event) => change(event.target.value) }),
         disabled: !knob.editable,
       }),
+    ),
+    h(
+      'div.hint.pricing-meta',
+      configValue === undefined
+        ? null
+        : h('span.pricing-config', { id: `pricing-${knob.key}-config` }, 'Config value ', h('b', configValue)),
       knob.source === 'override'
         ? h(
             'button.act',
             {
+              'aria-label': `Use config for ${label}`,
               onclick: () => {
                 stagePricingOverride(knob.key, null)
                 if (knob.key === 'ASSET_CARRIER_PRICING' && marketDraft) {
@@ -3199,8 +3209,8 @@ const pricingKnobField = (knob, label, explanation) => {
             'Use config',
           )
         : null,
+      h('span', !knob.editable ? 'config file only' : knob.restartRequired ? 'after restart' : 'live after apply'),
     ),
-    h('span.hint', !knob.editable ? 'config file only' : knob.restartRequired ? 'after restart' : 'live after apply'),
   ]
 }
 
@@ -3328,7 +3338,7 @@ const paintPricingTable = () => {
 const pricingView = () => {
   const settings = state.data.settings
   const markets = state.data.markets
-  if (!settings || !markets) return h('p.muted', 'loading pricing…')
+  if (!settings || !markets) return h('p.muted', 'Loading swap settings…')
   const overrides = pricingOverrides()
   const marketRows = pricingRows()
   pricingTableNode = pricingTable(overrides, marketRows)
