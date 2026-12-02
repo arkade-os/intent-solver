@@ -61,12 +61,19 @@ describe('rebalance administration', () => {
     'requires explicit confirmation for %s',
     async (action) => {
       const { post, service, recordAction } = setup()
-      expect((await post(action, { id: 'q1', policy: {} })).status).toBe(400)
+      const payload = action === 'policy' ? { policy: {} } : { id: 'q1' }
+      const detail = 'Review the transfer and confirm it before sending.'
+      for (const confirm of [undefined, 'different-confirmation']) {
+        const response = await post(action, { ...payload, confirm })
+        expect(response.status).toBe(400)
+        expect(await response.json()).toMatchObject({ message: detail })
+      }
       expect(service.submit).not.toHaveBeenCalled()
       expect(service.cancel).not.toHaveBeenCalled()
       expect(service.resolveFailedSend).not.toHaveBeenCalled()
       expect(service.setPolicy).not.toHaveBeenCalled()
-      expect(recordAction).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'error' }))
+      expect(recordAction).toHaveBeenCalledTimes(2)
+      for (const [entry] of recordAction.mock.calls) expect(entry).toMatchObject({ outcome: 'error', detail })
     },
   )
 
