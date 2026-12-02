@@ -123,12 +123,12 @@ The pair form is also what the ArkadeScript asset-introspection opcodes consume
 stack items), so a script binding an asset must split the id rather than push
 it whole.
 
-### 2.1 Amount encoding *(specified; NOT yet implemented — the solver ingress
+### 2.1 Amount encoding
 
-still declares these fields as JSON numbers in `packages/solver-corridors/src/wire/payloads.ts` and its
-three sibling schemas, and the ts-sdk client does the same in
-`packages/swap/src/rfq.ts`. Both sides must change together; this section is
-the contract they change against.)*
+The reference solver applies this section to directed `v: 2`: it refuses a
+JSON-number amount and answers with strings. In `v: 1` it also reads a JSON
+number that is a safe integer, and its quotes, except for Arkade assets, still
+carry JSON numbers.
 
 Every amount in this protocol — `amount`, `from_amount`, `to_amount`, and the
 bounds a solver advertises — is **atomic units of one named asset**, encoded as
