@@ -56,13 +56,24 @@ export interface RebalanceFundingCheck {
   sourceInputsUnspent: number
 }
 
-export interface RebalanceFailedSendResolution {
-  confirmedAt: number
-  kind: 'arkade-round-failed-before-commitment'
-  roundId: string
-  registrationId: string
-  proofTxid: string
+export interface RebalanceOutpoint {
+  txid: string
+  vout: number
 }
+
+export type RebalanceFailedSendResolution =
+  | {
+      confirmedAt: number
+      kind: 'arkade-round-failed-before-commitment'
+      roundId: string
+      registrationId: string
+      proofTxid: string
+    }
+  | {
+      confirmedAt: number
+      kind: 'arkade-wallet-stopped-before-forfeits'
+      forfeitInput: RebalanceOutpoint
+    }
 
 export interface RebalanceTransfer {
   id: string
@@ -80,10 +91,11 @@ export interface RebalanceTransfer {
   chargedAt?: number
   state: RebalanceState
   deposit: RebalanceDeposit
-  inputs: { txid: string; vout: number; value: number }[]
+  inputs: (RebalanceOutpoint & { value: number })[]
   routeData?: Record<string, unknown>
   fundingTxid?: string
   fundingCheck?: RebalanceFundingCheck
+  failedSendWalletInput?: RebalanceOutpoint
   failedSendResolution?: RebalanceFailedSendResolution
   overridePendingIds?: string[]
   sourceInputsClearedAt?: number

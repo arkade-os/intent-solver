@@ -1759,7 +1759,6 @@ export const createServices = async (
       swapFile,
       inventoryAdmission,
       active ? 'active' : 'passive',
-      active ? config.arkadeRebalanceProof : undefined,
     )
     runtimeRebalance = await RebalanceService.create(
       {

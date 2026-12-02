@@ -73,7 +73,13 @@ describe('rebalance journal', () => {
   })
 
   it('compares the exact journal at the failed-send update after another writer changes the evidence', async () => {
-    const row = transfer('1', { state: 'needs_reconciliation', chargedAt: 110, updatedAt: 120 })
+    const forfeitInput = { txid: 'aa'.repeat(32), vout: 0 }
+    const row = transfer('1', {
+      state: 'needs_reconciliation',
+      chargedAt: 110,
+      updatedAt: 120,
+      failedSendWalletInput: forfeitInput,
+    })
     await store.create(row)
     await expect(store.save({ ...row, state: 'failed' })).rejects.toThrow(/unsafe state/)
     const newer = { ...row, updatedAt: 121, error: 'new evidence' }
@@ -84,15 +90,37 @@ describe('rebalance journal', () => {
     })
     expect(
       await store.resolveFailedSend(row, {
-        kind: 'arkade-round-failed-before-commitment',
-        roundId: 'b454283b-de79-4739-8ed6-62633bbdee80',
-        registrationId: '4bf8d07d-ac2e-4728-a981-a62812d634a7',
-        proofTxid: 'dc'.repeat(32),
+        kind: 'arkade-wallet-stopped-before-forfeits',
+        forfeitInput,
         confirmedAt: 122,
       }),
     ).toBeUndefined()
     expect(await store.get(row.id)).toEqual(newer)
     expect(await store.rollingDebit(122)).toBe(row.debitSats)
+  })
+
+  it('refuses release when the terminal evidence names a different input from the wallet record', async () => {
+    const txid = 'aa'.repeat(32)
+    const savedInput = { txid, vout: 0 }
+    const otherInput = { txid, vout: 1 }
+    const row = transfer('1', {
+      state: 'needs_reconciliation',
+      chargedAt: 110,
+      inputs: [
+        { ...savedInput, value: 1_000 },
+        { ...otherInput, value: 1_000 },
+      ],
+      failedSendWalletInput: savedInput,
+    })
+    await store.create(row)
+    expect(
+      await store.resolveFailedSend(row, {
+        kind: 'arkade-wallet-stopped-before-forfeits',
+        forfeitInput: otherInput,
+        confirmedAt: 120,
+      }),
+    ).toBeUndefined()
+    expect(await store.get(row.id)).toEqual(row)
   })
 
   it('permits pending transfers but atomically rejects a second critical submission', async () => {

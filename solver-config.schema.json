@@ -47,7 +47,8 @@
                   "type": "string"
                 }
               },
-              "additionalProperties": false
+              "additionalProperties": false,
+              "description": "Obsolete. Accepted for compatibility with existing config files."
             }
           },
           "additionalProperties": false

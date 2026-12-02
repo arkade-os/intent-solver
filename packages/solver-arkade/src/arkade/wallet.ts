@@ -26,7 +26,6 @@ import {
   matchServerCheckpoints,
   MnemonicIdentity,
   PrevArkTxField,
-  RestArkProvider,
   RestEmulatorProvider,
   setArkPsbtField,
   signAndSubmitOffchainTx,
@@ -58,6 +57,7 @@ import type { CovenantSwapScript } from './covenant.js'
 import { operatorHolds } from './cosignerKey.js'
 import { virtualTxPages, vtxoPages } from './indexerPaging.js'
 import { SharedSyncIndexerProvider, TimedArkadeProvider, TimedIndexerProvider } from './latencyProviders.js'
+import { OffboardObservedArkadeProvider } from './offboardSubmission.js'
 import { createReservationLedger, type ReservationLedger } from './reservations.js'
 
 /** What {@link claimSwapScript} spends; CovenantSwapScript satisfies it. */
@@ -197,6 +197,7 @@ export interface ArkadeContext {
    */
   reservations: ReservationLedger
   batchRegistrations?: Pick<SQLiteBatchRegistrationRepository, 'getBatchRegistrationsPage'>
+  observeOffboardSubmission?<T>(send: () => Promise<T>): Promise<T>
   /** Drain wallet resources before checkpointing and releasing SQLite. */
   close(): Promise<void>
 }
@@ -285,12 +286,13 @@ export const createArkadeContext = async (config: ArkadeWalletConfig): Promise<A
   const executor = sqliteExecutor(config.databasePath)
   const latencyDiagnostics = latencyDiagnosticsEnabled()
   const intentRepository = new DelayedReleaseBatchRegistrations(executor)
+  const arkProvider = latencyDiagnostics
+    ? new TimedArkadeProvider(config.operatorUrl)
+    : new OffboardObservedArkadeProvider(config.operatorUrl)
 
   const wallet = await Wallet.create({
     identity,
-    arkProvider: latencyDiagnostics
-      ? new TimedArkadeProvider(config.operatorUrl)
-      : new RestArkProvider(config.operatorUrl),
+    arkProvider,
     // The SDK's own default is a plain `RestIndexerProvider` at this same URL.
     indexerProvider: latencyDiagnostics
       ? new TimedIndexerProvider(config.operatorUrl)
@@ -394,6 +396,7 @@ export const createArkadeContext = async (config: ArkadeWalletConfig): Promise<A
       hrp: config.arkadeHrp,
       reservations: createReservationLedger(),
       batchRegistrations: intentRepository,
+      observeOffboardSubmission: arkProvider.observeOffboardSubmission,
       close,
     }
   } catch (error) {

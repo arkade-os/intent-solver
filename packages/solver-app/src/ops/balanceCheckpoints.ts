@@ -359,8 +359,13 @@ const minimum = (...values: bigint[]): bigint => values.reduce((a, b) => (a < b 
 const positive = (value: bigint): bigint => (value > 0n ? value : 0n)
 const pendingRebalance = (row: RebalanceTransfer): boolean =>
   row.state === 'submitting' || row.state === 'pending' || row.state === 'needs_reconciliation'
-const resolvedWithoutDebit = (row: RebalanceTransfer): boolean =>
-  row.state === 'failed' && row.failedSendResolution?.kind === 'arkade-round-failed-before-commitment'
+const resolvedWithoutDebit = (row: RebalanceTransfer): boolean => {
+  const kind = row.failedSendResolution?.kind
+  return (
+    row.state === 'failed' &&
+    (kind === 'arkade-round-failed-before-commitment' || kind === 'arkade-wallet-stopped-before-forfeits')
+  )
+}
 const completionAllowance = (row: RebalanceTransfer, sourceDebit: bigint): bigint => {
   if (row.state !== 'completed' || row.creditedSats === undefined) return 0n
   return minimum(BigInt(sats(row.feeSats)), positive(sourceDebit - BigInt(sats(row.creditedSats))))

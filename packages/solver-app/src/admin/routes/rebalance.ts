@@ -1,6 +1,7 @@
 import type { Hono } from 'hono'
 import type { RebalanceTransfer } from '@arkade-os/solver-core/ports/rebalance.js'
 import type { AdminDeps } from '../server.js'
+import type { FailedSendRecoveryStatus } from '../../ops/rebalance.js'
 import { parseWholeSats } from '../../ops/fundSources.js'
 import { parseTransferCursor } from '../../ops/rebalanceStore.js'
 
@@ -30,7 +31,7 @@ const refusalMessage = (error: unknown, fallback: string): string => {
       'Wait for a fresh balance checkpoint to observe the first transfer before overriding it.',
       'The pending-transfer override changed. Review a fresh quote.',
       'Failed-send recovery is unavailable for this transfer. Refresh its status.',
-      'Arkade could not confirm that this send ended before funding. The source funds remain reserved.',
+      'The solver has no wallet record that proves this send stopped before submitting signatures. The source funds remain reserved.',
       'Current funding evidence prevents resolution. Refresh the transfer status.',
       'The transfer changed while checking the failed send. Refresh its status.',
     ]).has(message)
@@ -82,7 +83,7 @@ const fundingCheckSummary = (transfer: RebalanceTransfer) => {
   return { checkedAt, matchingOutputs, sourceInputsFound, sourceInputsUnspent }
 }
 
-export const transferSummary = (t: RebalanceTransfer, failedSendResolutionAvailable = false) => ({
+export const transferSummary = (t: RebalanceTransfer, recoveryStatus?: FailedSendRecoveryStatus) => ({
   id: t.id,
   poolId: t.poolId,
   origin: t.origin,
@@ -99,12 +100,15 @@ export const transferSummary = (t: RebalanceTransfer, failedSendResolutionAvaila
   ...(whole(t.chargedAt) ? { chargedAt: t.chargedAt } : {}),
   ...(txid(t.fundingTxid) ? { fundingTxid: t.fundingTxid } : {}),
   fundingCheck: fundingCheckSummary(t),
-  ...(failedSendResolutionAvailable ? { failedSendResolutionAvailable: true } : {}),
+  ...(recoveryStatus === 'available' ? { failedSendResolutionAvailable: true } : {}),
+  ...(recoveryStatus === 'wallet-proof-missing' ? { failedSendResolutionBlocked: recoveryStatus } : {}),
   ...(t.state === 'failed' && t.failedSendResolution
     ? {
         failedSendResolution: {
           confirmedAt: t.failedSendResolution.confirmedAt,
-          roundId: t.failedSendResolution.roundId,
+          ...(t.failedSendResolution.kind === 'arkade-round-failed-before-commitment'
+            ? { roundId: t.failedSendResolution.roundId }
+            : { kind: t.failedSendResolution.kind }),
         },
       }
     : {}),
@@ -129,7 +133,7 @@ export const registerRebalanceRoutes = (app: Hono, deps: AdminDeps): void => {
     const overview = await service.overview()
     return c.json({
       ...overview,
-      transfers: overview.transfers.map((row) => transferSummary(row, service.canResolveFailedSend(row))),
+      transfers: overview.transfers.map((row) => transferSummary(row, service.failedSendRecoveryStatus(row))),
     })
   })
 
@@ -151,7 +155,7 @@ export const registerRebalanceRoutes = (app: Hono, deps: AdminDeps): void => {
     }
     const page = await service.transfersPage(limit, before)
     return c.json({
-      transfers: page.transfers.map((row) => transferSummary(row, service.canResolveFailedSend(row))),
+      transfers: page.transfers.map((row) => transferSummary(row, service.failedSendRecoveryStatus(row))),
       nextCursor: page.nextCursor,
     })
   })
@@ -234,11 +238,11 @@ export const registerRebalanceRoutes = (app: Hono, deps: AdminDeps): void => {
           result = await service.setPolicy(b.policy)
         } else if (action === 'submit') {
           const row = await service.submit(target!, overridePendingIds as string[] | undefined)
-          result = transferSummary(row, service.canResolveFailedSend(row))
+          result = transferSummary(row, service.failedSendRecoveryStatus(row))
         } else if (action === 'resolve-failed-send') {
           const row = await service.resolveFailedSend(target!)
           result = transferSummary(row)
-          params = JSON.stringify({ roundId: row.failedSendResolution?.roundId })
+          params = JSON.stringify(result.failedSendResolution ?? {})
         } else {
           result = transferSummary(await service.cancel(target!))
         }

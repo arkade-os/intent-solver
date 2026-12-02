@@ -19,7 +19,7 @@ const setup = () => {
     quote: vi.fn().mockResolvedValue(transfer),
     submit: vi.fn().mockResolvedValue(transfer),
     cancel: vi.fn().mockResolvedValue(transfer),
-    canResolveFailedSend: vi.fn().mockReturnValue(false),
+    failedSendRecoveryStatus: vi.fn(),
     resolveFailedSend: vi.fn(),
     setPolicy: vi.fn().mockResolvedValue({ enabled: false }),
     tick: vi.fn(),
@@ -77,10 +77,43 @@ describe('rebalance administration', () => {
     },
   )
 
-  it('resolves an explicitly confirmed failed send and exposes only its round and confirmation time', async () => {
+  it('tells the console when the original send lacks wallet proof', async () => {
+    const { app, service } = setup()
+    const stuck = { ...transfer, state: 'needs_reconciliation' }
+    service.failedSendRecoveryStatus.mockReturnValue('wallet-proof-missing')
+    service.overview.mockResolvedValue({ pools: [], policy: {}, transfers: [stuck] })
+    service.transfersPage.mockResolvedValue({ transfers: [stuck], nextCursor: null })
+    for (const path of ['/api/rebalance', '/api/rebalance/transfers']) {
+      const { transfers } = (await (await app.request(path)).json()) as { transfers: unknown[] }
+      expect(transfers[0]).toMatchObject({ failedSendResolutionBlocked: 'wallet-proof-missing' })
+      expect(transfers[0]).not.toHaveProperty('failedSendResolutionAvailable')
+    }
+    expect(service.resolveFailedSend).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    {
+      proof: {
+        confirmedAt: 123,
+        kind: 'arkade-round-failed-before-commitment',
+        roundId: 'round',
+        registrationId: 'private-id',
+        proofTxid: 'private-proof',
+      },
+      summary: { confirmedAt: 123, roundId: 'round' },
+    },
+    {
+      proof: {
+        confirmedAt: 123,
+        kind: 'arkade-wallet-stopped-before-forfeits',
+        forfeitInput: { txid: 'private-proof', vout: 0 },
+      },
+      summary: { confirmedAt: 123, kind: 'arkade-wallet-stopped-before-forfeits' },
+    },
+  ])('publishes the safe failed send summary for $proof.kind', async ({ proof, summary }) => {
     const { app, post, service, recordAction } = setup()
     const stuck = { ...transfer, state: 'needs_reconciliation' }
-    service.canResolveFailedSend.mockReturnValue(true)
+    service.failedSendRecoveryStatus.mockReturnValue('available')
     service.overview.mockResolvedValue({ pools: [], policy: {}, transfers: [stuck] })
     expect(await (await app.request('/api/rebalance')).json()).toMatchObject({
       transfers: [{ failedSendResolutionAvailable: true }],
@@ -90,25 +123,21 @@ describe('rebalance administration', () => {
     service.resolveFailedSend.mockResolvedValue({
       ...stuck,
       state: 'failed',
-      failedSendResolution: {
-        confirmedAt: 123,
-        roundId: 'round',
-        registrationId: 'private-id',
-        proofTxid: 'private-proof',
-      },
+      failedSendWalletInput: { txid: 'private-input', vout: 0 },
+      failedSendResolution: proof,
     })
     const response = await post('resolve-failed-send', { id: 'q1', confirm: 'q1' })
     expect(response.status).toBe(200)
     const body = await response.json()
     expect(body).toMatchObject({
-      result: { state: 'failed', failedSendResolution: { confirmedAt: 123, roundId: 'round' } },
+      result: { state: 'failed', failedSendResolution: summary },
     })
-    expect(JSON.stringify(body)).not.toMatch(/private-id|private-proof/)
-    expect(JSON.stringify(recordAction.mock.calls)).not.toMatch(/private-id|private-proof/)
+    expect(JSON.stringify(body)).not.toMatch(/private-id|private-proof|private-input/)
+    expect(JSON.stringify(recordAction.mock.calls)).not.toMatch(/private-id|private-proof|private-input/)
     expect(recordAction).toHaveBeenLastCalledWith({
       action: 'rebalance-resolve-failed-send',
       target: 'q1',
-      params: '{"roundId":"round"}',
+      params: JSON.stringify(summary),
       outcome: 'ok',
       detail: 'confirmed unfunded; source reservation released',
     })
