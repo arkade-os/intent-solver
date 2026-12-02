@@ -56,6 +56,14 @@ export interface RebalanceFundingCheck {
   sourceInputsUnspent: number
 }
 
+export interface RebalanceFailedSendResolution {
+  confirmedAt: number
+  kind: 'arkade-round-failed-before-commitment'
+  roundId: string
+  registrationId: string
+  proofTxid: string
+}
+
 export interface RebalanceTransfer {
   id: string
   requestKey: string
@@ -76,6 +84,7 @@ export interface RebalanceTransfer {
   routeData?: Record<string, unknown>
   fundingTxid?: string
   fundingCheck?: RebalanceFundingCheck
+  failedSendResolution?: RebalanceFailedSendResolution
   overridePendingIds?: string[]
   sourceInputsClearedAt?: number
   submissionError?: string

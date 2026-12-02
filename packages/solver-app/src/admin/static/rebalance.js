@@ -44,6 +44,12 @@ const transferState = {
 }
 const inProgressStates = new Set(['quoted', 'submitting', 'pending', 'needs_reconciliation'])
 const blockingStates = new Set(['submitting', 'pending', 'needs_reconciliation'])
+const resolveFailedSendAction = 'resolve-failed-send'
+const canResolveFailedSend = (transfer) =>
+  transfer?.state === 'needs_reconciliation' &&
+  (transfer.deposit?.kind ?? transfer.kind) === 'onchain' &&
+  !transfer.fundingTxid &&
+  transfer.failedSendResolutionAvailable === true
 
 const fundingEvidence = (h, check, sourceCount) => {
   if (
@@ -75,7 +81,11 @@ const fundingEvidence = (h, check, sourceCount) => {
   )
 }
 
-const transferCheck = (h, transfer, { kind, sourceCount, description, fundingLink, depositLink, refresh }) => {
+const transferCheck = (
+  h,
+  transfer,
+  { kind, sourceCount, description, fundingLink, depositLink, refresh, recovery },
+) => {
   const depositAddress = kind === 'onchain' ? transfer.deposit?.destination : undefined
   const deposit =
     depositLink ?? (typeof depositAddress === 'string' && depositAddress ? h('code', depositAddress) : null)
@@ -105,8 +115,9 @@ const transferCheck = (h, transfer, { kind, sourceCount, description, fundingLin
     h(
       'div.wallet-transfer-check-actions',
       refresh,
-      h('span.muted', 'Wait for the solver to reconcile this transfer before trying again.'),
+      recovery?.trigger ?? h('span.muted', 'Wait for the solver to reconcile this transfer before trying again.'),
     ),
+    recovery?.details,
   )
 }
 
@@ -130,16 +141,26 @@ export class RebalancePanel {
     this.historyPageFetched = false
     this.historyLoading = false
     this.historyError = null
+    this.failedSendRecovery = null
+    this.refreshSequence = 0
   }
 
   async refresh() {
     if (this.busy) return
+    const sequence = ++this.refreshSequence
     this.loaded = true
     try {
       const fresh = await this.api('/api/rebalance')
+      if (this.busy || sequence !== this.refreshSequence) return
       const currentIds = new Set((fresh.transfers ?? []).map((row) => row.id))
       this.historyCache = this.historyRows().filter((row) => !inProgressStates.has(row.state) || currentIds.has(row.id))
       this.data = fresh
+      if (
+        this.failedSendRecovery &&
+        this.failedSendRecovery.state !== 'resolved' &&
+        !fresh.transfers?.some((row) => row.id === this.failedSendRecovery.id && canResolveFailedSend(row))
+      )
+        this.failedSendRecovery = null
       const currentOverride = this.pendingOverrideIds()
       if (this.overridePendingIds && !this.sameIds(this.overridePendingIds, currentOverride)) {
         this.overridePendingIds = null
@@ -150,6 +171,7 @@ export class RebalancePanel {
       if (!this.policy) this.policy = structuredClone(this.data.policy)
       if (!this.draft.poolId) this.draft.poolId = this.data.pools[0]?.id ?? ''
     } catch (error) {
+      if (this.busy || sequence !== this.refreshSequence) return
       this.error = error.message
     }
     this.redraw()
@@ -222,11 +244,13 @@ export class RebalancePanel {
     if (this.busy) return
     this.busy = true
     this.error = null
+    const resolveFailedSend = action === resolveFailedSendAction
+    if (resolveFailedSend) this.failedSendRecovery = { id: body.id, state: 'checking' }
     if (action === 'quote') this.quote = null
     this.redraw()
     try {
       const answer = await this.api(`/api/rebalance/${action}`, { method: 'POST', body: JSON.stringify(body) })
-      if (['quote', 'submit', 'cancel'].includes(action) && answer.result) {
+      if ((resolveFailedSend || ['quote', 'submit', 'cancel'].includes(action)) && answer.result) {
         const result = answer.result
         if (action === 'quote' || this.quote?.id === result.id) this.quote = result
         if (this.data) {
@@ -240,11 +264,15 @@ export class RebalancePanel {
         this.requestKey = null
       }
       if (action === 'policy') this.policy = structuredClone(answer.result)
+      if (resolveFailedSend) this.failedSendRecovery = { id: body.id, state: 'resolved' }
     } catch (error) {
-      this.error =
-        action === 'quote' ? `Could not prepare a quote. No funds were sent. ${error.message}` : error.message
+      if (resolveFailedSend) this.failedSendRecovery = { id: body.id, state: 'blocked', message: error.message }
+      else
+        this.error =
+          action === 'quote' ? `Could not prepare a quote. No funds were sent. ${error.message}` : error.message
     } finally {
       this.busy = false
+      if (resolveFailedSend) this.redraw()
       await this.refresh()
     }
   }
@@ -268,6 +296,58 @@ export class RebalancePanel {
       ...(this.sameIds(this.overridePendingIds, this.pendingOverrideIds())
         ? { overridePendingIds: this.overridePendingIds }
         : {}),
+    }
+  }
+
+  failedSendActions(h, transfer, button) {
+    if (!canResolveFailedSend(transfer)) return null
+    const { id } = transfer
+    const recovery = this.failedSendRecovery?.id === id ? this.failedSendRecovery : null
+    const confirming = recovery?.state === 'confirm'
+    const checking = recovery?.state === 'checking'
+    const expanded = confirming || checking
+    return {
+      trigger: h(
+        'button.act',
+        {
+          disabled: this.busy,
+          'aria-expanded': String(expanded),
+          'aria-controls': expanded ? `wallet-resolve-send-${id}` : undefined,
+          onclick: () => {
+            this.failedSendRecovery = confirming ? null : { id, state: 'confirm' }
+            this.redraw()
+          },
+        },
+        'Resolve failed send',
+      ),
+      details: expanded
+        ? h(
+            'div.wallet-transfer-resolution',
+            { id: `wallet-resolve-send-${id}` },
+            h(
+              'p',
+              'The solver will verify that the original Arkade send ended without funding before releasing its reserved source outputs.',
+            ),
+            h(
+              'div.wallet-transfer-check-actions',
+              button(checking ? 'Checking…' : 'Verify and resolve', () => {
+                const current = this.data?.transfers.find((row) => row.id === id)
+                if (
+                  canResolveFailedSend(current) &&
+                  this.failedSendRecovery?.id === id &&
+                  this.failedSendRecovery.state === 'confirm'
+                )
+                  return this.act(resolveFailedSendAction, { id, confirm: id })
+              }),
+              button('Back', () => {
+                this.failedSendRecovery = null
+                this.redraw()
+              }),
+            ),
+          )
+        : recovery?.message
+          ? h('div.wallet-transfer-resolution', h('p.banner', { role: 'alert' }, recovery.message))
+          : null,
     }
   }
 
@@ -525,6 +605,7 @@ export class RebalancePanel {
       const kind = t.deposit?.kind ?? t.kind
       const [label, phase, description] = transferState[t.state] ?? [t.state, '', '']
       const needsCheck = t.state === 'needs_reconciliation'
+      const resolution = t.state === 'failed' ? t.failedSendResolution : undefined
       const isDone = t.state === 'completed' && Number.isSafeInteger(t.creditedSats)
       const credit = isDone
         ? `${sats(t.creditedSats)} credited`
@@ -540,7 +621,9 @@ export class RebalancePanel {
             ? 'submitted'
             : t.state === 'refunded'
               ? 'previously submitted'
-              : 'quoted'
+              : resolution
+                ? 'unsent'
+                : 'quoted'
       const inputs = Array.isArray(t.inputs) ? t.inputs : []
       const sourceLinks = inputs
         .map((input, index) =>
@@ -593,6 +676,7 @@ export class RebalancePanel {
               fundingLink: funding,
               depositLink: address,
               refresh: button('Refresh status', refresh),
+              recovery: this.failedSendActions(h, t, button),
             })
           : null,
         h(
@@ -620,8 +704,24 @@ export class RebalancePanel {
         needsCheck
           ? null
           : [
-              description ? h('p.wallet-transfer-description', description) : null,
-              t.error ? h('p.banner', { role: 'alert' }, t.error) : null,
+              resolution
+                ? h(
+                    'div.wallet-transfer-check',
+                    h(
+                      'p',
+                      'Arkade confirmed the round failed before building the Bitcoin transaction. The solver released its source reservations.',
+                    ),
+                    h(
+                      'p.faint',
+                      'Arkade round ',
+                      h('code', resolution.roundId),
+                      ` verified ${time(resolution.confirmedAt)}`,
+                    ),
+                  )
+                : description
+                  ? h('p.wallet-transfer-description', description)
+                  : null,
+              t.error && !resolution ? h('p.banner', { role: 'alert' }, t.error) : null,
               links.length ? h('div.wallet-transfer-links', links) : null,
             ],
         needsCheck && sourceLinks.length
@@ -635,8 +735,9 @@ export class RebalancePanel {
         t.state === 'quoted' ? button('Cancel', () => this.act('cancel', { id: t.id, confirm: t.id })) : null,
       )
     }
+    const resolvedId = this.failedSendRecovery?.state === 'resolved' ? this.failedSendRecovery.id : null
     const visibleTransfers = transfers.filter(
-      (row, index) => index < this.historyVisibleCount || inProgressStates.has(row.state),
+      (row, index) => index < this.historyVisibleCount || inProgressStates.has(row.state) || row.id === resolvedId,
     )
     const hasOlder = transfers.length > this.historyVisibleCount || Boolean(this.historyNextCursor)
     children.push(

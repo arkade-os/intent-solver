@@ -2740,6 +2740,10 @@ input.amount {
   gap: 6px 12px;
 }
 
+.wallet-transfer-resolution {
+  margin-top: 8px;
+}
+
 .wallet-transfer-sources {
   margin: 12px 0;
   font-size: 13px;

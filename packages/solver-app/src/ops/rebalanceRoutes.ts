@@ -38,6 +38,7 @@ import { outpointKey } from '@arkade-os/solver-arkade/arkade/lockupFunding.js'
 import { ONCHAIN_NETWORKS } from '@arkade-os/solver-rails/onchain/htlc.js'
 import { arkadeFundingOwed } from './pool.js'
 import type { RebalanceSource } from './rebalance.js'
+import { proveRebalanceFailedSend } from './rebalanceFailedSendProof.js'
 import type { Services } from './services.js'
 import * as sql from './rebalanceRoutes.sql.js'
 
@@ -123,8 +124,9 @@ export const createArkadeRebalanceSource = async (
   driver: SqlDriver,
   admission: AdmissionControl,
   mode: 'active' | 'passive' = 'active',
+  proofAccess?: { adminUrl: string; macaroon: string },
 ): Promise<RebalanceSource> => {
-  const { wallet, reservations } = services.arkade
+  const { wallet, reservations, batchRegistrations } = services.arkade
   const repository = new RebalanceRfqRepository(driver)
   await repository.init()
   const held = new Map<string, NormalizedExtendedVirtualCoin[]>()
@@ -530,6 +532,17 @@ export const createArkadeRebalanceSource = async (
       return txid
     },
 
+    ...(proofAccess && batchRegistrations && services.onchain && mode === 'active'
+      ? {
+          proveFailedSend: (row: RebalanceTransfer) =>
+            proveRebalanceFailedSend(row, {
+              ...proofAccess,
+              network: services.config.network,
+              registrations: batchRegistrations,
+            }),
+        }
+      : {}),
+
     async reconcile(row) {
       if (row.deposit.kind === 'onchain') {
         if (!services.onchain) return { state: 'unknown' }
@@ -550,7 +563,9 @@ export const createArkadeRebalanceSource = async (
           fundingCheck: {
             matchingOutputs: outputs.length,
             sourceInputsFound: found.length,
-            sourceInputsUnspent: found.filter((coin) => !isVtxoSpent(coin) && !coin.isSwept && !coin.isUnrolled).length,
+            sourceInputsUnspent: found.filter(
+              (coin) => !isVtxoSpent(coin) && !coin.settledBy && !coin.arkTxId && !coin.isSwept && !coin.isUnrolled,
+            ).length,
           },
         }
       }

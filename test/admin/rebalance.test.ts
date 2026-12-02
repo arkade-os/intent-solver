@@ -19,6 +19,8 @@ const setup = () => {
     quote: vi.fn().mockResolvedValue(transfer),
     submit: vi.fn().mockResolvedValue(transfer),
     cancel: vi.fn().mockResolvedValue(transfer),
+    canResolveFailedSend: vi.fn().mockReturnValue(false),
+    resolveFailedSend: vi.fn(),
     setPolicy: vi.fn().mockResolvedValue({ enabled: false }),
     tick: vi.fn(),
   }
@@ -55,13 +57,54 @@ describe('rebalance administration', () => {
     }
     expect(service.transfersPage).toHaveBeenCalledTimes(1)
   })
-  it.each(['submit', 'cancel', 'policy'])('requires explicit confirmation for %s', async (action) => {
-    const { post, service, recordAction } = setup()
-    expect((await post(action, { id: 'q1', policy: {} })).status).toBe(400)
-    expect(service.submit).not.toHaveBeenCalled()
-    expect(service.cancel).not.toHaveBeenCalled()
-    expect(service.setPolicy).not.toHaveBeenCalled()
-    expect(recordAction).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'error' }))
+  it.each(['submit', 'cancel', 'policy', 'resolve-failed-send'])(
+    'requires explicit confirmation for %s',
+    async (action) => {
+      const { post, service, recordAction } = setup()
+      expect((await post(action, { id: 'q1', policy: {} })).status).toBe(400)
+      expect(service.submit).not.toHaveBeenCalled()
+      expect(service.cancel).not.toHaveBeenCalled()
+      expect(service.resolveFailedSend).not.toHaveBeenCalled()
+      expect(service.setPolicy).not.toHaveBeenCalled()
+      expect(recordAction).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'error' }))
+    },
+  )
+
+  it('resolves an explicitly confirmed failed send and exposes only its round and confirmation time', async () => {
+    const { app, post, service, recordAction } = setup()
+    const stuck = { ...transfer, state: 'needs_reconciliation' }
+    service.canResolveFailedSend.mockReturnValue(true)
+    service.overview.mockResolvedValue({ pools: [], policy: {}, transfers: [stuck] })
+    expect(await (await app.request('/api/rebalance')).json()).toMatchObject({
+      transfers: [{ failedSendResolutionAvailable: true }],
+    })
+    expect((await post('resolve-failed-send', { id: 'q1', confirm: 'q1', force: true })).status).toBe(400)
+    expect(service.resolveFailedSend).not.toHaveBeenCalled()
+    service.resolveFailedSend.mockResolvedValue({
+      ...stuck,
+      state: 'failed',
+      failedSendResolution: {
+        confirmedAt: 123,
+        roundId: 'round',
+        registrationId: 'private-id',
+        proofTxid: 'private-proof',
+      },
+    })
+    const response = await post('resolve-failed-send', { id: 'q1', confirm: 'q1' })
+    expect(response.status).toBe(200)
+    const body = await response.json()
+    expect(body).toMatchObject({
+      result: { state: 'failed', failedSendResolution: { confirmedAt: 123, roundId: 'round' } },
+    })
+    expect(JSON.stringify(body)).not.toMatch(/private-id|private-proof/)
+    expect(JSON.stringify(recordAction.mock.calls)).not.toMatch(/private-id|private-proof/)
+    expect(recordAction).toHaveBeenLastCalledWith({
+      action: 'rebalance-resolve-failed-send',
+      target: 'q1',
+      params: '{"roundId":"round"}',
+      outcome: 'ok',
+      detail: 'confirmed unfunded; source reservation released',
+    })
   })
   it('rejects arbitrary destinations before preparing a deposit', async () => {
     const { post, service } = setup()

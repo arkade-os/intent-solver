@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { betterSqliteDriver } from '@arkade-os/solver-db/driver.js'
 import type { SqlDriver } from '@arkade-os/solver-core/core/driver.js'
 import type { RebalanceTransfer } from '@arkade-os/solver-core/ports/rebalance.js'
@@ -70,6 +70,29 @@ describe('rebalance journal', () => {
     await expect(store.save({ ...row, requestKey: 'changed' })).rejects.toThrow()
     expect(await store.byKey(row.requestKey)).toEqual(row)
     await expect(store.save(transfer('missing'))).rejects.toThrow()
+  })
+
+  it('compares the exact journal at the failed-send update after another writer changes the evidence', async () => {
+    const row = transfer('1', { state: 'needs_reconciliation', chargedAt: 110, updatedAt: 120 })
+    await store.create(row)
+    await expect(store.save({ ...row, state: 'failed' })).rejects.toThrow(/unsafe state/)
+    const newer = { ...row, updatedAt: 121, error: 'new evidence' }
+    const run = driver.run.bind(driver)
+    vi.spyOn(driver, 'run').mockImplementationOnce(async (query, params) => {
+      await store.save(newer)
+      return run(query, params)
+    })
+    expect(
+      await store.resolveFailedSend(row, {
+        kind: 'arkade-round-failed-before-commitment',
+        roundId: 'b454283b-de79-4739-8ed6-62633bbdee80',
+        registrationId: '4bf8d07d-ac2e-4728-a981-a62812d634a7',
+        proofTxid: 'dc'.repeat(32),
+        confirmedAt: 122,
+      }),
+    ).toBeUndefined()
+    expect(await store.get(row.id)).toEqual(newer)
+    expect(await store.rollingDebit(122)).toBe(row.debitSats)
   })
 
   it('permits pending transfers but atomically rejects a second critical submission', async () => {

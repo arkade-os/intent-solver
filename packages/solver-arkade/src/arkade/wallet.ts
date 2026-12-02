@@ -196,6 +196,7 @@ export interface ArkadeContext {
    * agree on nothing. @see reservations.ts
    */
   reservations: ReservationLedger
+  batchRegistrations?: Pick<SQLiteBatchRegistrationRepository, 'getBatchRegistrationsPage'>
   /** Drain wallet resources before checkpointing and releasing SQLite. */
   close(): Promise<void>
 }
@@ -392,6 +393,7 @@ export const createArkadeContext = async (config: ArkadeWalletConfig): Promise<A
       timelockUnit: advertisedUnit,
       hrp: config.arkadeHrp,
       reservations: createReservationLedger(),
+      batchRegistrations: intentRepository,
       close,
     }
   } catch (error) {
