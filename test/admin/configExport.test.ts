@@ -154,6 +154,7 @@ describe('exportDocument', () => {
 
   it('puts a placeholder the loader refuses in place of every credential', () => {
     const secrets = {
+      'rails.arkade.rebalanceRecovery.readMacaroon': '03a267c999d4015b',
       'rails.lightning.lnd.cert': 'secret-lnd-certificate',
       'rails.lightning.lnd.macaroon': 'secret-lnd-macaroon',
       'rails.evm.base.rpcUrl': 'https://rpc.example/v2/secret-evm-path-key',
@@ -170,6 +171,13 @@ describe('exportDocument', () => {
       ...base(),
       rails: {
         ...base().rails,
+        arkade: {
+          ...base().rails.arkade,
+          rebalanceRecovery: {
+            adminUrl: 'http://localhost:7071',
+            readMacaroon: secrets['rails.arkade.rebalanceRecovery.readMacaroon'],
+          },
+        },
         lightning: {
           backend: RAIL,
           lnd: { cert: secrets['rails.lightning.lnd.cert'], macaroon: secrets['rails.lightning.lnd.macaroon'] },
@@ -205,7 +213,14 @@ describe('exportDocument', () => {
     for (const value of [MNEMONIC, ...Object.values(secrets), '987654321']) expect(text).not.toContain(value)
     expect(exported).toMatchObject({
       rails: {
-        arkade: { mnemonic: '<RAILS_ARKADE_MNEMONIC>', operatorUrl: 'http://localhost:7070' },
+        arkade: {
+          mnemonic: '<RAILS_ARKADE_MNEMONIC>',
+          operatorUrl: 'http://localhost:7070',
+          rebalanceRecovery: {
+            adminUrl: 'http://localhost:7071',
+            readMacaroon: '<RAILS_ARKADE_REBALANCE_RECOVERY_READ_MACAROON>',
+          },
+        },
         lightning: {
           lnd: { cert: '<RAILS_LIGHTNING_LND_CERT>' },
           [RAIL]: {

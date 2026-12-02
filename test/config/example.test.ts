@@ -21,6 +21,7 @@ const at = (doc: unknown, path: string): unknown =>
 const ALTERNATIVES = new Set(['rails.lightning.lnd.cert', 'rails.lightning.lnd.macaroon'])
 const SECRETS = [
   'rails.arkade.mnemonic',
+  'rails.arkade.rebalanceRecovery.readMacaroon',
   'rails.evm.arbitrum.privateKey',
   'notify.telegramBotToken',
   'notify.slackWebhookUrl',
@@ -47,10 +48,16 @@ describe('solver.example.json', () => {
     const doc = structuredClone(example)
     doc.network = 'regtest'
     doc.rails.arkade.mnemonic = 'test mnemonic, never a real one'
+    doc.rails.arkade.rebalanceRecovery.readMacaroon = '03a267c999d4015b'
     doc.rails.lightning.backend = 'fake'
     doc.rails.evm.arbitrum.privateKey = `0x${'22'.repeat(32)}`
     doc.sentry.dsn = 'https://key@o0.ingest.sentry.io/1'
-    expect(loadConfig({ env: { SOLVER_CONFIG_JSON: JSON.stringify(doc) } }).network).toBe('regtest')
+    const config = loadConfig({ env: { SOLVER_CONFIG_JSON: JSON.stringify(doc) } })
+    expect(config.network).toBe('regtest')
+    expect(config.arkadeRebalanceProof).toEqual({
+      adminUrl: 'https://arkd-admin.example.com/',
+      macaroon: doc.rails.arkade.rebalanceRecovery.readMacaroon,
+    })
   })
 })
 

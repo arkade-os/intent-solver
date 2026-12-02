@@ -153,6 +153,23 @@ refund deadline does not clear an uncertain hold. Destination failure does not
 itself prove a source refund. Some refund recovery remains shown as `pending`
 until returned funds are proved; inspect the recorded error and history.
 
+For an onchain transfer stuck in `needs_reconciliation`, **Resolve failed send**
+checks that the solver's exact Arkade registration belonged to a round that
+failed to select coins before building a Bitcoin commitment. It also checks
+that every source output remains unspent and the quoted Bitcoin output is
+absent. If the checks pass, the solver records the failed round and releases the
+reservation. The action sends no payment. Missing or conflicting evidence keeps
+the transfer reserved.
+
+In the solver config, set `rails.arkade.rebalanceRecovery.readMacaroon` to the
+Arkade operator's read-only macaroon in hex. Add
+`rails.arkade.rebalanceRecovery.adminUrl` when the same operator serves the
+Arkd admin API at a separate URL. Omit the block from the example config if
+this deployment has no access to the operator's admin API. Recovery needs the
+original wallet's SQLite registration and the operator's historical round
+record. Both records are required for transfers created before this action
+was added.
+
 Keep one solver process per source wallet. Back up the deployment's swap and
 admin databases together: transfers and route recovery data live in the swap
 database; policy lives in the admin settings database. Disable automation before

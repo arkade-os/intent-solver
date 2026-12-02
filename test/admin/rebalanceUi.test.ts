@@ -693,6 +693,102 @@ describe('rebalance wallet panel', () => {
     },
   )
 
+  it('requires an explicit confirmation before resolving the exact unfunded Bitcoin send', async () => {
+    const stuck = {
+      ...historyTransfer('stuck', 10, 'needs_reconciliation'),
+      failedSendResolutionAvailable: true,
+      deposit: { kind: 'onchain', amountSats: 100 },
+    }
+    const resolved = {
+      ...stuck,
+      state: 'failed',
+      failedSendResolutionAvailable: false,
+      failedSendResolution: { confirmedAt: 1_796_205_848, roundId: 'original-arkade-round' },
+    }
+    const newer = Array.from({ length: 10 }, (_, index) => historyTransfer(`newer-${index}`, 11 + index))
+    const withStuckTransfer = { ...overview, transfers: [...newer, stuck] }
+    let finishRefresh: (value: unknown) => void = () => {}
+    const api = vi
+      .fn()
+      .mockResolvedValueOnce(withStuckTransfer)
+      .mockImplementationOnce(() => new Promise((resolve) => (finishRefresh = resolve)))
+      .mockResolvedValueOnce({ result: resolved })
+      .mockResolvedValueOnce({ ...overview, transfers: newer })
+    const panel = new RebalancePanel(api, vi.fn())
+    await panel.refresh()
+    const card = () => nodesIn(panel.render(h)).find((node) => node.children[0]?.id === 'wallet-transfer-stuck')!
+    const button = (text: string) =>
+      nodesIn(card()).find((node) => node.tag === 'button.act' && node.children[1] === text)
+    button('Resolve failed send')!.children[0].onclick()
+    button('Resolve failed send')!.children[0].onclick()
+    expect(button('Verify and resolve')).toBeUndefined()
+    expect(api.mock.calls).toEqual([['/api/rebalance']])
+    button('Resolve failed send')!.children[0].onclick()
+    expect(JSON.stringify(card())).toContain('before releasing its reserved source outputs')
+    button('Back')!.children[0].onclick()
+    expect(button('Verify and resolve')).toBeUndefined()
+    button('Resolve failed send')!.children[0].onclick()
+    const staleRefresh = panel.refresh()
+    await button('Verify and resolve')!.children[0].onclick()
+    finishRefresh(withStuckTransfer)
+    await staleRefresh
+    expect(api.mock.calls[2]).toEqual([
+      '/api/rebalance/resolve-failed-send',
+      { method: 'POST', body: JSON.stringify({ id: 'stuck', confirm: 'stuck' }) },
+    ])
+    expect(button('Resolve failed send')).toBeUndefined()
+    const rendered = JSON.stringify(card())
+    expect(rendered).toContain('failed before building the Bitcoin transaction')
+    expect(rendered).toContain('original-arkade-round')
+    expect(rendered).toContain('100 sat unsent')
+  })
+
+  it('keeps a failed verification in the same transfer card and prevents duplicate confirmation', async () => {
+    const stuck = { ...historyTransfer('stuck', 10, 'needs_reconciliation'), failedSendResolutionAvailable: true }
+    const fresh = { ...overview, transfers: [stuck, historyTransfer('other', 9)] }
+    const problem = 'Arkade could not confirm that the original send ended.'
+    let rejectVerification: (reason: Error) => void = () => {}
+    const api = vi
+      .fn()
+      .mockResolvedValueOnce(fresh)
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => (rejectVerification = reject)))
+      .mockResolvedValue(fresh)
+    const panel = new RebalancePanel(api, vi.fn())
+    await panel.refresh()
+    const card = (id: string) =>
+      nodesIn(panel.render(h)).find((node) => node.children[0]?.id === `wallet-transfer-${id}`)!
+    const button = (text: string) =>
+      nodesIn(card('stuck')).find((node) => node.tag === 'button.act' && node.children[1] === text)
+    button('Resolve failed send')!.children[0].onclick()
+    const confirm = button('Verify and resolve')!.children[0].onclick
+    const request = confirm()
+    expect(button('Checking…')!.children[0].disabled).toBe(true)
+    await confirm()
+    expect(api).toHaveBeenCalledTimes(2)
+    rejectVerification(new Error(problem))
+    await request
+    expect(nodesIn(card('stuck')).find((node) => node.children[0]?.role === 'alert')?.children[1]).toBe(problem)
+    expect(JSON.stringify(card('other'))).not.toContain(problem)
+    expect(button('Refresh status')).toBeDefined()
+    expect(button('Resolve failed send')).toBeDefined()
+  })
+
+  it.each([
+    { failedSendResolutionAvailable: false },
+    { fundingTxid: 'a'.repeat(64) },
+    { kind: 'lightning' },
+    { state: 'pending' },
+  ])('does not present a failed send resolution for an ineligible transfer: %j', async (ineligible) => {
+    const transfer = {
+      ...historyTransfer('stuck', 10, 'needs_reconciliation'),
+      failedSendResolutionAvailable: true,
+      ...ineligible,
+    }
+    const panel = new RebalancePanel(vi.fn().mockResolvedValue({ ...overview, transfers: [transfer] }), vi.fn())
+    await panel.refresh()
+    expect(JSON.stringify(panel.render(h))).not.toContain('Resolve failed send')
+  })
+
   it('describes a Lightning refill as pending without inventing an explorer link for its invoice', async () => {
     const fundingTxid = 'c'.repeat(64)
     const transfer = {

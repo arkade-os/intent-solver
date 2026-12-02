@@ -146,6 +146,7 @@ const buildSchema = (railNames: readonly string[]) =>
         unilateralExitDelay: num,
         poolAutoMint: bool,
         contractRetentionDays: num,
+        rebalanceRecovery: section({ adminUrl: str, readMacaroon: str }),
       }),
       lightning: lightning(railNames),
       onchain: section({ esploraUrl: str, chainTipEsploraUrl: str, feeRateRefreshMs: num, feeRateStaleMs: num }),
