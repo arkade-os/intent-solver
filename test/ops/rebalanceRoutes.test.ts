@@ -231,11 +231,11 @@ describe('Arkade rebalance source routes', () => {
     }
   }
 
-  const enableWalletObservation = async () => {
+  const enableWalletObservation = async ({ withDust = true }: { withDust?: boolean } = {}) => {
     const provider = new OffboardObservedArkadeProvider('https://operator.example')
     const observe = vi.spyOn(provider, 'observeOffboardSubmission')
     services.arkade.observeOffboardSubmission = provider.observeOffboardSubmission
-    services.arkade.dustSats = 330n
+    if (withDust) services.arkade.dustSats = 330n
     await source.close?.()
     source = await createArkadeRebalanceSource(services, driver, admission)
     return observe
@@ -567,6 +567,35 @@ describe('Arkade rebalance source routes', () => {
       await expect(source.submit(row)).rejects.toBe(error)
       expect(observe).not.toHaveBeenCalled()
       expect(send).toHaveBeenCalledOnce()
+    } finally {
+      release()
+    }
+  })
+
+  it('still attempts the send and withholds wallet proof when the dust limit is unavailable', async () => {
+    const observe = await enableWalletObservation({ withDust: false })
+    const anchor = forfeitCoin()
+    coins = [anchor]
+    const row = rowFrom(await source.quote(deposit, policy))
+    const release = await source.reserve(row, policy)
+    try {
+      const error = new Error('failed to create commitment tx')
+      send.mockRejectedValueOnce(error)
+      await expect(source.submit(row)).rejects.toBe(error)
+      expect(send).toHaveBeenCalledOnce()
+      expect(observe).not.toHaveBeenCalled()
+
+      indexerCoins = [{ ...anchor }]
+      const stuck = {
+        ...row,
+        state: 'needs_reconciliation' as const,
+        failedSendWalletInput: { txid: anchor.txid, vout: anchor.vout },
+      }
+      expect(await source.reconcile(stuck, true)).toEqual({
+        state: 'unknown',
+        fundingCheck: { matchingOutputs: 0, sourceInputsFound: 1, sourceInputsUnspent: 1 },
+        walletForfeitInputVerified: false,
+      })
     } finally {
       release()
     }

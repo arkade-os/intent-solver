@@ -160,9 +160,18 @@ unspent and the quoted Bitcoin output is absent, using its configured public
 Arkade and Bitcoin endpoints. If the checks pass, the solver records the failure
 and releases the reservation. The action sends no payment.
 
-A send without that wallet record stays reserved. This includes older sends
-recorded before the wallet began keeping this evidence and sends interrupted
-before it could save the record.
+### Upgrading from admin-backed recovery
+
+Existing `needs_reconciliation` transfers without wallet evidence keep their
+reservations. This includes older sends and sends interrupted before the wallet
+could save the evidence. Reconcile those transfers using their original source
+and destination records before retrying. Previously resolved entries remain in
+transfer history.
+
+Remove the obsolete `rails.arkade.rebalanceRecovery` block and any
+`ARKADE_REBALANCE_ADMIN_URL` or `ARKADE_REBALANCE_READ_MACAROON` variables.
+The solver warns if it sees the obsolete config block. Startup lists leftover
+legacy environment variables by name.
 
 Keep one solver process per source wallet. Back up the deployment's swap and
 admin databases together: transfers and route recovery data live in the swap

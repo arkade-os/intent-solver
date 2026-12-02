@@ -100,16 +100,23 @@ describe('rebalance journal', () => {
   })
 
   it('refuses release when the terminal evidence names a different input from the wallet record', async () => {
+    const txid = 'aa'.repeat(32)
+    const savedInput = { txid, vout: 0 }
+    const otherInput = { txid, vout: 1 }
     const row = transfer('1', {
       state: 'needs_reconciliation',
       chargedAt: 110,
-      failedSendWalletInput: { txid: 'aa'.repeat(32), vout: 0 },
+      inputs: [
+        { ...savedInput, value: 1_000 },
+        { ...otherInput, value: 1_000 },
+      ],
+      failedSendWalletInput: savedInput,
     })
     await store.create(row)
     expect(
       await store.resolveFailedSend(row, {
         kind: 'arkade-wallet-stopped-before-forfeits',
-        forfeitInput: { txid: 'aa'.repeat(32), vout: 1 },
+        forfeitInput: otherInput,
         confirmedAt: 120,
       }),
     ).toBeUndefined()

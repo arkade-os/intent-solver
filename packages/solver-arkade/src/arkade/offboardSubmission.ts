@@ -19,6 +19,7 @@ export class OffboardObservedArkadeProvider extends RestArkProvider {
   private inFlightForfeits = 0
 
   observeOffboardSubmission = <T>(send: () => Promise<T>): Promise<T> => {
+    // An earlier provider dispatch still in flight prevents certifying this window.
     const observation: OffboardObservation = { closed: false, forfeitAttempted: this.inFlightForfeits > 0 }
     this.activeOffboards.add(observation)
     return this.offboardScope
@@ -32,6 +33,7 @@ export class OffboardObservedArkadeProvider extends RestArkProvider {
       })
       .catch((error: unknown) => {
         if (!observation.forfeitAttempted) throw new OffboardRejectedBeforeForfeits(error)
+        // An inner observation's certificate cannot attest to the enclosing send.
         if (error instanceof OffboardRejectedBeforeForfeits) throw new Error(error.message, { cause: error })
         throw error
       })
