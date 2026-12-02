@@ -496,14 +496,43 @@ describe('Arkade rebalance source routes', () => {
   })
 
   it('requires destination amount and explicit input settlement metadata together', async () => {
-    const row = rowFrom(await source.quote(deposit, policy))
+    const row = { ...rowFrom(await source.quote(deposit, policy)), state: 'needs_reconciliation' as const }
     outputs = [{ txid, vout: 0, valueSats: deposit.amountSats, confirmations: 0 }]
-    expect(await source.reconcile(row)).toEqual({ state: 'unknown' })
+    expect(await source.reconcile(row)).toEqual({
+      state: 'unknown',
+      fundingCheck: { matchingOutputs: 1, sourceInputsFound: 0, sourceInputsUnspent: 0 },
+    })
     indexerCoins = row.inputs.map((input) => ({ ...input, settledBy: txid }))
     expect(await source.reconcile(row)).toEqual({ state: 'submitted', fundingTxid: txid })
     outputs.push({ txid: 'dd'.repeat(32), vout: 0, valueSats: deposit.amountSats, confirmations: 0 })
-    expect(await source.reconcile(row)).toEqual({ state: 'unknown' })
+    expect(await source.reconcile(row)).toEqual({
+      state: 'unknown',
+      fundingCheck: { matchingOutputs: 2, sourceInputsFound: row.inputs.length, sourceInputsUnspent: 0 },
+    })
     expect(await source.reconcile({ ...row, fundingTxid: txid })).toEqual({ state: 'submitted', fundingTxid: txid })
+  })
+
+  it('counts exact source outputs and distinguishes unspent, spent, and missing evidence', async () => {
+    const inputs = Array.from({ length: 21 }, (_, vout) => ({ txid, vout, value: 500_000 }))
+    const row = { ...rowFrom(await source.quote(deposit, policy)), state: 'needs_reconciliation' as const, inputs }
+    indexerCoins = inputs
+    expect(await source.reconcile(row)).toEqual({
+      state: 'unknown',
+      fundingCheck: { matchingOutputs: 0, sourceInputsFound: 21, sourceInputsUnspent: 21 },
+    })
+
+    indexerCoins = [
+      { ...inputs[1], isSpent: true },
+      { ...inputs[2], spentBy: 'bb'.repeat(32) },
+      { ...inputs[3], settledBy: 'cc'.repeat(32) },
+      { ...inputs[4], isSwept: true },
+      { ...inputs[5], isUnrolled: true },
+      ...inputs.slice(6),
+    ]
+    expect(await source.reconcile(row)).toEqual({
+      state: 'unknown',
+      fundingCheck: { matchingOutputs: 0, sourceInputsFound: 20, sourceInputsUnspent: 15 },
+    })
   })
 
   it('rejects self counterparties, invoice amounts, and invoice networks before requesting', async () => {

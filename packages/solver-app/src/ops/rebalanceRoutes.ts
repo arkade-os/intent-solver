@@ -540,10 +540,19 @@ export const createArkadeRebalanceSource = async (
             validTxid(output.txid) &&
             (!row.fundingTxid || output.txid === row.fundingTxid),
         )
-        if (outputs.length !== 1) return { state: 'unknown' }
-        const txid = outputs[0]!.txid
-        if (!evidence.length || evidence.some((coin) => !coin || coin.settledBy !== txid)) return { state: 'unknown' }
-        return { state: 'submitted', fundingTxid: txid }
+        const txid = outputs.length === 1 ? outputs[0]!.txid : undefined
+        if (txid && evidence.length && evidence.every((coin) => coin?.settledBy === txid))
+          return { state: 'submitted', fundingTxid: txid }
+        if (row.state !== 'needs_reconciliation') return { state: 'unknown' }
+        const found = evidence.filter((coin) => coin !== undefined)
+        return {
+          state: 'unknown',
+          fundingCheck: {
+            matchingOutputs: outputs.length,
+            sourceInputsFound: found.length,
+            sourceInputsUnspent: found.filter((coin) => !isVtxoSpent(coin) && !coin.isSwept && !coin.isUnrolled).length,
+          },
+        }
       }
       const stored = await storedRfq(row)
       let record = stored.record
