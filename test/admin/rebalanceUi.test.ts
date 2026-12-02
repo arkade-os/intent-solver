@@ -743,6 +743,45 @@ describe('rebalance wallet panel', () => {
     expect(rendered).toContain('100 sat unsent')
   })
 
+  it('explains why recovery is disabled when the wallet has no proof for the send', async () => {
+    const stuck = {
+      ...historyTransfer('stuck', 10, 'needs_reconciliation'),
+      failedSendResolutionBlocked: 'wallet-proof-missing',
+    }
+    const api = vi.fn().mockResolvedValue({ ...overview, transfers: [stuck] })
+    const panel = new RebalancePanel(api, vi.fn())
+    await panel.refresh()
+    const card = nodesIn(panel.render(h)).find((node) => node.children[0]?.id === 'wallet-transfer-stuck')!
+    const actions = nodesIn(card).find((node) => node.tag === 'div.wallet-transfer-check-actions')!
+    const [refresh, resolve] = actions.children
+    expect(refresh.children[1]).toBe('Refresh status')
+    expect(resolve.children[1]).toBe('Resolve failed send')
+    expect(resolve.children[0].disabled).toBe(true)
+    expect(resolve.children[0].onclick).toBeUndefined()
+    const reason = nodesIn(card).find((node) => node.children[0]?.id === resolve.children[0]['aria-describedby'])
+    expect(reason?.children[1]).toBe(
+      'The solver has no wallet record proving this send ended before it authorized funding.',
+    )
+    await refresh.children[0].onclick()
+    expect(api.mock.calls).toEqual([['/api/rebalance'], ['/api/rebalance']])
+  })
+
+  it('shows a completed wallet verification without claiming that Arkade confirmed a round', async () => {
+    const failed = {
+      ...historyTransfer('resolved', 10, 'failed'),
+      deposit: { kind: 'onchain', amountSats: 100 },
+      failedSendResolution: { confirmedAt: 1_796_205_848, kind: 'arkade-wallet-stopped-before-forfeits' },
+    }
+    const panel = new RebalancePanel(vi.fn().mockResolvedValue({ ...overview, transfers: [failed] }), vi.fn())
+    await panel.refresh()
+    const card = nodesIn(panel.render(h)).find((node) => node.children[0]?.id === 'wallet-transfer-resolved')!
+    const rendered = JSON.stringify(card)
+    expect(rendered).toContain('The wallet verified that the send ended before it authorized funding.')
+    expect(rendered).toContain('Verified 2 Dec 2026, 10:04 UTC')
+    expect(rendered).toContain('100 sat unsent')
+    expect(rendered).not.toContain('Arkade round')
+  })
+
   it('keeps a failed verification in the same transfer card and prevents duplicate confirmation', async () => {
     const stuck = { ...historyTransfer('stuck', 10, 'needs_reconciliation'), failedSendResolutionAvailable: true }
     const fresh = { ...overview, transfers: [stuck, historyTransfer('other', 9)] }

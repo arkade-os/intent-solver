@@ -174,27 +174,16 @@ describe('configFromKnobs — ALLOW_UNDRAINED_ONCHAIN_RECEIVE', () => {
   })
 })
 
-describe('rebalance proof access', () => {
-  it('is optional and defaults to the wallet operator URL when enabled', () => {
-    expect(configFromKnobs(BASE_ENV).arkadeRebalanceProof).toBeUndefined()
-    expect(configFromKnobs({ ...BASE_ENV, ARKADE_REBALANCE_READ_MACAROON: 'a0b1' }).arkadeRebalanceProof).toEqual({
-      adminUrl: BASE_ENV.ARKADE_OPERATOR_URL + '/',
-      macaroon: 'a0b1',
-    })
-  })
-
-  it('requires hex and keeps mainnet admin credentials on HTTPS or loopback', () => {
+describe('obsolete rebalance recovery settings', () => {
+  it('ignores the former Arkade admin settings on mainnet', () => {
     const mainnet = { ...BASE_ENV, SWAP_NETWORK: 'bitcoin' }
-    expect(() => configFromKnobs({ ...mainnet, ARKADE_REBALANCE_READ_MACAROON: 'private-value' })).toThrow(
-      'ARKADE_REBALANCE_READ_MACAROON must be hex',
-    )
-    const enabled = { ...mainnet, ARKADE_REBALANCE_READ_MACAROON: 'a0b1' }
-    expect(() => configFromKnobs({ ...enabled, ARKADE_REBALANCE_ADMIN_URL: 'http://operator.example' })).toThrow(
-      /HTTPS/,
-    )
     expect(
-      configFromKnobs({ ...enabled, ARKADE_REBALANCE_ADMIN_URL: 'https://operator.example' }).arkadeRebalanceProof,
-    ).toEqual({ adminUrl: 'https://operator.example/', macaroon: 'a0b1' })
+      configFromKnobs({
+        ...mainnet,
+        ARKADE_REBALANCE_ADMIN_URL: 'http://operator.example',
+        ARKADE_REBALANCE_READ_MACAROON: 'unused',
+      }),
+    ).toEqual(configFromKnobs(mainnet))
   })
 })
 

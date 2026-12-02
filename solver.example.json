@@ -10,11 +10,7 @@
       "esploraUrl": "https://mempool.arkade.sh/api",
       "unilateralExitDelay": 260096,
       "poolAutoMint": false,
-      "contractRetentionDays": 30,
-      "rebalanceRecovery": {
-        "adminUrl": "https://arkd-admin.example.com",
-        "readMacaroon": "<ARKD_READ_MACAROON_HEX>"
-      }
+      "contractRetentionDays": 30
     },
     "lightning": {
       "backend": "lnd",

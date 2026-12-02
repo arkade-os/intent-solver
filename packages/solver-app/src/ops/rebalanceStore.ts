@@ -131,15 +131,21 @@ export class RebalanceStore {
 
   async resolveFailedSend(
     expected: RebalanceTransfer,
-    proof: RebalanceFailedSendResolution,
+    proof: Extract<RebalanceFailedSendResolution, { kind: 'arkade-wallet-stopped-before-forfeits' }>,
   ): Promise<RebalanceTransfer | undefined> {
+    const savedInput = expected.failedSendWalletInput
+    const { txid, vout } = proof.forfeitInput
     if (
       expected.state !== 'needs_reconciliation' ||
       expected.deposit.kind !== 'onchain' ||
       expected.chargedAt === undefined ||
       expected.fundingTxid !== undefined ||
       expected.creditedSats !== undefined ||
-      expected.failedSendResolution !== undefined
+      expected.failedSendResolution !== undefined ||
+      !savedInput ||
+      savedInput.txid !== txid ||
+      savedInput.vout !== vout ||
+      !expected.inputs.some((input) => input.txid === txid && input.vout === vout)
     )
       return
     const stored = await this.driver.get<{ data: string }>(sql.byId, [expected.id])

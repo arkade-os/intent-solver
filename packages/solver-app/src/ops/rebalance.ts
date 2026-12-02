@@ -9,8 +9,8 @@ import type {
   DepositKind,
   RebalanceBackend,
   RebalanceDeposit,
-  RebalanceFailedSendResolution,
   RebalanceFundingCheck,
+  RebalanceOutpoint,
   RebalancePolicy,
   RebalancePool,
   RebalanceTransfer,
@@ -34,14 +34,28 @@ export interface RebalanceSource {
   pinPendingInputs(row: RebalanceTransfer): () => void
   inputsAbsent(rows: readonly RebalanceTransfer[]): Promise<ReadonlySet<string>>
   submit(row: RebalanceTransfer): Promise<string>
-  proveFailedSend?(row: RebalanceTransfer): Promise<Omit<RebalanceFailedSendResolution, 'confirmedAt'> | undefined>
-  reconcile(row: RebalanceTransfer): Promise<{
+  reconcile(
+    row: RebalanceTransfer,
+    verifyWalletForfeit?: boolean,
+  ): Promise<{
     state: 'unknown' | 'submitted' | 'refunded'
     fundingTxid?: string
     fundingCheck?: Omit<RebalanceFundingCheck, 'checkedAt'>
+    walletForfeitInputVerified?: boolean
   }>
   close?(): Promise<void>
 }
+
+export class RebalanceWalletStopped extends Error {
+  constructor(
+    error: Error,
+    readonly forfeitInput: RebalanceOutpoint,
+  ) {
+    super(error.message, { cause: error })
+  }
+}
+
+export type FailedSendRecoveryStatus = 'available' | 'wallet-proof-missing'
 
 interface RebalanceDeps {
   store: RebalanceStore
@@ -409,6 +423,8 @@ export class RebalanceService {
       row.state = 'needs_reconciliation'
       row.error = error instanceof Error ? error.message : String(error)
       row.submissionError = row.error
+      if (row.deposit.kind === 'onchain' && error instanceof RebalanceWalletStopped)
+        row.failedSendWalletInput = error.forfeitInput
       row.updatedAt = this.now()
       await this.deps.store.save(row)
       this.notice(
@@ -429,42 +445,51 @@ export class RebalanceService {
     })
   }
 
-  canResolveFailedSend(row: RebalanceTransfer): boolean {
-    return (
-      Boolean(this.deps.source.proveFailedSend) &&
-      this.holds.has(row.id) &&
-      row.state === 'needs_reconciliation' &&
-      row.deposit.kind === 'onchain' &&
-      row.chargedAt !== undefined &&
-      row.fundingTxid === undefined &&
-      row.creditedSats === undefined &&
-      row.inputs.length > 0
+  failedSendRecoveryStatus(row: RebalanceTransfer): FailedSendRecoveryStatus | undefined {
+    if (
+      !this.holds.has(row.id) ||
+      row.state !== 'needs_reconciliation' ||
+      row.deposit.kind !== 'onchain' ||
+      row.chargedAt === undefined ||
+      row.fundingTxid !== undefined ||
+      row.creditedSats !== undefined ||
+      !row.inputs.length
     )
+      return
+    const input = row.failedSendWalletInput
+    return input && row.inputs.some(({ txid, vout }) => txid === input.txid && vout === input.vout)
+      ? 'available'
+      : 'wallet-proof-missing'
   }
 
   async resolveFailedSend(id: string): Promise<RebalanceTransfer> {
     return this.serialise(async () => {
       const row = await this.deps.store.get(id)
       if (row?.state === 'failed' && row.failedSendResolution) return row
-      if (!row || this.stopped || !this.canResolveFailedSend(row))
+      const status = row && this.failedSendRecoveryStatus(row)
+      if (!row || this.stopped || !status)
         throw new Error('Failed-send recovery is unavailable for this transfer. Refresh its status.')
-      const proof = await this.deps.source.proveFailedSend?.(row)
-      if (!proof)
+      if (status === 'wallet-proof-missing' || !row.failedSendWalletInput)
         throw new Error(
-          'Arkade could not confirm that this send ended before funding. The source funds remain reserved.',
+          'The solver has no wallet record that proves this send stopped before submitting signatures. The source funds remain reserved.',
         )
-      const observed = await this.deps.source.reconcile(row)
+      const observed = await this.deps.source.reconcile(row, true)
       const check = observed.fundingCheck
       if (
         observed.state !== 'unknown' ||
         observed.fundingTxid !== undefined ||
+        observed.walletForfeitInputVerified !== true ||
         !check ||
         check.matchingOutputs !== 0 ||
         check.sourceInputsFound !== row.inputs.length ||
         check.sourceInputsUnspent !== row.inputs.length
       )
         throw new Error('Current funding evidence prevents resolution. Refresh the transfer status.')
-      const resolved = await this.deps.store.resolveFailedSend(row, { ...proof, confirmedAt: this.now() })
+      const resolved = await this.deps.store.resolveFailedSend(row, {
+        kind: 'arkade-wallet-stopped-before-forfeits',
+        confirmedAt: this.now(),
+        forfeitInput: row.failedSendWalletInput,
+      })
       if (!resolved) throw new Error('The transfer changed while checking the failed send. Refresh its status.')
       this.release(id)
       return resolved

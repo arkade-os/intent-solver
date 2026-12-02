@@ -45,10 +45,13 @@ const transferState = {
 const inProgressStates = new Set(['quoted', 'submitting', 'pending', 'needs_reconciliation'])
 const blockingStates = new Set(['submitting', 'pending', 'needs_reconciliation'])
 const resolveFailedSendAction = 'resolve-failed-send'
-const canResolveFailedSend = (transfer) =>
+const isUnfundedOnchainSend = (transfer) =>
   transfer?.state === 'needs_reconciliation' &&
   (transfer.deposit?.kind ?? transfer.kind) === 'onchain' &&
-  !transfer.fundingTxid &&
+  !transfer.fundingTxid
+const canResolveFailedSend = (transfer) =>
+  isUnfundedOnchainSend(transfer) &&
+  transfer.failedSendResolutionBlocked !== 'wallet-proof-missing' &&
   transfer.failedSendResolutionAvailable === true
 
 const fundingEvidence = (h, check, sourceCount) => {
@@ -300,6 +303,20 @@ export class RebalancePanel {
   }
 
   failedSendActions(h, transfer, button) {
+    if (isUnfundedOnchainSend(transfer) && transfer.failedSendResolutionBlocked === 'wallet-proof-missing') {
+      const reasonId = `wallet-resolve-send-blocked-${transfer.id}`
+      return {
+        trigger: h('button.act', { disabled: true, 'aria-describedby': reasonId }, 'Resolve failed send'),
+        details: h(
+          'div.wallet-transfer-resolution',
+          h(
+            'p.muted',
+            { id: reasonId },
+            'The solver has no wallet record proving this send ended before it authorized funding.',
+          ),
+        ),
+      }
+    }
     if (!canResolveFailedSend(transfer)) return null
     const { id } = transfer
     const recovery = this.failedSendRecovery?.id === id ? this.failedSendRecovery : null
@@ -606,6 +623,7 @@ export class RebalancePanel {
       const [label, phase, description] = transferState[t.state] ?? [t.state, '', '']
       const needsCheck = t.state === 'needs_reconciliation'
       const resolution = t.state === 'failed' ? t.failedSendResolution : undefined
+      const walletVerified = resolution?.kind === 'arkade-wallet-stopped-before-forfeits'
       const isDone = t.state === 'completed' && Number.isSafeInteger(t.creditedSats)
       const credit = isDone
         ? `${sats(t.creditedSats)} credited`
@@ -709,14 +727,18 @@ export class RebalancePanel {
                     'div.wallet-transfer-check',
                     h(
                       'p',
-                      'Arkade confirmed the round failed before building the Bitcoin transaction. The solver released its source reservations.',
+                      walletVerified
+                        ? 'The wallet verified that the send ended before it authorized funding. The solver released its source reservations.'
+                        : 'Arkade confirmed the round failed before building the Bitcoin transaction. The solver released its source reservations.',
                     ),
-                    h(
-                      'p.faint',
-                      'Arkade round ',
-                      h('code', resolution.roundId),
-                      ` verified ${time(resolution.confirmedAt)}`,
-                    ),
+                    walletVerified
+                      ? h('p.faint', `Verified ${time(resolution.confirmedAt)}`)
+                      : h(
+                          'p.faint',
+                          'Arkade round ',
+                          h('code', resolution.roundId),
+                          ` verified ${time(resolution.confirmedAt)}`,
+                        ),
                   )
                 : description
                   ? h('p.wallet-transfer-description', description)

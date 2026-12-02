@@ -170,7 +170,6 @@ export interface Config {
   limits: Limits
   /** Shaped for createArkadeContext so callers do not each rename the same fields. */
   arkade: ArkadeWalletConfig
-  arkadeRebalanceProof?: { adminUrl: string; macaroon: string }
   /** Durable swap state. Separate file from the wallet's own database. */
   swapDbPath: string
   /** Boot anyway when undrained onchain-receive rows (a corridor #292 removed) remain; see services.ts. */
@@ -946,31 +945,6 @@ const sendHintScidDenylistFromEnv = (env: Knobs): ReadonlySet<string> => {
 
 const MAX_SOLVER_NAME_CHARS = 64
 
-const arkadeRebalanceProof = (env: Knobs, isMainnet: boolean): Config['arkadeRebalanceProof'] => {
-  const macaroon = env.ARKADE_REBALANCE_READ_MACAROON?.trim()
-  if (!macaroon && env.ARKADE_REBALANCE_ADMIN_URL?.trim()) throw new Error('ARKADE_REBALANCE_READ_MACAROON is required')
-  if (!macaroon) return
-  if (!/^(?:[0-9a-f]{2})+$/i.test(macaroon)) throw new Error('ARKADE_REBALANCE_READ_MACAROON must be hex')
-  let url: URL
-  try {
-    url = new URL(env.ARKADE_REBALANCE_ADMIN_URL?.trim() || required(env, 'ARKADE_OPERATOR_URL'))
-  } catch {
-    throw new Error('ARKADE_REBALANCE_ADMIN_URL or ARKADE_OPERATOR_URL must be a valid Arkade admin URL')
-  }
-  const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
-  if (
-    (url.protocol !== 'https:' && !(url.protocol === 'http:' && (!isMainnet || loopback))) ||
-    url.username ||
-    url.password ||
-    url.search ||
-    url.hash
-  )
-    throw new Error(
-      'The Arkade rebalance admin URL must use HTTPS on mainnet outside loopback and have no credentials, query, or fragment',
-    )
-  return { adminUrl: url.href, macaroon }
-}
-
 const solverNameFromEnv = (env: Knobs): string | null => {
   const name = env.SOLVER_NAME?.trim()
   if (!name) return null
@@ -1176,7 +1150,6 @@ export const configFromKnobs = (env: Knobs): Config => {
     // deployment's money path at whichever service this repository happened to
     // name — a choice that belongs to whoever runs the solver.
     emulatorUrl: required(env, 'EMULATOR_URL'),
-    arkadeRebalanceProof: arkadeRebalanceProof(env, profile.isMainnet),
     arkade: {
       mnemonic: required(env, 'WALLET_MNEMONIC'),
       operatorUrl: required(env, 'ARKADE_OPERATOR_URL'),

@@ -154,21 +154,15 @@ itself prove a source refund. Some refund recovery remains shown as `pending`
 until returned funds are proved; inspect the recorded error and history.
 
 For an onchain transfer stuck in `needs_reconciliation`, **Resolve failed send**
-checks that the solver's exact Arkade registration belonged to a round that
-failed to select coins before building a Bitcoin commitment. It also checks
-that every source output remains unspent and the quoted Bitcoin output is
-absent. If the checks pass, the solver records the failed round and releases the
-reservation. The action sends no payment. Missing or conflicting evidence keeps
-the transfer reserved.
+requires a wallet record proving the original send ended before handing off
+forfeit signatures. The solver checks that the original Arkade inputs remain
+unspent and the quoted Bitcoin output is absent, using its configured public
+Arkade and Bitcoin endpoints. If the checks pass, the solver records the failure
+and releases the reservation. The action sends no payment.
 
-In the solver config, set `rails.arkade.rebalanceRecovery.readMacaroon` to the
-Arkade operator's read-only macaroon in hex. Add
-`rails.arkade.rebalanceRecovery.adminUrl` when the same operator serves the
-Arkd admin API at a separate URL. Omit the block from the example config if
-this deployment has no access to the operator's admin API. Recovery needs the
-original wallet's SQLite registration and the operator's historical round
-record. Both records are required for transfers created before this action
-was added.
+A send without that wallet record stays reserved. This includes older sends
+recorded before the wallet began keeping this evidence and sends interrupted
+before it could save the record.
 
 Keep one solver process per source wallet. Back up the deployment's swap and
 admin databases together: transfers and route recovery data live in the swap

@@ -151,12 +151,14 @@ const overlapFixture = async (path?: string) => {
   return { ...f, first, second }
 }
 
-const failedSendProof = (): RebalanceFailedSendResolution => ({
-  kind: 'arkade-round-failed-before-commitment',
+const forfeitInput = { txid: 'ab'.repeat(32), vout: 0 }
+const failedSendProof = (): Extract<
+  RebalanceFailedSendResolution,
+  { kind: 'arkade-wallet-stopped-before-forfeits' }
+> => ({
+  kind: 'arkade-wallet-stopped-before-forfeits',
   confirmedAt: Math.floor(Date.now() / 1000),
-  roundId: 'failed-round',
-  registrationId: 'registration',
-  proofTxid: 'cc'.repeat(32),
+  forfeitInput,
 })
 
 const withdrawalFixture = async (path?: string) => {
@@ -205,6 +207,7 @@ describe('operator withdrawal balance accounting', () => {
     const f = await rebalanceFixture()
     await f.sample()
     f.transfer.state = 'needs_reconciliation'
+    f.transfer.failedSendWalletInput = forfeitInput
     await f.store.create(f.transfer)
     await f.services.adminStore.createOperatorWithdrawal({
       id: 'withdrawal-1',
@@ -908,6 +911,7 @@ describe('rebalance balance accounting', () => {
     const f = await rebalanceFixture()
     await f.sample()
     f.transfer.state = 'needs_reconciliation'
+    f.transfer.failedSendWalletInput = forfeitInput
     await f.store.create(f.transfer)
     const tracked = await f.sample()
     expect(tracked.rebalance?.pending).toEqual([expect.objectContaining({ id: f.transfer.id, debitObserved: false })])
@@ -917,6 +921,7 @@ describe('rebalance balance accounting', () => {
       id: 'rebalance-2',
       requestKey: 'rebalance-2',
       state: 'pending',
+      failedSendWalletInput: undefined,
       chargedAt: Math.floor(Date.now() / 1000),
     }
     expect(await f.store.resolveFailedSend(f.transfer, failedSendProof())).toMatchObject({ state: 'failed' })
@@ -952,6 +957,26 @@ describe('rebalance balance accounting', () => {
     expect(settled.decreases).toEqual([])
     expect(settled.rebalance?.attributionDeferred).toBeUndefined()
     expect(settled.unrecovered).toEqual([])
+  })
+
+  it('clears the balance deferral after a wallet-proven failure and a fresh complete checkpoint', async () => {
+    const f = await rebalanceFixture()
+    await f.sample()
+    f.transfer.state = 'needs_reconciliation'
+    f.transfer.failedSendWalletInput = forfeitInput
+    await f.store.create(f.transfer)
+    await f.sample()
+    f.onchain.confirmedSats += 400
+    const deferred = await f.sample()
+    expect(deferred.rebalance?.attributionDeferred?.transferIds).toEqual([f.transfer.id])
+
+    expect(await f.store.resolveFailedSend(f.transfer, failedSendProof())).toMatchObject({ state: 'failed' })
+    const first = await f.sample()
+    expect(first.rebalance?.pending).toEqual([])
+    expect(first.rebalance?.attributionDeferred).toBeDefined()
+    const fresh = await f.sample()
+    expect(fresh.rebalance?.attributionDeferred).toBeUndefined()
+    expect(formatCheckpointDeferral(fresh, 'regtest')).toBeNull()
   })
 
   it('defers an unrelated backend rise and Arkade fall in the same checkpoint', async () => {
