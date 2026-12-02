@@ -219,11 +219,11 @@ describe('POST /v1/swap with rfq_request', () => {
     expect((await store.findByPaymentHash(PAYMENT_HASH))!.rfqId).toBe(RFQ_ID)
   })
 
-  it('answers a v: 2 request in v: 2, with the canonical pair and string amounts', async () => {
+  it('quotes a v: 1 request that names its pair with CAIP-19 ids, in the same spelling', async () => {
     const pair = 'arkade:bitcoin/slip44:0->bolt11:bitcoin/slip44:0'
-    const res = await post(rfqRequest({ v: 2, pair }))
+    const res = await post(rfqRequest({ pair }))
     expect(res.status).toBe(201)
-    expect(await res.json()).toMatchObject({ v: 2, type: 'rfq_quote', pair, from_amount: '2100', to_amount: '2100' })
+    expect(await res.json()).toMatchObject({ v: 1, type: 'rfq_quote', pair })
   })
 
   it('rejects unknown fields anywhere — envelope and profile — as unsupported_payload', async () => {
@@ -231,7 +231,7 @@ describe('POST /v1/swap with rfq_request', () => {
       rfqRequest({ extra: true }),
       rfqRequest({ profile: { invoice: INVOICE, refund_address: REFUND_ADDRESS, extra: true } }),
       rfqRequest({ rfq_id: 'not-hex' }),
-      rfqRequest({ v: 3 }),
+      rfqRequest({ v: 2 }),
     ]) {
       const res = await post(bad)
       expect(res.status).toBe(400)

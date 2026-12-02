@@ -20,7 +20,7 @@
 import type { RelayConnection, RelayEvent, RelaySubscription } from '../relay/connection.js'
 import { eventId } from '../relay/connection.js'
 import { rfqRefusalPayload } from '@arkade-os/solver-core/core/rfqProtocol.js'
-import { inRequestVersion, respondToRfqRequest, respondToRfqStatus } from './rfq.js'
+import { respondToRfqRequest, respondToRfqStatus } from './rfq.js'
 import { reportRfqRefusal, type RfqRefusalObserver } from './refusals.js'
 import type { CorridorReaderSet, CorridorSet } from '@arkade-os/solver-core/core/corridor.js'
 import type { RfqPairScope } from '@arkade-os/solver-core/core/rfqPairs.js'
@@ -46,7 +46,7 @@ export interface RelayIngressDeps {
   connection: RelayConnection
   /** The provider's x-only pubkey, hex — the address clients send offers to. */
   providerPubkey: string
-  /** Where `v: 2` pairs resolve. Absent, every `v: 2` pair is `unsupported_pair`. */
+  /** Where CAIP-19 pairs resolve. Absent, every CAIP-19 pair is `unsupported_pair`. */
   pairScope?: RfqPairScope
   /** Emitted for observability; never throws into the loop. */
   onError?: (context: string, error: unknown) => void
@@ -114,7 +114,7 @@ export class RelayIngress {
           this.deps.onError?.('relay quote', error)
           if (typeof rfqId === 'string') {
             const quoteMs = Math.round(performance.now() - quoteStarted)
-            const payload = inRequestVersion(event.payload, rfqRefusalPayload(rfqId, 'pricing_unavailable'))
+            const payload = rfqRefusalPayload(rfqId, 'pricing_unavailable')
             await this.publishTimed(event.author, payload, 'pricing_unavailable', quoteMs, rfqId.slice(0, 12))
           }
           return

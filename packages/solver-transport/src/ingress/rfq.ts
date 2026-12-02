@@ -22,7 +22,7 @@ import {
   extractRfqId,
   zodDetail,
 } from '@arkade-os/solver-core/core/rfqProtocol.js'
-import { resolveRfqPair, type RfqPairScope } from '@arkade-os/solver-core/core/rfqPairs.js'
+import { isCaip19Pair, resolveRfqPair, type RfqPairScope } from '@arkade-os/solver-core/core/rfqPairs.js'
 
 /**
  * `detail` says why a request was turned away, for the LOG only: the closed refusal vocabulary is deliberately
@@ -47,25 +47,6 @@ export type RfqOutcome =
 const extractPair = (payload: unknown): string | undefined => {
   const pair = (payload as { pair?: unknown } | null)?.pair
   return typeof pair === 'string' ? pair : undefined
-}
-
-const isV2 = (payload: unknown): boolean => (payload as { v?: unknown } | null)?.v === 2
-
-/** § 2.2: a request is answered in its own version, a transport's fallback refusal included. */
-export const inRequestVersion = (request: unknown, payload: Record<string, unknown>): Record<string, unknown> =>
-  isV2(request) ? { ...payload, v: 2 } : payload
-
-/** A `v: 1` answer as `v: 2` states it: the canonical pair, and amounts as strings only (§ 2.1). */
-const asV2 = (payload: Record<string, unknown>, pair: { canonical: string; v1: string }): Record<string, unknown> => {
-  const answer: Record<string, unknown> = { ...payload, v: 2 }
-  if (payload.pair !== undefined) {
-    if (payload.pair !== pair.v1) throw new Error(`a quote for ${pair.v1} answered for ${String(payload.pair)}`)
-    answer.pair = pair.canonical
-  }
-  for (const field of ['from_amount', 'to_amount']) {
-    if (typeof payload[field] === 'number') answer[field] = String(payload[field])
-  }
-  return answer
 }
 
 const MAX_CORRIDOR_PAYLOAD_BYTES = 8_192
@@ -137,29 +118,33 @@ const enforceWireContract = (pair: string, rfqId: string | undefined, outcome: C
 type RequestOptions = {
   /** The transport's requester identity, for quote admission control. */
   requesterKey?: string
-  /** Where `v: 2` pairs resolve. Absent, every `v: 2` pair is `unsupported_pair`. */
+  /** Where CAIP-19 pairs resolve. Absent, every CAIP-19 pair is `unsupported_pair`. */
   pairScope?: RfqPairScope
 }
 
-/** § 2.2: the settlement module gets the `v: 1` request it is keyed by, and the client a `v: 2` answer. */
-const respondToV2Request = async (
+/**
+ * § 2.2: the settlement module gets the short-form request it is keyed by, and the client an answer that names
+ * the pair as the request spelled it, since a `v: 1` client compares the two byte for byte.
+ */
+const respondToCaip19Request = async (
   corridors: CorridorSet,
   payload: Record<string, unknown>,
+  pair: string,
   options?: RequestOptions,
 ): Promise<RfqOutcome> => {
-  const refuse = (reason: string, detail: string): RfqOutcome => ({
-    kind: 'invalid',
-    payload: { ...rfqRefusalPayload(extractRfqId(payload), reason), v: 2 },
-    detail,
-  })
-  const pair = extractPair(payload)
-  if (pair === undefined) return refuse('unsupported_payload', 'no pair on the request')
-  const resolved = options?.pairScope && resolveRfqPair(pair, options.pairScope)
-  if (!resolved) return refuse('unsupported_pair', `pair '${pair}' is not served here`)
-  // Checked here, because the `v: 1` schemas still accept a lossless JSON number.
-  if (typeof payload.amount === 'number') return refuse('unsupported_payload', 'amount: a JSON number in v: 2')
-  const outcome = await respondToRfqRequest(corridors, { ...payload, v: 1, pair: resolved.v1 }, options)
-  return { ...outcome, payload: asV2(outcome.payload, resolved) }
+  const short = options?.pairScope && resolveRfqPair(pair, options.pairScope)
+  if (!short) {
+    return {
+      kind: 'invalid',
+      payload: rfqRefusalPayload(extractRfqId(payload), 'unsupported_pair'),
+      detail: `pair '${pair}' is not served here`,
+    }
+  }
+  const outcome = await respondToRfqRequest(corridors, { ...payload, pair: short }, options)
+  if (outcome.payload.pair === undefined) return outcome
+  if (outcome.payload.pair !== short)
+    throw new Error(`a quote for ${short} answered for ${String(outcome.payload.pair)}`)
+  return { ...outcome, payload: { ...outcome.payload, pair } }
 }
 
 /** Handle one `rfq_request`, dispatched to the corridor that serves its `pair`. */
@@ -168,7 +153,6 @@ export const respondToRfqRequest = async (
   payload: unknown,
   options?: RequestOptions,
 ): Promise<RfqOutcome> => {
-  if (isV2(payload)) return respondToV2Request(corridors, payload as Record<string, unknown>, options)
   const pair = extractPair(payload)
 
   // `pair` is REQUIRED, so its absence is a payload fault — not
@@ -182,6 +166,8 @@ export const respondToRfqRequest = async (
       detail: 'no pair on the request',
     }
   }
+
+  if (isCaip19Pair(pair)) return respondToCaip19Request(corridors, payload as Record<string, unknown>, pair, options)
 
   // A NAMED pair this solver does not serve is `unsupported_pair`, never another corridor's schema failure
   // (`unsupported_payload`): an operator can switch a corridor off, so this is a routine answer, not bad input.
@@ -209,10 +195,6 @@ export type RfqStatusOutcome =
  * "no negotiation" for a live swap.
  */
 export const respondToRfqStatus = async (readers: CorridorReaderSet, payload: unknown): Promise<RfqStatusOutcome> => {
-  if (isV2(payload)) {
-    const outcome = await respondToRfqStatus(readers, { ...(payload as object), v: 1 })
-    return { ...outcome, payload: { ...outcome.payload, v: 2 } }
-  }
   const parsed = RfqStatusRequest.safeParse(payload)
   if (!parsed.success) {
     return {
