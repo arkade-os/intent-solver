@@ -27,7 +27,7 @@
 
 import { Hono, type Context } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
-import { respondToRfqRequest, respondToRfqStatus } from '../ingress/rfq.js'
+import { inRequestVersion, respondToRfqRequest, respondToRfqStatus } from '../ingress/rfq.js'
 import { reportRfqRefusal, type RfqRefusalObserver } from '../ingress/refusals.js'
 import type { CorridorReaderSet, CorridorSet } from '@arkade-os/solver-core/core/corridor.js'
 import { rfqRefusalPayload } from '@arkade-os/solver-core/core/rfqProtocol.js'
@@ -47,6 +47,8 @@ export interface HttpDeps {
    */
   readers: CorridorReaderSet
   network: string
+  /** The EIP-155 chain this solver's ERC-20 swaps settle on, so `v: 2` pairs can name it. */
+  evmChainId?: number
   /**
    * Requester identity for quote admission control (socket address on Node,
    * CF header on Workers). Supplied by the runtime binding — this module stays
@@ -90,14 +92,18 @@ export const buildApp = (deps: HttpDeps): Hono => {
       if ((body as { type?: unknown } | null)?.type === 'rfq_request') {
         let outcome
         try {
-          outcome = await respondToRfqRequest(corridors, body, { requesterKey: deps.clientKey?.(c) })
+          outcome = await respondToRfqRequest(corridors, body, {
+            requesterKey: deps.clientKey?.(c),
+            pairScope: { network: deps.network, evmChainId: deps.evmChainId },
+          })
         } catch (error) {
           // Matches the relay's catch. `pricing_unavailable` because the reason
           // vocabulary is closed; 422 because that is where this path's other
           // refusals live, and a client will not parse a 5xx body.
           deps.onError?.('http quote', error)
           const rfqId = (body as { rfq_id?: unknown }).rfq_id
-          return c.json(rfqRefusalPayload(typeof rfqId === 'string' ? rfqId : undefined, 'pricing_unavailable'), 422)
+          const refusal = rfqRefusalPayload(typeof rfqId === 'string' ? rfqId : undefined, 'pricing_unavailable')
+          return c.json(inRequestVersion(body, refusal), 422)
         }
         reportRfqRefusal(deps.onRefusal, 'http', 'rfq_request', outcome)
         return c.json(outcome.payload, outcome.kind === 'quote' ? 201 : outcome.kind === 'invalid' ? 400 : 422)

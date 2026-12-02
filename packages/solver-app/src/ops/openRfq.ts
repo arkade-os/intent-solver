@@ -3,6 +3,7 @@ import { parseAssetPair, resolveAssetQuote } from '@arkade-os/solver-core/core/a
 import { giveSatsFor, payoutSatsFor, isCorridor } from '@arkade-os/solver-core/core/corridorPolicy.js'
 import { convertAmount, convertQuoteToBase, type Price } from '@arkade-os/solver-core/core/priceFeed.js'
 import type { OpenRfq, OpenRfqPrice } from '@arkade-os/solver-core/core/openRfq.js'
+import { v1LegFor } from '@arkade-os/solver-core/core/rfqPairs.js'
 import type { SolverCard } from '@arkade-os/solver-core/core/registryCard.js'
 import { createPriceFeed } from '@arkade-os/solver-core/price/feed.js'
 import {
@@ -24,18 +25,6 @@ export const openRfqPairs = (card: SolverCard): string[] =>
     ]
   })
 
-const legacyLeg = (id: string, source: Services): string | undefined => {
-  const btc = /^(arkade|bolt11|bitcoin):([^/]+)\/slip44:([01])$/.exec(id)
-  if (btc && btc[2] === source.config.network && btc[3] === (source.config.network === 'bitcoin' ? '0' : '1')) {
-    return `${btc[1] === 'bolt11' ? 'lightning' : btc[1] === 'bitcoin' ? 'onchain' : 'arkade'}:BTC`
-  }
-  const asset = /^arkade:([^/]+)\/asset:([0-9a-f]{68})$/.exec(id)
-  if (asset && asset[1] === source.config.network) return `arkade:${asset[2]}`
-  const evm = /^eip155:([0-9]+)\/erc20:(0x[0-9a-f]{40})$/.exec(id)
-  if (evm && Number(evm[1]) === source.config.evmChain?.chainId) return `ethereum:${evm[2]}`
-  return undefined
-}
-
 export const openRfqPreview = (
   source: Services,
   options: {
@@ -46,9 +35,10 @@ export const openRfqPreview = (
   const fetchPrice = options.fetchPrice ?? createPriceFeed()
   const now = options.now ?? (() => Math.floor(Date.now() / 1000))
   return async (open: OpenRfq): Promise<OpenRfqPrice | undefined> => {
+    const scope = { network: source.config.network, evmChainId: source.config.evmChain?.chainId }
     const [fromId, toId] = open.pair.split('->')
-    const from = fromId ? legacyLeg(fromId, source) : undefined
-    const to = toId ? legacyLeg(toId, source) : undefined
+    const from = fromId ? v1LegFor(fromId, scope) : undefined
+    const to = toId ? v1LegFor(toId, scope) : undefined
     if (!from || !to) return undefined
     const pair = `${from}->${to}`
     // `createCorridorSet` gates the QUOTE path only, so a disabled corridor is still in the set and would

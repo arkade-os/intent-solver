@@ -15,16 +15,15 @@
  * decimal string, matching `docs/rfq-protocol.md` § 2.1 and the `evm_amount`
  * TEXT column it ends up in.
  *
- * The sats amounts stay JSON numbers for now, matching the sibling modules on
- * this branch. § 2.1 makes them strings too and that change is in flight
- * separately; it is a migration for four existing corridors rather than a new
- * shape, so it is not bundled here.
+ * The sats amount takes § 2.1's string, or a lossless JSON number from a
+ * `v: 1` client, as the sibling modules do.
  */
 
 import { z } from 'zod'
 import type { EvmSendSwapRow } from '../db/evmSendSwaps.js'
 import type { EvmReceiveSwapRow } from '../db/evmReceiveSwaps.js'
 import { EMULATOR_PUBKEY, RFQ_ID, RFQ_PAIR } from '@arkade-os/solver-core/core/rfqProtocol.js'
+import { WIRE_AMOUNT } from '@arkade-os/solver-core/core/wireAmount.js'
 
 /** 32 bytes as lowercase hex — the same shape as an rfq id. */
 const HEX64 = RFQ_ID
@@ -71,7 +70,7 @@ export const EvmSendRfqRequest = z
     rfq_id: RFQ_ID,
     pair: RFQ_PAIR,
     amount_side: z.literal('from'),
-    amount: z.number().int().positive(),
+    amount: WIRE_AMOUNT,
     profile: z
       .object({
         payment_hash: HEX64,

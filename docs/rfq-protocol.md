@@ -40,9 +40,10 @@ out of scope for this spec — the Lightning legs use RFQ permanently.
   clients MUST ignore unknown fields in quotes, bids, refusals and statuses,
   so solvers can extend responses without a version bump.
 - **Versions.** The envelope's `v` names the protocol version. The reference
-  implementation uses `v: 1` for directed negotiation and open price discovery
-  (§ 4.6). The reserved directed `v: 2` draft makes two breaking changes:
-  amounts are strings only (§ 2.1), and pairs and topics use CAIP-19 identifiers
+  solver accepts directed `v: 1` and `v: 2` and answers each request in its own
+  version. The reference client sends `v: 1`, and open price discovery uses
+  `v: 1` (§ 4.6). Directed `v: 2` makes two breaking changes: amounts are
+  strings only (§ 2.1), and pairs and topics use CAIP-19 identifiers
   (§ 2.2). Open discovery already requires canonical atomic strings and
   directional CAIP-19 pairs under its `v: 1` envelope. Card schema versions
   are independent of RFQ envelope versions.
@@ -59,8 +60,8 @@ out of scope for this spec — the Lightning legs use RFQ permanently.
 
 ## 2. Corridors, assets, pairs
 
-This section describes directed `v: 1` identifiers. The reserved directed
-`v: 2` draft replaces them with CAIP-19 identifiers (§ 2.2). Open discovery
+This section describes directed `v: 1` identifiers. Directed `v: 2`
+replaces them with CAIP-19 identifiers (§ 2.2). Open discovery
 uses the directional CAIP-19 pair defined in § 4.6.
 
 A **leg** is `<corridor>:<asset>`. A **pair** is directional:
@@ -220,14 +221,16 @@ network-scoped. These registry market keys remain unchanged. Open discovery
 uses the exact directional CAIP-19 pair as its subscription tag (§ 4.6);
 it does not derive a registry market key.
 
-### 2.2 Identifiers in directed `v: 2` _(reserved draft)_
+### 2.2 Identifiers in directed `v: 2`
 
 `v: 2` legs are the CAIP-19 asset ids that solver-registry cards already use.
 One id holds the corridor, the network and the asset.
 
-This section describes a future directed-negotiation version. Open discovery
-reuses these canonical leg spellings with its own directional `->` pair and
-topic (§ 4.6); it does not use the draft aliases or sorted topic below.
+The reference solver accepts these ids beside `v: 1`
+(`packages/solver-core/src/core/rfqPairs.ts`). Its settlement code still runs on
+the `v: 1` pairs the ids map to. Open discovery reuses these canonical leg
+spellings with its own directional `->` pair and topic (§ 4.6); it does not
+use the aliases or the sorted topic below.
 
 **Legs.** A leg is `<corridor>:<network>/<asset-namespace>:<asset-reference>`:
 
@@ -276,9 +279,10 @@ in `rfq_request`. It resolves each one on its own network:
 - A client compares the quoted pair with the canonical form of the pair it
   sent.
 
-**Reserved topic key.** This directed `v: 2` draft defines a topic key from
-the two canonical legs joined with `~`. This draft key has no direction, so
-the leg order is fixed; it is not the open-discovery tag (§ 4.6):
+**Reserved topic key.** Directed `v: 2` reserves a topic key: the two
+canonical legs joined with `~`. Nothing reads it yet, because directed traffic
+is addressed to the recipient's key (§ 3.1). The key has no direction, so the
+leg order is fixed; it is not the open-discovery tag (§ 4.6):
 
 - When exactly one leg is on `arkade`, the `arkade` leg comes first.
 - Otherwise the legs sort in byte order.
@@ -296,7 +300,8 @@ own order.
 **Migration.** `v: 1` clients compare the quoted pair byte for byte with the
 pair they sent, so a solver answers each request in the request's own version.
 
-1. Solvers add `v: 2` and keep serving `v: 1` unchanged.
+1. Solvers add `v: 2` and keep serving `v: 1` unchanged. The reference
+   solver does.
 2. Clients move to `v: 2`.
 3. Solvers drop `v: 1` once no client sends it.
 
@@ -423,7 +428,8 @@ of the kind-24860 `t` tag (implemented: `packages/solver-transport/src/relay/con
 
 ## 4. Message family
 
-Every payload carries the envelope `{"v": 1, "type": …}`. Types:
+Every payload carries the envelope `{"v": 1, "type": …}`. A directed `v: 2`
+request, and every answer to it, carries `"v": 2` instead (§ 2.2). Types:
 
 | type                 | direction                        | class                    |
 | -------------------- | -------------------------------- | ------------------------ |
