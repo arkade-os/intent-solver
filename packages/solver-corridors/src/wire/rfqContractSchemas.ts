@@ -77,6 +77,7 @@ const SendQuoteProfile = QuoteProfile.extend({
 
 const ReceiveQuoteProfile = QuoteProfile.extend({
   invoice: RfqRequest.shape.profile.shape.invoice,
+  refund_without_receiver_delay: RefundWithoutReceiverDelay,
   solver_refund_pk_script: P2trPkScript,
 })
 

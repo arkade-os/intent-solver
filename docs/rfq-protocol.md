@@ -599,8 +599,9 @@ requires a new version identifier.
   is still the commitment; derive that contract and compare as before.
 - The top-level fields `solver_pubkey`, `valid_until`, `from_amount`,
   `to_amount` and `refund_locktime` are **binding fields**. HTLC send quotes
-  also bind `profile.refund_without_receiver_delay`: the exact BIP68 delay the
-  client must put in its solo-refund leaf. Quotes under `unified-htlc-v1`
+  and `unified-htlc-v1` Lightning receive quotes also bind
+  `profile.refund_without_receiver_delay`: the exact BIP68 delay the client
+  must use to derive the solo-refund leaf. Quotes under `unified-htlc-v1`
   (§ 7.1) also bind `profile.amount`, `profile.asset` when present and,
   for `arkade:BTC->onchain:BTC`, `profile.max_network_fee`,
   `profile.htlc_refund_delay` and `profile.htlc_claim_delay`. Each is a
@@ -1278,9 +1279,14 @@ The client is paid over Lightning and the sats land on Arkade
 - Funding gates and the refund locktime derivation for this profile are the
   § 9 receive-side invariants.
 - **Under `unified-htlc-v1`** the solver funds the `UnifiedHTLC` tree of § 7.1.1.2, roles inverted: the client
-  is `receiver`, the solver is `sender`, and `amount` is `to_amount`. A claim
-  service pushes `nonInteractiveClaim` through arkd, which covclaimd cannot do
-  (§ 6).
+  is `receiver`, the solver is `sender`, and `amount` is `to_amount`. The quote
+  MUST bind `profile.refund_without_receiver_delay`. The solver extends its
+  solo-refund delay as needed to cover the horizon through `refund_locktime`,
+  following the same rounding and clock rules as § 7.1.1. The client MUST
+  validate this delay and use it to derive the lockup. The solver uses the
+  same delay for the invoice's minimum final CLTV delta and persisted swap.
+  A claim service pushes `nonInteractiveClaim` through arkd, which covclaimd
+  cannot do (§ 6).
 
 #### 7.1.3 `arkade:BTC->onchain:BTC` — implemented today
 

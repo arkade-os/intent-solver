@@ -414,6 +414,21 @@
               "minLength": 1,
               "maxLength": 2048
             },
+            "refund_without_receiver_delay": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1,
+                  "exclusiveMaximum": 512
+                },
+                {
+                  "type": "integer",
+                  "minimum": 512,
+                  "maximum": 33553920,
+                  "multipleOf": 512
+                }
+              ]
+            },
             "solver_refund_pk_script": {
               "type": "string",
               "minLength": 68,
@@ -426,6 +441,7 @@
             "payment_hash",
             "lockup_address",
             "invoice",
+            "refund_without_receiver_delay",
             "solver_refund_pk_script"
           ],
           "additionalProperties": false

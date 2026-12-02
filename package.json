@@ -67,8 +67,8 @@
   },
   "pnpm": {
     "overrides": {
-      "@arkade-os/sdk": "file:vendor/arkade-os-sdk-unified-7aee9e04.tgz",
-      "@arkade-os/swap": "file:vendor/arkade-os-swap-unified-7aee9e04.tgz"
+      "@arkade-os/sdk": "file:vendor/arkade-os-sdk-unified-timing-871347fb.tgz",
+      "@arkade-os/swap": "file:vendor/arkade-os-swap-unified-timing-ba068ef5.tgz"
     },
     "onlyBuiltDependencies": [
       "better-sqlite3",

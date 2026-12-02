@@ -35,7 +35,11 @@ import {
   minFinalCltvBlocksFor,
   SETTLE_SAFETY_MARGIN,
 } from '@arkade-os/solver-core/core/receive.js'
-import { MIN_CLAIM_WINDOW, refundWithoutReceiverDelayCovers } from '@arkade-os/solver-core/core/send.js'
+import {
+  MIN_CLAIM_WINDOW,
+  refundWithoutReceiverDelayCovers,
+  unilateralLadderFor,
+} from '@arkade-os/solver-core/core/send.js'
 import {
   planReceive,
   planRefundFailed,
@@ -447,9 +451,11 @@ export class ReceiveSwapService {
       //
       // Converted to the unit the script is written in exactly here, once, and the SAME
       // value goes into both the covenant and the row — see `absoluteLocktimeFor`.
+      const refundDeadline = now + MAX_REFUND_HORIZON
+      const ladder = unifiedHtlc ? unilateralLadderFor(arkade.delays, refundDeadline, now) : arkade.delays
       const refundLocktime = await absoluteLocktimeFor(
-        now + MAX_REFUND_HORIZON,
-        arkade.delays.unilateralClaimDelay,
+        refundDeadline,
+        ladder.unilateralClaimDelay,
         this.now,
         this.deps.chainTip,
       )
@@ -459,10 +465,10 @@ export class ReceiveSwapService {
           server: serverKey,
           preimageHash: scriptHashFromPaymentHash(request.paymentHash),
           refundLocktime,
-          claimDelay: arkade.delays.unilateralClaimDelay,
+          claimDelay: ladder.unilateralClaimDelay,
           client: hex.decode(arkade.solverPubkey),
-          clientRefundDelay: arkade.delays.unilateralRefundWithoutReceiverDelay,
-          refundWithoutServerDelay: arkade.delays.unilateralRefundDelay,
+          clientRefundDelay: ladder.unilateralRefundWithoutReceiverDelay,
+          refundWithoutServerDelay: ladder.unilateralRefundDelay,
           ...lockupCovenant({
             emulatorPubkey,
             receiverPkScript: payoutPkScript,
@@ -479,7 +485,7 @@ export class ReceiveSwapService {
       // the operator has accepted that window, in which case gates (b) and (c)
       // set the delta instead and this stays well inside the ceiling below.
       const minFinalCltvBlocks = minFinalCltvBlocksFor(
-        arkade.delays.unilateralRefundWithoutReceiverDelay,
+        ladder.unilateralRefundWithoutReceiverDelay,
         this.deps.acceptUnilateralGap,
       )
       if (minFinalCltvBlocks > MAX_FINAL_CLTV_BLOCKS) {
@@ -568,9 +574,9 @@ export class ReceiveSwapService {
           refundLocktime,
           solverPubkey: arkade.solverPubkey,
           serverPubkey: arkade.serverPubkey,
-          claimDelay: arkade.delays.unilateralClaimDelay,
-          refundDelay: arkade.delays.unilateralRefundDelay,
-          refundWithoutReceiverDelay: arkade.delays.unilateralRefundWithoutReceiverDelay,
+          claimDelay: ladder.unilateralClaimDelay,
+          refundDelay: ladder.unilateralRefundDelay,
+          refundWithoutReceiverDelay: ladder.unilateralRefundWithoutReceiverDelay,
           emulatorPubkey,
           contractVersion: unifiedHtlc ? RFQ_UNIFIED_HTLC_V1 : undefined,
           pkScript: hex.encode(script.pkScript),

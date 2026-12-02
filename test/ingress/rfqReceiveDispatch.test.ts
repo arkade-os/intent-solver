@@ -48,6 +48,7 @@ const receiveQuote = {
     payoutSats: 5000,
     solverPubkey: XONLY,
     refundLocktime: 1_800_003_600,
+    refundWithoutReceiverDelay: 7680,
     paymentHash: HEX32,
     invoice: 'lnbcrt50u1p',
     lockupAddress: 'tark1qlockup',
@@ -109,7 +110,11 @@ describe('rfq dispatch — receive pairs', () => {
     const outcome = await dispatch(services, request)
     expect(outcome.payload).toMatchObject({
       contract_version: RFQ_UNIFIED_HTLC_V1,
-      profile: { amount: '5000', solver_refund_pk_script: receiveQuote.swap.solverRefundPkScript },
+      profile: {
+        amount: '5000',
+        refund_without_receiver_delay: receiveQuote.swap.refundWithoutReceiverDelay,
+        solver_refund_pk_script: receiveQuote.swap.solverRefundPkScript,
+      },
     })
 
     // A mistakenly loaded baseline row has no profile.amount under the new version.

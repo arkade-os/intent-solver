@@ -30,6 +30,7 @@ import {
   evaluateReceiveFunding,
   MAX_FINAL_CLTV_BLOCKS,
   MAX_REFUND_HORIZON,
+  minFinalCltvBlocksFor,
   MIN_SETTLE_WINDOW,
 } from '@arkade-os/solver-core/core/receive.js'
 import { decodeInvoice } from '@arkade-os/solver-core/invoice/decode.js'
@@ -230,6 +231,7 @@ const quoteRequest = (over: Partial<Parameters<ReceiveSwapService['quote']>[0]> 
 describe('ReceiveSwapService.quote', () => {
   it('binds the payout and reloads the client-derived unified script', async () => {
     arkade.ops.delays = deriveUnilateralDelays(2048)
+    const mint = vi.spyOn(ln, 'createHoldInvoice')
     const request = quoteRequest({ contractVersion: RFQ_UNIFIED_HTLC_V1 })
     const outcome = await service.quote(request)
     if (!outcome.accepted) throw new Error(`quote refused: ${outcome.reason}`)
@@ -237,6 +239,14 @@ describe('ReceiveSwapService.quote', () => {
     const quote = lightningReceiveRfqQuotePayload(row, outcome.validUntil, 'receive-quote') as unknown as RfqQuote
     expect(row).toMatchObject({ contractVersion: RFQ_UNIFIED_HTLC_V1, emulatorPubkey: null })
     expect(quote.profile.amount).toBe(String(row.payoutSats))
+    const soloDelay = 15 * 512
+    expect(arkade.ops.delays.unilateralRefundWithoutReceiverDelay).toBeLessThan(MAX_REFUND_HORIZON)
+    expect(row.refundLocktime).toBe(now + MAX_REFUND_HORIZON)
+    expect(row.refundWithoutReceiverDelay).toBe(soloDelay)
+    expect(quote.profile.refund_without_receiver_delay).toBe(soloDelay)
+    expect(mint).toHaveBeenCalledWith(
+      expect.objectContaining({ minFinalCltvBlocks: minFinalCltvBlocksFor(soloDelay, false) }),
+    )
     const client = deriveLightningReceive(
       {
         quote,
@@ -247,6 +257,7 @@ describe('ReceiveSwapService.quote', () => {
         emulatorPubkey: new Uint8Array(),
         claimDelay: row.claimDelay,
         hrp: HRP,
+        now,
       },
       RFQ_UNIFIED_HTLC_V1,
     )
@@ -2772,6 +2783,19 @@ describe('ReceiveSwapService — block-typed timelocks', () => {
     const row = await store.get(outcome.swap.id)
     // MAX_REFUND_HORIZON is 2h, which is 12 blocks at the nominal interval.
     expect(row.refundLocktime).toBe(TIP + 12)
+  })
+
+  it('keeps unified block refunds in the chain clock and quotes the exact solo delay', async () => {
+    const tip = movableTip(TIP)
+    const outcome = await blockService(tip.provider).quote(quoteRequest({ contractVersion: RFQ_UNIFIED_HTLC_V1 }))
+    if (!outcome.accepted) throw new Error('expected acceptance')
+    const row = await store.get(outcome.swap.id)
+    const quote = lightningReceiveRfqQuotePayload(row, outcome.validUntil, 'receive-quote')
+    expect(row.refundLocktime).toBe(TIP + 12)
+    expect(quote.profile).toMatchObject({
+      refund_without_receiver_delay: BLOCK_DELAYS.unilateralRefundWithoutReceiverDelay,
+    })
+    expect(hex.encode(covenantScriptFromRow(receiveCovenantRowFor(row)).pkScript)).toBe(row.pkScript)
   })
 
   it('builds the covenant from that same height, so the row can spend its own lockup', async () => {

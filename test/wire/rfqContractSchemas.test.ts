@@ -36,7 +36,7 @@ const fixtures = {
   'unified-htlc-v1.lightning-receive': {
     pair: 'lightning:BTC->arkade:BTC',
     request: { payment_hash: paymentHash, payout_pubkey: pubkey, payout_address: address },
-    quote: { invoice, solver_refund_pk_script: pkScript },
+    quote: { invoice, refund_without_receiver_delay: 7680, solver_refund_pk_script: pkScript },
   },
   'unified-htlc-v1.onchain-send': {
     pair: 'arkade:BTC->onchain:BTC',
@@ -184,6 +184,14 @@ it('requires the L1 fields for onchain send and rejects them on Lightning', () =
   )
   expectValidity(l1, 'request', { ...envelope, profile: { ...profile, max_network_fee: '01' } }, false)
   expectValidity(l1, 'request', { ...envelope, profile: { ...profile, max_network_fee: '0' } }, true)
+})
+
+it('requires the unified receive delay in either encodable CSV unit', () => {
+  const { profile, ...envelope } = quote(receive)
+  const { refund_without_receiver_delay: _, ...missing } = profile
+  expectValidity(receive, 'quote', { ...envelope, profile: missing }, false)
+  expectValidity(receive, 'quote', { ...envelope, profile: { ...profile, refund_without_receiver_delay: 12 } }, true)
+  expectValidity(receive, 'quote', { ...envelope, profile: { ...profile, refund_without_receiver_delay: 513 } }, false)
 })
 
 it('requires representable integer seconds for L1 CSV and permits block-mode Arkade CSV', () => {

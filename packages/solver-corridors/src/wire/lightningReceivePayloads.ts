@@ -1,7 +1,7 @@
 /**
  * The wire contract for `lightning:BTC->arkade:BTC`, following the same rules
  * as `src/wire/payloads.ts` and `src/wire/onchainPayloads.ts`: binding fields
- * at the top level, everything in `profile` compare-only or informational,
+ * at the top level and in the versioned profile where specified,
  * nothing here knows about HTTP status codes or relay envelopes.
  *
  * This profile is marked "specified" rather than "implemented today" in
@@ -99,7 +99,12 @@ export const lightningReceiveRfqQuotePayload = (
   valid_until: validUntil,
   refund_locktime: row.refundLocktime,
   profile: {
-    ...(row.contractVersion === RFQ_UNIFIED_HTLC_V1 ? { amount: String(row.payoutSats) } : {}),
+    ...(row.contractVersion === RFQ_UNIFIED_HTLC_V1
+      ? {
+          amount: String(row.payoutSats),
+          refund_without_receiver_delay: row.refundWithoutReceiverDelay,
+        }
+      : {}),
     payment_hash: row.paymentHash,
     invoice: row.invoice,
     lockup_address: row.lockupAddress,
