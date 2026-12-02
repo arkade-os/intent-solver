@@ -1,30 +1,34 @@
-const sats = (value) => (Number.isSafeInteger(value) && value >= 0 ? `${value.toLocaleString('en-US')} sat` : '—')
+const whole = (value) => Number.isSafeInteger(value) && value >= 0
+const hasTime = (value) => whole(value) && value <= 8_640_000_000_000
+const isTxid = (value) => typeof value === 'string' && /^[0-9a-f]{64}$/i.test(value)
+const sats = (value) => (whole(value) ? `${value.toLocaleString('en-US')} sat` : '—')
 
 const time = (value) =>
-  Number.isSafeInteger(value) && value >= 0
+  hasTime(value)
     ? `${new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' }).format(new Date(value * 1000))} UTC`
     : 'time unavailable'
 
 const short = (value) => (value.length > 20 ? `${value.slice(0, 10)}…${value.slice(-6)}` : value)
 
-const explorerLink = (h, bases, chain, path, value, label) => {
+const explorerLink = (h, bases, chain, path, value, label, vout) => {
   const base = bases?.[chain]
   if (
     typeof base !== 'string' ||
     !/^https?:\/\//.test(base) ||
     typeof value !== 'string' ||
-    (path === 'tx' ? !/^[0-9a-f]{64}$/i.test(value) : !value.trim())
+    (path === 'tx' ? !isTxid(value) : !value.trim())
   )
     return null
+  const suffix = whole(vout) ? `:${vout}` : ''
   return h(
     'a',
     {
       href: `${base}/${path}/${encodeURIComponent(value.trim())}`,
       target: '_blank',
       rel: 'noreferrer noopener',
-      title: value,
+      title: `${value}${suffix}`,
     },
-    `${label} ${short(value)}`,
+    `${label} ${short(value)}${suffix}`,
   )
 }
 
@@ -32,11 +36,7 @@ const transferState = {
   quoted: ['Ready to send', '', 'Review the quote before sending.'],
   submitting: ['Sending', 'phase-exposed', 'The send has started. The destination credit may take time.'],
   pending: ['On its way', 'phase-exposed', 'Waiting for the destination to confirm the credit.'],
-  needs_reconciliation: [
-    'Needs checking',
-    'phase-failed',
-    'The send result is uncertain. Check this transfer before trying again.',
-  ],
+  needs_reconciliation: ['Needs checking', 'phase-failed', 'The solver is checking whether the send was accepted.'],
   completed: ['Arrived', 'phase-done', 'The destination confirmed the credit.'],
   refunded: ['Returned', 'quiet', 'The source funds were returned to Arkade.'],
   failed: ['Failed', 'quiet', 'This transfer did not complete.'],
@@ -44,6 +44,71 @@ const transferState = {
 }
 const inProgressStates = new Set(['quoted', 'submitting', 'pending', 'needs_reconciliation'])
 const blockingStates = new Set(['submitting', 'pending', 'needs_reconciliation'])
+
+const fundingEvidence = (h, check, sourceCount) => {
+  if (
+    !check ||
+    !hasTime(check.checkedAt) ||
+    ![check.matchingOutputs, check.sourceInputsFound, check.sourceInputsUnspent].every(whole) ||
+    check.sourceInputsUnspent > check.sourceInputsFound ||
+    check.sourceInputsFound > sourceCount
+  )
+    return null
+  return h(
+    'div',
+    h('p.faint', `Last successful funding check ${time(check.checkedAt)}`),
+    h(
+      'ul',
+      h(
+        'li',
+        check.matchingOutputs === 0
+          ? 'No matching Bitcoin output found.'
+          : `${check.matchingOutputs} matching Bitcoin ${check.matchingOutputs === 1 ? 'output' : 'outputs'} found.`,
+      ),
+      h(
+        'li',
+        check.sourceInputsFound === sourceCount
+          ? `${check.sourceInputsUnspent} of ${sourceCount} Arkade source outputs still unspent.`
+          : `The indexer found ${check.sourceInputsFound} of ${sourceCount} Arkade source outputs, with ${check.sourceInputsUnspent} unspent.`,
+      ),
+    ),
+  )
+}
+
+const transferCheck = (h, transfer, { kind, sourceCount, description, fundingLink, depositLink, refresh }) => {
+  const depositAddress = kind === 'onchain' ? transfer.deposit?.destination : undefined
+  const deposit =
+    depositLink ?? (typeof depositAddress === 'string' && depositAddress ? h('code', depositAddress) : null)
+  const funding = fundingLink ?? (isTxid(transfer.fundingTxid) ? h('code', transfer.fundingTxid) : null)
+  const started = hasTime(transfer.chargedAt) ? transfer.chargedAt : transfer.createdAt
+  const amount = whole(transfer.deposit?.amountSats) ? sats(transfer.deposit.amountSats) : 'the quoted amount'
+  return h(
+    'div.wallet-transfer-check',
+    h('p', h('strong', transfer.error || description)),
+    kind === 'onchain' ? fundingEvidence(h, transfer.fundingCheck, sourceCount) : null,
+    kind === 'onchain'
+      ? h(
+          'p',
+          'Look for a Bitcoin output of ',
+          h('strong', amount),
+          hasTime(started) ? ` after ${time(started)}` : '',
+          deposit ? [' at ', deposit] : ' in the deposit address history',
+          '.',
+          funding ? [' See ', funding, '.'] : null,
+          ' The solver checks the selected Arkade outputs against the deposit.',
+        )
+      : h(
+          'p',
+          'The solver checks for Arkade funding and destination credit.',
+          funding ? [' See ', funding, '.'] : null,
+        ),
+    h(
+      'div.wallet-transfer-check-actions',
+      refresh,
+      h('span.muted', 'Wait for the solver to reconcile this transfer before trying again.'),
+    ),
+  )
+}
 
 export class RebalancePanel {
   constructor(api, redraw, explorers = () => null) {
@@ -226,6 +291,10 @@ export class RebalancePanel {
         }),
       )
     const button = (label, action) => h('button.act', { disabled: this.busy, onclick: action }, label)
+    const refresh = () => {
+      this.error = null
+      return this.refresh()
+    }
     const children = [
       h(
         'div.wallet-section-heading',
@@ -237,10 +306,7 @@ export class RebalancePanel {
           },
           'Rebalance liquidity',
         ),
-        button('Refresh', () => {
-          this.error = null
-          return this.refresh()
-        }),
+        button('Refresh', refresh),
       ),
     ]
     if (this.error) children.push(h('p.banner', { role: 'alert' }, this.error))
@@ -458,6 +524,7 @@ export class RebalancePanel {
       const destination = pools.find((pool) => pool.id === t.poolId)?.label ?? 'Backend wallet'
       const kind = t.deposit?.kind ?? t.kind
       const [label, phase, description] = transferState[t.state] ?? [t.state, '', '']
+      const needsCheck = t.state === 'needs_reconciliation'
       const isDone = t.state === 'completed' && Number.isSafeInteger(t.creditedSats)
       const credit = isDone
         ? `${sats(t.creditedSats)} credited`
@@ -471,16 +538,15 @@ export class RebalancePanel {
           ? 'confirmed'
           : t.state === 'pending'
             ? 'submitted'
-            : t.state === 'needs_reconciliation'
-              ? 'unconfirmed'
-              : t.state === 'refunded'
-                ? 'previously submitted'
-                : 'quoted'
-      const links = []
-      for (const [index, input] of (Array.isArray(t.inputs) ? t.inputs : []).entries()) {
-        const link = explorerLink(h, bases, 'arkade', 'tx', input.txid, `Arkade source ${index + 1}`)
-        if (link) links.push(link)
-      }
+            : t.state === 'refunded'
+              ? 'previously submitted'
+              : 'quoted'
+      const inputs = Array.isArray(t.inputs) ? t.inputs : []
+      const sourceLinks = inputs
+        .map((input, index) =>
+          explorerLink(h, bases, 'arkade', 'tx', input?.txid, `Arkade source ${index + 1}`, input?.vout),
+        )
+        .filter(Boolean)
       const funding = explorerLink(
         h,
         bases,
@@ -489,11 +555,11 @@ export class RebalancePanel {
         t.fundingTxid,
         kind === 'onchain' ? 'Bitcoin transfer' : 'Arkade funding',
       )
-      if (funding) links.push(funding)
-      if (kind === 'onchain') {
-        const address = explorerLink(h, bases, 'onchain', 'address', t.deposit?.destination, 'Deposit address')
-        if (address) links.push(address)
-      }
+      const address =
+        kind === 'onchain'
+          ? explorerLink(h, bases, 'onchain', 'address', t.deposit?.destination, 'Deposit address')
+          : null
+      const links = [...sourceLinks, funding, address].filter(Boolean)
       const moments = [`${t.origin === 'automatic' ? 'Automatic' : 'Manual'} quote created ${time(t.createdAt)}`]
       if (Number.isSafeInteger(t.chargedAt)) moments.push(`send started ${time(t.chargedAt)}`)
       if (isDone) moments.push(`credit confirmed ${time(t.updatedAt)}`)
@@ -519,18 +585,52 @@ export class RebalancePanel {
           'p.wallet-transfer-meta',
           `${moments.join('; ')}. ${kind === 'onchain' ? 'Via Bitcoin deposit.' : kind === 'lightning' ? 'Via Lightning invoice.' : ''}`,
         ),
+        needsCheck
+          ? transferCheck(h, t, {
+              kind,
+              sourceCount: inputs.length,
+              description,
+              fundingLink: funding,
+              depositLink: address,
+              refresh: button('Refresh status', refresh),
+            })
+          : null,
         h(
           'dl.wallet-transfer-amounts',
           h('div', h('dt', 'From Arkade (up to)'), h('dd', sats(t.debitSats))),
-          kind === 'onchain' && Number.isSafeInteger(t.deposit?.amountSats)
-            ? h('div', h('dt', 'Bitcoin deposit'), h('dd', `${sats(t.deposit.amountSats)} ${depositWord}`))
+          kind === 'onchain' && whole(t.deposit?.amountSats)
+            ? h(
+                'div',
+                h('dt', 'Bitcoin deposit'),
+                needsCheck
+                  ? h(
+                      'dd',
+                      sats(t.deposit.amountSats),
+                      h(
+                        'span.wallet-transfer-amount-status',
+                        isTxid(t.fundingTxid) ? 'Funding recorded' : 'Funding unverified',
+                      ),
+                    )
+                  : h('dd', `${sats(t.deposit.amountSats)} ${depositWord}`),
+              )
             : null,
           h('div', h('dt', `To ${destination}`), h('dd', credit)),
           h('div', h('dt', 'Fee limit'), h('dd', sats(t.feeSats))),
         ),
-        description ? h('p.wallet-transfer-description', description) : null,
-        t.error ? h('p.banner', { role: 'alert' }, t.error) : null,
-        links.length ? h('div.wallet-transfer-links', links) : null,
+        needsCheck
+          ? null
+          : [
+              description ? h('p.wallet-transfer-description', description) : null,
+              t.error ? h('p.banner', { role: 'alert' }, t.error) : null,
+              links.length ? h('div.wallet-transfer-links', links) : null,
+            ],
+        needsCheck && sourceLinks.length
+          ? h(
+              'details.wallet-transfer-sources',
+              h('summary', `${sourceLinks.length} Arkade source ${sourceLinks.length === 1 ? 'output' : 'outputs'}`),
+              h('div.wallet-transfer-links', sourceLinks),
+            )
+          : null,
         h('p.wallet-transfer-id', 'Transfer ID ', h('code', t.id)),
         t.state === 'quoted' ? button('Cancel', () => this.act('cancel', { id: t.id, confirm: t.id })) : null,
       )

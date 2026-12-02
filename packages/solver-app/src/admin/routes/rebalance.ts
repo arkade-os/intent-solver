@@ -10,6 +10,8 @@ const address = (value: string): boolean =>
   /^(?:[13mn2][a-km-zA-HJ-NP-Z1-9]{25,34}|(?:bc|tb|bcrt)1[ac-hj-np-z02-9]{11,87})$/i.test(value)
 const refusalMessage = (error: unknown, fallback: string): string => {
   const message = error instanceof Error ? error.message : String(error)
+  if (/failed to create commitment tx/i.test(message) && /no coin selection possible/i.test(message))
+    return 'Arkade could not select coins to build the Bitcoin commitment transaction.'
   if (/50 input limit/i.test(message))
     return 'Available Arkade funds cannot cover this transfer within the input limit. Try a smaller amount.'
   if (/TX_TOO_LARGE|proof.?weight|transaction.*(?:too large|weight.*(?:limit|exceed))/i.test(message))
@@ -47,7 +49,33 @@ const refusalMessage = (error: unknown, fallback: string): string => {
     return 'Enter a receiving fee allowance of zero or a positive whole number of sats.'
   if (/whole.*sats|whole-satoshi|amount must|invalid amount/i.test(message))
     return 'Enter a positive whole-satoshi amount.'
+  if (/failed to create commitment tx/i.test(message))
+    return 'Arkade could not build the Bitcoin commitment transaction.'
   return fallback
+}
+
+const transferError = (transfer: RebalanceTransfer) => {
+  const error =
+    transfer.state === 'needs_reconciliation' ? (transfer.submissionError ?? transfer.error) : transfer.error
+  return error
+    ? refusalMessage(error, 'The transfer needs checking. Review its status before trying again.')
+    : undefined
+}
+
+const fundingCheckSummary = (transfer: RebalanceTransfer) => {
+  const check = transfer.fundingCheck
+  if (!check || transfer.state !== 'needs_reconciliation' || transfer.deposit.kind !== 'onchain') return undefined
+  const { checkedAt, matchingOutputs, sourceInputsFound, sourceInputsUnspent } = check
+  if (
+    !whole(checkedAt) ||
+    !whole(matchingOutputs) ||
+    !whole(sourceInputsFound) ||
+    !whole(sourceInputsUnspent) ||
+    sourceInputsUnspent > sourceInputsFound ||
+    sourceInputsFound > transfer.inputs.length
+  )
+    return undefined
+  return { checkedAt, matchingOutputs, sourceInputsFound, sourceInputsUnspent }
 }
 
 export const transferSummary = (t: RebalanceTransfer) => ({
@@ -66,6 +94,7 @@ export const transferSummary = (t: RebalanceTransfer) => ({
   creditedSats: t.creditedSats,
   ...(whole(t.chargedAt) ? { chargedAt: t.chargedAt } : {}),
   ...(txid(t.fundingTxid) ? { fundingTxid: t.fundingTxid } : {}),
+  fundingCheck: fundingCheckSummary(t),
   ...(t.overridePendingIds?.length ? { overridePendingIds: [...t.overridePendingIds] } : {}),
   inputs: (t.inputs ?? [])
     .filter((input) => txid(input.txid) && whole(input.vout))
@@ -77,9 +106,7 @@ export const transferSummary = (t: RebalanceTransfer) => ({
     ...(whole(t.deposit.feeSats) ? { feeSats: t.deposit.feeSats } : {}),
     ...(t.deposit.kind === 'onchain' && address(t.deposit.destination) ? { destination: t.deposit.destination } : {}),
   },
-  error: t.error
-    ? refusalMessage(t.error, 'The transfer needs checking. Review its status before trying again.')
-    : undefined,
+  error: transferError(t),
 })
 
 export const registerRebalanceRoutes = (app: Hono, deps: AdminDeps): void => {

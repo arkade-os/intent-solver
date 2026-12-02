@@ -2711,6 +2711,40 @@ input.amount {
   font-variant-numeric: tabular-nums;
 }
 
+.wallet-transfer-amount-status {
+  display: block;
+  color: var(--text-dim);
+  font: 400 12px/1.5 var(--sans);
+}
+
+.wallet-transfer-check {
+  margin: 12px 0;
+  padding-inline-start: 12px;
+  border-inline-start: 2px solid var(--line-strong);
+  font-size: 13px;
+}
+
+.wallet-transfer-check p,
+.wallet-transfer-check ul {
+  margin: 0 0 8px;
+}
+
+.wallet-transfer-check ul {
+  padding-inline-start: 18px;
+}
+
+.wallet-transfer-check-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 12px;
+}
+
+.wallet-transfer-sources {
+  margin: 12px 0;
+  font-size: 13px;
+}
+
 .wallet-transfer-links {
   display: flex;
   flex-wrap: wrap;

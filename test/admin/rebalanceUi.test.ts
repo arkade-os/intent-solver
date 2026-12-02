@@ -618,6 +618,81 @@ describe('rebalance wallet panel', () => {
     expect(row()).toContain('send started')
   })
 
+  it('shows verified funding evidence and read-only checks beside an uncertain Bitcoin transfer', async () => {
+    const address = 'bc1pdepositaddress'
+    const transfer = {
+      ...historyTransfer('transfer-uncertain', 1_796_200_690, 'needs_reconciliation'),
+      chargedAt: 1_796_200_701,
+      debitSats: 8_020_200,
+      deposit: { kind: 'onchain', destination: address, amountSats: 8_020_000 },
+      inputs: Array.from({ length: 21 }, (_, vout) => ({ txid: (vout + 1).toString(16).padStart(64, '0'), vout })),
+      error: 'Arkade could not select coins to build the Bitcoin commitment transaction.',
+      fundingCheck: {
+        checkedAt: 1_796_205_848,
+        matchingOutputs: 0,
+        sourceInputsFound: 21,
+        sourceInputsUnspent: 21,
+      },
+    }
+    const api = vi.fn().mockResolvedValue({ ...overview, transfers: [transfer] })
+    const panel = new RebalancePanel(api, vi.fn(), () => ({
+      arkade: 'https://arkade.space',
+      onchain: 'https://mempool.arkade.sh',
+    }))
+    await panel.refresh()
+    const nodes = nodesIn(panel.render(h))
+    const row = nodes.find((node) => node.tag === 'li.wallet-transfer')!
+    const evidence = nodesIn(row).find((node) => node.tag === 'div.wallet-transfer-check')!
+    const rendered = JSON.stringify(evidence)
+    expect(JSON.stringify(row)).toContain('Funding unverified')
+    expect(JSON.stringify(row)).not.toContain('8,020,000 sat unconfirmed')
+    expect(rendered).toContain(transfer.error)
+    expect(rendered).not.toContain('The solver is checking whether the send was accepted.')
+    expect(rendered).toContain('Last successful funding check 2 Dec 2026, 10:04 UTC')
+    expect(rendered).toContain('No matching Bitcoin output found.')
+    expect(rendered).toContain('21 of 21 Arkade source outputs still unspent.')
+    expect(rendered).toContain('8,020,000 sat')
+    expect(rendered).toContain('after 2 Dec 2026, 08:38 UTC')
+    expect(nodesIn(evidence).find((node) => node.tag === 'a')?.children[0].href).toBe(
+      `https://mempool.arkade.sh/address/${address}`,
+    )
+    const sourceList = nodesIn(row).find((node) => node.tag === 'details.wallet-transfer-sources')!
+    expect(sourceList.children[0].children).toEqual(['21 Arkade source outputs'])
+    const sources = nodesIn(sourceList).filter((node) => node.tag === 'a')
+    expect(sources).toHaveLength(21)
+    expect(sources[20]!.children[0]).toMatchObject({
+      href: `https://arkade.space/tx/${transfer.inputs[20]!.txid}`,
+      title: `${transfer.inputs[20]!.txid}:20`,
+    })
+    const refresh = nodesIn(evidence).find(
+      (node) => node.tag === 'button.act' && node.children[1] === 'Refresh status',
+    )!
+    await refresh.children[0].onclick()
+    expect(api.mock.calls).toEqual([['/api/rebalance'], ['/api/rebalance']])
+  })
+
+  it.each([undefined, { checkedAt: 1_796_205_848, matchingOutputs: 0, sourceInputsFound: 0, sourceInputsUnspent: 1 }])(
+    'omits unsupported funding evidence but keeps the deposit address for manual checking',
+    async (fundingCheck) => {
+      const transfer = {
+        ...historyTransfer('transfer-unknown', 1_796_200_690, 'needs_reconciliation'),
+        deposit: { kind: 'onchain', destination: 'bc1pdepositaddress', amountSats: 8_020_000 },
+        fundingCheck,
+      }
+      const panel = new RebalancePanel(vi.fn().mockResolvedValue({ ...overview, transfers: [transfer] }), vi.fn())
+      await panel.refresh()
+      const row = nodesIn(panel.render(h)).find((node) => node.tag === 'li.wallet-transfer')!
+      const rendered = JSON.stringify(row)
+      expect(rendered).toContain('The solver is checking whether the send was accepted.')
+      expect(rendered).toContain('Funding unverified')
+      expect(rendered).toContain('8,020,000 sat')
+      expect(rendered).toContain('after 2 Dec 2026, 08:38 UTC')
+      expect(rendered).toContain('bc1pdepositaddress')
+      expect(rendered).not.toContain('Last checked')
+      expect(rendered).not.toContain('No matching Bitcoin output found.')
+    },
+  )
+
   it('describes a Lightning refill as pending without inventing an explorer link for its invoice', async () => {
     const fundingTxid = 'c'.repeat(64)
     const transfer = {
@@ -651,6 +726,10 @@ describe('rebalance wallet panel', () => {
     const uncertain = JSON.stringify(nodesIn(panel.render(h)).find((node) => node.tag === 'li.wallet-transfer'))
     expect(uncertain).toContain('Credit unconfirmed')
     expect(uncertain).not.toContain('300,250 sat sent')
+    expect(uncertain).toContain('The solver checks for Arkade funding and destination credit.')
+    expect(uncertain).toContain(`https://arkade.space/tx/${fundingTxid}`)
+    expect(uncertain).not.toContain('Bitcoin output')
+    expect(uncertain).not.toContain(transfer.deposit.destination)
   })
 
   it('shows when the next automatic attempt can begin', async () => {

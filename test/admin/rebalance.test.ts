@@ -179,6 +179,39 @@ describe('rebalance administration', () => {
     expect(body.transfers[0]?.error).toContain('needs checking')
     expect(JSON.stringify(body)).not.toMatch(/lnbc1private|secret|paymentHash|routeData/)
   })
+  it('explains an uncertain commitment and returns only safe funding check evidence', async () => {
+    const { app, service } = setup()
+    const fundingCheck = { checkedAt: 180, matchingOutputs: 0, sourceInputsFound: 21, sourceInputsUnspent: 21 }
+    const uncertain = {
+      ...transfer,
+      state: 'needs_reconciliation',
+      inputs: Array.from({ length: 21 }, (_, vout) => ({ txid: 'ab'.repeat(32), vout })),
+      error: 'failed to create commitment tx: rpc error: code = Unknown desc = no coin selection possible; secret',
+      fundingCheck: { ...fundingCheck, internal: 'secret' },
+    }
+    service.transfersPage.mockResolvedValue({
+      nextCursor: null,
+      transfers: [
+        uncertain,
+        {
+          ...uncertain,
+          submissionError: uncertain.error,
+          error: 'indexer read failed; secret',
+          fundingCheck: { ...fundingCheck, sourceInputsUnspent: 22 },
+        },
+      ],
+    })
+    const response = await app.request('/api/rebalance/transfers')
+    const body = (await response.json()) as { transfers: Record<string, unknown>[] }
+    expect(body.transfers[0]).toMatchObject({
+      error: 'Arkade could not select coins to build the Bitcoin commitment transaction.',
+      fundingCheck,
+    })
+    expect(body.transfers[0]?.fundingCheck).toEqual(fundingCheck)
+    expect(body.transfers[1]?.error).toBe(body.transfers[0]?.error)
+    expect(body.transfers[1]?.fundingCheck).toBeUndefined()
+    expect(JSON.stringify(body)).not.toMatch(/secret|rpc error|submissionError/)
+  })
   it.each(['0', '1000'])('accepts a manual receiving allowance of %s sats', async (allowance) => {
     const { post, service } = setup()
     const response = await post('quote', {

@@ -49,6 +49,13 @@ export interface RebalancePolicy {
 export type RebalanceState =
   'quoted' | 'submitting' | 'pending' | 'needs_reconciliation' | 'completed' | 'refunded' | 'failed' | 'cancelled'
 
+export interface RebalanceFundingCheck {
+  checkedAt: number
+  matchingOutputs: number
+  sourceInputsFound: number
+  sourceInputsUnspent: number
+}
+
 export interface RebalanceTransfer {
   id: string
   requestKey: string
@@ -68,8 +75,10 @@ export interface RebalanceTransfer {
   inputs: { txid: string; vout: number; value: number }[]
   routeData?: Record<string, unknown>
   fundingTxid?: string
+  fundingCheck?: RebalanceFundingCheck
   overridePendingIds?: string[]
   sourceInputsClearedAt?: number
+  submissionError?: string
   error?: string
   creditedSats?: number
 }
