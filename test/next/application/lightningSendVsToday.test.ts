@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { decodeInvoice } from '@arkade-os/solver-core/invoice/decode.js'
-import { planSend, type SendReads } from '@arkade-os/solver-core/core/sendPlan.js'
+import { planPayment, planSend, type SendReads } from '@arkade-os/solver-core/core/sendPlan.js'
 import { rawDelaySeconds } from '@arkade-os/solver-core/core/timelocks.js'
 import { SendSwapService } from '@arkade-os/solver-corridors/send/orchestrator.js'
 import { FromArkade } from '@arkade-os/solver-next/application/legs/from_arkade.js'
@@ -13,6 +13,7 @@ import { swapFromSendRow, type SendSwapRecord } from '@arkade-os/solver-next/inf
 import type { ClientLockupContract, ClientLockupOutput } from '@arkade-os/solver-next/ports/arkade.js'
 import { forgeInvoiceWithPreimage } from '@arkade-os/solver-rails-fake/ln/fake/bolt11.js'
 import { hex } from '@scure/base'
+import type { PayInvoiceParams } from '@arkade-os/solver-next/ports/lightning.js'
 import { t } from '../domain/support.js'
 
 const MINUTE = 60
@@ -166,7 +167,10 @@ const LEGS = {
     },
     { maxLockupOutputs: 4, longestWaitForTheLockup: 15 * MINUTE },
   ),
-  to: new ToLightning({ payInvoice: notCalled, getPayment: notCalled }, { of: async () => blocksOf(s) }),
+  to: new ToLightning(
+    { payInvoice: notCalled, getPayment: async (id) => ({ id, status: 'pending' }) },
+    { of: async () => ({ invoice: s.invoice.invoice, blocks: blocksOf(s), quotedRoutingFeeSats: null }) },
+  ),
 }
 
 // Once the payment is started today's planner hands over to code that is not compared yet.
@@ -264,4 +268,72 @@ describe('the Lightning send decision', () => {
       ]
     `)
   }, 60_000)
+
+  it('sends the order production would send, on 3,000 random payments', async () => {
+    let seed = 20261203
+    const next = () => (seed = (seed * 1_664_525 + 1_013_904_223) % 4_294_967_296) / 4_294_967_296
+    const pick = <T>(of: readonly T[]): T => of[Math.floor(next() * of.length)]!
+    let paid = 0
+
+    for (let i = 0; i < 3_000; i++) {
+      const invoice = pick(INVOICES)
+      const routeBudget = pick([432, 432, 100])
+      const nodeCapsTheRoute = next() < 0.5
+      const payDeadline = NOW + pick([3, 10, 80, 100, 400]) * HOUR + pick([-1, 0, 1, 599, 600])
+      const quotedRoutingFeeSats = pick([null, null, 7, 120])
+      const old = await planPayment(
+        {
+          idempotencyKey: `swap-${invoice.paymentHash}`,
+          createdAt: NOW - MINUTE,
+          invoice: invoice.invoice,
+          refundWithoutReceiverDelay: 4_194_304 - 512,
+          quotedRefundDeadline: NOW,
+          quotedRoutingFeeSats,
+        },
+        true,
+        {
+          now: () => NOW,
+          providerKeyCurrent: () => true,
+          refundDeadline: async () => payDeadline,
+          hintDenylist: () => new Set<string>(),
+          routeCltvBudgetBlocks: () => routeBudget,
+          enforcesRouteCltv: () => nodeCapsTheRoute,
+          payDeadline: async () => payDeadline,
+        },
+      )
+      if (old.do !== 'pay') continue
+      paid += 1
+
+      const orders: PayInvoiceParams[] = []
+      const leg = new ToLightning(
+        {
+          payInvoice: async (order) => (orders.push(order), { id: 'pay-1', status: 'pending' }),
+          getPayment: notCalled,
+        },
+        {
+          of: async () => ({
+            invoice: invoice.invoice,
+            quotedRoutingFeeSats,
+            blocks: {
+              finalHop: invoice.minFinalCltvBlocks,
+              worstRouteHint: invoice.worstRouteHintCltvBlocks,
+              bestRouteHint: invoice.bestRouteHintCltvBlocks,
+              routeBudget,
+              nodeCapsTheRoute,
+            },
+          }),
+        },
+      )
+      s = { ...s, state: 'funded', invoice, handEdited: 'no' }
+      const funded = swapFromSendRow(rowOf(s)).record(
+        'from',
+        { state: 'locked', units: BigInt(AMOUNT), expiresAt: t(payDeadline) },
+        t(NOW),
+      )
+      await leg.fill(funded, t(NOW))
+      const { do: _pay, ...order } = old
+      expect(orders).toEqual([{ invoice: invoice.invoice, ...order }])
+    }
+    expect(paid).toBeGreaterThan(1_500)
+  })
 })

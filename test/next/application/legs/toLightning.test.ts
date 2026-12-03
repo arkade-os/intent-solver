@@ -16,7 +16,10 @@ import { FakeLightningBackend } from '@arkade-os/solver-rails-fake/ln/fake/backe
 import { btc, quoted, ref, SECRET, t } from '../../domain/support.js'
 
 const HASH = Hashlock.ofPreimage(SECRET)
-const ORDER = { invoice: 'lnbcrt1invoice', maxFeeSats: 30, maxCltvBlocks: 144 }
+const BLOCKS = { finalHop: 40, worstRouteHint: 144, bestRouteHint: 18, routeBudget: 432, nodeCapsTheRoute: true }
+const toPay = (invoice = 'lnbcrt1invoice', quotedRoutingFeeSats: number | null = 30) => ({
+  of: async () => ({ invoice, blocks: BLOCKS, quotedRoutingFeeSats }),
+})
 const NOTHING = { preimage: null, feePaidSats: null, noRecord: false }
 
 const filling = (hashlock: Hashlock = HASH): Swap =>
@@ -50,7 +53,7 @@ const nodeSaying = (answers: { payment?: Partial<PaymentResult> | Error; htlc?: 
           },
         }),
   }
-  return { leg: new ToLightning(node), asked, orders }
+  return { leg: new ToLightning(node, toPay()), asked, orders }
 }
 const DOWN = new Error('node unreachable')
 
@@ -67,36 +70,51 @@ describe('a payment from our Lightning node', () => {
 
   it('pays the invoice, learns the preimage, and reads the same again by the id it got', async () => {
     const { invoice, paymentHash } = node.forgeInvoice(9_990)
-    const leg = new ToLightning(node)
+    const leg = new ToLightning(node, toPay(invoice))
     const swap = filling(Hashlock.of(paymentHash))
-    const { id, payment } = await leg.fill(swap, { ...ORDER, invoice })
+    const sent = swap.record('to', { state: 'pending', reference: await leg.fill(swap, t(1_002)) }, t(1_002))
+    const payment = await leg.read(sent)
     expect(payment.status).toBe('paid')
     expect(Hashlock.ofPreimage(payment.preimage!)).toBe(paymentHash)
-    expect(await leg.read(swap.record('to', { state: 'pending', reference: id }, t(1_002)))).toEqual(payment)
+    expect(await leg.observe(sent, t(1_003))).toEqual({ state: 'claimed', preimage: payment.preimage })
   })
 
   it('reports a payment the node could not route as failed', async () => {
     const stranger = new FakeLightningBackend(join(dir, 'other.json'), 'bcrt', () => 1_000)
     const { invoice, paymentHash } = stranger.forgeInvoice(9_990)
-    const { payment } = await new ToLightning(node).fill(filling(Hashlock.of(paymentHash)), { ...ORDER, invoice })
-    expect(payment).toEqual({ status: 'failed', ...NOTHING })
+    const leg = new ToLightning(node, toPay(invoice))
+    const swap = filling(Hashlock.of(paymentHash))
+    const sent = swap.record('to', { state: 'pending', reference: await leg.fill(swap, t(1_002)) }, t(1_002))
+    expect(await leg.read(sent)).toEqual({ status: 'failed', ...NOTHING })
+    expect(await leg.observe(sent, t(1_003))).toEqual({ state: 'unknown' })
   })
 })
 
 describe('paying', () => {
-  it('sends the order with the key production uses for the swap', async () => {
+  it('sends the invoice with the key production uses, capped to end two hours before the deposit does', async () => {
     const { leg, orders } = nodeSaying({})
-    expect(await leg.fill(filling(), ORDER)).toEqual({ id: 'pay-1', payment: { status: 'in_flight', ...NOTHING } })
-    expect(orders).toEqual([{ ...ORDER, idempotencyKey: `swap-${HASH}` }])
+    expect(await leg.fill(filling(), t(1_002))).toBe('pay-1')
+    expect(orders).toEqual([
+      { invoice: 'lnbcrt1invoice', maxFeeSats: 30, maxCltvBlocks: 1, idempotencyKey: `swap-${HASH}` },
+    ])
+  })
+
+  it('caps the routing fee by the amount where the quote kept none', async () => {
+    const orders: PayInvoiceParams[] = []
+    const node: PayingNode = {
+      payInvoice: async (order) => (orders.push(order), { id: 'pay-1', status: 'pending' }),
+      getPayment: async () => Promise.reject(DOWN),
+    }
+    await new ToLightning(node, toPay('lnbcrt1invoice', null)).fill(filling(), t(1_002))
+    expect(orders[0]?.maxFeeSats).toBe(50)
   })
 
   it('lets a failure through', async () => {
-    await expect(nodeSaying({ payment: DOWN }).leg.fill(filling(), ORDER)).rejects.toThrow('node unreachable')
+    await expect(nodeSaying({ payment: DOWN }).leg.fill(filling(), t(1_002))).rejects.toThrow('node unreachable')
   })
 
-  it.each(['22'.repeat(32), 'not a preimage'])('refuses a paid answer whose preimage is %s', async (preimage) => {
-    const { leg } = nodeSaying({ payment: { status: 'succeeded', preimage } })
-    await expect(leg.fill(filling(), ORDER)).rejects.toThrow(RuleViolated)
+  it('has nothing to take back: a payment that fails returns by itself', async () => {
+    expect(await nodeSaying({}).leg.refund()).toBeNull()
   })
 })
 
@@ -164,14 +182,11 @@ describe('the state of a payment with no id on record', () => {
 })
 
 describe('a payment from our node: what it shows the swap before it is sent', () => {
-  const BLOCKS = { finalHop: 40, worstRouteHint: 144, bestRouteHint: 18, routeBudget: 432, nodeCapsTheRoute: true }
   const funded = (): Swap => sent().abortFill(t(1_003))
   const legWith = (blocks = BLOCKS) =>
     new ToLightning(
       { payInvoice: async () => Promise.reject(DOWN), getPayment: async () => Promise.reject(DOWN) },
-      {
-        of: async () => blocks,
-      },
+      { of: async () => ({ invoice: 'lnbcrt1invoice', blocks, quotedRoutingFeeSats: null }) },
     )
 
   it('is pending, with the shortest HTLC the invoice can be paid with as the time our money could be out', async () => {
@@ -198,7 +213,12 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
     expect((await legWith().observe(funded(), t(1_880))).state).toBe('pending')
   })
 
-  it('says nothing once the payment is started', async () => {
+  it('says nothing about a started payment until it is paid and its preimage is here', async () => {
     expect(await legWith().observe(filling(), t(1_500))).toEqual({ state: 'unknown' })
+    for (const payment of [{ status: 'pending' }, { status: 'succeeded' }, { status: 'failed' }] as const) {
+      expect(await nodeSaying({ payment }).leg.observe(sent(), t(1_500)), payment.status).toEqual({ state: 'unknown' })
+    }
+    const paid = nodeSaying({ payment: { status: 'succeeded', preimage: SECRET } })
+    expect(await paid.leg.observe(sent(), t(1_500))).toEqual({ state: 'claimed', preimage: SECRET })
   })
 })
