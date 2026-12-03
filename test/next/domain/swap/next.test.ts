@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Observation } from '@arkade-os/solver-next/domain/swap/leg.js'
 import { next, whatStopsTheFill, type FillWindows, type Seen } from '@arkade-os/solver-next/domain/swap/next.js'
-import type { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
+import { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
 import { quoted, SECRET, t } from '../support.js'
 
 const WINDOWS: FillWindows = { timeToSettle: 600, spareAfterRefundOpens: 100, spareAfterRefundAlone: 200 }
@@ -116,6 +116,12 @@ describe('the next step of a swap, whatever its rails', () => {
       .startRefund(t(REFUND_OPENS_AT))
       .record('to', { state: 'claimed', preimage: SECRET }, t(REFUND_OPENS_AT + 10))
     expect(step(late, REFUND_OPENS_AT + 20)).toEqual({ do: 'settle' })
+  })
+
+  it('sticks a stored swap whose payout is claimed with no preimage on record', () => {
+    const claimed = filled().record('to', { state: 'claimed', preimage: SECRET }, t(1_400))
+    const blind = Swap.restore({ ...claimed.snapshot, preimage: null }, 1)
+    expect(step(blind, 1_500)).toEqual({ do: 'stick', reason: 'the payout is claimed and no preimage is known' })
   })
 
   it('does nothing on a swap that ended or needs a person', () => {

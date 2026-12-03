@@ -96,6 +96,12 @@ describe('a receive_swap row read as a swap', () => {
     expect(swapFromReceiveRow(row({ state: 'stuck', ...FUNDED, preimage: '' })).to.state).toBe('locked')
   })
 
+  it('ignores a preimage on a row whose state says the payout was never claimed', () => {
+    for (const state of ['armed', 'funded', 'refunding'] as const) {
+      expect(swapFromReceiveRow(row({ state, ...FUNDED, preimage: SECRET })).preimage, state).toBeNull()
+    }
+  })
+
   it('never charges a negative fee when the row pays out more than it takes', () => {
     expect(swapFromReceiveRow(row({ payoutSats: 6_000 })).quote.pricing.fee.units).toBe(0n)
   })

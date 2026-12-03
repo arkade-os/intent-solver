@@ -33,6 +33,8 @@ const INVOICES = [9, 40, 144].map((minFinalCltvBlocks) => {
 })
 
 interface Situation {
+  /** A row whose state was set by hand keeps or lacks a preimage whatever the state says. */
+  handEdited: 'no' | 'preimage' | 'no_preimage'
   state: (typeof STATES)[number]
   invoice: (typeof INVOICES)[number]
   quotedAt: number
@@ -93,7 +95,14 @@ const rowOf = (s: Situation) => {
     lockupOutpoints: funded && s.adopted !== null ? JSON.stringify(s.adopted) : null,
     payAttemptedAt: sent ? NOW - 30 : null,
     paymentId: sent ? 'pay-1' : null,
-    preimage: paid ? s.invoice.preimage : null,
+    preimage:
+      s.handEdited === 'no'
+        ? paid
+          ? s.invoice.preimage
+          : null
+        : s.handEdited === 'preimage'
+          ? s.invoice.preimage
+          : null,
     claimArkTxid: s.state === 'claimed' ? 'claim' : null,
     refundArkTxid: null,
     failureReason: ['refused', 'stuck'].includes(s.state) ? 'gave up' : null,
@@ -212,6 +221,7 @@ describe('the Lightning send decision', () => {
         batchReady: next() < 0.3,
         network: pick(['regtest', 'mutinynet', 'bitcoin']),
         longestWait: 15 * MINUTE,
+        handEdited: next() < 0.9 ? 'no' : pick(['preimage', 'no_preimage'] as const),
       }
       const row = rowOf(s)
       const old = await planSend(row as never, READS)

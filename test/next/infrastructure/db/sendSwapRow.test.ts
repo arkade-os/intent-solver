@@ -88,4 +88,9 @@ describe('a send row read as a swap', () => {
     expect(swapFromSendRow(row({ state: 'paid', ...SENT, preimage: '' })).preimage).toBeNull()
     expect(swapFromSendRow(row({ invoiceSats: 10_031 })).quote.pricing.fee.units).toBe(0n)
   })
+
+  it('ignores a preimage on a row whose state says the payment was never claimed', () => {
+    expect(swapFromSendRow(row({ state: 'funded', ...FUNDED, preimage: SECRET })).preimage).toBeNull()
+    expect(swapFromSendRow(row({ state: 'paying', ...SENT, preimage: SECRET })).preimage).toBeNull()
+  })
 })

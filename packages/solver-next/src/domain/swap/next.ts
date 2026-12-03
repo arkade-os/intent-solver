@@ -23,6 +23,7 @@ export const FillRefusal = {
 export type FillRefusal = ValueOf<typeof FillRefusal>
 
 export const FILL_NEVER_SEEN = 'the fill was started and never seen on its rail'
+export const CLAIMED_WITHOUT_PREIMAGE = 'the payout is claimed and no preimage is known'
 
 export type Step =
   { readonly do: 'wait' } | { readonly do: Act } | { readonly do: 'refuse' | 'stick'; readonly reason: string }
@@ -74,6 +75,10 @@ export const next = (swap: Swap, seen: Seen, now: UnixSeconds, windows: FillWind
 
   // Getting paid comes first, then taking ours back, and that only while the rail shows it there to take.
   if (swap.preimage !== null && (from.state === 'locked' || from.state === 'claiming')) return { do: Act.Settle }
+  // Only a stored swap can say this, and nothing here can ever collect for it.
+  if (to.state === 'claimed' && swap.preimage === null && !swap.isOffer) {
+    return { do: 'stick', reason: CLAIMED_WITHOUT_PREIMAGE }
+  }
   const refunding = to.state === 'refunding' || (to.state === 'locked' && refundOpen)
   if (refunding && seen.to.state === 'locked') return { do: Act.Refund }
 

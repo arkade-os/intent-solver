@@ -52,6 +52,8 @@ type State =
 /** One moment of one swap: what is on record, and what the node and Arkade show. */
 interface Situation {
   state: State
+  /** A row whose state was set by hand keeps or lacks a preimage whatever the state says. */
+  handEdited: 'no' | 'preimage' | 'no_preimage'
   now: number
   hold: HoldState
   /** What the swap saved when it was armed. */
@@ -97,7 +99,7 @@ const rowOf = (s: Situation): ReceiveSwapRecord & ReceivePlanRow => {
     arkadeLockupTxid: lockupRecorded && s.outpointMissing !== 'txid' ? RECORDED.txid : null,
     arkadeLockupVout: lockupRecorded && s.outpointMissing === 'no' ? RECORDED.vout : null,
     settleAttemptedAt: s.state === 'settled' ? s.enteredStateAt : null,
-    preimage: claimed ? SECRET : null,
+    preimage: s.handEdited === 'no' ? (claimed ? SECRET : null) : s.handEdited === 'preimage' ? SECRET : null,
     refundArkTxid: s.state === 'refunded' || (s.state === 'refunding' && s.refundOnRecord) ? 'refund-tx' : null,
     failureReason: s.state === 'refused' || s.state === 'stuck' ? 'a reason' : null,
     rfqId: null,
@@ -194,6 +196,7 @@ const rows = function* (seed: number, count: number): Generator<ReceiveSwapRecor
         ...(['quoted', 'armed', 'armed_fill_started', 'funded', 'claimed', 'refunding'] as const),
         ...(['settled', 'refunded', 'refused', 'stuck'] as const),
       ]),
+      handEdited: next() < 0.9 ? 'no' : pick(['preimage', 'no_preimage'] as const),
       now,
       hold: {
         status: pick(['pending', 'armed', 'armed', 'armed', 'settled', 'cancelled', 'unknown'] as const),

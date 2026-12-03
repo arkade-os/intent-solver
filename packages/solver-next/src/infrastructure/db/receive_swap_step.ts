@@ -1,8 +1,9 @@
 import type { Looked } from '../../application/look.js'
-import { FILL_NEVER_SEEN, type FillRefusal } from '../../domain/swap/next.js'
+import { CLAIMED_WITHOUT_PREIMAGE, FILL_NEVER_SEEN, type FillRefusal } from '../../domain/swap/next.js'
 import type { Swap } from '../../domain/swap/swap.js'
 
 export const RECEIVE_INVOICE_NEVER_ARMED = 'invoice expired before it was ever armed'
+export const RECEIVE_CLAIMED_NO_PREIMAGE = 'claimed state with no preimage'
 export const RECEIVE_FUNDING_LOST =
   'funding response lost; refund deadline reached with no lockup adopted — review for a stray lockup'
 
@@ -35,6 +36,7 @@ export const receiveStep = (before: Swap, { swap, step }: Looked): ReceiveStep =
         ? { do: 'fail', reason: RECEIVE_INVOICE_NEVER_ARMED }
         : { do: 'fail', reason: `refused to fund: ${REFUSED_TO_FUND[step.reason as FillRefusal]}` }
     case 'stick':
+      if (step.reason === CLAIMED_WITHOUT_PREIMAGE) return { do: 'fail', reason: RECEIVE_CLAIMED_NO_PREIMAGE }
       return { do: 'stuck', reason: step.reason === FILL_NEVER_SEEN ? RECEIVE_FUNDING_LOST : step.reason }
     default:
       return { do: step.do }
