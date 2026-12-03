@@ -74,7 +74,7 @@ const clientWallet = () => ({
   // `createOffer` now reads server info off the wallet rather than a raw
   // `operatorUrl`; routed through the real provider so the stubbed `/v1/info`
   // still exercises the SDK's own parsing.
-  getArkadeInfo: async () => new RestArkProvider(ARKD_URL).getInfo(),
+  getOperatorInfo: async () => new RestArkProvider(ARKD_URL).getInfo(),
 })
 
 const clientOffer = async (
