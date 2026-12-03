@@ -124,10 +124,16 @@ export class ToLightning implements ToLeg {
     const deadline = swap.from.expiresAt
     if (deadline === null) throw new RuleViolated(`swap ${swap.id}: the deposit has no deadline to pay within`)
     const { invoice, blocks, quotedRoutingFeeSats } = await this.invoices.of(swap)
+    const maxCltvBlocks = blocksThePaymentMayTake(blocks, deadline, now)
+    const shortestRoute = blocks.finalHop + (blocks.nodeCapsTheRoute ? blocks.bestRouteHint : blocks.worstRouteHint)
+    // `next` refuses such a fill in the same pass. Checked again here, so no caller can send an order no route fits.
+    if (maxCltvBlocks <= shortestRoute) {
+      throw new RuleViolated(`swap ${swap.id}: the deposit ends too soon for the payment's HTLC`)
+    }
     const sent = await this.node.payInvoice({
       invoice,
       maxFeeSats: quotedRoutingFeeSats ?? routingFeeCapSats(Number(swap.to.amount.units)),
-      maxCltvBlocks: blocksThePaymentMayTake(blocks, deadline, now),
+      maxCltvBlocks,
       // The key production already sends, so a payment started by today's code is not paid again.
       idempotencyKey: `swap-${hashOf(swap)}`,
     })

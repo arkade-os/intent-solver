@@ -28,7 +28,7 @@ const filling = (hashlock: Hashlock = HASH): Swap =>
     from: { rail: 'arkade', amount: btc(10_000n), contract: 'vhtlc', version: null },
     to: { rail: 'lightning', amount: btc(9_990n), contract: 'lightning', version: null },
   })
-    .record('from', { state: 'locked', units: 10_000n, reference: ref('lockup:0'), expiresAt: t(9_000) }, t(1_001))
+    .record('from', { state: 'locked', units: 10_000n, reference: ref('lockup:0'), expiresAt: t(100_000) }, t(1_001))
     .startFill(t(1_002))
 const sent = (): Swap => filling().record('to', { state: 'pending', reference: ref('pay-1') }, t(1_002))
 
@@ -95,7 +95,7 @@ describe('paying', () => {
     const { leg, orders } = nodeSaying({})
     expect(await leg.fill(filling(), t(1_002))).toBe('pay-1')
     expect(orders).toEqual([
-      { invoice: 'lnbcrt1invoice', maxFeeSats: 30, maxCltvBlocks: 1, idempotencyKey: `swap-${HASH}` },
+      { invoice: 'lnbcrt1invoice', maxFeeSats: 30, maxCltvBlocks: 152, idempotencyKey: `swap-${HASH}` },
     ])
   })
 
@@ -107,6 +107,14 @@ describe('paying', () => {
     }
     await new ToLightning(node, toPay('lnbcrt1invoice', null)).fill(filling(), t(1_002))
     expect(orders[0]?.maxFeeSats).toBe(50)
+  })
+
+  it('sends nothing when the deposit ends too soon for any route to fit', async () => {
+    const { leg, orders } = nodeSaying({})
+    const soon = t(1_002 + 2 * 3_600 + (40 + 18) * 600 + 599)
+    const short = filling().record('from', { state: 'locked', units: 10_000n, expiresAt: soon }, t(1_002))
+    await expect(leg.fill(short, t(1_002))).rejects.toThrow(RuleViolated)
+    expect(orders).toEqual([])
   })
 
   it('lets a failure through', async () => {
@@ -220,5 +228,10 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
     }
     const paid = nodeSaying({ payment: { status: 'succeeded', preimage: SECRET } })
     expect(await paid.leg.observe(sent(), t(1_500))).toEqual({ state: 'claimed', preimage: SECRET })
+  })
+
+  it.each(['22'.repeat(32), 'not a preimage'])('throws on a paid answer whose preimage is %s', async (preimage) => {
+    const { leg } = nodeSaying({ payment: { status: 'succeeded', preimage } })
+    await expect(leg.observe(sent(), t(1_500))).rejects.toThrow(RuleViolated)
   })
 })
