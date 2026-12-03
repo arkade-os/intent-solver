@@ -174,6 +174,19 @@ describe('configFromKnobs — ALLOW_UNDRAINED_ONCHAIN_RECEIVE', () => {
   })
 })
 
+describe('obsolete rebalance recovery settings', () => {
+  it('ignores the former Arkade admin settings on mainnet', () => {
+    const mainnet = { ...BASE_ENV, SWAP_NETWORK: 'bitcoin' }
+    expect(
+      configFromKnobs({
+        ...mainnet,
+        ARKADE_REBALANCE_ADMIN_URL: 'http://operator.example',
+        ARKADE_REBALANCE_READ_MACAROON: 'unused',
+      }),
+    ).toEqual(configFromKnobs(mainnet))
+  })
+})
+
 describe('loadConfig — LN_BACKEND', () => {
   it('accepts fake', () => {
     process.env.LN_BACKEND = 'fake'

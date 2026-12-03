@@ -36,6 +36,19 @@
             },
             "contractRetentionDays": {
               "type": "number"
+            },
+            "rebalanceRecovery": {
+              "type": "object",
+              "properties": {
+                "adminUrl": {
+                  "type": "string"
+                },
+                "readMacaroon": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false,
+              "description": "Obsolete. Accepted for compatibility with existing config files."
             }
           },
           "additionalProperties": false

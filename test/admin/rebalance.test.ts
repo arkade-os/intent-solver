@@ -19,6 +19,8 @@ const setup = () => {
     quote: vi.fn().mockResolvedValue(transfer),
     submit: vi.fn().mockResolvedValue(transfer),
     cancel: vi.fn().mockResolvedValue(transfer),
+    failedSendRecoveryStatus: vi.fn(),
+    resolveFailedSend: vi.fn(),
     setPolicy: vi.fn().mockResolvedValue({ enabled: false }),
     tick: vi.fn(),
   }
@@ -55,13 +57,90 @@ describe('rebalance administration', () => {
     }
     expect(service.transfersPage).toHaveBeenCalledTimes(1)
   })
-  it.each(['submit', 'cancel', 'policy'])('requires explicit confirmation for %s', async (action) => {
-    const { post, service, recordAction } = setup()
-    expect((await post(action, { id: 'q1', policy: {} })).status).toBe(400)
-    expect(service.submit).not.toHaveBeenCalled()
-    expect(service.cancel).not.toHaveBeenCalled()
-    expect(service.setPolicy).not.toHaveBeenCalled()
-    expect(recordAction).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'error' }))
+  it.each(['submit', 'cancel', 'policy', 'resolve-failed-send'])(
+    'requires explicit confirmation for %s',
+    async (action) => {
+      const { post, service, recordAction } = setup()
+      const payload = action === 'policy' ? { policy: {} } : { id: 'q1' }
+      const detail = 'Review the transfer and confirm it before sending.'
+      for (const confirm of [undefined, 'different-confirmation']) {
+        const response = await post(action, { ...payload, confirm })
+        expect(response.status).toBe(400)
+        expect(await response.json()).toMatchObject({ message: detail })
+      }
+      expect(service.submit).not.toHaveBeenCalled()
+      expect(service.cancel).not.toHaveBeenCalled()
+      expect(service.resolveFailedSend).not.toHaveBeenCalled()
+      expect(service.setPolicy).not.toHaveBeenCalled()
+      expect(recordAction).toHaveBeenCalledTimes(2)
+      for (const [entry] of recordAction.mock.calls) expect(entry).toMatchObject({ outcome: 'error', detail })
+    },
+  )
+
+  it('tells the console when the original send lacks wallet proof', async () => {
+    const { app, service } = setup()
+    const stuck = { ...transfer, state: 'needs_reconciliation' }
+    service.failedSendRecoveryStatus.mockReturnValue('wallet-proof-missing')
+    service.overview.mockResolvedValue({ pools: [], policy: {}, transfers: [stuck] })
+    service.transfersPage.mockResolvedValue({ transfers: [stuck], nextCursor: null })
+    for (const path of ['/api/rebalance', '/api/rebalance/transfers']) {
+      const { transfers } = (await (await app.request(path)).json()) as { transfers: unknown[] }
+      expect(transfers[0]).toMatchObject({ failedSendResolutionBlocked: 'wallet-proof-missing' })
+      expect(transfers[0]).not.toHaveProperty('failedSendResolutionAvailable')
+    }
+    expect(service.resolveFailedSend).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    {
+      proof: {
+        confirmedAt: 123,
+        kind: 'arkade-round-failed-before-commitment',
+        roundId: 'round',
+        registrationId: 'private-id',
+        proofTxid: 'private-proof',
+      },
+      summary: { confirmedAt: 123, roundId: 'round' },
+    },
+    {
+      proof: {
+        confirmedAt: 123,
+        kind: 'arkade-wallet-stopped-before-forfeits',
+        forfeitInput: { txid: 'private-proof', vout: 0 },
+      },
+      summary: { confirmedAt: 123, kind: 'arkade-wallet-stopped-before-forfeits' },
+    },
+  ])('publishes the safe failed send summary for $proof.kind', async ({ proof, summary }) => {
+    const { app, post, service, recordAction } = setup()
+    const stuck = { ...transfer, state: 'needs_reconciliation' }
+    service.failedSendRecoveryStatus.mockReturnValue('available')
+    service.overview.mockResolvedValue({ pools: [], policy: {}, transfers: [stuck] })
+    expect(await (await app.request('/api/rebalance')).json()).toMatchObject({
+      transfers: [{ failedSendResolutionAvailable: true }],
+    })
+    expect((await post('resolve-failed-send', { id: 'q1', confirm: 'q1', force: true })).status).toBe(400)
+    expect(service.resolveFailedSend).not.toHaveBeenCalled()
+    service.resolveFailedSend.mockResolvedValue({
+      ...stuck,
+      state: 'failed',
+      failedSendWalletInput: { txid: 'private-input', vout: 0 },
+      failedSendResolution: proof,
+    })
+    const response = await post('resolve-failed-send', { id: 'q1', confirm: 'q1' })
+    expect(response.status).toBe(200)
+    const body = await response.json()
+    expect(body).toMatchObject({
+      result: { state: 'failed', failedSendResolution: summary },
+    })
+    expect(JSON.stringify(body)).not.toMatch(/private-id|private-proof|private-input/)
+    expect(JSON.stringify(recordAction.mock.calls)).not.toMatch(/private-id|private-proof|private-input/)
+    expect(recordAction).toHaveBeenLastCalledWith({
+      action: 'rebalance-resolve-failed-send',
+      target: 'q1',
+      params: JSON.stringify(summary),
+      outcome: 'ok',
+      detail: 'confirmed unfunded; source reservation released',
+    })
   })
   it('rejects arbitrary destinations before preparing a deposit', async () => {
     const { post, service } = setup()
@@ -178,6 +257,39 @@ describe('rebalance administration', () => {
     expect(body.transfers[0]?.deposit).toEqual({ kind: 'lightning' })
     expect(body.transfers[0]?.error).toContain('needs checking')
     expect(JSON.stringify(body)).not.toMatch(/lnbc1private|secret|paymentHash|routeData/)
+  })
+  it('explains an uncertain commitment and returns only safe funding check evidence', async () => {
+    const { app, service } = setup()
+    const fundingCheck = { checkedAt: 180, matchingOutputs: 0, sourceInputsFound: 21, sourceInputsUnspent: 21 }
+    const uncertain = {
+      ...transfer,
+      state: 'needs_reconciliation',
+      inputs: Array.from({ length: 21 }, (_, vout) => ({ txid: 'ab'.repeat(32), vout })),
+      error: 'failed to create commitment tx: rpc error: code = Unknown desc = no coin selection possible; secret',
+      fundingCheck: { ...fundingCheck, internal: 'secret' },
+    }
+    service.transfersPage.mockResolvedValue({
+      nextCursor: null,
+      transfers: [
+        uncertain,
+        {
+          ...uncertain,
+          submissionError: uncertain.error,
+          error: 'indexer read failed; secret',
+          fundingCheck: { ...fundingCheck, sourceInputsUnspent: 22 },
+        },
+      ],
+    })
+    const response = await app.request('/api/rebalance/transfers')
+    const body = (await response.json()) as { transfers: Record<string, unknown>[] }
+    expect(body.transfers[0]).toMatchObject({
+      error: 'Arkade could not select coins to build the Bitcoin commitment transaction.',
+      fundingCheck,
+    })
+    expect(body.transfers[0]?.fundingCheck).toEqual(fundingCheck)
+    expect(body.transfers[1]?.error).toBe(body.transfers[0]?.error)
+    expect(body.transfers[1]?.fundingCheck).toBeUndefined()
+    expect(JSON.stringify(body)).not.toMatch(/secret|rpc error|submissionError/)
   })
   it.each(['0', '1000'])('accepts a manual receiving allowance of %s sats', async (allowance) => {
     const { post, service } = setup()

@@ -32,6 +32,9 @@ export const saveTransfer = `UPDATE rebalance_transfer SET state = ?, created_at
        AND (charged_at IS NULL OR (charged_at = ? AND debit_sats = ?))`
 
 export const byId = 'SELECT data FROM rebalance_transfer WHERE id = ?'
+export const resolveFailedSend = `UPDATE rebalance_transfer SET state = 'failed', data = ?
+       WHERE id = ? AND request_key = ? AND state = 'needs_reconciliation'
+       AND charged_at = ? AND debit_sats = ? AND data = ?`
 
 export const byRequestKey = 'SELECT data FROM rebalance_transfer WHERE request_key = ?'
 

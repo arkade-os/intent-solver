@@ -387,7 +387,8 @@ nav button.theme:hover {
   color: var(--text);
 }
 
-nav .more {
+nav .more,
+nav .nav-compact {
   display: none;
 }
 
@@ -468,6 +469,14 @@ nav .more {
     flex: 0 0 auto;
     border-radius: 999px;
     padding: 9px 12px;
+  }
+
+  nav .nav-full {
+    display: none;
+  }
+
+  nav .nav-compact {
+    display: inline;
   }
 
   /* Without native popovers (Safari before 17) More cannot open, so the dock keeps every view and scrolls. */
@@ -2183,18 +2192,23 @@ html[data-vt='view'] nav .slens {
 }
 
 .pricing-input {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-}
-
-.pricing-input input {
   min-width: 0;
 }
 
-.pricing-input button {
-  flex-shrink: 0;
+.pricing-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.pricing-meta button {
   white-space: nowrap;
+}
+
+.pricing-config {
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
 }
 
 .pricing-page details {
@@ -2695,6 +2709,44 @@ input.amount {
   margin: 3px 0 0;
   font: 500 15px/1.4 var(--mono);
   font-variant-numeric: tabular-nums;
+}
+
+.wallet-transfer-amount-status {
+  display: block;
+  color: var(--text-dim);
+  font: 400 12px/1.5 var(--sans);
+}
+
+.wallet-transfer-check {
+  margin: 12px 0;
+  padding-inline-start: 12px;
+  border-inline-start: 2px solid var(--line-strong);
+  font-size: 13px;
+}
+
+.wallet-transfer-check p,
+.wallet-transfer-check ul {
+  margin: 0 0 8px;
+}
+
+.wallet-transfer-check ul {
+  padding-inline-start: 18px;
+}
+
+.wallet-transfer-check-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 12px;
+}
+
+.wallet-transfer-resolution {
+  margin-top: 8px;
+}
+
+.wallet-transfer-sources {
+  margin: 12px 0;
+  font-size: 13px;
 }
 
 .wallet-transfer-links {

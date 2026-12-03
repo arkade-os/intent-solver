@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { PricingDraft } from '../../packages/solver-app/src/admin/static/pricingDraft.js'
+import { PricingDraft, type PricingKnob } from '../../packages/solver-app/src/admin/static/pricingDraft.js'
 import * as simpleMarket from '../../packages/solver-app/src/admin/static/simpleMarket.js'
 
 const source = readFileSync(new URL('../../packages/solver-app/src/admin/static/app.js', import.meta.url), 'utf8')
@@ -37,7 +37,7 @@ const saved = (hex: string, symbol: string) => ({
   carrierMode: 'inherit',
 })
 
-const harness = (answer = { revision: 'r', applied: [] as string[], unapplied: [] }) => {
+const harness = (answer = { revision: 'r', applied: [] as string[], unapplied: [] }, knobs: PricingKnob[] = []) => {
   const markets = [saved('aa', 'A'), saved('bb', 'B')]
   const knob = { key: 'ASSET_CARRIER_PRICING', value: false, envValue: false, editable: true }
   const sent: unknown[] = []
@@ -67,7 +67,7 @@ const harness = (answer = { revision: 'r', applied: [] as string[], unapplied: [
   `,
   )(
     PricingDraft,
-    { view: 'pricing', data: { markets: { markets }, settings: { knobs: [knob] } } },
+    { view: 'pricing', data: { markets: { markets }, settings: { knobs: [knob, ...knobs] } } },
     h,
     async (path: string, options: { body: string }) => {
       sent.push({ path, body: JSON.parse(options.body) })
@@ -104,6 +104,54 @@ const harness = (answer = { revision: 'r', applied: [] as string[], unapplied: [
 }
 
 describe('the unified pricing editor', () => {
+  it('shows the configured limit beside the saved override and restores the config in the draft', () => {
+    const knob = {
+      key: 'LN_SEND_MAX_SATS',
+      value: 500000,
+      envValue: 400000,
+      source: 'override',
+      editable: true,
+      restartRequired: true,
+    }
+    const ui = harness(undefined, [knob])
+    ui.selectPricing({ kind: 'corridor', key: 'arkade:BTC->lightning:BTC' })
+
+    const field = () => ui.pricingKnobField(knob, 'maximum sats', '')
+    const [, control, hint] = field()
+    expect(control!.children.map((child) => child.spec)).toEqual(['input'])
+    expect(control!.children[0]!.props).toMatchObject({ value: '500000' })
+    expect(hint!.children).toContainEqual(
+      expect.objectContaining({
+        text: 'Config value ',
+        children: [expect.objectContaining({ text: '400,000' })],
+      }),
+    )
+    const reset = hint!.children.find((child) => child.text === 'Use config')
+    reset!.props.onclick!(undefined)
+
+    expect(field()[1]!.children[0]!.props).toMatchObject({ value: '400000' })
+    expect(ui.pricingPreviewRequest().overrides[knob.key]).toBe('400000')
+    expect(ui.pricingDraft.payload().overrides?.[knob.key]).toBeNull()
+    expect(ui.sent).toEqual([])
+  })
+
+  it.each([
+    ['LN_SEND_FEE_FLAT_SATS', 0, '0', { value: '0' }],
+    ['LN_SEND_ENABLED', false, 'Off', { type: 'checkbox', checked: false }],
+  ] as const)('shows the inherited config value for %s', (key, envValue, text, input) => {
+    const knob = { key, value: envValue, envValue, source: 'config', editable: true }
+    const ui = harness(undefined, [knob])
+    const [, control, hint] = ui.pricingKnobField(knob, key, '')
+
+    expect(control!.children[0]!.props).toMatchObject(input)
+    expect(hint!.children).toContainEqual(
+      expect.objectContaining({
+        text: 'Config value ',
+        children: [expect.objectContaining({ text })],
+      }),
+    )
+  })
+
   it('ignores a stale control whose knob is no longer advertised', () => {
     const ui = harness()
     ui.removeKnobs()

@@ -16,6 +16,7 @@ import type { RebalanceDeposit, RebalancePolicy, RebalanceTransfer } from '@arka
 import { betterSqliteDriver } from '@arkade-os/solver-db/driver.js'
 import type { SqlDriver } from '@arkade-os/solver-core/core/driver.js'
 import { createReservationLedger } from '@arkade-os/solver-arkade/arkade/reservations.js'
+import { OffboardObservedArkadeProvider } from '@arkade-os/solver-arkade/arkade/offboardSubmission.js'
 import { ONCHAIN_NETWORKS } from '@arkade-os/solver-rails/onchain/htlc.js'
 import { forgeInvoice } from '@arkade-os/solver-rails-fake/ln/fake/bolt11.js'
 import type { Services } from '@arkade-os/solver-app/ops/services.js'
@@ -135,6 +136,13 @@ const deposit: RebalanceDeposit = {
 }
 const coin = (byte: string, value: number, assets = false): NormalizedExtendedVirtualCoin =>
   ({ txid: byte.repeat(64), vout: 0, value, assets: assets ? [{}] : [] }) as unknown as NormalizedExtendedVirtualCoin
+const forfeitCoin = (): NormalizedExtendedVirtualCoin => ({
+  ...coin('1', 2_000),
+  commitmentTxIds: ['ab'.repeat(32)],
+  expiresAt: new Date(Date.now() + 120_000),
+  isSwept: false,
+  isUnrolled: false,
+})
 const rowFrom = (
   quote: Awaited<ReturnType<RebalanceSource['quote']>>,
   receiving: RebalanceDeposit = deposit,
@@ -194,6 +202,7 @@ describe('Arkade rebalance source routes', () => {
           getSpendableVtxos: vi.fn(async () => coins),
           getContractManager: vi.fn().mockResolvedValue({}),
           arkProvider: { getInfo: vi.fn().mockResolvedValue({ fees: {} }) },
+          onchainProvider: { getChainTip: vi.fn() },
           send: vi.fn().mockResolvedValue(txid),
           indexerProvider: {
             getVtxos: vi.fn(async () => ({ vtxos: indexerCoins })),
@@ -220,6 +229,16 @@ describe('Arkade rebalance source routes', () => {
       destination: forgeInvoice({ network, amountSats, paymentHash, timestamp: timestamp(), expirySeconds: 3_600 }),
       paymentHash: hex.encode(paymentHash),
     }
+  }
+
+  const enableWalletObservation = async ({ withDust = true }: { withDust?: boolean } = {}) => {
+    const provider = new OffboardObservedArkadeProvider('https://operator.example')
+    const observe = vi.spyOn(provider, 'observeOffboardSubmission')
+    services.arkade.observeOffboardSubmission = provider.observeOffboardSubmission
+    if (withDust) services.arkade.dustSats = 330n
+    await source.close?.()
+    source = await createArkadeRebalanceSource(services, driver, admission)
+    return observe
   }
 
   const mockRequest = (receiving: RebalanceDeposit) =>
@@ -495,15 +514,155 @@ describe('Arkade rebalance source routes', () => {
     release()
   })
 
-  it('requires destination amount and explicit input settlement metadata together', async () => {
+  it('records the exact input from an observed stop and verifies it again for recovery', async () => {
+    const observe = await enableWalletObservation()
+    const anchor = forfeitCoin()
+    coins = [anchor]
     const row = rowFrom(await source.quote(deposit, policy))
+    const release = await source.reserve(row, policy)
+    try {
+      send.mockRejectedValueOnce(new Error('failed to create commitment tx'))
+      const failedSendWalletInput = { txid: anchor.txid, vout: anchor.vout }
+      await expect(source.submit(row)).rejects.toMatchObject({ forfeitInput: failedSendWalletInput })
+      expect(observe).toHaveBeenCalledOnce()
+      expect(send).toHaveBeenCalledOnce()
+      const stuck = { ...row, state: 'needs_reconciliation' as const, failedSendWalletInput }
+      indexerCoins = [{ ...anchor }]
+      const fundingCheck = { matchingOutputs: 0, sourceInputsFound: 1, sourceInputsUnspent: 1 }
+      expect(await source.reconcile(stuck)).toEqual({ state: 'unknown', fundingCheck })
+      expect(await source.reconcile(stuck, true)).toEqual({
+        state: 'unknown',
+        fundingCheck,
+        walletForfeitInputVerified: true,
+      })
+
+      indexerCoins = [
+        { ...anchor, expiresAt: new Date(0) },
+        { ...anchor, txid: '23'.repeat(32) },
+      ]
+      expect(await source.reconcile(stuck, true)).toEqual({
+        state: 'unknown',
+        fundingCheck,
+        walletForfeitInputVerified: false,
+      })
+    } finally {
+      release()
+    }
+  })
+
+  it.each<[string, Partial<NormalizedExtendedVirtualCoin>]>([
+    ['a swept input', { isSwept: true }],
+    ['an unrolled input', { isUnrolled: true }],
+    ['a preconfirmed input', { isPreconfirmed: true }],
+    ['a note with no commitment', { commitmentTxIds: [] }],
+    ['an expired input', { expiresAt: new Date(0) }],
+  ])('leaves the rejection unproven for %s', async (_label, coinState) => {
+    const observe = await enableWalletObservation()
+    coins = [{ ...forfeitCoin(), ...coinState }]
+    const row = rowFrom(await source.quote(deposit, policy))
+    const release = await source.reserve(row, policy)
+    try {
+      const error = new Error('failed to create commitment tx')
+      send.mockRejectedValueOnce(error)
+      await expect(source.submit(row)).rejects.toBe(error)
+      expect(observe).not.toHaveBeenCalled()
+      expect(send).toHaveBeenCalledOnce()
+    } finally {
+      release()
+    }
+  })
+
+  it('still attempts the send and withholds wallet proof when the dust limit is unavailable', async () => {
+    const observe = await enableWalletObservation({ withDust: false })
+    const anchor = forfeitCoin()
+    coins = [anchor]
+    const row = rowFrom(await source.quote(deposit, policy))
+    const release = await source.reserve(row, policy)
+    try {
+      const error = new Error('failed to create commitment tx')
+      send.mockRejectedValueOnce(error)
+      await expect(source.submit(row)).rejects.toBe(error)
+      expect(send).toHaveBeenCalledOnce()
+      expect(observe).not.toHaveBeenCalled()
+
+      indexerCoins = [{ ...anchor }]
+      const stuck = {
+        ...row,
+        state: 'needs_reconciliation' as const,
+        failedSendWalletInput: { txid: anchor.txid, vout: anchor.vout },
+      }
+      expect(await source.reconcile(stuck, true)).toEqual({
+        state: 'unknown',
+        fundingCheck: { matchingOutputs: 0, sourceInputsFound: 1, sourceInputsUnspent: 1 },
+        walletForfeitInputVerified: false,
+      })
+    } finally {
+      release()
+    }
+  })
+
+  it('does not send if a block-height proof lookup runs past quote expiry', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    let release: (() => void) | undefined
+    try {
+      const observe = await enableWalletObservation()
+      coins = [{ ...forfeitCoin(), expiresAt: undefined, expiresAtHeight: 400 }]
+      const row = rowFrom(await source.quote(deposit, policy))
+      release = await source.reserve(row, policy)
+      const getChainTip = vi.mocked(services.arkade.wallet.onchainProvider.getChainTip)
+      getChainTip.mockImplementationOnce(async () => {
+        vi.setSystemTime(new Date(row.expiresAt * 1000))
+        return { height: 390, time: timestamp(), hash: txid }
+      })
+
+      await expect(source.submit(row)).rejects.toThrow('rebalance quote expired')
+      expect(getChainTip).toHaveBeenCalledOnce()
+      expect(observe).toHaveBeenCalledOnce()
+      expect(send).not.toHaveBeenCalled()
+    } finally {
+      release?.()
+      vi.useRealTimers()
+    }
+  })
+
+  it('requires destination amount and explicit input settlement metadata together', async () => {
+    const row = { ...rowFrom(await source.quote(deposit, policy)), state: 'needs_reconciliation' as const }
     outputs = [{ txid, vout: 0, valueSats: deposit.amountSats, confirmations: 0 }]
-    expect(await source.reconcile(row)).toEqual({ state: 'unknown' })
+    expect(await source.reconcile(row)).toEqual({
+      state: 'unknown',
+      fundingCheck: { matchingOutputs: 1, sourceInputsFound: 0, sourceInputsUnspent: 0 },
+    })
     indexerCoins = row.inputs.map((input) => ({ ...input, settledBy: txid }))
     expect(await source.reconcile(row)).toEqual({ state: 'submitted', fundingTxid: txid })
     outputs.push({ txid: 'dd'.repeat(32), vout: 0, valueSats: deposit.amountSats, confirmations: 0 })
-    expect(await source.reconcile(row)).toEqual({ state: 'unknown' })
+    expect(await source.reconcile(row)).toEqual({
+      state: 'unknown',
+      fundingCheck: { matchingOutputs: 2, sourceInputsFound: row.inputs.length, sourceInputsUnspent: 0 },
+    })
     expect(await source.reconcile({ ...row, fundingTxid: txid })).toEqual({ state: 'submitted', fundingTxid: txid })
+  })
+
+  it('counts exact source outputs and distinguishes unspent, spent, and missing evidence', async () => {
+    const inputs = Array.from({ length: 21 }, (_, vout) => ({ txid, vout, value: 500_000 }))
+    const row = { ...rowFrom(await source.quote(deposit, policy)), state: 'needs_reconciliation' as const, inputs }
+    indexerCoins = inputs
+    expect(await source.reconcile(row)).toEqual({
+      state: 'unknown',
+      fundingCheck: { matchingOutputs: 0, sourceInputsFound: 21, sourceInputsUnspent: 21 },
+    })
+
+    indexerCoins = [
+      { ...inputs[1], isSpent: true },
+      { ...inputs[2], spentBy: 'bb'.repeat(32) },
+      { ...inputs[3], settledBy: 'cc'.repeat(32) },
+      { ...inputs[4], isSwept: true },
+      { ...inputs[5], isUnrolled: true },
+      ...inputs.slice(6),
+    ]
+    expect(await source.reconcile(row)).toEqual({
+      state: 'unknown',
+      fundingCheck: { matchingOutputs: 0, sourceInputsFound: 20, sourceInputsUnspent: 15 },
+    })
   })
 
   it('rejects self counterparties, invoice amounts, and invoice networks before requesting', async () => {
