@@ -134,7 +134,11 @@ export class Swap {
    */
   record(side: Side, seen: Observation, at: UnixSeconds): Swap {
     if (seen.state === 'unknown') return this
-    if (seen.state === 'unusable') return this.endedOn(seen.reason)
+    if (seen.state === 'unusable') {
+      // A fill we started and the rail is certain never left is taken back before the swap is judged.
+      const neverLeft = seen.nothingWentOut === true && side === Side.To && this.canAbortFill
+      return (neverLeft ? this.with({ to: this.to.moveTo('pending', at) }) : this).endedOn(seen.reason)
+    }
     const leg = this[side]
     const facts = noted(FACT_SEEN[seen.state], seen.reference)
     const expiresAt = 'expiresAt' in seen ? (seen.expiresAt ?? leg.expiresAt) : leg.expiresAt

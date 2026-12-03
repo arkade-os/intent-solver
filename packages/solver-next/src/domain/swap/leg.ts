@@ -62,7 +62,13 @@ export type LegFacts = Partial<Record<FactKind, Reference>>
  */
 export type Observation =
   | { readonly state: 'unknown' }
-  | { readonly state: 'unusable'; readonly reason: string; readonly units?: bigint }
+  | {
+      readonly state: 'unusable'
+      readonly reason: string
+      readonly units?: bigint
+      /** The rail is certain that nothing of ours is out on this leg, whatever the swap has on record. */
+      readonly nothingWentOut?: boolean
+    }
   | {
       readonly state: 'pending' | 'locked'
       readonly units?: bigint

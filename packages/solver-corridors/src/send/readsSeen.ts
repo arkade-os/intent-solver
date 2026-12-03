@@ -1,6 +1,6 @@
 import type { FundedOutput } from '@arkade-os/solver-arkade/arkade/wallet.js'
 import type { SendReads } from '@arkade-os/solver-core/core/sendPlan.js'
-import type { PaymentResult, SendHtlcState } from '@arkade-os/solver-core/ports/lightning.js'
+import type { HoldState, PaymentResult, SendHtlcState } from '@arkade-os/solver-core/ports/lightning.js'
 
 type Recorded = 'lockups' | 'refundDeadline' | 'coupledReceive' | 'failedReceive' | 'payDeadline' | 'approved'
 
@@ -19,6 +19,9 @@ export interface SendStepSeen {
   payment?: PaymentResult
   /** Null: the node holds nothing against the hash. */
   htlc?: SendHtlcState | null
+  canAskOwnInvoice: boolean
+  /** Null: the invoice is not this node's. */
+  ownInvoice?: HoldState | null | 'threw'
 }
 
 /** The same reads, each keeping a copy of its answer. Nothing is read that the planner does not ask for. */

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { Preimage } from '@arkade-os/solver-next/domain/swap/hashlock.js'
 import { LEG_MOVES, type LegState, type Observation, type Side } from '@arkade-os/solver-next/domain/swap/leg.js'
 import type { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
-import { quoted, ref, SECRET, t } from '../support.js'
+import { btc, quoted, ref, SECRET, t } from '../support.js'
 
 const WRONG = Preimage.of('22'.repeat(32))
 const FULL = 10_000n
@@ -115,6 +115,23 @@ describe('recording what a rail shows', () => {
     expect(claimed.state).toBe('stuck')
     expect(claimed.preimage).toBe(SECRET)
     expect(claimed.canRearm).toBe(true)
+  })
+
+  it('takes back a fill the rail is certain never left, and refuses the swap', () => {
+    const paying = quoted({ to: { rail: 'lightning', amount: btc(9_990n), contract: 'lightning', version: null } })
+    const filling = paying.record('from', locked(), t(1_100)).startFill(t(1_200), ref('pay-1'))
+    const gone: Observation = { state: 'unusable', reason: 'the payment failed', nothingWentOut: true }
+    const refused = filling.record('to', gone, t(1_300))
+    expect(states(refused)).toBe('locked/pending/refused')
+    expect(refused.outcomeReason).toBe('the payment failed')
+    // Without that certainty our money may be out, so a person has to look.
+    expect(states(filling.record('to', { ...gone, nothingWentOut: false }, t(1_300)))).toBe('locked/locking/stuck')
+  })
+
+  it('does not take back a fill whose transaction may still land, whatever the rail says', () => {
+    const onchain = quoted().record('from', locked(), t(1_100)).startFill(t(1_200), ref('txid'))
+    const gone: Observation = { state: 'unusable', reason: 'gone', nothingWentOut: true }
+    expect(states(onchain.record('to', gone, t(1_300)))).toBe('locked/locking/stuck')
   })
 
   it('never throws and never moves a leg against the table, on 20,000 random observations', () => {

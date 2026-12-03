@@ -8,13 +8,25 @@ import {
   SHORTEST_INVOICE_LIFE_LEFT,
   blocksThePaymentMayTake,
   routingFeeCapSats,
+  tooSoonToBelieveNoRecord,
   type HtlcBlocks,
 } from './lightning_send_rules.js'
 import type { Swap } from '../../domain/swap/swap.js'
-import { PaymentResultStatus, SendHtlcStatus, type PayingNode, type PaymentResult } from '../../ports/lightning.js'
+import {
+  HoldStatus,
+  PaymentResultStatus,
+  SendHtlcStatus,
+  type PayingNode,
+  type PaymentResult,
+} from '../../ports/lightning.js'
 import type { ToLeg } from './leg.js'
 
 export const SEND_INVOICE_EXPIRES_TOO_SOON = 'refused to pay: invoice_expires_too_soon'
+export const SEND_PAYMENT_FAILED = 'lightning payment failed terminally'
+export const SEND_PAYMENT_RETURNED = 'lightning payment returned by the backend'
+export const SEND_OWN_INVOICE_NEVER_PAID = 'self-payment failed terminally; our own node says it was never paid'
+export const SEND_OWN_NODE_MAY_COLLECT = `${SEND_PAYMENT_FAILED}; refund withheld — our own node may still collect against this hash`
+export const SEND_OWN_INVOICE_NOT_ASKED = `${SEND_PAYMENT_FAILED}; the self-payment probe could not be asked`
 
 export const PaymentStatus = {
   /** Certain: the node holds nothing against the hash. */
@@ -74,7 +86,7 @@ export class ToLightning implements ToLeg {
   ) {}
 
   async observe(swap: Swap, now: UnixSeconds): Promise<Observation> {
-    if (swap.to.state === 'locking') return this.sent(swap)
+    if (swap.to.state === 'locking') return this.sent(swap, now)
     if (swap.to.state !== 'pending') return { state: 'unknown' }
     const { validUntil } = swap.quote
     const lifeLeft = validUntil === null ? Infinity : validUntil - now
@@ -92,10 +104,33 @@ export class ToLightning implements ToLeg {
     }
   }
 
-  // A payment that failed, or that the node does not know, is not judged here yet.
-  private async sent(swap: Swap): Promise<Observation> {
-    const { status, preimage } = await this.read(swap)
-    return status === PaymentStatus.Paid && preimage !== null ? { state: 'claimed', preimage } : { state: 'unknown' }
+  // A payment the node does not know, and one that has to be sent again, are not judged here yet.
+  private async sent(swap: Swap, now: UnixSeconds): Promise<Observation> {
+    const { status, preimage, noRecord } = await this.read(swap)
+    if (status === PaymentStatus.Paid && preimage !== null) return { state: 'claimed', preimage }
+    if (status !== PaymentStatus.Failed) return { state: 'unknown' }
+    if (noRecord && tooSoonToBelieveNoRecord(swap.to.since, now)) return { state: 'unknown' }
+    return this.failed(swap)
+  }
+
+  // The invoice may be our own: then the payer is another client of ours, and our node could still collect on
+  // this hash after the payment to it failed. Nothing is certain until our node says the invoice was never paid.
+  private async failed(swap: Swap): Promise<Observation> {
+    const stuck = (reason: string): Observation => ({ state: 'unusable', reason })
+    const neverLeft = (reason: string): Observation => ({ state: 'unusable', reason, nothingWentOut: true })
+    let own
+    try {
+      if (!this.node.getOwnInvoiceState) return stuck(SEND_OWN_INVOICE_NOT_ASKED)
+      own = await this.node.getOwnInvoiceState(hashOf(swap))
+    } catch {
+      return stuck(SEND_OWN_INVOICE_NOT_ASKED)
+    }
+    if (own !== null) {
+      const unpaid = own.status === HoldStatus.Pending || own.status === HoldStatus.Cancelled
+      return unpaid ? neverLeft(SEND_OWN_INVOICE_NEVER_PAID) : stuck(SEND_OWN_NODE_MAY_COLLECT)
+    }
+    // Learned by the hash alone, production parks it for a person even with the client refunded.
+    return swap.to.fact('funding') === null ? stuck(SEND_PAYMENT_RETURNED) : neverLeft(SEND_PAYMENT_FAILED)
   }
 
   async read(swap: Swap): Promise<Payment> {

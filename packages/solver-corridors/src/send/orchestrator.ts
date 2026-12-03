@@ -1104,7 +1104,11 @@ export class SendSwapService {
   private async stepped(row: SendSwapRow, run: () => Promise<boolean>): Promise<boolean> {
     const { onStepped, store } = this.deps
     if (!onStepped) return run()
-    const seen: SendStepSeen = { canAskByHash: this.deps.ln.getSendHtlcState !== undefined }
+    const { ln } = this.deps
+    const seen: SendStepSeen = {
+      canAskByHash: ln.getSendHtlcState !== undefined,
+      canAskOwnInvoice: ln.getOwnInvoiceState !== undefined,
+    }
     this.stepReads.set(row.id, seen)
     let again: boolean
     try {
@@ -1646,7 +1650,9 @@ export class SendSwapService {
     try {
       if (ln.getOwnInvoiceState === undefined) return 'unknown'
       own = (await ln.getOwnInvoiceState(row.paymentHash)) ?? null
+      this.noteStepRead(row, { ownInvoice: own })
     } catch {
+      this.noteStepRead(row, { ownInvoice: 'threw' })
       // The probe itself failed: nothing was learned about the payee side, so
       // the ordinary terminal-failure rule applies on its own evidence — but
       // the row stays flagged, because "not asked" is not "not ours".

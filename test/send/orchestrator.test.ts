@@ -5118,6 +5118,7 @@ describe('SendSwapService.tick — onPlanned', () => {
       { ...paid, state: 'stuck', failureReason: 'a reason' },
       {
         canAskByHash: false,
+        canAskOwnInvoice: false,
         payment: { id: 'pay-1', status: 'pending' },
       },
     )
