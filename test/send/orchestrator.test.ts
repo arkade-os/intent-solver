@@ -5009,7 +5009,7 @@ describe('SendSwapService.tick — onPlanned', () => {
     expect(ln.payCalls).toHaveLength(1)
   })
 
-  it('stops waiting for a listener that never answers, and goes on when one throws', async () => {
+  it('stops waiting for a listener that never answers', async () => {
     const silent = watched(() => new Promise<void>(() => {}))
     const id = await fundedWith(silent)
     vi.useFakeTimers()

@@ -1,5 +1,6 @@
 import type { Looked } from '../../application/look.js'
 import { CLAIMED_WITHOUT_PREIMAGE, FILL_NEVER_SEEN, type FillRefusal } from '../../domain/swap/next.js'
+import type { LegState } from '../../domain/swap/leg.js'
 import type { Swap } from '../../domain/swap/swap.js'
 
 export const RECEIVE_INVOICE_NEVER_ARMED = 'invoice expired before it was ever armed'
@@ -16,6 +17,12 @@ const REFUSED_TO_FUND: Record<FillRefusal, string> = {
   refund_alone_opens_too_late: 'unilateral_recourse_after_htlc',
 }
 
+const RECORDED_AS: Partial<Record<LegState, string>> = {
+  locked: 'adopt',
+  claimed: 'record_claim',
+  refunded: 'record_refund',
+}
+
 export interface ReceiveStep {
   readonly do: string
   readonly reason?: string
@@ -26,7 +33,9 @@ export const receiveStep = (before: Swap, { swap, step }: Looked): ReceiveStep =
   if (swap.outcome !== before.outcome) return { do: 'fail', reason: swap.outcomeReason ?? undefined }
   if (swap.from.state !== before.from.state) return { do: 'arm' }
   if (swap.to.state !== before.to.state) {
-    return { do: { locked: 'adopt', claimed: 'record_claim', refunded: 'record_refund' }[swap.to.state as 'locked'] }
+    const recorded = RECORDED_AS[swap.to.state]
+    if (recorded === undefined) throw new Error(`no word for a to leg recorded as ${swap.to.state}`)
+    return { do: recorded }
   }
   switch (step.do) {
     case 'fill':
