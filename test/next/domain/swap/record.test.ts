@@ -1,0 +1,152 @@
+import { describe, expect, it } from 'vitest'
+import { Preimage } from '@arkade-os/solver-next/domain/swap/hashlock.js'
+import { LEG_MOVES, type LegState, type Observation, type Side } from '@arkade-os/solver-next/domain/swap/leg.js'
+import type { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
+import { quoted, ref, SECRET, t } from '../support.js'
+
+const WRONG = Preimage.of('22'.repeat(32))
+const FULL = 10_000n
+const locked = (units = FULL, expiresAt = 9_000): Observation => ({ state: 'locked', units, expiresAt: t(expiresAt) })
+const states = (swap: Swap): string => `${swap.from.state}/${swap.to.state}/${swap.state}`
+
+const funded = (): Swap => quoted().record('from', locked(), t(1_100))
+const filled = (): Swap =>
+  funded()
+    .startFill(t(1_200))
+    .record('to', { state: 'locked', expiresAt: t(5_000) }, t(1_300))
+
+describe('recording what a rail shows', () => {
+  it('walks a swap from quoted to settled on observations alone, apart from the acts we start', () => {
+    const claimed = filled().record('to', { state: 'claimed', preimage: SECRET, reference: ref('claim') }, t(1_400))
+    expect(states(claimed)).toBe('locked/claimed/filled')
+    expect(claimed.preimage).toBe(SECRET)
+    expect(claimed.to.fact('claim')).toBe('claim')
+    const settled = claimed.startSettle(t(1_500)).record('from', { state: 'claimed' }, t(1_600))
+    expect(states(settled)).toBe('claimed/claimed/settled')
+  })
+
+  it('returns the same swap when nothing new was shown', () => {
+    const swap = funded()
+    expect(swap.record('from', { state: 'unknown' }, t(2_000))).toBe(swap)
+    expect(swap.record('from', locked(), t(2_000))).toBe(swap)
+    expect(swap.record('to', { state: 'pending' }, t(2_000))).toBe(swap)
+  })
+
+  it('does not count a deposit short of the amount, or one with no amount shown, as locked', () => {
+    expect(quoted().record('from', locked(FULL - 1n), t(1_100)).from.state).toBe('pending')
+    expect(quoted().record('from', { state: 'locked' }, t(1_100)).from.state).toBe('pending')
+    expect(quoted().record('from', locked(FULL + 1n), t(1_100)).from.state).toBe('locked')
+  })
+
+  it('keeps the newest expiry a rail shows, also on a leg that has not moved', () => {
+    expect(funded().record('from', locked(FULL, 8_000), t(1_200)).from.expiresAt).toBe(8_000)
+    const pending = quoted().record('to', { state: 'pending', expiresAt: t(5_000) }, t(1_100))
+    expect(pending.to.state).toBe('pending')
+    expect(pending.to.expiresAt).toBe(5_000)
+  })
+
+  it('never moves a leg back when the rail lags behind the record', () => {
+    const swap = filled()
+    expect(swap.record('to', { state: 'pending' }, t(2_000)).to.state).toBe('locked')
+    const filling = funded().startFill(t(1_200))
+    expect(filling.record('to', { state: 'pending' }, t(2_000)).to.state).toBe('locking')
+  })
+
+  it('adopts a fill that was never recorded as started', () => {
+    const adopted = funded().record('to', { state: 'locked', reference: ref('pay:0') }, t(1_300))
+    expect(states(adopted)).toBe('locked/locked/awaiting_claim')
+    expect(adopted.to.fact('funding')).toBe('pay:0')
+  })
+
+  it('does not believe a claim of our payout without the preimage', () => {
+    const swap = filled()
+    expect(swap.record('to', { state: 'claimed' }, t(1_400))).toBe(swap)
+  })
+
+  it('sticks on a preimage that does not open the hashlock, and keeps the legs where they were', () => {
+    const stuck = filled().record('to', { state: 'claimed', preimage: WRONG }, t(1_400))
+    expect(states(stuck)).toBe('locked/locked/stuck')
+    expect(stuck.preimage).toBeNull()
+  })
+
+  it('sticks when the rail shows the opposite end to the one on record', () => {
+    const refunded = filled().startRefund(t(5_000)).record('to', { state: 'refunded' }, t(5_100))
+    expect(refunded.to.state).toBe('refunded')
+    const again = refunded.record('to', { state: 'claimed', preimage: SECRET }, t(5_200))
+    // Already over as refunded: nothing may throw, and nothing is rewritten.
+    expect(again).toBe(refunded)
+    const settling = filled().record('to', { state: 'claimed', preimage: SECRET }, t(1_400)).startSettle(t(1_500))
+    expect(settling.record('from', { state: 'refunded' }, t(1_600)).state).toBe('lost')
+  })
+
+  it('sticks when the deposit shows collected and no preimage is known', () => {
+    expect(filled().record('from', { state: 'claimed' }, t(1_400)).state).toBe('stuck')
+  })
+
+  it('refuses when the client took the deposit back before anything of ours went out', () => {
+    const refused = funded().record('from', { state: 'refunded', reference: ref('back') }, t(1_200))
+    expect(states(refused)).toBe('refunded/pending/refused')
+    expect(refused.from.fact('refund')).toBe('back')
+  })
+
+  it('goes on to refund our payout when the deposit went back with ours still locked', () => {
+    expect(states(filled().record('from', { state: 'refunded' }, t(1_400)))).toBe('refunded/locked/refunding')
+  })
+
+  it('calls it lost when the client holds both', () => {
+    const lost = filled()
+      .record('from', { state: 'refunded' }, t(1_400))
+      .record('to', { state: 'claimed', preimage: SECRET }, t(1_500))
+    expect(states(lost)).toBe('refunded/claimed/lost')
+  })
+
+  it('ends the swap on what a rail calls unusable: refused with nothing of ours out, stuck otherwise', () => {
+    const unusable: Observation = { state: 'unusable', reason: 'why' }
+    expect(funded().record('to', unusable, t(1_200)).state).toBe('refused')
+    const stuck = filled().record('to', unusable, t(1_400))
+    expect(stuck.state).toBe('stuck')
+    expect(stuck.outcomeReason).toBe('why')
+    expect(stuck.record('to', { state: 'unusable', reason: 'again' }, t(1_500))).toBe(stuck)
+  })
+
+  it('still records what the rails show on a stuck swap', () => {
+    const stuck = filled().stick('needs a look')
+    const claimed = stuck.record('to', { state: 'claimed', preimage: SECRET }, t(1_400))
+    expect(claimed.state).toBe('stuck')
+    expect(claimed.preimage).toBe(SECRET)
+    expect(claimed.canRearm).toBe(true)
+  })
+
+  it('never throws and never moves a leg against the table, on 20,000 random observations', () => {
+    let seed = 20261201
+    const next = (): number => {
+      seed = (seed * 1664525 + 1013904223) >>> 0
+      return seed / 4294967296
+    }
+    const pick = <T>(of: readonly T[]): T => of[Math.floor(next() * of.length)]!
+    const anything = (): Observation =>
+      pick<Observation>([
+        { state: 'unknown' },
+        { state: 'pending' },
+        locked(pick([0n, FULL - 1n, FULL]), pick([1_000, 9_000])),
+        { state: 'locked' },
+        { state: 'claimed' },
+        { state: 'claimed', preimage: pick([SECRET, WRONG]) },
+        { state: 'refunded' },
+        { state: 'unusable', reason: 'why' },
+      ])
+    for (let run = 0; run < 2_000; run++) {
+      let swap = quoted()
+      for (let i = 0; i < 10; i++) {
+        const side = pick<Side>(['from', 'to'])
+        const before: LegState = swap[side].state
+        if (next() < 0.2 && swap.allows('to', 'locking') && swap.outcome === null) swap = swap.startFill(t(1_000 + i))
+        else swap = swap.record(side, anything(), t(1_000 + i))
+        const after: LegState = swap[side].state
+        const moves: readonly LegState[] = LEG_MOVES[before]
+        expect(after === before || moves.includes(after)).toBe(true)
+        if (swap.preimage !== null) expect(swap.preimage).toBe(SECRET)
+      }
+    }
+  })
+})

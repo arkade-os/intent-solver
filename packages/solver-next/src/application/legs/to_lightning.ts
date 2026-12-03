@@ -1,7 +1,9 @@
 import type { ValueOf } from '../../domain/shared/brand.js'
 import { RuleViolated } from '../../domain/shared/error.js'
+import type { UnixSeconds } from '../../domain/shared/time.js'
 import { Preimage, type Hashlock } from '../../domain/swap/hashlock.js'
-import { Reference } from '../../domain/swap/leg.js'
+import { Reference, type Observation } from '../../domain/swap/leg.js'
+import { SECONDS_PER_BLOCK, SHORTEST_INVOICE_LIFE_LEFT, type HtlcBlocks } from '../../domain/swap/lightning_send.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import {
   PaymentResultStatus,
@@ -10,6 +12,8 @@ import {
   type PayingNode,
   type PaymentResult,
 } from '../../ports/lightning.js'
+
+export const SEND_INVOICE_EXPIRES_TOO_SOON = 'refused to pay: invoice_expires_too_soon'
 
 export const PaymentStatus = {
   /** Certain: the node holds nothing against the hash. */
@@ -58,7 +62,28 @@ const wellFormed = (revealed: string): Preimage | null => {
 
 /** The `to` leg of a Lightning send: our node pays the client's invoice and learns the preimage. */
 export class ToLightning {
-  constructor(private readonly node: PayingNode) {}
+  constructor(
+    private readonly node: PayingNode,
+    private readonly blocks?: { of(swap: Swap): Promise<HtlcBlocks> },
+  ) {}
+
+  /** Once the payment is started this leg is not read here yet. */
+  async observe(swap: Swap, now: UnixSeconds): Promise<Observation> {
+    if (swap.to.state !== 'pending' || !this.blocks) return { state: 'unknown' }
+    const { validUntil } = swap.quote
+    const lifeLeft = validUntil === null ? Infinity : validUntil - now
+    if (lifeLeft > 0 && lifeLeft < SHORTEST_INVOICE_LIFE_LEFT) {
+      return { state: 'unusable', reason: SEND_INVOICE_EXPIRES_TOO_SOON }
+    }
+    // The shortest HTLC the invoice can be paid with, and the longest one a node that cannot cap the route may get.
+    const { finalHop, bestRouteHint, worstRouteHint, routeBudget, nodeCapsTheRoute } = await this.blocks.of(swap)
+    const hint = nodeCapsTheRoute ? bestRouteHint : worstRouteHint
+    return {
+      state: 'pending',
+      expiresAt: (now + (finalHop + hint + 1) * SECONDS_PER_BLOCK) as UnixSeconds,
+      refundAloneAfter: nodeCapsTheRoute ? undefined : (finalHop + hint + routeBudget) * SECONDS_PER_BLOCK,
+    }
+  }
 
   async state(swap: Swap): Promise<Payment> {
     const hash = hashOf(swap)

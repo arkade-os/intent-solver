@@ -78,6 +78,10 @@ export interface ClientLockupContract {
   /** Null until the lockup is adopted. */
   readonly lockedSats: number | null
   readonly adopted: readonly FundedOutput[] | null
+  /** Unix seconds. */
+  readonly quotedAt: number
+  /** The refund deadline the quote was priced on. Null on swaps quoted before it was kept. */
+  readonly quotedRefundOpensAt: number | null
   /** Seconds or a block height, in whichever unit the contract was built with. */
   readonly refundLocktime: number
   readonly refundWithoutReceiverDelay: number
@@ -86,6 +90,8 @@ export interface ClientLockupContract {
 export interface ClientLockups {
   /** Every output a claim could still reach. */
   available(contract: ClientLockupContract): Promise<ClientLockupOutput[]>
+  /** Whether the key that claims the lockup is still the one we hold. */
+  claimKeyStillOurs(contract: ClientLockupContract): boolean
   /** Whether a claim still works after the outputs' batch expired. Where it does not, the expiry is a deadline. */
   claimsOutlastTheBatch(contract: ClientLockupContract): boolean
   /** Unix seconds. An estimate when the contract counts blocks. */

@@ -11,7 +11,13 @@ import type { ReceiveSwapRow } from '@arkade-os/solver-corridors/db/receiveSwaps
 import type { ReceiveReadsSeen } from '@arkade-os/solver-corridors/receive/readsSeen.js'
 import { FromLightning } from '@arkade-os/solver-next/application/legs/from_lightning.js'
 import { ToArkade } from '@arkade-os/solver-next/application/legs/to_arkade.js'
-import { LightningReceive, type ReceiveStep } from '@arkade-os/solver-next/application/lightning_receive.js'
+import {
+  RECEIVE_WINDOWS,
+  asOneRefund,
+  receiveStep,
+  type ReceiveStep,
+} from '@arkade-os/solver-next/application/lightning_receive.js'
+import { look } from '@arkade-os/solver-next/application/look.js'
 import { UnixSeconds } from '@arkade-os/solver-next/domain/shared/time.js'
 import { swapFromReceiveRow } from '@arkade-os/solver-next/infrastructure/db/receive_swap_row.js'
 import type { FundedOutput, LockupContract, LockupOutpoint } from '@arkade-os/solver-next/ports/arkade.js'
@@ -78,13 +84,13 @@ export const createReceiveShadow = (deps: ReceiveShadowDeps) => {
   const preimages = new LockupPreimageReader(deps.arkade, deps.onchain, () => {})
   const counts: ShadowCounts = { compared: 0, same: 0, different: 0, skipped: 0, failed: 0 }
 
-  const decide = (row: ReceiveSwapRow, seen: ReceiveReadsSeen): Promise<ReceiveStep> =>
-    new LightningReceive(
-      new FromLightning({
+  const decide = async (row: ReceiveSwapRow, seen: ReceiveReadsSeen): Promise<ReceiveStep> => {
+    const legs = {
+      from: new FromLightning({
         getHoldState: async (hash) => seen.hold ?? deps.ln.getHoldState(hash),
         settleHold: readOnly,
       }),
-      new ToArkade(
+      to: new ToArkade(
         { contract: async () => contractOf(row) },
         {
           canRefundUnrolled: deps.arkade.refundUnrolled !== undefined,
@@ -106,10 +112,12 @@ export const createReceiveShadow = (deps: ReceiveShadowDeps) => {
             refundDeadlineSeconds(row.refundLocktime, deps.now, deps.chainTip, 'compare with the new model'),
           secondsToRefundAlone: () => rawDelaySeconds(row.refundWithoutReceiverDelay),
         },
+        { acceptsNoRefundAlone: deps.acceptUnilateralGap },
       ),
-      () => UnixSeconds.of(deps.now()),
-      { acceptsNoRefundAlone: deps.acceptUnilateralGap },
-    ).next(swapFromReceiveRow(row))
+    }
+    const swap = swapFromReceiveRow(row)
+    return receiveStep(swap, await look(swap, legs, UnixSeconds.of(deps.now()), RECEIVE_WINDOWS))
+  }
 
   const logged = new Set<string>()
 
@@ -135,7 +143,7 @@ export const createReceiveShadow = (deps: ReceiveShadowDeps) => {
         if (await coupled(row, old, seen)) return counted('skipped')
         const next = await decide(row, seen)
         const oldReason = 'reason' in old ? old.reason : undefined
-        if (old.do === next.do && oldReason === next.reason) {
+        if (asOneRefund(old).do === next.do && oldReason === next.reason) {
           counts.same += 1
           return counted('compared')
         }

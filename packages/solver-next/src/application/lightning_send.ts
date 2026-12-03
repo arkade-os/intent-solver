@@ -1,125 +1,40 @@
-import type { ValueOf } from '../domain/shared/brand.js'
-import type { UnixSeconds } from '../domain/shared/time.js'
-import {
-  LONGEST_WAIT_FOR_THE_LOCKUP,
-  clientMayRefundAloneEarly,
-  whatStopsThePayment,
-  whatToDoWithTheLockup,
-  type HtlcBlocks,
-} from '../domain/swap/lightning_send.js'
+import type { FillRefusal, FillWindows } from '../domain/swap/next.js'
 import type { Swap } from '../domain/swap/swap.js'
-import type { ClientLockupOutput } from '../ports/arkade.js'
-import type { FromArkade } from './legs/from_arkade.js'
+import type { Looked } from './look.js'
 
-export const SEND_KEY_ROTATED = 'provider key rotated since quote; refusing to pay an unclaimable lockup'
-export const SEND_REFUND_ALONE_TOO_EARLY = 'refused to proceed: client solo refund opens before the quoted refund'
+const MINUTE = 60
 
-export const Do = {
-  Wait: 'wait',
-  Adopt: 'adopt',
-  StartPaying: 'start_paying',
-  /** Ends the swap: refused while nothing of ours is out, stuck otherwise. */
-  Fail: 'fail',
-} as const
+/** Lightning send: the client's lockup on Arkade (`FromArkade`) against our payment of their invoice (`ToLightning`). */
+export const SEND_WINDOWS: FillWindows = {
+  timeToSettle: 90 * MINUTE,
+  spareAfterRefundOpens: 120 * MINUTE,
+  spareAfterRefundAlone: 120 * MINUTE,
+}
 
-export type Do = ValueOf<typeof Do>
+// The words clients and logs already see. A lockup short of the amount is refused by its leg, in its own words.
+const REFUSED_TO_PAY: Partial<Record<FillRefusal, string>> = {
+  quote_expired: 'invoice_expired',
+  settle_window_too_short: 'claim_window_too_short',
+  refund_opens_too_late: 'cltv_budget_too_short',
+  refund_alone_opens_too_late: 'uncapped_route_deadline_too_short',
+}
 
 export interface SendStep {
-  readonly do: Do
-  readonly reason?: string
-  /** With `adopt`: the outputs taken on. */
-  readonly outputs?: readonly ClientLockupOutput[]
+  readonly do: string
+  readonly reason?: string | null
   /** With `fail`: what the client has at the lockup to take back. */
-  readonly heldSats?: number
+  readonly lockupValue?: number
 }
 
-/** What a send was quoted on. None of it changes afterwards, except what was locked. */
-export interface SendTerms {
-  readonly quotedAt: UnixSeconds
-  readonly invoiceExpiresAt: UnixSeconds
-  readonly amountSats: number
-  /** Null until the lockup is adopted. */
-  readonly lockedSats: number | null
-  /** The refund deadline the quote was priced on, in seconds. Null on swaps quoted before it was kept. */
-  readonly quotedRefundOpensAt: UnixSeconds | null
-  readonly blocks: HtlcBlocks
-  /** Whether the key that claims the lockup is still the one we hold. */
-  readonly keyStillOurs: boolean
-}
-
-export interface SendSettings {
-  readonly longestWaitForTheLockup?: number
-  readonly maxLockupOutputs: number
-}
-
-const WAIT: SendStep = { do: Do.Wait }
-const fail = (reason: string): SendStep => ({ do: Do.Fail, reason })
-
-export class LightningSend {
-  constructor(
-    private readonly lockup: FromArkade,
-    private readonly terms: { of(swap: Swap): Promise<SendTerms> },
-    private readonly approves: (swap: Swap) => Promise<boolean>,
-    private readonly now: () => UnixSeconds,
-    private readonly settings: SendSettings,
-  ) {}
-
-  /** Reads, decides, changes nothing. Once the payment is started the next step is not decided here yet. */
-  next(swap: Swap): Promise<SendStep> {
-    switch (swap.state) {
-      case 'quoted':
-        return this.whenQuoted(swap)
-      case 'funded':
-        return this.whenFunded(swap)
-      default:
-        return Promise.resolve(WAIT)
-    }
+/** One pass in the words of the `swap` planner, up to starting the payment. */
+export const sendStep = (before: Swap, { swap, step, seen }: Looked): SendStep => {
+  if (swap.outcome !== before.outcome) {
+    const held = seen.from.state === 'unusable' ? seen.from.units : undefined
+    const fail = { do: 'fail', reason: swap.outcomeReason }
+    return held === undefined ? fail : { ...fail, lockupValue: Number(held) }
   }
-
-  private async whenQuoted(swap: Swap): Promise<SendStep> {
-    const lockup = await this.lockup.state(swap)
-    const { amountSats, quotedAt, invoiceExpiresAt } = await this.terms.of(swap)
-    const step = whatToDoWithTheLockup(
-      lockup,
-      {
-        amountSats,
-        maxOutputs: this.settings.maxLockupOutputs,
-        quotedAt,
-        invoiceExpiresAt,
-        longestWait: this.settings.longestWaitForTheLockup ?? LONGEST_WAIT_FOR_THE_LOCKUP,
-      },
-      this.now(),
-    )
-    switch (step.do) {
-      case 'adopt':
-        return { do: Do.Adopt, outputs: lockup.spendable }
-      case 'refuse':
-        return step.heldSats === null ? fail(step.reason) : { ...fail(step.reason), heldSats: step.heldSats }
-      default:
-        return WAIT
-    }
-  }
-
-  private async whenFunded(swap: Swap): Promise<SendStep> {
-    const terms = await this.terms.of(swap)
-    if (!terms.keyStillOurs) return fail(SEND_KEY_ROTATED)
-    const refundOpensAt = await this.lockup.refundOpensAt(swap)
-    const secondsToRefundAlone = await this.lockup.secondsToRefundAlone(swap)
-    const quotedRefund = terms.quotedRefundOpensAt ?? refundOpensAt
-    if (clientMayRefundAloneEarly(secondsToRefundAlone, quotedRefund, terms.quotedAt)) {
-      return fail(SEND_REFUND_ALONE_TOO_EARLY)
-    }
-    const stops = whatStopsThePayment(
-      {
-        invoiceExpiresAt: terms.invoiceExpiresAt,
-        refundOpensAt: await this.lockup.payDeadline(swap, refundOpensAt),
-        lockedSats: terms.lockedSats ?? 0,
-        expectedSats: terms.amountSats,
-        blocks: terms.blocks,
-      },
-      this.now(),
-    )
-    if (stops !== null) return fail(`refused to pay: ${stops}`)
-    return (await this.approves(swap)) ? { do: Do.StartPaying } : WAIT
-  }
+  if (swap.from.state !== before.from.state) return { do: 'adopt_lockup' }
+  if (step.do === 'fill') return { do: 'start_paying' }
+  if (step.do !== 'refuse') return { do: step.do }
+  return { do: 'fail', reason: `refused to pay: ${REFUSED_TO_PAY[step.reason as FillRefusal]}` }
 }

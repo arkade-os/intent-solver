@@ -1,5 +1,12 @@
+import { RuleViolated } from '../../domain/shared/error.js'
 import { UnixSeconds } from '../../domain/shared/time.js'
-import type { ClientLockupSeen } from '../../domain/swap/lightning_send.js'
+import type { Observation } from '../../domain/swap/leg.js'
+import {
+  LONGEST_WAIT_FOR_THE_LOCKUP,
+  clientMayRefundAloneEarly,
+  whatToDoWithTheLockup,
+  type ClientLockupSeen,
+} from '../../domain/swap/lightning_send.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import type {
   ClientLockupContract,
@@ -12,6 +19,15 @@ import type {
 export interface ClientLockup extends ClientLockupSeen {
   /** The outputs a claim can spend. These are what gets adopted. */
   readonly spendable: readonly ClientLockupOutput[]
+}
+
+export const SEND_KEY_ROTATED = 'provider key rotated since quote; refusing to pay an unclaimable lockup'
+export const SEND_REFUND_ALONE_TOO_EARLY = 'refused to proceed: client solo refund opens before the quoted refund'
+export const SEND_LOCKUP_INSUFFICIENT = 'refused to pay: lockup_insufficient'
+
+export interface ClientLockupSettings {
+  readonly maxLockupOutputs: number
+  readonly longestWaitForTheLockup?: number
 }
 
 const total = (outputs: readonly { value: number }[]): number => outputs.reduce((sum, output) => sum + output.value, 0)
@@ -38,7 +54,46 @@ export class FromArkade {
     private readonly contracts: ClientLockupContracts,
     private readonly arkade: ClientLockups,
     private readonly now: () => UnixSeconds,
+    private readonly settings: ClientLockupSettings = { maxLockupOutputs: 1 },
   ) {}
+
+  /** Once the payment is started this leg is not read here yet. */
+  async observe(swap: Swap, now: UnixSeconds): Promise<Observation> {
+    if (swap.to.state !== 'pending') return { state: 'unknown' }
+    const contract = await this.contracts.contract(swap.id)
+    if (swap.from.state === 'pending') return this.funding(swap, contract, now)
+
+    const unusable = (reason: string): Observation => ({ state: 'unusable', reason })
+    if (!this.arkade.claimKeyStillOurs(contract)) return unusable(SEND_KEY_ROTATED)
+    const refundOpensAt = UnixSeconds.of(await this.arkade.refundOpensAt(contract))
+    const quotedRefund = contract.quotedRefundOpensAt ?? refundOpensAt
+    if (clientMayRefundAloneEarly(this.arkade.secondsToRefundAlone(contract), quotedRefund, contract.quotedAt)) {
+      return unusable(SEND_REFUND_ALONE_TOO_EARLY)
+    }
+    const locked = contract.lockedSats ?? 0
+    if (!(locked >= contract.amountSats)) return unusable(SEND_LOCKUP_INSUFFICIENT)
+    return { state: 'locked', units: BigInt(locked), expiresAt: await this.payDeadline(swap, refundOpensAt) }
+  }
+
+  private async funding(swap: Swap, contract: ClientLockupContract, now: UnixSeconds): Promise<Observation> {
+    const { validUntil } = swap.quote
+    if (validUntil === null) throw new RuleViolated(`swap ${swap.id}: a quote paid from a lockup must expire`)
+    const step = whatToDoWithTheLockup(
+      await this.state(swap),
+      {
+        amountSats: contract.amountSats,
+        maxOutputs: this.settings.maxLockupOutputs,
+        quotedAt: UnixSeconds.of(contract.quotedAt),
+        invoiceExpiresAt: validUntil,
+        longestWait: this.settings.longestWaitForTheLockup ?? LONGEST_WAIT_FOR_THE_LOCKUP,
+      },
+      now,
+    )
+    if (step.do === 'adopt') return { state: 'locked', units: BigInt(contract.amountSats) }
+    if (step.do === 'wait') return { state: 'pending' }
+    const units = step.heldSats === null ? undefined : BigInt(step.heldSats)
+    return { state: 'unusable', reason: step.reason, units }
+  }
 
   async state(swap: Swap): Promise<ClientLockup> {
     const all = await this.arkade.available(await this.contracts.contract(swap.id))

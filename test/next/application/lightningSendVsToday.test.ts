@@ -4,7 +4,10 @@ import { planSend, type SendReads } from '@arkade-os/solver-core/core/sendPlan.j
 import { rawDelaySeconds } from '@arkade-os/solver-core/core/timelocks.js'
 import { SendSwapService } from '@arkade-os/solver-corridors/send/orchestrator.js'
 import { FromArkade } from '@arkade-os/solver-next/application/legs/from_arkade.js'
-import { LightningSend, type SendStep, type SendTerms } from '@arkade-os/solver-next/application/lightning_send.js'
+import { ToLightning } from '@arkade-os/solver-next/application/legs/to_lightning.js'
+import { SEND_WINDOWS, sendStep } from '@arkade-os/solver-next/application/lightning_send.js'
+import { look } from '@arkade-os/solver-next/application/look.js'
+import type { HtlcBlocks } from '@arkade-os/solver-next/domain/swap/lightning_send.js'
 import { swapFromSendRow, type SendSwapRecord } from '@arkade-os/solver-next/infrastructure/db/send_swap_row.js'
 import type { ClientLockupContract, ClientLockupOutput } from '@arkade-os/solver-next/ports/arkade.js'
 import { forgeInvoiceWithPreimage } from '@arkade-os/solver-rails-fake/ln/fake/bolt11.js'
@@ -50,6 +53,9 @@ interface Situation {
 
 // Built once and pointed at one situation at a time.
 let s: Situation
+const notCalled = async (): Promise<never> => {
+  throw new Error('the decision must not pay')
+}
 
 // Today's pay deadline is a private method of the send service. It is called on a stand-in holding only what it reads.
 const service = SendSwapService.prototype as unknown as {
@@ -124,50 +130,38 @@ const contractOf = (s: Situation): ClientLockupContract => {
     amountSats: AMOUNT,
     lockedSats: row.lockupValue,
     adopted: row.lockupOutpoints === null ? null : s.adopted,
+    quotedAt: s.quotedAt,
+    quotedRefundOpensAt: s.quotedRefundDeadline,
     refundLocktime: s.refundOpensAt,
     refundWithoutReceiverDelay: s.rawRefundAloneDelay,
   }
 }
-const termsOf = (s: Situation): SendTerms => ({
-  quotedAt: t(s.quotedAt),
-  invoiceExpiresAt: t(s.invoiceExpiresAt),
-  amountSats: AMOUNT,
-  lockedSats: rowOf(s).lockupValue,
-  quotedRefundOpensAt: s.quotedRefundDeadline === null ? null : t(s.quotedRefundDeadline),
-  blocks: {
-    finalHop: s.invoice.minFinalCltvBlocks,
-    worstRouteHint: s.invoice.worstRouteHintCltvBlocks,
-    bestRouteHint: s.invoice.bestRouteHintCltvBlocks,
-    routeBudget: s.routeBudget,
-    nodeCapsTheRoute: s.nodeCapsTheRoute,
-  },
-  keyStillOurs: s.keyStillOurs,
+const blocksOf = (s: Situation): HtlcBlocks => ({
+  finalHop: s.invoice.minFinalCltvBlocks,
+  worstRouteHint: s.invoice.worstRouteHintCltvBlocks,
+  bestRouteHint: s.invoice.bestRouteHintCltvBlocks,
+  routeBudget: s.routeBudget,
+  nodeCapsTheRoute: s.nodeCapsTheRoute,
 })
 
-const SEND = new LightningSend(
-  new FromArkade(
+const LEGS = {
+  from: new FromArkade(
     { contract: async () => contractOf(s) },
     {
       available: async () => s.outputs,
+      claimKeyStillOurs: () => s.keyStillOurs,
       claimsOutlastTheBatch: (contract) => s.network === 'regtest' || (s.batchReady && contract.adopted !== null),
       refundOpensAt: async () => s.refundOpensAt,
       secondsToRefundAlone: () => rawDelaySeconds(s.rawRefundAloneDelay),
     },
     () => t(NOW),
+    { maxLockupOutputs: 4, longestWaitForTheLockup: 15 * MINUTE },
   ),
-  { of: async () => termsOf(s) },
-  async () => s.approved,
-  () => t(NOW),
-  { maxLockupOutputs: 4, longestWaitForTheLockup: 15 * MINUTE },
-)
-
-// Once the payment is started today's planner hands over to code that is not compared yet; the new model waits there.
-const asToday = (step: SendStep, state: Situation['state']): Record<string, unknown> => {
-  if (step.do === 'adopt') return { do: 'adopt_lockup' }
-  if (step.do === 'wait' && ['paying', 'paid', 'claiming'].includes(state)) return { do: 'hand_over' }
-  const { heldSats, outputs: _outputs, ...rest } = step
-  return heldSats === undefined ? rest : { ...rest, lockupValue: heldSats }
+  to: new ToLightning({ payInvoice: notCalled, getPayment: notCalled }, { of: async () => blocksOf(s) }),
 }
+
+// Once the payment is started today's planner hands over to code that is not compared yet.
+const HANDED_OVER = ['paying', 'paid', 'claiming']
 
 describe('the Lightning send decision', () => {
   it('is the one production makes today, on 5,000 random rows read from the table', async () => {
@@ -221,20 +215,16 @@ describe('the Lightning send decision', () => {
       }
       const row = rowOf(s)
       const old = await planSend(row as never, READS)
-      const step = await SEND.next(swapFromSendRow(row))
-      const ours = asToday(step, s.state)
-      if (JSON.stringify(ours) !== JSON.stringify(old)) {
-        throw new Error(
-          `differs on ${JSON.stringify({ ...s, invoice: s.invoice.minFinalCltvBlocks })}: today ${JSON.stringify(old)}, ours ${JSON.stringify(step)}`,
-        )
-      }
-      const spendable = outputs.filter((o) => !('assets' in o))
-      if (step.do === 'adopt' && JSON.stringify(step.outputs) !== JSON.stringify(spendable)) {
-        throw new Error(`row ${i} adopts ${JSON.stringify(step.outputs)}, not ${JSON.stringify(spendable)}`)
+      const before = swapFromSendRow(row)
+      const looked = await look(before, LEGS, t(NOW), SEND_WINDOWS, async () => s.approved)
+      const step = HANDED_OVER.includes(s.state) ? { do: 'hand_over' } : sendStep(before, looked)
+      expect(step, JSON.stringify({ ...s, invoice: s.invoice.minFinalCltvBlocks })).toEqual(old)
+      if (step.do === 'adopt_lockup') {
+        expect((await LEGS.from.state(before)).spendable).toEqual(outputs.filter((o) => !('assets' in o)))
       }
       reached.add(
         step.do === 'fail'
-          ? step.reason!.replace(/\d+/g, 'N')
+          ? (step as { reason: string }).reason.replace(/\d+/g, 'N')
           : `${s.state === 'quoted' || s.state === 'funded' ? s.state : 'later'}:${step.do}`,
       )
     }
@@ -243,6 +233,7 @@ describe('the Lightning send decision', () => {
         "funded:start_paying",
         "funded:wait",
         "invoice expired before funding completed",
+        "later:hand_over",
         "later:wait",
         "lockup arrived after the funding deadline",
         "lockup funded in N outputs, over N",
@@ -251,7 +242,7 @@ describe('the Lightning send decision', () => {
         "lockup timeout with partial N sats",
         "overfunded lockup: N > N sats",
         "provider key rotated since quote; refusing to pay an unclaimable lockup",
-        "quoted:adopt",
+        "quoted:adopt_lockup",
         "quoted:wait",
         "refused to pay: claim_window_too_short",
         "refused to pay: cltv_budget_too_short",

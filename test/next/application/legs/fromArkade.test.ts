@@ -14,6 +14,8 @@ const CONTRACT: ClientLockupContract = {
   amountSats: 10_000,
   lockedSats: null,
   adopted: null,
+  quotedAt: NOW,
+  quotedRefundOpensAt: null,
   refundLocktime: REFUND_OPENS_AT,
   refundWithoutReceiverDelay: 4_096,
 }
@@ -27,6 +29,7 @@ const output = (txid: string, value: number, more: Partial<ClientLockupOutput> =
 const legOn = (outputs: ClientLockupOutput[], contract = CONTRACT, claimsOutlastTheBatch = false) => {
   const arkade: ClientLockups = {
     available: async () => outputs,
+    claimKeyStillOurs: () => true,
     claimsOutlastTheBatch: () => claimsOutlastTheBatch,
     refundOpensAt: async () => REFUND_OPENS_AT,
     secondsToRefundAlone: () => 4_096,

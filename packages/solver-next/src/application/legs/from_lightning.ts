@@ -1,6 +1,7 @@
 import { RuleViolated } from '../../domain/shared/error.js'
 import { UnixSeconds } from '../../domain/shared/time.js'
 import type { Hashlock } from '../../domain/swap/hashlock.js'
+import type { Observation } from '../../domain/swap/leg.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import { HoldStatus, type HoldInvoiceNode } from '../../ports/lightning.js'
 
@@ -25,6 +26,15 @@ const hashOf = (swap: Swap): Hashlock => {
 /** The `from` leg of a Lightning receive: our node holds the payer's payment until we settle it with the preimage. */
 export class FromLightning {
   constructor(private readonly node: HoldInvoiceNode) {}
+
+  // Only an armed hold says anything a swap acts on, and only until the fill starts: after that the hold
+  // ends by our own settle, which the settle call confirms.
+  async observe(swap: Swap): Promise<Observation> {
+    if (swap.to.state !== 'pending') return { state: 'unknown' }
+    const { status, htlcExpiresAt } = await this.state(swap)
+    if (status !== HoldStatus.Armed) return { state: 'unknown' }
+    return { state: 'locked', units: swap.from.amount.units, expiresAt: htlcExpiresAt ?? undefined }
+  }
 
   /** Only `armed` may be filled against. */
   async state(swap: Swap): Promise<Hold> {
