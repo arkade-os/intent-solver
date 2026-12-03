@@ -1,6 +1,6 @@
 import { hex } from '@scure/base'
 import { beforeEach, describe, expect, it } from 'vitest'
-import { ToArkade } from '@arkade-os/solver-next/application/legs/to_arkade.js'
+import { RECEIVE_LOCKUP_GONE, ToArkade } from '@arkade-os/solver-next/application/legs/to_arkade.js'
 import { Hashlock } from '@arkade-os/solver-next/domain/swap/hashlock.js'
 import type { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
 import type { ArkadeLockups, LockupContract, LockupOutpoint } from '@arkade-os/solver-next/ports/arkade.js'
@@ -80,9 +80,11 @@ const armed = (): Swap =>
     hashlock: HASH,
     from: { rail: 'lightning', amount: btc(5_000n), contract: 'lightning', version: null },
     to: { rail: 'arkade', amount: btc(BigInt(PAYOUT)), contract: 'vhtlc', version: null },
-  }).markFunded(t(1_001), ref(HASH), t(8_000))
+  }).record('from', { state: 'locked', units: 5_000n, reference: ref(HASH), expiresAt: t(8_000) }, t(1_001))
 const filling = (sentTx?: string): Swap => armed().startFill(t(1_002), sentTx === undefined ? undefined : ref(sentTx))
-const toLocked = (outpoint = 'pay:0'): Swap => filling().markToLocked(t(1_003), ref(outpoint))
+const lockedAt = (outpoint: string): Swap =>
+  filling().record('to', { state: 'locked', reference: ref(outpoint) }, t(1_003))
+const toLocked = (outpoint = 'pay:0'): Swap => lockedAt(outpoint)
 const refunding = (refundTx?: string): Swap =>
   toLocked().startRefund(t(1_010), refundTx === undefined ? undefined : ref(refundTx))
 
@@ -113,48 +115,48 @@ beforeEach(() => {
 
 describe('our lockup on Arkade: its state', () => {
   it('is not funded while nothing of ours is at the script', async () => {
-    expect(await lockup.state(armed())).toEqual(NOT_FUNDED)
-    expect(await lockup.state(filling())).toEqual(NOT_FUNDED)
+    expect(await lockup.read(armed())).toEqual(NOT_FUNDED)
+    expect(await lockup.read(filling())).toEqual(NOT_FUNDED)
   })
 
   it('takes an output of exactly the payout as ours, and ignores dust sent to the address', async () => {
     world.history = [output('dust', 330), output('pay')]
-    expect(await lockup.state(armed())).toEqual(at('funded'))
+    expect(await lockup.read(armed())).toEqual(at('funded'))
     world.history = [output('dust', 330)]
-    expect(await lockup.state(armed())).toEqual(NOT_FUNDED)
+    expect(await lockup.read(armed())).toEqual(NOT_FUNDED)
   })
 
   it('still finds a fill that was already claimed, so it is not sent again', async () => {
     world.history = [output('pay', PAYOUT, { spent: true })]
     world.claimedOn = 'pay:0'
-    expect(await lockup.state(armed())).toEqual(at('claimed', 'pay:0', { preimage: SECRET }))
+    expect(await lockup.read(armed())).toEqual(at('claimed', 'pay:0', { preimage: SECRET }))
   })
 
   it('prefers the unspent output when the fill went out twice', async () => {
     world.history = [output('first', PAYOUT, { spent: true }), output('second')]
-    expect(await lockup.state(armed())).toEqual(at('funded', 'second:0'))
+    expect(await lockup.read(armed())).toEqual(at('funded', 'second:0'))
   })
 
   it('finds the output of a fill whose transaction was just sent', async () => {
     world.history = [output('other'), output('pay')]
-    expect(await lockup.state(filling('pay'))).toEqual(at('funded'))
+    expect(await lockup.read(filling('pay'))).toEqual(at('funded'))
   })
 
   it('is funded while our recorded output is still there', async () => {
     world.history = [output('pay'), output('dust', 330)]
-    expect(await lockup.state(toLocked())).toEqual(at('funded'))
+    expect(await lockup.read(toLocked())).toEqual(at('funded'))
   })
 
   it('reads the preimage from a claim of a sibling output', async () => {
     world.history = [output('pay'), output('sibling', PAYOUT, { spent: true })]
     world.claimedOn = 'sibling:0'
-    expect(await lockup.state(refunding())).toEqual(at('claimed', 'pay:0', { preimage: SECRET }))
+    expect(await lockup.read(refunding())).toEqual(at('claimed', 'pay:0', { preimage: SECRET }))
   })
 
   it('searches our own output even when the indexer does not list it yet', async () => {
     world.history = [output('dust', 330)]
     world.claimedOn = 'pay:0'
-    expect(await lockup.state(refunding())).toEqual(at('claimed', 'pay:0', { preimage: SECRET }))
+    expect(await lockup.read(refunding())).toEqual(at('claimed', 'pay:0', { preimage: SECRET }))
     expect(world.searched).toEqual(['dust:0', 'pay:0'])
   })
 
@@ -163,62 +165,62 @@ describe('our lockup on Arkade: its state', () => {
     world.claimedOn = 'pay:0'
     for (const revealed of [WRONG_PREIMAGE, '11'.repeat(31), '11'.repeat(33)]) {
       world.revealed = revealed
-      await expect(lockup.state(toLocked())).rejects.toThrow('does not open the hashlock')
+      await expect(lockup.read(toLocked())).rejects.toThrow('does not open the hashlock')
     }
   })
 
   it('asks about our own output, not the script: dust does not make a spent fill look funded', async () => {
     world.history = [output('pay', PAYOUT, { spent: true }), output('dust', 330)]
-    expect(await lockup.state(toLocked())).toEqual(at('gone'))
+    expect(await lockup.read(toLocked())).toEqual(at('gone'))
   })
 
   it('is gone, not funded, when its batch expired: neither spent nor spendable', async () => {
     const arkadeWithExpiredBatch = { ...arkade(), spendable: async () => [] }
     world.history = [output('pay')]
     const expired = new ToArkade({ contract: async () => CONTRACT }, arkadeWithExpiredBatch)
-    expect(await expired.state(toLocked())).toEqual(at('gone'))
+    expect(await expired.read(toLocked())).toEqual(at('gone'))
   })
 
   it('is refunded once our recorded refund spent the output, and not before', async () => {
     world.history = [output('pay')]
-    expect(await lockup.state(refunding('refund-tx'))).toEqual(at('funded'))
+    expect(await lockup.read(refunding('refund-tx'))).toEqual(at('funded'))
     world.history = [output('pay', PAYOUT, { spent: true })]
-    expect(await lockup.state(refunding('refund-tx'))).toEqual(at('refunded', 'pay:0', { refundTx: 'refund-tx' }))
+    expect(await lockup.read(refunding('refund-tx'))).toEqual(at('refunded', 'pay:0', { refundTx: 'refund-tx' }))
   })
 
   it('is not refunded by a refund on record alone: it may have swept only dust', async () => {
     const expiredBatch = new ToArkade({ contract: async () => CONTRACT }, { ...arkade(), spendable: async () => [] })
     world.history = [output('pay'), output('dust', 330, { spent: true })]
-    expect(await expiredBatch.state(refunding('dust-refund'))).toEqual(at('gone'))
+    expect(await expiredBatch.read(refunding('dust-refund'))).toEqual(at('gone'))
     world.history = [output('dust', 330, { spent: true })]
-    expect(await expiredBatch.state(refunding('dust-refund'))).toEqual(at('gone'))
+    expect(await expiredBatch.read(refunding('dust-refund'))).toEqual(at('gone'))
   })
 
   it('is gone, not funded, when only dust is spendable and our output is not listed', async () => {
     world.history = [output('dust', 330)]
-    expect(await lockup.state(toLocked())).toEqual(at('gone'))
+    expect(await lockup.read(toLocked())).toEqual(at('gone'))
   })
 
   it('finishes a refund whose answer was lost, only while refunding', async () => {
     world.history = [output('pay', PAYOUT, { spent: true })]
     world.lostRefund = 'refund-tx'
-    expect(await lockup.state(refunding())).toEqual(at('refunded', 'pay:0', { refundTx: 'refund-tx' }))
-    expect(await lockup.state(toLocked())).toEqual(at('gone'))
+    expect(await lockup.read(refunding())).toEqual(at('refunded', 'pay:0', { refundTx: 'refund-tx' }))
+    expect(await lockup.read(toLocked())).toEqual(at('gone'))
   })
 
   it('finishes a lost refund while the indexer does not list our output yet, but not for one in an expired batch', async () => {
     world.lostRefund = 'refund-tx'
     world.history = []
-    expect(await lockup.state(refunding())).toEqual(at('refunded', 'pay:0', { refundTx: 'refund-tx' }))
+    expect(await lockup.read(refunding())).toEqual(at('refunded', 'pay:0', { refundTx: 'refund-tx' }))
     const expiredBatch = new ToArkade({ contract: async () => CONTRACT }, { ...arkade(), spendable: async () => [] })
     world.history = [output('pay')]
-    expect(await expiredBatch.state(refunding())).toEqual(at('gone'))
+    expect(await expiredBatch.read(refunding())).toEqual(at('gone'))
   })
 
   it('lets a claim win over a refund that was recorded', async () => {
     world.history = [output('pay', PAYOUT, { spent: true })]
     world.claimedOn = 'pay:0'
-    expect((await lockup.state(refunding('refund-tx'))).status).toBe('claimed')
+    expect((await lockup.read(refunding('refund-tx'))).status).toBe('claimed')
   })
 
   it('shows a claim made on Bitcoin after the lockup was unrolled, and tells the reader which outputs were', async () => {
@@ -235,35 +237,35 @@ describe('our lockup on Arkade: its state', () => {
         },
       },
     )
-    expect((await watching.state(refunding())).status).toBe('claimed')
+    expect((await watching.read(refunding())).status).toBe('claimed')
     expect(unrolledSeen).toEqual([true])
   })
 
   it('is unrolled when a unilateral exit took it onto Bitcoin, whatever the spendable read says', async () => {
     world.history = [output('pay', PAYOUT, { unrolled: true })]
-    expect(await lockup.state(refunding())).toEqual(at('unrolled'))
+    expect(await lockup.read(refunding())).toEqual(at('unrolled'))
     world.history = [output('pay', PAYOUT, { spent: true, unrolled: true })]
-    expect(await lockup.state(refunding('refund-tx'))).toEqual(at('unrolled'))
+    expect(await lockup.read(refunding('refund-tx'))).toEqual(at('unrolled'))
   })
 
   it('takes our output as unrolled when the history lists it twice and only one listing says so', async () => {
     world.history = [output('pay', PAYOUT), output('pay', PAYOUT, { spent: true, unrolled: true })]
-    expect(await lockup.state(refunding())).toEqual(at('unrolled'))
+    expect(await lockup.read(refunding())).toEqual(at('unrolled'))
   })
 
   it('judges an unrolled lockup like any other where it cannot be refunded on Bitcoin', async () => {
     const cannot = new ToArkade({ contract: async () => CONTRACT }, { ...arkade(), canRefundUnrolled: false })
     world.history = [output('pay', PAYOUT, { spent: true, unrolled: true })]
-    expect(await cannot.state(refunding())).toEqual(at('gone'))
+    expect(await cannot.read(refunding())).toEqual(at('gone'))
     world.lostRefund = 'refund-tx'
-    expect(await cannot.state(refunding())).toEqual(at('refunded', 'pay:0', { refundTx: 'refund-tx' }))
+    expect(await cannot.read(refunding())).toEqual(at('refunded', 'pay:0', { refundTx: 'refund-tx' }))
   })
 
   it('looks for a claim before a refund once the refund is open, even while our output is still there', async () => {
     world.history = [output('pay')]
     world.claimedOn = 'pay:0'
     world.refundOpen = true
-    expect((await lockup.state(toLocked())).status).toBe('claimed')
+    expect((await lockup.read(toLocked())).status).toBe('claimed')
   })
 
   it('shows a claim even when it cannot learn whether the refund is open', async () => {
@@ -278,82 +280,82 @@ describe('our lockup on Arkade: its state', () => {
         },
       },
     )
-    expect((await noChainTip.state(toLocked())).status).toBe('claimed')
+    expect((await noChainTip.read(toLocked())).status).toBe('claimed')
     world.history = [output('pay')]
     world.claimedOn = null
     world.reads = []
-    expect(await noChainTip.state(toLocked())).toEqual(at('funded'))
+    expect(await noChainTip.read(toLocked())).toEqual(at('funded'))
     expect(world.reads).toEqual(['spendable', 'history', 'claimPreimage'])
   })
 
   it('tells outputs of one transaction apart, and takes no output larger than the payout', async () => {
     world.history = [output('pay', PAYOUT, { vout: 0, spent: true }), output('pay', PAYOUT, { vout: 3 })]
-    expect(await lockup.state(toLocked('pay:3'))).toEqual(at('funded', 'pay:3'))
-    expect((await lockup.state(toLocked('pay:0'))).status).toBe('gone')
+    expect(await lockup.read(toLocked('pay:3'))).toEqual(at('funded', 'pay:3'))
+    expect((await lockup.read(toLocked('pay:0'))).status).toBe('gone')
     world.history = [output('big', PAYOUT + 1)]
-    expect(await lockup.state(armed())).toEqual(NOT_FUNDED)
+    expect(await lockup.read(armed())).toEqual(NOT_FUNDED)
   })
 
   it('falls back to an exact output when the transaction it sent is not listed', async () => {
     world.history = [output('older')]
-    expect(await lockup.state(filling('pay'))).toEqual(at('funded', 'older:0'))
+    expect(await lockup.read(filling('pay'))).toEqual(at('funded', 'older:0'))
   })
 
   it('refuses a swap that is locked or refunding with no outpoint on record, and a reference that is not one', async () => {
-    const bare = filling().markToLocked(t(1_003), ref('pay'))
-    await expect(lockup.state(bare)).rejects.toThrow('with no funded outpoint recorded')
+    const bare = lockedAt('pay')
+    await expect(lockup.read(bare)).rejects.toThrow('with no funded outpoint recorded')
     await expect(lockup.refund(bare.startRefund(t(1_010)))).rejects.toThrow('with no funded outpoint recorded')
     for (const odd of ['pay:', 'pay:x', 'pay:0:7', 'pay:00', ':0']) {
-      await expect(lockup.state(filling().markToLocked(t(1_003), ref(odd))), odd).rejects.toThrow('not an outpoint')
+      await expect(lockup.read(lockedAt(odd)), odd).rejects.toThrow('not an outpoint')
     }
   })
 })
 
 describe('our lockup on Arkade: how much it reads', () => {
   it('makes one read while nothing was filled', async () => {
-    await lockup.state(armed())
+    await lockup.read(armed())
     expect(world.reads).toEqual(['history'])
   })
 
   it('makes one read to adopt an untouched fill', async () => {
     world.history = [output('pay')]
-    await lockup.state(armed())
-    await lockup.state(filling('pay'))
+    await lockup.read(armed())
+    await lockup.read(filling('pay'))
     expect(world.reads).toEqual(['history', 'history'])
   })
 
   it('reads the spendable list once, late, for an output the history calls unspent', async () => {
     world.history = [output('pay')]
-    await lockup.state(refunding())
+    await lockup.read(refunding())
     expect(world.reads).toEqual(['history', 'claimPreimage', 'spendable'])
   })
 
   it('makes one read while the fill waits for the client', async () => {
     world.history = [output('pay')]
-    await lockup.state(toLocked())
+    await lockup.read(toLocked())
     expect(world.reads).toEqual(['spendable'])
   })
 
   it('reads the rest only once our output is gone, and the spendable list only once', async () => {
     world.history = [output('pay', PAYOUT, { spent: true })]
     world.claimedOn = 'pay:0'
-    await lockup.state(toLocked())
+    await lockup.read(toLocked())
     expect(world.reads).toEqual(['spendable', 'history', 'claimPreimage'])
   })
 })
 
 describe('our lockup on Arkade: funding and refunding', () => {
   it('funds and gives the transaction', async () => {
-    expect(await lockup.fund(armed())).toBe('pay')
+    expect(await lockup.fill(armed())).toBe('pay')
   })
 
   it('gives nothing only when the wallet is certain nothing left it, and passes on any other failure', async () => {
     world.fund = async () => null
-    expect(await lockup.fund(armed())).toBeNull()
+    expect(await lockup.fill(armed())).toBeNull()
     world.fund = async () => {
       throw new Error('arkd timed out')
     }
-    await expect(lockup.fund(armed())).rejects.toThrow('arkd timed out')
+    await expect(lockup.fill(armed())).rejects.toThrow('arkd timed out')
   })
 
   it('refunds everything spendable at the script', async () => {
@@ -376,13 +378,61 @@ describe('our lockup on Arkade: funding and refunding', () => {
     }
     await expect(lockup.refund(refunding())).rejects.toThrow('arkd refused to co-sign')
   })
+})
 
-  it('tells when the refund opens and how long refunding alone takes', async () => {
-    world.refundOpen = true
-    expect(await lockup.refundTimes(armed())).toEqual({
-      refundOpen: true,
-      refundOpensAt: 9_000,
-      secondsToRefundAlone: 1_536,
+describe('our lockup on Arkade: what it shows the swap', () => {
+  const spent = () => [output('pay', PAYOUT, { spent: true })]
+
+  it('is pending while nothing is there, with when our refund would open and how long refunding alone takes', async () => {
+    expect(await lockup.observe(armed(), t(2_000))).toEqual({
+      state: 'pending',
+      expiresAt: 9_000,
+      refundAloneAfter: 1_536,
     })
+    const lenient = new ToArkade({ contract: async () => CONTRACT }, arkade(), { acceptsNoRefundAlone: true })
+    expect(await lenient.observe(armed(), t(2_000))).toEqual({ state: 'pending', expiresAt: 9_000 })
+  })
+
+  it('shows a fill it finds before the swap has it on record, as locked and nothing more', async () => {
+    world.history = spent()
+    world.claimedOn = 'pay:0'
+    expect(await lockup.observe(armed(), t(2_000))).toEqual({ state: 'locked', reference: 'pay:0' })
+  })
+
+  it('is locked until our refund opens: by the estimate before, and as of now once the server says it is open', async () => {
+    world.history = [output('pay')]
+    expect(await lockup.observe(toLocked(), t(2_000))).toEqual({ state: 'locked', expiresAt: 9_000 })
+    expect(await lockup.observe(toLocked(), t(9_500))).toEqual({ state: 'locked', expiresAt: 9_501 })
+    world.refundOpen = true
+    expect(await lockup.observe(toLocked(), t(2_000))).toEqual({ state: 'locked', expiresAt: 2_000 })
+  })
+
+  it('is claimed once the claim shows the preimage', async () => {
+    world.history = spent()
+    world.claimedOn = 'pay:0'
+    expect(await lockup.observe(toLocked(), t(2_000))).toEqual({ state: 'claimed', preimage: SECRET })
+  })
+
+  it('is refunded only for a refund we started', async () => {
+    world.history = spent()
+    expect(await lockup.observe(refunding('refund-tx'), t(2_000))).toEqual({
+      state: 'refunded',
+      reference: 'refund-tx',
+    })
+  })
+
+  it('says nothing about an output that is gone until the grace is over and the hold can no longer be settled', async () => {
+    world.history = spent()
+    expect(await lockup.observe(refunding(), t(1_100))).toEqual({ state: 'unknown' })
+    expect(await lockup.observe(refunding(), t(7_999))).toEqual({ state: 'unknown' })
+    expect(await lockup.observe(refunding(), t(8_000))).toEqual({ state: 'unusable', reason: RECEIVE_LOCKUP_GONE })
+  })
+
+  it('is unusable when the swap says it was filled and no outpoint is on record', async () => {
+    expect(await lockup.observe(lockedAt('pay'), t(2_000))).toEqual({
+      state: 'unusable',
+      reason: 'funded state with no funded outpoint recorded',
+    })
+    expect(world.reads).toEqual([])
   })
 })

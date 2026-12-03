@@ -5,12 +5,18 @@ import { rawDelaySeconds } from '@arkade-os/solver-core/core/timelocks.js'
 import { adoptFunding } from '@arkade-os/solver-corridors/legs/arkadeLockup.js'
 import { FromLightning } from '@arkade-os/solver-next/application/legs/from_lightning.js'
 import { ToArkade } from '@arkade-os/solver-next/application/legs/to_arkade.js'
-import { LightningReceive, type ReceiveStep } from '@arkade-os/solver-next/application/lightning_receive.js'
+import { RECEIVE_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
+import { look } from '@arkade-os/solver-next/application/look.js'
 import { Hashlock } from '@arkade-os/solver-next/domain/swap/hashlock.js'
 import {
   swapFromReceiveRow,
   type ReceiveSwapRecord,
 } from '@arkade-os/solver-next/infrastructure/db/receive_swap_row.js'
+import {
+  asOneRefund,
+  receiveStep,
+  type ReceiveStep,
+} from '@arkade-os/solver-next/infrastructure/db/receive_swap_step.js'
 import type { LockupOutpoint } from '@arkade-os/solver-next/ports/arkade.js'
 import type { HoldState } from '@arkade-os/solver-next/ports/lightning.js'
 import { SECRET, t } from '../domain/support.js'
@@ -46,6 +52,8 @@ type State =
 /** One moment of one swap: what is on record, and what the node and Arkade show. */
 interface Situation {
   state: State
+  /** A row whose state was set by hand keeps or lacks a preimage whatever the state says. */
+  handEdited: 'no' | 'preimage' | 'no_preimage'
   now: number
   hold: HoldState
   /** What the swap saved when it was armed. */
@@ -91,7 +99,7 @@ const rowOf = (s: Situation): ReceiveSwapRecord & ReceivePlanRow => {
     arkadeLockupTxid: lockupRecorded && s.outpointMissing !== 'txid' ? RECORDED.txid : null,
     arkadeLockupVout: lockupRecorded && s.outpointMissing === 'no' ? RECORDED.vout : null,
     settleAttemptedAt: s.state === 'settled' ? s.enteredStateAt : null,
-    preimage: claimed ? SECRET : null,
+    preimage: s.handEdited === 'no' ? (claimed ? SECRET : null) : s.handEdited === 'preimage' ? SECRET : null,
     refundArkTxid: s.state === 'refunded' || (s.state === 'refunding' && s.refundOnRecord) ? 'refund-tx' : null,
     failureReason: s.state === 'refused' || s.state === 'stuck' ? 'a reason' : null,
     rfqId: null,
@@ -124,32 +132,29 @@ const READS: ReceiveReads = {
   holdSettled: async () => s.hold.status === 'settled',
 }
 
-const receiveWith = (acceptsNoRefundAlone: boolean, canRefundUnrolled: boolean): LightningReceive =>
-  new LightningReceive(
-    new FromLightning({ getHoldState: async () => s.hold, settleHold: async () => undefined }),
-    new ToArkade(
-      { contract: async () => CONTRACT },
-      {
-        canRefundUnrolled,
-        spendable: async () => spendableOf(s),
-        history: async () => s.history,
-        claimPreimage: async (_contract, outpoints) => (preimageOn(s, outpoints) ? SECRET_BYTES : null),
-        fund: async () => null,
-        refund: async () => 'refund-tx',
-        finalizePendingRefund: async () => s.pendingRefund,
-        refundOpen: async () => s.now >= REFUND_OPENS_AT,
-        refundOpensAt: async () => REFUND_OPENS_AT,
-        secondsToRefundAlone: () => rawDelaySeconds(s.rawRefundAloneDelay),
-      },
-    ),
-    () => t(s.now),
+const legsWith = (acceptsNoRefundAlone: boolean, canRefundUnrolled: boolean) => ({
+  from: new FromLightning({ getHoldState: async () => s.hold, settleHold: async () => undefined }),
+  to: new ToArkade(
+    { contract: async () => CONTRACT },
+    {
+      canRefundUnrolled,
+      spendable: async () => spendableOf(s),
+      history: async () => s.history,
+      claimPreimage: async (_contract, outpoints) => (preimageOn(s, outpoints) ? SECRET_BYTES : null),
+      fund: async () => null,
+      refund: async () => 'refund-tx',
+      finalizePendingRefund: async () => s.pendingRefund,
+      refundOpen: async () => s.now >= REFUND_OPENS_AT,
+      refundOpensAt: async () => REFUND_OPENS_AT,
+      secondsToRefundAlone: () => rawDelaySeconds(s.rawRefundAloneDelay),
+    },
     { acceptsNoRefundAlone },
-  )
-const RECEIVE = [false, true].map((accepts) => [false, true].map((unrolled) => receiveWith(accepts, unrolled)))
+  ),
+})
+const LEGS = [false, true].map((accepts) => [false, true].map((unrolled) => legsWith(accepts, unrolled)))
+const legs = () => LEGS[Number(s.acceptsNoRefundAlone)]![Number(s.canRefundUnrolled)]!
 
 const today = (row: ReceivePlanRow): Promise<{ do: string; reason?: string }> => planReceive(row, READS)
-const ours = (row: ReceiveSwapRecord): Promise<ReceiveStep> =>
-  RECEIVE[Number(s.acceptsNoRefundAlone)]![Number(s.canRefundUnrolled)]!.next(swapFromReceiveRow(row))
 
 // Where the new decision differs from today's on purpose. Each is safer, and takes one tick less.
 const intended = (s: Situation, old: { do: string }, step: ReceiveStep): string | null => {
@@ -168,82 +173,76 @@ const intended = (s: Situation, old: { do: string }, step: ReceiveStep): string 
   return null
 }
 
+const rows = function* (seed: number, count: number): Generator<ReceiveSwapRecord & ReceivePlanRow> {
+  const next = random(seed)
+  const pick = <T>(of: readonly T[]): T => of[Math.floor(next() * of.length)]!
+  const TIMES = [-1, 0, 1].flatMap((d) => [INVOICE_EXPIRES_AT + d, REFUND_OPENS_AT + d, REFUND_OPENS_AT + 120 + d])
+  const anyTime = () => (next() < 0.5 ? pick(TIMES) : QUOTED_AT + Math.floor(next() * 400 * MINUTE))
+  const lockup = (): LockupOutpoint[] => {
+    const outputs: LockupOutpoint[] = []
+    if (next() < 0.7)
+      outputs.push({ txid: 'pay', vout: 0, value: PAYOUT, spent: next() < 0.5, unrolled: next() < 0.15 })
+    if (next() < 0.3) outputs.push({ txid: 'dust', vout: 0, value: 330, spent: next() < 0.3, unrolled: false })
+    if (next() < 0.15) outputs.push({ txid: 'twin', vout: 1, value: PAYOUT, spent: next() < 0.5, unrolled: false })
+    return outputs
+  }
+
+  for (let i = 0; i < count; i++) {
+    const now = anyTime()
+    const history = lockup()
+    s = {
+      state: pick([
+        ...(['quoted', 'armed', 'armed_fill_started', 'funded', 'claimed', 'refunding'] as const),
+        ...(['quoted', 'armed', 'armed_fill_started', 'funded', 'claimed', 'refunding'] as const),
+        ...(['settled', 'refunded', 'refused', 'stuck'] as const),
+      ]),
+      handEdited: next() < 0.9 ? 'no' : pick(['preimage', 'no_preimage'] as const),
+      now,
+      hold: {
+        status: pick(['pending', 'armed', 'armed', 'armed', 'settled', 'cancelled', 'unknown'] as const),
+        expiresAt: next() < 0.1 ? null : now + Math.floor((next() * 300 - 20) * MINUTE),
+      },
+      savedHtlcExpiresAt: next() < 0.1 ? null : pick([now - 1, now, now + 1, now + 200 * MINUTE]),
+      history,
+      batchExpired: next() < 0.2,
+      claimedOn: next() < 0.4 ? pick(['pay:0', 'twin:1', 'dust:0']) : null,
+      pendingRefund: next() < 0.2 ? 'refund-tx' : null,
+      outpointMissing: next() < 0.97 ? 'no' : pick(['txid', 'vout'] as const),
+      canRefundUnrolled: next() < 0.7,
+      refundOnRecord: next() < 0.15,
+      rawRefundAloneDelay: pick([6, 144, 512, 1024, 4096, 20_480]),
+      acceptsNoRefundAlone: next() < 0.3,
+      enteredStateAt: pick([now, now - 119, now - 120, now - 121, now - 10_000]),
+    }
+    // Only what can really happen: a claim needs a spent output, and a swap is recorded funded once its output was seen.
+    const claimed = history.find((o) => `${o.txid}:${o.vout}` === s.claimedOn)
+    if (s.claimedOn !== null && claimed?.spent !== true) s.claimedOn = null
+    if (s.hold.expiresAt !== null && s.hold.expiresAt < 0) s.hold = { ...s.hold, expiresAt: null }
+
+    yield rowOf(s)
+  }
+}
+
 describe('the Lightning receive decision', () => {
   it('is the one production makes today, on 10,000 random rows read from the table', async () => {
-    const next = random(20261127)
-    const pick = <T>(of: readonly T[]): T => of[Math.floor(next() * of.length)]!
-    const TIMES = [-1, 0, 1].flatMap((d) => [INVOICE_EXPIRES_AT + d, REFUND_OPENS_AT + d, REFUND_OPENS_AT + 120 + d])
-    const anyTime = () => (next() < 0.5 ? pick(TIMES) : QUOTED_AT + Math.floor(next() * 400 * MINUTE))
-    const lockup = (): LockupOutpoint[] => {
-      const outputs: LockupOutpoint[] = []
-      if (next() < 0.7)
-        outputs.push({ txid: 'pay', vout: 0, value: PAYOUT, spent: next() < 0.5, unrolled: next() < 0.15 })
-      if (next() < 0.3) outputs.push({ txid: 'dust', vout: 0, value: 330, spent: next() < 0.3, unrolled: false })
-      if (next() < 0.15) outputs.push({ txid: 'twin', vout: 1, value: PAYOUT, spent: next() < 0.5, unrolled: false })
-      return outputs
-    }
-
     const counts: Record<string, number> = {}
     const onPurpose = new Set<string>()
-    for (let i = 0; i < 10_000; i++) {
-      const now = anyTime()
-      const history = lockup()
-      s = {
-        state: pick([
-          ...(['quoted', 'armed', 'armed_fill_started', 'funded', 'claimed', 'refunding'] as const),
-          ...(['quoted', 'armed', 'armed_fill_started', 'funded', 'claimed', 'refunding'] as const),
-          ...(['settled', 'refunded', 'refused', 'stuck'] as const),
-        ]),
-        now,
-        hold: {
-          status: pick(['pending', 'armed', 'armed', 'armed', 'settled', 'cancelled', 'unknown'] as const),
-          expiresAt: next() < 0.1 ? null : now + Math.floor((next() * 300 - 20) * MINUTE),
-        },
-        savedHtlcExpiresAt: next() < 0.1 ? null : pick([now - 1, now, now + 1, now + 200 * MINUTE]),
-        history,
-        batchExpired: next() < 0.2,
-        claimedOn: next() < 0.4 ? pick(['pay:0', 'twin:1', 'dust:0']) : null,
-        pendingRefund: next() < 0.2 ? 'refund-tx' : null,
-        outpointMissing: next() < 0.97 ? 'no' : pick(['txid', 'vout'] as const),
-        canRefundUnrolled: next() < 0.7,
-        refundOnRecord: next() < 0.15,
-        rawRefundAloneDelay: pick([6, 144, 512, 1024, 4096, 20_480]),
-        acceptsNoRefundAlone: next() < 0.3,
-        enteredStateAt: pick([now, now - 119, now - 120, now - 121, now - 10_000]),
-      }
-      // Only what can really happen: a claim needs a spent output, and a swap is recorded funded once its output was seen.
-      const claimed = history.find((o) => `${o.txid}:${o.vout}` === s.claimedOn)
-      if (s.claimedOn !== null && claimed?.spent !== true) s.claimedOn = null
-      if (s.hold.expiresAt !== null && s.hold.expiresAt < 0) s.hold = { ...s.hold, expiresAt: null }
-
-      const row = rowOf(s)
-      const old = await today(row)
-      const step = await ours(row)
+    for (const row of rows(20261127, 10_000)) {
+      const said = await today(row)
+      const old = asOneRefund(said)
+      const before = swapFromReceiveRow(row)
+      const ours = receiveStep(before, await look(before, legs(), t(s.now), RECEIVE_WINDOWS))
       counts[old.do] = (counts[old.do] ?? 0) + 1
-      const same = old.do === step.do && (old.reason ?? null) === (step.reason ?? null)
-      const why = same ? null : intended(s, old, step)
+      const same = old.do === ours.do && (old.reason ?? null) === (ours.reason ?? null)
+      const why = same ? null : intended(s, said, ours)
       if (why !== null) onPurpose.add(why)
       if (!same && why === null) {
-        throw new Error(`differs on ${JSON.stringify(s)}: today ${JSON.stringify(old)}, ours ${JSON.stringify(step)}`)
+        throw new Error(`differs on ${JSON.stringify(s)}: today ${JSON.stringify(old)}, ours ${JSON.stringify(ours)}`)
       }
     }
     expect(onPurpose.size).toBe(3)
-    const reached = Object.keys(counts).sort()
-    expect(reached).toEqual(
-      [
-        'adopt',
-        'arm',
-        'fail',
-        'fund',
-        'record_claim',
-        'record_refund',
-        'refund',
-        'refund_unrolled',
-        'settle',
-        'start_refund',
-        'stuck',
-        'wait',
-      ].sort(),
+    expect(Object.keys(counts).sort()).toEqual(
+      ['adopt', 'arm', 'fail', 'fund', 'record_claim', 'record_refund', 'refund', 'settle', 'stuck', 'wait'].sort(),
     )
   }, 60_000)
 })

@@ -85,7 +85,8 @@ export const swapFromSendRow = (row: SendSwapRecord): Swap => {
         spreadBps: 0,
       }),
       hashlock: Hashlock.of(row.paymentHash),
-      preimage: row.preimage ? Preimage.of(row.preimage) : null,
+      // Only where the state says the payment was claimed: see the receive row.
+      preimage: to === 'claimed' && row.preimage ? Preimage.of(row.preimage) : null,
       from: Leg.restore(
         'from',
         { rail: 'arkade', amount: Amount.of(BTC, BigInt(row.amountSats)), contract: 'vhtlc', version: null },

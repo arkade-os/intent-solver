@@ -615,6 +615,9 @@
         },
         "receiveShadow": {
           "type": "boolean"
+        },
+        "sendShadow": {
+          "type": "boolean"
         }
       },
       "additionalProperties": false

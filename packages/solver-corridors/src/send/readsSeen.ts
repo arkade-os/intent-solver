@@ -1,0 +1,31 @@
+import type { FundedOutput } from '@arkade-os/solver-arkade/arkade/wallet.js'
+import type { SendReads } from '@arkade-os/solver-core/core/sendPlan.js'
+
+type Recorded = 'lockups' | 'refundDeadline' | 'coupledReceive' | 'failedReceive' | 'payDeadline' | 'approved'
+
+/** What the planner read while deciding one tick, under the name of each read. A read it did not make is absent. */
+export type SendReadsSeen = { [K in Recorded]?: Awaited<ReturnType<SendReads[K]>> } & {
+  /** Every output at the lockup address, when a read fetched them. */
+  available?: readonly FundedOutput[]
+  /** Whether a claim of this lockup still works after its batch expires. */
+  claimsOutlastTheBatch: boolean
+}
+
+/** The same reads, each keeping a copy of its answer. Nothing is read that the planner does not ask for. */
+export const recordingReads = (
+  reads: SendReads,
+): { reads: SendReads; seen: Omit<SendReadsSeen, 'claimsOutlastTheBatch'> } => {
+  const seen: Omit<SendReadsSeen, 'claimsOutlastTheBatch'> = {}
+  return {
+    seen,
+    reads: {
+      ...reads,
+      lockups: async () => (seen.lockups = await reads.lockups()),
+      refundDeadline: async () => (seen.refundDeadline = await reads.refundDeadline()),
+      coupledReceive: async () => (seen.coupledReceive = await reads.coupledReceive()),
+      failedReceive: async () => (seen.failedReceive = await reads.failedReceive()),
+      payDeadline: async (refundDeadline) => (seen.payDeadline = await reads.payDeadline(refundDeadline)),
+      approved: async () => (seen.approved = await reads.approved()),
+    },
+  }
+}

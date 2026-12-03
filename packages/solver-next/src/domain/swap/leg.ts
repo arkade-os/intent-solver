@@ -3,6 +3,7 @@ import { nonEmpty, type Brand, type ValueOf } from '../shared/brand.js'
 import type { Rail } from '../shared/endpoint.js'
 import { IllegalTransition, InvalidValue } from '../shared/error.js'
 import type { UnixSeconds } from '../shared/time.js'
+import type { Preimage } from './hashlock.js'
 
 export const Side = {
   From: 'from',
@@ -53,6 +54,26 @@ export const ContractVersion = { of: (value: string): ContractVersion => nonEmpt
 export type FactHistory = Readonly<Record<FactKind, readonly Reference[]>>
 
 export type LegFacts = Partial<Record<FactKind, Reference>>
+
+/**
+ * What a rail says about a leg. `locked`: it cannot be undone before `expiresAt`. `claimed` and `refunded` only
+ * once final. `unknown` whenever the rail cannot say for sure. `unusable`: the leg cannot be used as agreed, in
+ * the rail's own words; `units` is what sits there for its owner to take back.
+ */
+export type Observation =
+  | { readonly state: 'unknown' }
+  | { readonly state: 'unusable'; readonly reason: string; readonly units?: bigint }
+  | {
+      readonly state: 'pending' | 'locked'
+      readonly units?: bigint
+      /** When whoever put the value up can take it back. */
+      readonly expiresAt?: UnixSeconds
+      /** Seconds after funding until they can take it back with nobody's help. Absent when that is not asked for. */
+      readonly refundAloneAfter?: number
+      readonly reference?: Reference
+    }
+  | { readonly state: 'claimed'; readonly preimage?: Preimage; readonly reference?: Reference }
+  | { readonly state: 'refunded'; readonly reference?: Reference }
 
 export interface LegTerms {
   readonly rail: Rail
@@ -140,7 +161,7 @@ export class Leg {
     return new Leg(this.side, this.terms, state, withFacts(this.facts, facts), at, expires)
   }
 
-  record(facts: LegFacts): Leg {
-    return new Leg(this.side, this.terms, this.state, withFacts(this.facts, facts), this.since, this.expiresAt)
+  record(facts: LegFacts, expiresAt: UnixSeconds | null = this.expiresAt): Leg {
+    return new Leg(this.side, this.terms, this.state, withFacts(this.facts, facts), this.since, expiresAt)
   }
 }

@@ -1,7 +1,9 @@
 import type { ValueOf } from '../../domain/shared/brand.js'
 import { RuleViolated } from '../../domain/shared/error.js'
+import type { UnixSeconds } from '../../domain/shared/time.js'
 import { Preimage, type Hashlock } from '../../domain/swap/hashlock.js'
-import { Reference } from '../../domain/swap/leg.js'
+import { Reference, type Observation } from '../../domain/swap/leg.js'
+import { SECONDS_PER_BLOCK, SHORTEST_INVOICE_LIFE_LEFT, type HtlcBlocks } from './lightning_send_rules.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import {
   PaymentResultStatus,
@@ -10,6 +12,9 @@ import {
   type PayingNode,
   type PaymentResult,
 } from '../../ports/lightning.js'
+import type { LegReader } from './leg.js'
+
+export const SEND_INVOICE_EXPIRES_TOO_SOON = 'refused to pay: invoice_expires_too_soon'
 
 export const PaymentStatus = {
   /** Certain: the node holds nothing against the hash. */
@@ -57,13 +62,34 @@ const wellFormed = (revealed: string): Preimage | null => {
 }
 
 /** The `to` leg of a Lightning send: our node pays the client's invoice and learns the preimage. */
-export class ToLightning {
-  constructor(private readonly node: PayingNode) {}
+export class ToLightning implements LegReader {
+  constructor(
+    private readonly node: PayingNode,
+    private readonly blocks?: { of(swap: Swap): Promise<HtlcBlocks> },
+  ) {}
 
-  async state(swap: Swap): Promise<Payment> {
+  /** Once the payment is started this leg is not read here yet. */
+  async observe(swap: Swap, now: UnixSeconds): Promise<Observation> {
+    if (swap.to.state !== 'pending' || !this.blocks) return { state: 'unknown' }
+    const { validUntil } = swap.quote
+    const lifeLeft = validUntil === null ? Infinity : validUntil - now
+    if (lifeLeft > 0 && lifeLeft < SHORTEST_INVOICE_LIFE_LEFT) {
+      return { state: 'unusable', reason: SEND_INVOICE_EXPIRES_TOO_SOON }
+    }
+    // The shortest HTLC the invoice can be paid with, and the longest one a node that cannot cap the route may get.
+    const { finalHop, bestRouteHint, worstRouteHint, routeBudget, nodeCapsTheRoute } = await this.blocks.of(swap)
+    const hint = nodeCapsTheRoute ? bestRouteHint : worstRouteHint
+    return {
+      state: 'pending',
+      expiresAt: (now + (finalHop + hint + 1) * SECONDS_PER_BLOCK) as UnixSeconds,
+      refundAloneAfter: nodeCapsTheRoute ? undefined : (finalHop + hint + routeBudget) * SECONDS_PER_BLOCK,
+    }
+  }
+
+  async read(swap: Swap): Promise<Payment> {
     const hash = hashOf(swap)
     const id = swap.to.fact('funding')
-    if (id !== null) return this.read(swap, await this.node.getPayment(id))
+    if (id !== null) return this.judged(swap, await this.node.getPayment(id))
     // A crash between paying and recording the id leaves only the hash to ask by.
     if (!this.node.getSendHtlcState) return payment(PaymentStatus.Unknown)
     const htlc = await this.node.getSendHtlcState(hash)
@@ -81,14 +107,14 @@ export class ToLightning {
     }
   }
 
-  /** A throw does not mean nothing was sent: read the state again. Record the id before anything else. */
-  async pay(swap: Swap, order: PayOrder): Promise<{ id: Reference; payment: Payment }> {
+  /** A throw does not mean nothing was sent: read it again. Record the id before anything else. */
+  async fill(swap: Swap, order: PayOrder): Promise<{ id: Reference; payment: Payment }> {
     // The key production already sends, so a payment started by today's code is not paid again.
     const result = await this.node.payInvoice({ ...order, idempotencyKey: `swap-${hashOf(swap)}` })
-    return { id: Reference.of(result.id), payment: this.read(swap, result) }
+    return { id: Reference.of(result.id), payment: this.judged(swap, result) }
   }
 
-  private read(swap: Swap, seen: PaymentResult): Payment {
+  private judged(swap: Swap, seen: PaymentResult): Payment {
     switch (seen.status) {
       case PaymentResultStatus.Succeeded:
         return payment(PaymentStatus.Paid, {

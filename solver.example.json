@@ -164,6 +164,7 @@
   },
   "diagnostics": {
     "latency": false,
-    "receiveShadow": false
+    "receiveShadow": false,
+    "sendShadow": false
   }
 }

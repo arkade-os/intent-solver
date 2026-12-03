@@ -1,5 +1,4 @@
-import type { ValueOf } from '../shared/brand.js'
-import type { UnixSeconds } from '../shared/time.js'
+import type { UnixSeconds } from '../../domain/shared/time.js'
 
 const MINUTE = 60
 const HOUR = 60 * MINUTE
@@ -7,7 +6,6 @@ const HOUR = 60 * MINUTE
 export const SECONDS_PER_BLOCK = 10 * MINUTE
 export const LONGEST_WAIT_FOR_THE_LOCKUP = 15 * MINUTE
 export const SHORTEST_INVOICE_LIFE_LEFT = 2 * MINUTE
-export const TIME_TO_CLAIM = 90 * MINUTE
 export const SPARE_TIME_BEFORE_THE_REFUND = 2 * HOUR
 export const SMALLEST_ROUTING_FEE_CAP_SATS = 25
 export const SECONDS_A_NEW_PAYMENT_MAY_BE_MISSING = 60
@@ -87,46 +85,6 @@ export const blocksThePaymentMayTake = (blocks: HtlcBlocks, refundOpensAt: numbe
     mostBlocksTheHtlcCouldTake(blocks),
     Math.floor((refundOpensAt - now - SPARE_TIME_BEFORE_THE_REFUND) / SECONDS_PER_BLOCK),
   )
-
-export const PayRefusal = {
-  LockupInsufficient: 'lockup_insufficient',
-  InvoiceExpired: 'invoice_expired',
-  InvoiceExpiresTooSoon: 'invoice_expires_too_soon',
-  TooLittleTimeToClaim: 'claim_window_too_short',
-  TooFewBlocksForTheHtlc: 'cltv_budget_too_short',
-  RouteMayOutliveTheRefund: 'uncapped_route_deadline_too_short',
-} as const
-
-export type PayRefusal = ValueOf<typeof PayRefusal>
-
-export const tooFewBlocksForTheHtlc = (blocks: HtlcBlocks, refundOpensAt: number, now: number): boolean =>
-  blocksThePaymentMayTake(blocks, refundOpensAt, now) <= blocks.finalHop + hintBlocks(blocks)
-
-export const routeMayOutliveTheRefund = (blocks: HtlcBlocks, refundOpensAt: number, now: number): boolean =>
-  !blocks.nodeCapsTheRoute && blocksThePaymentMayTake(blocks, refundOpensAt, now) < mostBlocksTheHtlcCouldTake(blocks)
-
-export interface PayTerms {
-  readonly invoiceExpiresAt: UnixSeconds
-  /** When the client can take the lockup back. */
-  readonly refundOpensAt: UnixSeconds
-  readonly lockedSats: number
-  readonly expectedSats: number
-  readonly blocks: HtlcBlocks
-}
-
-/** Why the invoice must not be paid right now. Null when it may. Ask right before paying: the answer depends on the clock. */
-export const whatStopsThePayment = (terms: PayTerms, now: UnixSeconds): PayRefusal | null => {
-  const { invoiceExpiresAt, refundOpensAt, lockedSats, expectedSats, blocks } = terms
-  const enoughLocked =
-    Number.isFinite(lockedSats) && Number.isFinite(expectedSats) && expectedSats > 0 && lockedSats >= expectedSats
-  if (!enoughLocked) return PayRefusal.LockupInsufficient
-  if (now >= invoiceExpiresAt) return PayRefusal.InvoiceExpired
-  if (invoiceExpiresAt - now < SHORTEST_INVOICE_LIFE_LEFT) return PayRefusal.InvoiceExpiresTooSoon
-  if (refundOpensAt - now < TIME_TO_CLAIM) return PayRefusal.TooLittleTimeToClaim
-  if (tooFewBlocksForTheHtlc(blocks, refundOpensAt, now)) return PayRefusal.TooFewBlocksForTheHtlc
-  if (routeMayOutliveTheRefund(blocks, refundOpensAt, now)) return PayRefusal.RouteMayOutliveTheRefund
-  return null
-}
 
 /** True is the problem: with the Arkade server gone, the client could refund before the refund we quoted. */
 export const clientMayRefundAloneEarly = (

@@ -88,8 +88,9 @@ export const swapFromReceiveRow = (row: ReceiveSwapRecord): Swap => {
       rfqId: row.rfqId === null ? null : RfqId.of(row.rfqId),
       quote: Quote.of(UnixSeconds.of(row.invoiceExpiresAt), { fee, spreadBps: 0 }),
       hashlock: Hashlock.of(row.paymentHash),
-      // An empty string is how a row without one has been seen to say so.
-      preimage: row.preimage ? Preimage.of(row.preimage) : null,
+      // An empty string is how a row without one has been seen to say so. A row edited by hand can hold one
+      // in a state that never had it; today's planner goes by the state, and so does the swap.
+      preimage: to === 'claimed' && row.preimage ? Preimage.of(row.preimage) : null,
       from: Leg.restore(
         'from',
         { rail: 'lightning', amount, contract: 'lightning', version: null },
