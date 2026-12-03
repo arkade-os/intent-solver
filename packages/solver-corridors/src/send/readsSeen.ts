@@ -1,5 +1,6 @@
 import type { FundedOutput } from '@arkade-os/solver-arkade/arkade/wallet.js'
 import type { SendReads } from '@arkade-os/solver-core/core/sendPlan.js'
+import type { PaymentResult, SendHtlcState } from '@arkade-os/solver-core/ports/lightning.js'
 
 type Recorded = 'lockups' | 'refundDeadline' | 'coupledReceive' | 'failedReceive' | 'payDeadline' | 'approved'
 
@@ -9,6 +10,15 @@ export type SendReadsSeen = { [K in Recorded]?: Awaited<ReturnType<SendReads[K]>
   available?: readonly FundedOutput[]
   /** Whether a claim of this lockup still works after its batch expires. */
   claimsOutlastTheBatch: boolean
+}
+
+/** What the node answered during one step of a row whose payment is started. A question not asked is absent. */
+export interface SendStepSeen {
+  /** Whether this node can be asked about a payment by its hash. */
+  canAskByHash: boolean
+  payment?: PaymentResult
+  /** Null: the node holds nothing against the hash. */
+  htlc?: SendHtlcState | null
 }
 
 /** The same reads, each keeping a copy of its answer. Nothing is read that the planner does not ask for. */

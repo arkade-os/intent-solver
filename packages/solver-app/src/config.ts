@@ -509,7 +509,7 @@ export interface Config {
   latencyDiagnostics: boolean
   /** Compare every Lightning receive decision with the new model's and log where they differ. Changes no decision. */
   receiveShadow: boolean
-  /** The same for every Lightning send decision up to starting the payment. */
+  /** The same for every Lightning send decision, and for each step after the payment is started. */
   sendShadow: boolean
   /** Null when `EVM_RPC_URL` is unset: no chain, so no EVM corridor can run. */
   evmChain: EvmChainConfig | null

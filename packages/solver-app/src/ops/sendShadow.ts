@@ -2,7 +2,7 @@ import type { SendAction } from '@arkade-os/solver-core/core/sendPlan.js'
 import { rawDelaySeconds } from '@arkade-os/solver-core/core/timelocks.js'
 import { decodeInvoice } from '@arkade-os/solver-core/invoice/decode.js'
 import type { SendSwapRow } from '@arkade-os/solver-corridors/db/swaps.js'
-import type { SendReadsSeen } from '@arkade-os/solver-corridors/send/readsSeen.js'
+import type { SendReadsSeen, SendStepSeen } from '@arkade-os/solver-corridors/send/readsSeen.js'
 import { FromArkade } from '@arkade-os/solver-next/application/legs/from_arkade.js'
 import { ToLightning } from '@arkade-os/solver-next/application/legs/to_lightning.js'
 import { look } from '@arkade-os/solver-next/application/look.js'
@@ -10,7 +10,9 @@ import { SEND_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
 import { UnixSeconds } from '@arkade-os/solver-next/domain/shared/time.js'
 import { swapFromSendRow } from '@arkade-os/solver-next/infrastructure/db/send_swap_row.js'
 import { sendStep, type SendStep } from '@arkade-os/solver-next/infrastructure/db/send_swap_step.js'
+import type { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
 import type { ClientLockupContract } from '@arkade-os/solver-next/ports/arkade.js'
+import type { PayingNode } from '@arkade-os/solver-next/ports/lightning.js'
 import { shadowReport } from './shadowReport.js'
 
 export interface SendShadowDeps {
@@ -46,6 +48,11 @@ const contractOf = (row: SendSwapRow): ClientLockupContract => ({
 // A payment between two of our own clients, and everything after the payment is started, is not compared yet.
 const NOT_COMPARED: readonly SendAction['do'][] = ['collect', 'refuse_coupled', 'hand_over']
 
+const IN_FLIGHT = 'in_flight'
+// The table tells a payment the node has not failed (`paid`) from one not yet asked about (`paying`); a swap does not.
+const afterPayment = (state: string): string =>
+  state === 'paying' || state === 'paid' ? IN_FLIGHT : state === 'claimed' ? 'claiming' : state
+
 const notCompared = (row: SendSwapRow, old: SendAction, seen: SendReadsSeen): boolean => {
   if (NOT_COMPARED.includes(old.do) || seen.coupledReceive) return true
   const failed = seen.failedReceive
@@ -60,41 +67,69 @@ const notCompared = (row: SendSwapRow, old: SendAction, seen: SendReadsSeen): bo
 export const createSendShadow = (deps: SendShadowDeps) => {
   const report = shadowReport('send_shadow', deps.log)
 
-  const decide = async (row: SendSwapRow, seen: SendReadsSeen): Promise<SendStep> => {
+  const read = (row: SendSwapRow) => {
     const invoice = decodeInvoice(row.invoice, deps.hintDenylist)
-    const legs = {
-      from: new FromArkade(
-        { contract: async () => contractOf(row) },
-        {
-          available: async () => [...(seen.available ?? notRead('the lockup')())],
-          claimKeyStillOurs: () => row.receiverPubkey === deps.providerPubkey(),
-          claimsOutlastTheBatch: () => seen.claimsOutlastTheBatch,
-          refundOpensAt: async () => seen.refundDeadline ?? notRead('the refund deadline')(),
-          secondsToRefundAlone: () => rawDelaySeconds(row.refundWithoutReceiverDelay),
-        },
-        { maxLockupOutputs: deps.maxLockupOutputs, longestWaitForTheLockup: deps.lockupTimeout },
-      ),
-      to: new ToLightning(
-        { payInvoice: readOnly, getPayment: readOnly },
-        {
-          of: async () => ({
-            invoice: row.invoice,
-            quotedRoutingFeeSats: row.quotedRoutingFeeSats,
-            blocks: {
-              finalHop: invoice.minFinalCltvBlocks,
-              worstRouteHint: invoice.worstRouteHintCltvBlocks,
-              bestRouteHint: invoice.bestRouteHintCltvBlocks,
-              routeBudget: deps.ln.routeCltvBudgetBlocks,
-              nodeCapsTheRoute: deps.ln.enforcesRouteCltv,
-            },
-          }),
-        },
-      ),
+    return {
+      swap: swapFromSendRow({ ...row, invoiceSats: invoice.amountSats }),
+      toPay: {
+        of: async () => ({
+          invoice: row.invoice,
+          quotedRoutingFeeSats: row.quotedRoutingFeeSats,
+          blocks: {
+            finalHop: invoice.minFinalCltvBlocks,
+            worstRouteHint: invoice.worstRouteHintCltvBlocks,
+            bestRouteHint: invoice.bestRouteHintCltvBlocks,
+            routeBudget: deps.ln.routeCltvBudgetBlocks,
+            nodeCapsTheRoute: deps.ln.enforcesRouteCltv,
+          },
+        }),
+      },
     }
-    const swap = swapFromSendRow({ ...row, invoiceSats: invoice.amountSats })
+  }
+
+  const lockup = (row: SendSwapRow, seen: Partial<SendReadsSeen>) =>
+    new FromArkade(
+      { contract: async () => contractOf(row) },
+      {
+        available: async () => [...(seen.available ?? notRead('the lockup')())],
+        claimKeyStillOurs: () => row.receiverPubkey === deps.providerPubkey(),
+        claimsOutlastTheBatch: () => seen.claimsOutlastTheBatch ?? notRead('the batch')(),
+        refundOpensAt: async () => seen.refundDeadline ?? notRead('the refund deadline')(),
+        secondsToRefundAlone: () => rawDelaySeconds(row.refundWithoutReceiverDelay),
+      },
+      { maxLockupOutputs: deps.maxLockupOutputs, longestWaitForTheLockup: deps.lockupTimeout },
+    )
+
+  const decide = async (row: SendSwapRow, seen: SendReadsSeen): Promise<SendStep> => {
+    const { swap, toPay } = read(row)
+    const legs = { from: lockup(row, seen), to: new ToLightning({ payInvoice: readOnly, getPayment: readOnly }, toPay) }
     // Asking for approval is an action. A fill today's planner never asked about is let through, so it shows as a difference.
     const approved = async (): Promise<boolean> => seen.approved ?? true
     return sendStep(swap, await look(swap, legs, UnixSeconds.of(deps.now()), SEND_WINDOWS, approved))
+  }
+
+  // Today these states decide and send in one step. The new model records what it sees in one pass and
+  // decides in the next, so it is run until it has nothing more to record.
+  const stateAfter = async (row: SendSwapRow, seen: SendStepSeen): Promise<string> => {
+    const { swap: before, toPay } = read(row)
+    const node: PayingNode = {
+      payInvoice: readOnly,
+      getPayment: async () => seen.payment ?? notRead('the payment')(),
+      ...(seen.canAskByHash
+        ? { getSendHtlcState: async () => (seen.htlc === undefined ? notRead('the payment by its hash')() : seen.htlc) }
+        : {}),
+    }
+    const legs = { from: lockup(row, {}), to: new ToLightning(node, toPay) }
+    let swap: Swap = before
+    for (let pass = 0; pass < 3; pass++) {
+      const looked = await look(swap, legs, UnixSeconds.of(deps.now()), SEND_WINDOWS)
+      if (looked.swap.outcome !== null) return looked.swap.outcome
+      if (looked.step.do === 'settle') return 'claiming'
+      if (looked.step.do === 'stick') return 'stuck'
+      if (looked.swap === swap) break
+      swap = looked.swap
+    }
+    return IN_FLIGHT
   }
 
   return {
@@ -115,6 +150,16 @@ export const createSendShadow = (deps: SendShadowDeps) => {
         )
       } catch (error) {
         report.failed(row, error)
+      }
+    },
+
+    /** The same for one step of a row whose payment is started: where the step left the row, against where the model would. */
+    async compareStep(before: SendSwapRow, after: SendSwapRow, seen: SendStepSeen): Promise<void> {
+      try {
+        const next = await stateAfter(before, seen)
+        report.compared(before, { do: afterPayment(after.state) }, { do: next }, after.failureReason)
+      } catch (error) {
+        report.failed(before, error)
       }
     },
   }

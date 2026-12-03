@@ -4984,8 +4984,8 @@ describe('SendSwapService.tick — onPlanned', () => {
       log: (line) => lines.push(line),
       ...override,
     })
-  const fundedWith = async (svc: SendSwapService, value = AMOUNT) => {
-    const outcome = await svc.quote(INVOICE, REFUND_ADDRESS, { clientRefundPubkey: CLIENT_REFUND_PUBKEY })
+  const fundedWith = async (svc: SendSwapService, value = AMOUNT, invoice = INVOICE) => {
+    const outcome = await svc.quote(invoice, REFUND_ADDRESS, { clientRefundPubkey: CLIENT_REFUND_PUBKEY })
     if (!outcome.accepted) throw new Error(`fixture quote refused: ${outcome.reason}`)
     arkade.lockups = [{ txid: 'f1', vout: 0, value }]
     ln.payments.set('pay-1', { id: 'pay-1', status: 'pending' })
@@ -5061,6 +5061,69 @@ describe('SendSwapService.tick — onPlanned', () => {
     ])
     expect(lines[0]).not.toContain(PAYMENT_HASH)
     expect(it.counts()).toMatchObject({ compared: 2, different: 2 })
+  })
+
+  it('is told where each step left a row whose payment is started, and what the node answered', async () => {
+    const told: unknown[] = []
+    const svc = new SendSwapService({
+      store,
+      ln,
+      arkade,
+      limits: { minSats: 500, maxSats: 10_000 },
+      invoicePrefix: 'bc',
+      maxExposedSats: 5_000,
+      totalCommitted: () => store.committedSats(),
+      admission: new AdmissionControl(),
+      now: () => clock,
+      onStepped: async (before, after, seen) => {
+        told.push([before.state, after.state, seen.payment?.status])
+      },
+    })
+    const id = await fundedWith(svc, AMOUNT, FORGED.invoice)
+    await svc.tick(id)
+    expect(told).toEqual([['paid', 'paid', 'pending']])
+    ln.payments.set('pay-1', { id: 'pay-1', status: 'succeeded', preimage: FORGED_PREIMAGE })
+    await svc.tick(id)
+    expect(told[1]).toEqual(['paid', 'claiming', 'succeeded'])
+  })
+
+  it('lets the new model agree on a payment in flight and on one that shows its preimage', async () => {
+    const it = shadow()
+    const svc = new SendSwapService({
+      store,
+      ln,
+      arkade,
+      limits: { minSats: 500, maxSats: 10_000 },
+      invoicePrefix: 'bc',
+      maxExposedSats: 5_000,
+      totalCommitted: () => store.committedSats(),
+      admission: new AdmissionControl(),
+      now: () => clock,
+      onStepped: it.compareStep,
+    })
+    const id = await fundedWith(svc, AMOUNT, FORGED.invoice)
+    await svc.tick(id)
+    ln.payments.set('pay-1', { id: 'pay-1', status: 'succeeded', preimage: FORGED_PREIMAGE })
+    await svc.tick(id)
+    expect(lines).toEqual([])
+    expect(it.counts()).toEqual({ compared: 2, same: 2, different: 0, skipped: 0, failed: 0 })
+  })
+
+  it('logs where a step left a row somewhere the new model would not, with the reason the row was given', async () => {
+    const it = shadow()
+    const svc = watched(async () => undefined)
+    const paid = await svc.tick(await fundedWith(svc))
+    await it.compareStep(
+      paid,
+      { ...paid, state: 'stuck', failureReason: 'a reason' },
+      {
+        canAskByHash: false,
+        payment: { id: 'pay-1', status: 'pending' },
+      },
+    )
+    expect(lines).toEqual([
+      `send_shadow_diff {"swapId":"${paid.id}","state":"paid","old":"stuck","next":"in_flight","note":"a reason"}`,
+    ])
   })
 
   it('counts what it does not compare yet, and a comparison it could not make, without throwing', async () => {

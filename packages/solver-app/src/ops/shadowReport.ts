@@ -35,7 +35,8 @@ export const shadowReport = (name: string, log: (line: string) => void) => {
     counts: (): ShadowCounts => ({ ...counts }),
     skipped: (): void => counted('skipped'),
 
-    compared(row: Row, old: Said, next: Said): void {
+    /** `note` is logged with a difference and is not compared. */
+    compared(row: Row, old: Said, next: Said, note?: string | null): void {
       const oldReason = old.reason ?? undefined
       const nextReason = next.reason ?? undefined
       if (old.do === next.do && oldReason === nextReason) {
@@ -56,6 +57,7 @@ export const shadowReport = (name: string, log: (line: string) => void) => {
           next: next.do,
           ...(oldReason === undefined ? {} : { oldReason }),
           ...(nextReason === undefined ? {} : { nextReason }),
+          ...(note ? { note } : {}),
         })}`,
       )
       counted('compared')
