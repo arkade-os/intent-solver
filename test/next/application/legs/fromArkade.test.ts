@@ -1,8 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import { SendSwapService } from '@arkade-os/solver-corridors/send/orchestrator.js'
-import { FromArkade } from '@arkade-os/solver-next/application/legs/from_arkade.js'
+import {
+  FromArkade,
+  SEND_KEY_ROTATED,
+  SEND_LOCKUP_INSUFFICIENT,
+  SEND_REFUND_ALONE_TOO_EARLY,
+} from '@arkade-os/solver-next/application/legs/from_arkade.js'
+import { Quote } from '@arkade-os/solver-next/domain/swap/quote.js'
 import type { ClientLockupContract, ClientLockupOutput, ClientLockups } from '@arkade-os/solver-next/ports/arkade.js'
-import { quoted, t } from '../../domain/support.js'
+import { btc, quoted, t } from '../../domain/support.js'
 
 const NOW = 1_800_000_000
 const REFUND_OPENS_AT = t(NOW + 100_000)
@@ -26,15 +32,20 @@ const output = (txid: string, value: number, more: Partial<ClientLockupOutput> =
   ...more,
 })
 
-const legOn = (outputs: ClientLockupOutput[], contract = CONTRACT, claimsOutlastTheBatch = false) => {
+const legOn = (
+  outputs: ClientLockupOutput[],
+  contract = CONTRACT,
+  claimsOutlastTheBatch = false,
+  keyStillOurs = true,
+) => {
   const arkade: ClientLockups = {
     available: async () => outputs,
-    claimKeyStillOurs: () => true,
+    claimKeyStillOurs: () => keyStillOurs,
     claimsOutlastTheBatch: () => claimsOutlastTheBatch,
     refundOpensAt: async () => REFUND_OPENS_AT,
     secondsToRefundAlone: () => 4_096,
   }
-  return new FromArkade({ contract: async () => contract }, arkade, () => t(NOW))
+  return new FromArkade({ contract: async () => contract }, arkade)
 }
 const adopted = (...outputs: ClientLockupOutput[]): ClientLockupContract => ({
   ...CONTRACT,
@@ -46,11 +57,11 @@ describe('a client lockup on Arkade', () => {
   it('reports everything held, and separately what a claim can spend', async () => {
     const plain = output('a', 6_000)
     const leg = legOn([plain, output('b', 4_000, { assets: [{}] })])
-    expect(await leg.state(SWAP)).toEqual({ heldSats: 10_000, spendableSats: [6_000], spendable: [plain] })
+    expect(await leg.read(SWAP)).toEqual({ heldSats: 10_000, spendableSats: [6_000], spendable: [plain] })
   })
 
   it('reports an empty address as holding nothing', async () => {
-    expect(await legOn([]).state(SWAP)).toEqual({ heldSats: 0, spendableSats: [], spendable: [] })
+    expect(await legOn([]).read(SWAP)).toEqual({ heldSats: 0, spendableSats: [], spendable: [] })
   })
 })
 
@@ -58,21 +69,21 @@ describe('the moment a payment against the lockup must be over by', () => {
   const whole = output('a', 10_000)
 
   it('is the client refund when nothing expires sooner', async () => {
-    expect(await legOn([whole], adopted(whole)).payDeadline(SWAP, REFUND_OPENS_AT)).toBe(REFUND_OPENS_AT)
+    expect(await legOn([whole], adopted(whole)).payDeadline(SWAP, REFUND_OPENS_AT, t(NOW))).toBe(REFUND_OPENS_AT)
   })
 
   it('is the batch expiry of the outputs that cover the amount, where that comes first', async () => {
     const soon = output('a', 10_000, { expiresAt: NOW + 5_000 })
-    expect(await legOn([soon], adopted(soon)).payDeadline(SWAP, REFUND_OPENS_AT)).toBe(NOW + 5_000)
+    expect(await legOn([soon], adopted(soon)).payDeadline(SWAP, REFUND_OPENS_AT, t(NOW))).toBe(NOW + 5_000)
     const later = output('b', 10_000, { expiresAt: NOW + 9_000 })
-    expect(await legOn([soon, later], { ...CONTRACT, lockedSats: 10_000 }).payDeadline(SWAP, REFUND_OPENS_AT)).toBe(
-      NOW + 9_000,
-    )
+    expect(
+      await legOn([soon, later], { ...CONTRACT, lockedSats: 10_000 }).payDeadline(SWAP, REFUND_OPENS_AT, t(NOW)),
+    ).toBe(NOW + 9_000)
   })
 
   it('ignores the batch expiry where a claim still works after it', async () => {
     const soon = output('a', 10_000, { expiresAt: NOW + 5_000 })
-    expect(await legOn([soon], adopted(soon), true).payDeadline(SWAP, REFUND_OPENS_AT)).toBe(REFUND_OPENS_AT)
+    expect(await legOn([soon], adopted(soon), true).payDeadline(SWAP, REFUND_OPENS_AT, t(NOW))).toBe(REFUND_OPENS_AT)
   })
 
   it.each([
@@ -82,7 +93,52 @@ describe('the moment a payment against the lockup must be over by', () => {
     ['what was locked is not the amount', [whole], { ...adopted(whole), lockedSats: 9_999 }],
     ['nothing was adopted and nothing is there', [], CONTRACT],
   ])('is now, so that nothing is paid, when %s', async (_what, outputs, contract) => {
-    expect(await legOn(outputs, contract).payDeadline(SWAP, REFUND_OPENS_AT)).toBe(NOW)
+    expect(await legOn(outputs, contract).payDeadline(SWAP, REFUND_OPENS_AT, t(NOW))).toBe(NOW)
+  })
+})
+
+describe('a client lockup: what it shows the swap', () => {
+  const fresh = quoted({ at: t(NOW), quote: Quote.of(t(NOW + 3_600), { fee: btc(10n), spreadBps: 0 }) })
+  const funded = fresh.record('from', { state: 'locked', units: 10_000n }, t(NOW))
+  const whole = output('a', 10_000)
+  // Refunding alone takes 4,096 s, so the refund we quoted has to open sooner than that.
+  const taken = { ...adopted(whole), quotedRefundOpensAt: NOW + 4_000 }
+
+  it('is pending until exactly the amount is there, then locked', async () => {
+    expect(await legOn([]).observe(fresh, t(NOW))).toEqual({ state: 'pending' })
+    expect(await legOn([output('a', 4_000)]).observe(fresh, t(NOW))).toEqual({ state: 'pending' })
+    expect(await legOn([whole]).observe(fresh, t(NOW))).toEqual({ state: 'locked', units: 10_000n })
+  })
+
+  it('is unusable when it holds too much, saying what the client has to take back', async () => {
+    expect(await legOn([output('a', 10_001)]).observe(fresh, t(NOW))).toEqual({
+      state: 'unusable',
+      reason: 'overfunded lockup: 10001 > 10000 sats',
+      units: 10_001n,
+    })
+  })
+
+  it('once adopted, is locked until the moment a payment against it must be over by', async () => {
+    expect(await legOn([whole], taken).observe(funded, t(NOW))).toEqual({
+      state: 'locked',
+      units: 10_000n,
+      expiresAt: REFUND_OPENS_AT,
+    })
+  })
+
+  it.each([
+    ['our claim key was rotated', taken, false, SEND_KEY_ROTATED],
+    ['the client could refund alone before the quoted refund', adopted(whole), true, SEND_REFUND_ALONE_TOO_EARLY],
+    ['less than the amount is locked', { ...taken, lockedSats: 9_999 }, true, SEND_LOCKUP_INSUFFICIENT],
+  ] as const)('is unusable when %s', async (_what, contract, keyStillOurs, reason) => {
+    expect(await legOn([whole], contract, false, keyStillOurs).observe(funded, t(NOW))).toEqual({
+      state: 'unusable',
+      reason,
+    })
+  })
+
+  it('says nothing once the payment is started', async () => {
+    expect(await legOn([whole], taken).observe(funded.startFill(t(NOW)), t(NOW))).toEqual({ state: 'unknown' })
   })
 })
 
@@ -139,7 +195,7 @@ describe('the pay deadline against production', () => {
         batchReady && lockupOutpoints !== null
           ? [...outputs, ...swept.filter((late) => !outputs.some((seen) => seen.txid === late.txid))]
           : outputs
-      const ours = await legOn(reachable, contract, claimsOutlastTheBatch).payDeadline(SWAP, REFUND_OPENS_AT)
+      const ours = await legOn(reachable, contract, claimsOutlastTheBatch).payDeadline(SWAP, REFUND_OPENS_AT, t(NOW))
       if (ours !== expected)
         throw new Error(
           `lockup ${i}: ours ${ours}, today ${expected}: ${JSON.stringify({ row, outputs, batchReady, network })}`,

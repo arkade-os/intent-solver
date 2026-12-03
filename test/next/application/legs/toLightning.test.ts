@@ -25,9 +25,9 @@ const filling = (hashlock: Hashlock = HASH): Swap =>
     from: { rail: 'arkade', amount: btc(10_000n), contract: 'vhtlc', version: null },
     to: { rail: 'lightning', amount: btc(9_990n), contract: 'lightning', version: null },
   })
-    .markFunded(t(1_001), ref('lockup:0'), t(9_000))
+    .record('from', { state: 'locked', units: 10_000n, reference: ref('lockup:0'), expiresAt: t(9_000) }, t(1_001))
     .startFill(t(1_002))
-const sent = (): Swap => filling().recordFact('to', { funding: ref('pay-1') })
+const sent = (): Swap => filling().record('to', { state: 'pending', reference: ref('pay-1') }, t(1_002))
 
 /** A node that answers what it is told to and remembers what it was asked. */
 const nodeSaying = (answers: { payment?: Partial<PaymentResult> | Error; htlc?: SendHtlcState | null | Error }) => {
@@ -69,16 +69,16 @@ describe('a payment from our Lightning node', () => {
     const { invoice, paymentHash } = node.forgeInvoice(9_990)
     const leg = new ToLightning(node)
     const swap = filling(Hashlock.of(paymentHash))
-    const { id, payment } = await leg.pay(swap, { ...ORDER, invoice })
+    const { id, payment } = await leg.fill(swap, { ...ORDER, invoice })
     expect(payment.status).toBe('paid')
     expect(Hashlock.ofPreimage(payment.preimage!)).toBe(paymentHash)
-    expect(await leg.state(swap.recordFact('to', { funding: id }))).toEqual(payment)
+    expect(await leg.read(swap.record('to', { state: 'pending', reference: id }, t(1_002)))).toEqual(payment)
   })
 
   it('reports a payment the node could not route as failed', async () => {
     const stranger = new FakeLightningBackend(join(dir, 'other.json'), 'bcrt', () => 1_000)
     const { invoice, paymentHash } = stranger.forgeInvoice(9_990)
-    const { payment } = await new ToLightning(node).pay(filling(Hashlock.of(paymentHash)), { ...ORDER, invoice })
+    const { payment } = await new ToLightning(node).fill(filling(Hashlock.of(paymentHash)), { ...ORDER, invoice })
     expect(payment).toEqual({ status: 'failed', ...NOTHING })
   })
 })
@@ -86,17 +86,17 @@ describe('a payment from our Lightning node', () => {
 describe('paying', () => {
   it('sends the order with the key production uses for the swap', async () => {
     const { leg, orders } = nodeSaying({})
-    expect(await leg.pay(filling(), ORDER)).toEqual({ id: 'pay-1', payment: { status: 'in_flight', ...NOTHING } })
+    expect(await leg.fill(filling(), ORDER)).toEqual({ id: 'pay-1', payment: { status: 'in_flight', ...NOTHING } })
     expect(orders).toEqual([{ ...ORDER, idempotencyKey: `swap-${HASH}` }])
   })
 
   it('lets a failure through', async () => {
-    await expect(nodeSaying({ payment: DOWN }).leg.pay(filling(), ORDER)).rejects.toThrow('node unreachable')
+    await expect(nodeSaying({ payment: DOWN }).leg.fill(filling(), ORDER)).rejects.toThrow('node unreachable')
   })
 
   it.each(['22'.repeat(32), 'not a preimage'])('refuses a paid answer whose preimage is %s', async (preimage) => {
     const { leg } = nodeSaying({ payment: { status: 'succeeded', preimage } })
-    await expect(leg.pay(filling(), ORDER)).rejects.toThrow(RuleViolated)
+    await expect(leg.fill(filling(), ORDER)).rejects.toThrow(RuleViolated)
   })
 })
 
@@ -116,24 +116,24 @@ describe('the state of a payment with its id on record', () => {
     ['something new', {}, { status: 'unknown', ...NOTHING }],
   ] as const)('a node saying %s %o', async (status, more, expected) => {
     const { leg, asked } = nodeSaying({ payment: { status: status as never, ...more }, htlc: null })
-    expect(await leg.state(sent())).toEqual(expected)
+    expect(await leg.read(sent())).toEqual(expected)
     expect(asked).toEqual(['payment pay-1'])
   })
 
   it.each(['22'.repeat(32), 'not a preimage'])('refuses a preimage that is %s', async (preimage) => {
     const { leg } = nodeSaying({ payment: { status: 'succeeded', preimage } })
-    await expect(leg.state(sent())).rejects.toThrow(RuleViolated)
+    await expect(leg.read(sent())).rejects.toThrow(RuleViolated)
   })
 
   it('lets a failed read through', async () => {
-    await expect(nodeSaying({ payment: DOWN }).leg.state(sent())).rejects.toThrow('node unreachable')
+    await expect(nodeSaying({ payment: DOWN }).leg.read(sent())).rejects.toThrow('node unreachable')
   })
 })
 
 describe('the state of a payment with no id on record', () => {
   it('is unknown when the node cannot be asked by hash, and nothing is asked', async () => {
     const { leg, asked } = nodeSaying({})
-    expect(await leg.state(filling())).toEqual({ status: 'unknown', ...NOTHING })
+    expect(await leg.read(filling())).toEqual({ status: 'unknown', ...NOTHING })
     expect(asked).toEqual([])
   })
 
@@ -149,16 +149,56 @@ describe('the state of a payment with no id on record', () => {
     [{ status: 'something new' }, { status: 'unknown', ...NOTHING }],
   ] as const)('a node holding %o against the hash', async (htlc, expected) => {
     const { leg, asked } = nodeSaying({ htlc: htlc as SendHtlcState | null })
-    expect(await leg.state(filling())).toEqual(expected)
+    expect(await leg.read(filling())).toEqual(expected)
     expect(asked).toEqual([`htlc ${HASH}`])
   })
 
   it('does not take a node that cannot answer for a node that holds nothing', async () => {
-    await expect(nodeSaying({ htlc: DOWN }).leg.state(filling())).rejects.toThrow('node unreachable')
+    await expect(nodeSaying({ htlc: DOWN }).leg.read(filling())).rejects.toThrow('node unreachable')
   })
 
   it('refuses a preimage that does not open the hashlock', async () => {
     const { leg } = nodeSaying({ htlc: { status: 'settled', preimage: '22'.repeat(32) } })
-    await expect(leg.state(filling())).rejects.toThrow('does not open the hashlock')
+    await expect(leg.read(filling())).rejects.toThrow('does not open the hashlock')
+  })
+})
+
+describe('a payment from our node: what it shows the swap before it is sent', () => {
+  const BLOCKS = { finalHop: 40, worstRouteHint: 144, bestRouteHint: 18, routeBudget: 432, nodeCapsTheRoute: true }
+  const funded = (): Swap => sent().abortFill(t(1_003))
+  const legWith = (blocks = BLOCKS) =>
+    new ToLightning(
+      { payInvoice: async () => Promise.reject(DOWN), getPayment: async () => Promise.reject(DOWN) },
+      {
+        of: async () => blocks,
+      },
+    )
+
+  it('is pending, with the shortest HTLC the invoice can be paid with as the time our money could be out', async () => {
+    expect(await legWith().observe(funded(), t(1_500))).toEqual({
+      state: 'pending',
+      expiresAt: 1_500 + (40 + 18 + 1) * 600,
+      refundAloneAfter: undefined,
+    })
+  })
+
+  it('counts the worst route hint and the whole route budget for a node that cannot cap the route', async () => {
+    expect(await legWith({ ...BLOCKS, nodeCapsTheRoute: false }).observe(funded(), t(1_500))).toEqual({
+      state: 'pending',
+      expiresAt: 1_500 + (40 + 144 + 1) * 600,
+      refundAloneAfter: (40 + 144 + 432) * 600,
+    })
+  })
+
+  it('is unusable when the invoice has under two minutes left', async () => {
+    expect(await legWith().observe(funded(), t(1_881))).toEqual({
+      state: 'unusable',
+      reason: 'refused to pay: invoice_expires_too_soon',
+    })
+    expect((await legWith().observe(funded(), t(1_880))).state).toBe('pending')
+  })
+
+  it('says nothing once the payment is started', async () => {
+    expect(await legWith().observe(filling(), t(1_500))).toEqual({ state: 'unknown' })
   })
 })

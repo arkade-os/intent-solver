@@ -3,10 +3,7 @@ import type { LegState, Observation } from '../domain/swap/leg.js'
 import { next, type FillWindows, type Seen, type Step } from '../domain/swap/next.js'
 import type { Swap } from '../domain/swap/swap.js'
 import { SwapState } from '../domain/swap/swap_state.js'
-
-export interface LegReader {
-  observe(swap: Swap, now: UnixSeconds): Promise<Observation>
-}
+import type { LegReader } from './legs/leg.js'
 
 export interface Looked {
   readonly swap: Swap

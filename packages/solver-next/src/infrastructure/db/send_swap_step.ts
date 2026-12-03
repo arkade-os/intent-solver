@@ -1,15 +1,6 @@
-import type { FillRefusal, FillWindows } from '../domain/swap/next.js'
-import type { Swap } from '../domain/swap/swap.js'
-import type { Looked } from './look.js'
-
-const MINUTE = 60
-
-/** Lightning send: the client's lockup on Arkade (`FromArkade`) against our payment of their invoice (`ToLightning`). */
-export const SEND_WINDOWS: FillWindows = {
-  timeToSettle: 90 * MINUTE,
-  spareAfterRefundOpens: 120 * MINUTE,
-  spareAfterRefundAlone: 120 * MINUTE,
-}
+import type { Looked } from '../../application/look.js'
+import type { FillRefusal } from '../../domain/swap/next.js'
+import type { Swap } from '../../domain/swap/swap.js'
 
 // The words clients and logs already see. A lockup short of the amount is refused by its leg, in its own words.
 const REFUSED_TO_PAY: Partial<Record<FillRefusal, string>> = {

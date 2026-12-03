@@ -1,8 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { maxRoutingFeeSats } from '@arkade-os/solver-core/core/limits.js'
 import {
-  deadlineContainsHtlc,
-  evaluateSendPayment,
   hintCltvBlocks,
   lockupDeadlineFor,
   payableCltvBlocks,
@@ -14,17 +12,13 @@ import {
   blocksThePaymentMayTake,
   clientMayRefundAloneEarly,
   lockupDeadline,
-  routeMayOutliveTheRefund,
   routingFeeCapSats,
-  tooFewBlocksForTheHtlc,
   tooSoonToBelieveNoRecord,
-  whatStopsThePayment,
   whatToDoWithTheLockup,
   type HtlcBlocks,
   type LockupRules,
-  type PayTerms,
-} from '@arkade-os/solver-next/domain/swap/lightning_send.js'
-import { t } from '../support.js'
+} from '@arkade-os/solver-next/application/legs/lightning_send_rules.js'
+import { t } from '../../domain/support.js'
 
 const MINUTE = 60
 const HOUR = 60 * MINUTE
@@ -38,14 +32,6 @@ const BLOCKS: HtlcBlocks = {
   routeBudget: 432,
   nodeCapsTheRoute: true,
 }
-const terms = (override: Partial<PayTerms> = {}): PayTerms => ({
-  invoiceExpiresAt: after(30 * MINUTE),
-  refundOpensAt: after(100 * HOUR),
-  lockedSats: 10_000,
-  expectedSats: 10_000,
-  blocks: BLOCKS,
-  ...override,
-})
 const rules = (override: Partial<LockupRules> = {}): LockupRules => ({
   amountSats: 10_000,
   maxOutputs: 4,
@@ -99,27 +85,7 @@ describe('the client lockup of a Lightning send', () => {
   })
 })
 
-describe('paying the invoice of a Lightning send', () => {
-  it('is allowed when the lockup covers it and there is time for everything', () => {
-    expect(whatStopsThePayment(terms(), NOW)).toBeNull()
-  })
-
-  it.each([
-    [{ lockedSats: 9_999 }, 'lockup_insufficient'],
-    [{ expectedSats: 0 }, 'lockup_insufficient'],
-    [{ lockedSats: Number.NaN }, 'lockup_insufficient'],
-    [{ invoiceExpiresAt: NOW }, 'invoice_expired'],
-    [{ invoiceExpiresAt: after(2 * MINUTE - 1) }, 'invoice_expires_too_soon'],
-    [{ refundOpensAt: after(90 * MINUTE - 1) }, 'claim_window_too_short'],
-    [{ refundOpensAt: after(2 * HOUR + 40 * 10 * MINUTE) }, 'cltv_budget_too_short'],
-    [
-      { blocks: { ...BLOCKS, nodeCapsTheRoute: false }, refundOpensAt: after(50 * HOUR) },
-      'uncapped_route_deadline_too_short',
-    ],
-  ] as const)('stops on %o with %s', (override, refusal) => {
-    expect(whatStopsThePayment(terms(override), NOW)).toBe(refusal)
-  })
-
+describe('the payment of a Lightning send', () => {
   it('caps the payment so its HTLC is over two hours before the refund opens', () => {
     expect(blocksThePaymentMayTake(BLOCKS, after(2 * HOUR + 100 * 10 * MINUTE), NOW)).toBe(100)
     expect(blocksThePaymentMayTake(BLOCKS, after(1_000 * HOUR), NOW)).toBe(40 + 432)
@@ -184,28 +150,8 @@ describe('the Lightning send rules against production', () => {
       ])
       const refundOpensAt = after(around(next() < 0.7 ? untilRefund : 400 * HOUR))
       const invoiceExpiresAt = after(around(pick([0, 2 * MINUTE, 17 * MINUTE, HOUR, HOUR])))
-      const expectedSats = pick([10_000, 10_000, 10_000, 1, 0, -5, Number.NaN])
-      const lockedSats = pick([10_000, 10_000, 10_000, 9_999, 10_001, 0, Number.NaN, Number.POSITIVE_INFINITY])
-
-      const today = evaluateSendPayment({
-        ...cltv,
-        invoiceExpiresAt,
-        refundLocktime: refundOpensAt,
-        lockedSats,
-        expectedSats,
-        now: NOW,
-      })
-      const ours = whatStopsThePayment({ invoiceExpiresAt, refundOpensAt, lockedSats, expectedSats, blocks }, NOW)
-      same(ours, today.pay ? null : today.reason, `payment ${i}`)
-      reached.add(ours ?? 'pay')
       const cap = payableCltvBlocks(cltv, refundOpensAt, NOW)
       same(blocksThePaymentMayTake(blocks, refundOpensAt, NOW), cap, `cap ${i}`)
-      same(
-        routeMayOutliveTheRefund(blocks, refundOpensAt, NOW),
-        !cltv.enforcesRouteCltv && !deadlineContainsHtlc(cltv, refundOpensAt, NOW),
-        `route ${i}`,
-      )
-      same(tooFewBlocksForTheHtlc(blocks, refundOpensAt, NOW), cap <= cltv.minFinalCltvBlocks + hint, `blocks ${i}`)
 
       const amountSats = pick([10_000, 1, 4_999, 5_001, 123_457, 1_000_000])
       same(routingFeeCapSats(amountSats), maxRoutingFeeSats(amountSats), `fee cap ${i}`)
@@ -265,20 +211,13 @@ describe('the Lightning send rules against production', () => {
 
     expect([...reached].sort()).toEqual([
       'adopt',
-      'claim_window_too_short',
-      'cltv_budget_too_short',
       'invoice expired before funding completed',
-      'invoice_expired',
-      'invoice_expires_too_soon',
       'lockup arrived after the funding deadline',
       'lockup funded in N outputs, over N',
       'lockup funded on an asset vtxo a claim cannot spend: N held, N spendable',
       'lockup timeout',
       'lockup timeout with partial N sats',
-      'lockup_insufficient',
       'overfunded lockup: N > N sats',
-      'pay',
-      'uncapped_route_deadline_too_short',
       'wait',
     ])
   }, 60_000)

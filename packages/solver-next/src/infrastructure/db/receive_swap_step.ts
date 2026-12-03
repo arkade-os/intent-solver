@@ -1,22 +1,10 @@
-import { FILL_NEVER_SEEN, type FillRefusal, type FillWindows } from '../domain/swap/next.js'
-import type { Swap } from '../domain/swap/swap.js'
-import { EMPTY_LOCKUP_GRACE, RECEIVE_LOCKUP_GONE } from './legs/to_arkade.js'
-import type { Looked } from './look.js'
-
-export { EMPTY_LOCKUP_GRACE, RECEIVE_LOCKUP_GONE }
-
-const MINUTE = 60
+import type { Looked } from '../../application/look.js'
+import { FILL_NEVER_SEEN, type FillRefusal } from '../../domain/swap/next.js'
+import type { Swap } from '../../domain/swap/swap.js'
 
 export const RECEIVE_INVOICE_NEVER_ARMED = 'invoice expired before it was ever armed'
 export const RECEIVE_FUNDING_LOST =
   'funding response lost; refund deadline reached with no lockup adopted — review for a stray lockup'
-
-/** Lightning receive: the client's hold invoice (`FromLightning`) against our lockup on Arkade (`ToArkade`). */
-export const RECEIVE_WINDOWS: FillWindows = {
-  timeToSettle: 90 * MINUTE,
-  spareAfterRefundOpens: 15 * MINUTE,
-  spareAfterRefundAlone: 30 * MINUTE,
-}
 
 // The words clients and logs already see.
 const REFUSED_TO_FUND: Record<FillRefusal, string> = {

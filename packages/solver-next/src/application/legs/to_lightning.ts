@@ -3,7 +3,7 @@ import { RuleViolated } from '../../domain/shared/error.js'
 import type { UnixSeconds } from '../../domain/shared/time.js'
 import { Preimage, type Hashlock } from '../../domain/swap/hashlock.js'
 import { Reference, type Observation } from '../../domain/swap/leg.js'
-import { SECONDS_PER_BLOCK, SHORTEST_INVOICE_LIFE_LEFT, type HtlcBlocks } from '../../domain/swap/lightning_send.js'
+import { SECONDS_PER_BLOCK, SHORTEST_INVOICE_LIFE_LEFT, type HtlcBlocks } from './lightning_send_rules.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import {
   PaymentResultStatus,
@@ -12,6 +12,7 @@ import {
   type PayingNode,
   type PaymentResult,
 } from '../../ports/lightning.js'
+import type { LegReader } from './leg.js'
 
 export const SEND_INVOICE_EXPIRES_TOO_SOON = 'refused to pay: invoice_expires_too_soon'
 
@@ -61,7 +62,7 @@ const wellFormed = (revealed: string): Preimage | null => {
 }
 
 /** The `to` leg of a Lightning send: our node pays the client's invoice and learns the preimage. */
-export class ToLightning {
+export class ToLightning implements LegReader {
   constructor(
     private readonly node: PayingNode,
     private readonly blocks?: { of(swap: Swap): Promise<HtlcBlocks> },
@@ -85,10 +86,10 @@ export class ToLightning {
     }
   }
 
-  async state(swap: Swap): Promise<Payment> {
+  async read(swap: Swap): Promise<Payment> {
     const hash = hashOf(swap)
     const id = swap.to.fact('funding')
-    if (id !== null) return this.read(swap, await this.node.getPayment(id))
+    if (id !== null) return this.judged(swap, await this.node.getPayment(id))
     // A crash between paying and recording the id leaves only the hash to ask by.
     if (!this.node.getSendHtlcState) return payment(PaymentStatus.Unknown)
     const htlc = await this.node.getSendHtlcState(hash)
@@ -106,14 +107,14 @@ export class ToLightning {
     }
   }
 
-  /** A throw does not mean nothing was sent: read the state again. Record the id before anything else. */
-  async pay(swap: Swap, order: PayOrder): Promise<{ id: Reference; payment: Payment }> {
+  /** A throw does not mean nothing was sent: read it again. Record the id before anything else. */
+  async fill(swap: Swap, order: PayOrder): Promise<{ id: Reference; payment: Payment }> {
     // The key production already sends, so a payment started by today's code is not paid again.
     const result = await this.node.payInvoice({ ...order, idempotencyKey: `swap-${hashOf(swap)}` })
-    return { id: Reference.of(result.id), payment: this.read(swap, result) }
+    return { id: Reference.of(result.id), payment: this.judged(swap, result) }
   }
 
-  private read(swap: Swap, seen: PaymentResult): Payment {
+  private judged(swap: Swap, seen: PaymentResult): Payment {
     switch (seen.status) {
       case PaymentResultStatus.Succeeded:
         return payment(PaymentStatus.Paid, {

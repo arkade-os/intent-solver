@@ -46,7 +46,16 @@ const FACT_SEEN = { pending: 'funding', locked: 'funding', claimed: 'claim', ref
 
 export class Swap {
   private constructor(
-    private readonly props: SwapProps,
+    readonly id: SwapId,
+    readonly rfqId: RfqId | null,
+    readonly quote: Quote,
+    /** Null for offers. */
+    readonly hashlock: Hashlock | null,
+    readonly preimage: Preimage | null,
+    readonly from: Leg,
+    readonly to: Leg,
+    readonly outcome: SwapOutcome | null,
+    private readonly reason: string | null,
     /** What the store held at load. */
     readonly version: number,
   ) {}
@@ -57,83 +66,37 @@ export class Swap {
       throw new InvalidValue(`swap ${args.id}: a hashlock is required unless the swap is an offer`)
     }
     if (args.quote.expiredAt(args.at)) throw new RuleViolated(`swap ${args.id}: quote expired at creation`)
-    return new Swap(
-      {
-        id: args.id,
-        rfqId: args.rfqId,
-        quote: args.quote,
-        hashlock: args.hashlock,
-        preimage: null,
-        from: Leg.open(Side.From, args.from, args.at),
-        to: Leg.open(Side.To, args.to, args.at),
-        outcome: null,
-        outcomeReason: null,
-      },
-      0,
-    )
+    const from = Leg.open(Side.From, args.from, args.at)
+    const to = Leg.open(Side.To, args.to, args.at)
+    return new Swap(args.id, args.rfqId, args.quote, args.hashlock, null, from, to, null, null, 0)
   }
 
   static restore(props: SwapProps, version: number): Swap {
-    return new Swap(props, version)
+    const { id, rfqId, quote, hashlock, preimage, from, to, outcome, outcomeReason } = props
+    return new Swap(id, rfqId, quote, hashlock, preimage, from, to, outcome, outcomeReason, version)
   }
 
-  get id(): SwapId {
-    return this.props.id
-  }
-  get rfqId(): RfqId | null {
-    return this.props.rfqId
-  }
-  get quote(): Quote {
-    return this.props.quote
-  }
-  get hashlock(): Hashlock | null {
-    return this.props.hashlock
-  }
-  get preimage(): Preimage | null {
-    return this.props.preimage
-  }
-  get from(): Leg {
-    return this.props.from
-  }
-  get to(): Leg {
-    return this.props.to
-  }
-  get outcome(): SwapOutcome | null {
-    return this.props.outcome
-  }
   get snapshot(): SwapProps {
-    return this.props
+    const { id, rfqId, quote, hashlock, preimage, from, to, outcome } = this
+    return { id, rfqId, quote, hashlock, preimage, from, to, outcome, outcomeReason: this.reason }
   }
+
   get isOffer(): boolean {
-    return this.props.hashlock === null
+    return this.hashlock === null
   }
 
   get outcomeReason(): string | null {
-    if (this.props.outcome !== null) return this.props.outcomeReason
+    if (this.outcome !== null) return this.reason
     return this.legsState === null ? `legs ${this.from.state}/${this.to.state} contradict each other` : null
   }
 
   // The fallback is only reached by a restored row whose legs disagree: no command produces one.
   get state(): SwapState {
-    return this.props.outcome ?? this.legsState ?? SwapOutcome.Stuck
+    return this.outcome ?? this.legsState ?? SwapOutcome.Stuck
   }
 
   get exposed(): boolean {
     return SwapState.isExposed(this.state)
-  }
-
-  /** Whether a leg may be recorded in `state` now: its own moves, and the pair it would form. */
-  allows(side: Side, state: LegState): boolean {
-    return this.blocked(side, state) === null
-  }
-
-  /** The client's deposit is visible but not final yet. */
-  markFundingSeen(at: UnixSeconds, funding?: Reference): Swap {
-    return this.move(Side.From, 'locking', at, noted(FactKind.Funding, funding))
-  }
-
-  markFunded(at: UnixSeconds, funding?: Reference, expiresAt: UnixSeconds | null = null): Swap {
-    return this.move(Side.From, 'locked', at, noted(FactKind.Funding, funding), expiresAt)
   }
 
   /** Call this before sending on the rail, so a crash in between still leaves the payout on record. */
@@ -153,53 +116,16 @@ export class Swap {
     return this.move(Side.To, 'pending', at)
   }
 
-  markToLocked(at: UnixSeconds, funding?: Reference, expiresAt: UnixSeconds | null = null): Swap {
-    return this.move(Side.To, 'locked', at, noted(FactKind.Funding, funding), expiresAt)
-  }
-
-  markFilled(at: UnixSeconds, preimage: Preimage, claim?: Reference): Swap {
-    const claimed = this.move(Side.To, 'claimed', at, noted(FactKind.Claim, claim))
-    if (this.hashlock === null) throw this.againstRule('an offer has no preimage')
-    if (!Preimage.opens(preimage, this.hashlock)) throw this.againstRule('the preimage does not open the hashlock')
-    return claimed.with({ preimage })
-  }
-
   startSettle(at: UnixSeconds, claim?: Reference): Swap {
     return this.move(Side.From, 'claiming', at, noted(FactKind.Claim, claim))
-  }
-
-  markSettled(at: UnixSeconds, claim?: Reference): Swap {
-    return this.move(Side.From, 'claimed', at, noted(FactKind.Claim, claim))
   }
 
   startRefund(at: UnixSeconds, refund?: Reference): Swap {
     return this.move(Side.To, 'refunding', at, noted(FactKind.Refund, refund))
   }
 
-  markRefunded(at: UnixSeconds, refund?: Reference): Swap {
-    return this.move(Side.To, 'refunded', at, noted(FactKind.Refund, refund))
-  }
-
   startClientRefund(at: UnixSeconds, refund?: Reference): Swap {
     return this.move(Side.From, 'refunding', at, noted(FactKind.Refund, refund))
-  }
-
-  markClientRefunded(at: UnixSeconds, refund?: Reference): Swap {
-    return this.move(Side.From, 'refunded', at, noted(FactKind.Refund, refund))
-  }
-
-  /** The one transaction of an offer takes the client's deposit and pays them, so both legs end at once. */
-  markOfferFilled(at: UnixSeconds, fill?: Reference): Swap {
-    if (!this.isOffer) throw this.againstRule('only an offer is filled in one transaction')
-    if (this.outcome !== null || this.legsState !== 'filling') throw this.illegal(`cannot fill while ${this.state}`)
-    const claim = noted(FactKind.Claim, fill)
-    return this.with({ from: this.from.moveTo('claimed', at, claim), to: this.to.moveTo('claimed', at, claim) })
-  }
-
-  /** A fact learned later, or a replacement for one. The leg stays where it is. */
-  recordFact(side: Side, facts: LegFacts): Swap {
-    const leg = this[side]
-    return leg.knows(facts) ? this : this.with({ [side]: leg.record(facts) })
   }
 
   /**
@@ -313,16 +239,10 @@ export class Swap {
     return this.legsState === null ? this.againstRule(`legs ${this.from.state}/${this.to.state} make no sense`) : null
   }
 
-  private move(
-    side: Side,
-    state: LegState,
-    at: UnixSeconds,
-    facts: LegFacts = {},
-    expiresAt: UnixSeconds | null = null,
-  ): Swap {
+  private move(side: Side, state: LegState, at: UnixSeconds, facts: LegFacts = {}): Swap {
     const blocked = this.blocked(side, state)
     if (blocked !== null) throw blocked
-    return this.with({ [side]: this[side].moveTo(state, at, facts, expiresAt) })
+    return this.with({ [side]: this[side].moveTo(state, at, facts) })
   }
 
   private blocked(side: Side, state: LegState): DomainError | null {
@@ -339,7 +259,7 @@ export class Swap {
   }
 
   private with(changes: Partial<SwapProps>): Swap {
-    return new Swap({ ...this.props, ...changes }, this.version)
+    return Swap.restore({ ...this.snapshot, ...changes }, this.version)
   }
 
   private illegal(why: string): DomainError {

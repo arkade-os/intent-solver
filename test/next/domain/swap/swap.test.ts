@@ -7,7 +7,14 @@ import {
 } from '@arkade-os/solver-next/domain/shared/error.js'
 import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
 import { Hashlock, Preimage } from '@arkade-os/solver-next/domain/swap/hashlock.js'
-import { ContractKind, Leg, type LegState, type LegTerms, type Side } from '@arkade-os/solver-next/domain/swap/leg.js'
+import {
+  ContractKind,
+  Leg,
+  type LegState,
+  type LegTerms,
+  type Observation,
+  type Side,
+} from '@arkade-os/solver-next/domain/swap/leg.js'
 import { Quote } from '@arkade-os/solver-next/domain/swap/quote.js'
 import { Swap, type NewSwap } from '@arkade-os/solver-next/domain/swap/swap.js'
 import { SwapState } from '@arkade-os/solver-next/domain/swap/swap_state.js'
@@ -43,10 +50,18 @@ type Step = (swap: Swap) => Swap
 
 const run = (swap: Swap, ...steps: Step[]): Swap => steps.reduce((current, step) => step(current), swap)
 
-const funded: Step = (swap) => swap.markFunded(t(2))
+const seen =
+  (side: Side, observation: Observation, at = 9): Step =>
+  (swap) =>
+    swap.record(side, observation, t(at))
+
+const funded = seen('from', { state: 'locked', units: 1_000n }, 2)
 const filling: Step = (swap) => swap.startFill(t(3))
-const filled: Step = (swap) => swap.markFilled(t(4), SECRET)
-const toLocked: Step = (swap) => swap.markToLocked(t(3))
+const filled = seen('to', { state: 'claimed', preimage: SECRET }, 4)
+const toLocked = seen('to', { state: 'locked' }, 3)
+const settled = seen('from', { state: 'claimed' }, 6)
+const refunded = seen('to', { state: 'refunded' }, 5)
+const clientRefunded = seen('from', { state: 'refunded' }, 6)
 const stuck: Step = (swap) => swap.stick('x')
 const onArkade = (): Swap => quoted({ to: leg('vhtlc') })
 
@@ -76,7 +91,7 @@ describe('Swap.quote', () => {
 describe('a swap', () => {
   it('walks to settled one step at a time, leaving each earlier swap as it was', () => {
     const start = quoted()
-    const steps: Step[] = [funded, filling, filled, (swap) => swap.startSettle(t(5)), (swap) => swap.markSettled(t(6))]
+    const steps: Step[] = [funded, filling, filled, (swap) => swap.startSettle(t(5)), settled]
     const states: string[] = []
     const end = steps.reduce((swap, step) => {
       const next = step(swap)
@@ -87,70 +102,29 @@ describe('a swap', () => {
     expect([start.state, end.preimage, end.exposed]).toEqual(['quoted', SECRET, false])
   })
 
-  it('moves the leg each step names and files the reference under the right fact', () => {
-    const seen = quoted().markFundingSeen(t(2), ref('deposit'))
-    expect([seen.state, seen.from.state, seen.from.fact('funding')]).toEqual(['quoted', 'locking', 'deposit'])
-
-    const locked = onArkade().markFunded(t(2), ref('in'), t(900)).markToLocked(t(3), ref('out'), t(800))
-    expect([locked.from.state, locked.to.state, locked.state]).toEqual(['locked', 'locked', 'awaiting_claim'])
-    expect([locked.from.fact('funding'), locked.from.expiresAt]).toEqual(['in', 900])
-    expect([locked.to.fact('funding'), locked.to.expiresAt]).toEqual(['out', 800])
-
+  it('moves the leg each act names and files the reference under the right fact', () => {
+    const locked = run(onArkade(), funded, toLocked)
     const refunding = locked.startRefund(t(4), ref('back'))
-    expect([refunding.from.state, refunding.to.state]).toEqual(['locked', 'refunding'])
-    expect([refunding.to.fact('refund'), refunding.to.fact('funding')]).toEqual(['back', 'out'])
-
-    const refunded = refunding.markRefunded(t(5))
-    expect([refunded.from.state, refunded.to.state, refunded.state]).toEqual(['locked', 'refunded', 'refunded'])
-
-    const claimed = locked.markFilled(t(4), SECRET, ref('claim'))
-    expect([claimed.to.fact('claim'), claimed.startSettle(t(5), ref('collect')).from.fact('claim')]).toEqual([
-      'claim',
-      'collect',
+    expect([refunding.from.state, refunding.to.state, refunding.to.fact('refund')]).toEqual([
+      'locked',
+      'refunding',
+      'back',
     ])
-  })
-
-  it('refuses a move the leg does not allow, and a pair of legs that makes no sense', () => {
-    expect(() => quoted().markRefunded(t(2))).toThrow(IllegalTransition)
-    expect(() => quoted().startFill(t(2))).toThrow('legs pending/locking make no sense')
-    expect([
-      quoted().allows('to', 'refunded'),
-      quoted().allows('to', 'locking'),
-      quoted().allows('from', 'locked'),
-    ]).toEqual([false, false, true])
-  })
-
-  it('takes only the preimage that opens the hashlock, and collects only once it is known', () => {
-    const paying = run(quoted(), funded, filling)
-    expect(() => paying.markFilled(t(9), OTHER_SECRET)).toThrow('does not open the hashlock')
-    // The legs alone would allow this pair once `to` is claimed; without the preimage there is nothing to claim with.
-    const blind = Swap.restore({ ...filled(paying).snapshot, preimage: null }, 3)
-    expect(() => blind.startSettle(t(9))).toThrow('before the preimage is known')
-    expect(() => stuck(quoted()).markSettled(t(9))).toThrow('before the preimage is known')
-  })
-
-  it('records a fact without moving, and is the same swap when the fact is already on record', () => {
-    const start = quoted().markFunded(t(2), ref('a'))
-    const bumped = start.recordFact('from', { funding: ref('b') })
-    expect([bumped.state, bumped.from.fact('funding'), bumped.from.since]).toEqual(['funded', 'b', 2])
-    expect(start.recordFact('from', { funding: ref('a') })).toBe(start)
-  })
-
-  it('keeps the reference of every step that ends or unwinds a leg', () => {
-    const settled = run(quoted(), funded, filling, filled).startSettle(t(5)).markSettled(t(6), ref('collected'))
-    expect(settled.from.fact('claim')).toBe('collected')
-    const back = run(onArkade(), funded, toLocked).startRefund(t(4)).markRefunded(t(5), ref('ours-back'))
-    expect(back.to.fact('refund')).toBe('ours-back')
+    expect(filled(locked).startSettle(t(5), ref('collect')).from.fact('claim')).toBe('collect')
+    expect(funded(quoted()).startFill(t(3), ref('pay')).to.fact('funding')).toBe('pay')
     const released = funded(quoted()).refuse('x').startClientRefund(t(5), ref('sent'))
-    expect([
-      released.from.fact('refund'),
-      released.markClientRefunded(t(6), ref('landed')).from.fact('refund'),
-    ]).toEqual(['sent', 'landed'])
+    expect([released.from.state, released.from.fact('refund')]).toEqual(['refunding', 'sent'])
   })
 
-  it('says the leg cannot move before it looks at the preimage', () => {
-    const claimed = run(quoted(), funded, filling, filled)
-    expect(() => claimed.markFilled(t(9), OTHER_SECRET)).toThrow(IllegalTransition)
+  it('refuses an act the leg does not allow, and a pair of legs that makes no sense', () => {
+    expect(() => quoted().startRefund(t(2))).toThrow(IllegalTransition)
+    expect(() => quoted().startFill(t(2))).toThrow('legs pending/locking make no sense')
+  })
+
+  it('collects only once the preimage is known', () => {
+    // The legs alone would allow this pair once `to` is claimed; without the preimage there is nothing to claim with.
+    const blind = Swap.restore({ ...run(quoted(), funded, filling, filled).snapshot, preimage: null }, 3)
+    expect(() => blind.startSettle(t(9))).toThrow('before the preimage is known')
   })
 
   it('keeps the version it was loaded with', () => {
@@ -175,17 +149,15 @@ describe('abortFill', () => {
 })
 
 describe('an offer', () => {
-  it('ends both legs in its one transaction, and has no preimage', () => {
-    const paying = run(offer(), funded, filling)
-    expect(() => paying.markFilled(t(9), SECRET)).toThrow('an offer has no preimage')
-    const done = paying.markOfferFilled(t(9), ref('fill'))
-    expect([done.state, done.from.fact('claim'), done.to.fact('claim')]).toEqual(['settled', 'fill', 'fill'])
-  })
-
-  it('is the only swap filled that way, only while filling, and not once it failed', () => {
-    expect(() => run(quoted(), funded, filling).markOfferFilled(t(9))).toThrow(RuleViolated)
-    expect(() => offer().markOfferFilled(t(9))).toThrow(IllegalTransition)
-    expect(() => run(offer(), funded, filling, stuck).markOfferFilled(t(9))).toThrow(IllegalTransition)
+  it('has no preimage, and is settled once both legs are seen claimed', () => {
+    const fill: Observation = { state: 'claimed', reference: ref('fill') }
+    const done = run(offer(), funded, filling, seen('to', fill), seen('from', fill))
+    expect([done.state, done.preimage, done.from.fact('claim'), done.to.fact('claim')]).toEqual([
+      'settled',
+      null,
+      'fill',
+      'fill',
+    ])
   })
 })
 
@@ -207,12 +179,12 @@ describe('a failed swap', () => {
     expect(lost.state).toBe('lost')
     expect(() => lost.stick('z')).toThrow('already lost')
     expect(() => funded(quoted()).refuse('x').stick('z')).toThrow('already refused')
-    const settled = run(quoted(), funded, filling, filled).startSettle(t(5)).markSettled(t(6))
-    expect(() => settled.stick('z')).toThrow('already settled')
+    const done = settled(run(quoted(), funded, filling, filled).startSettle(t(5)))
+    expect(() => done.stick('z')).toThrow('already settled')
   })
 
   it('still records what the rails do, so the client lock of a refused swap can go back', () => {
-    const released = funded(quoted()).refuse('x').startClientRefund(t(5)).markClientRefunded(t(6))
+    const released = clientRefunded(funded(quoted()).refuse('x').startClientRefund(t(5)))
     expect([released.state, released.from.state]).toEqual(['refused', 'refunded'])
   })
 
@@ -223,7 +195,7 @@ describe('a failed swap', () => {
     expect(() => run(quoted(), funded, filling).rearm()).toThrow(IllegalTransition)
     const collectable = filled(waiting).rearm()
     expect([collectable.state, collectable.outcome, collectable.snapshot.outcomeReason]).toEqual(['filled', null, null])
-    const back = run(onArkade(), funded, toLocked, stuck).markRefunded(t(5)).rearm()
+    const back = run(onArkade(), funded, toLocked, stuck, refunded).rearm()
     expect([back.state, back.outcome]).toEqual(['refunded', null])
   })
 })
@@ -236,7 +208,7 @@ describe('refuse', () => {
   it('is turned down on a stuck swap whose payout went out after it stuck', () => {
     const after: Step[] = [filling, toLocked, filled]
     for (const step of after) expect(() => run(onArkade(), stuck, step).refuse('y')).toThrow('may be out')
-    const paidAndClientRefunded = run(onArkade(), funded, filling, stuck).markClientRefunded(t(5))
+    const paidAndClientRefunded = run(onArkade(), funded, filling, stuck, clientRefunded)
     expect(() => paidAndClientRefunded.refuse('y')).toThrow('may be out')
   })
 
@@ -252,7 +224,7 @@ describe('refuse', () => {
 
   it('is allowed on a stuck swap once nothing of ours is out', () => {
     expect(run(onArkade(), funded, stuck).refuse('y').state).toBe('refused')
-    expect(run(onArkade(), funded, toLocked, stuck).markRefunded(t(5)).refuse('y').state).toBe('refused')
+    expect(run(onArkade(), funded, toLocked, stuck, refunded).refuse('y').state).toBe('refused')
   })
 })
 
@@ -292,30 +264,31 @@ const random = (seed: number) => (): number => {
 interface Move {
   readonly name: string
   readonly step: Step
-  readonly leg?: readonly [Side, LegState]
 }
 
+const SEEN: Observation[] = [
+  { state: 'pending', reference: ref('seen') },
+  { state: 'locked', units: 1_000n },
+  { state: 'locked', units: 999n },
+  { state: 'claimed' },
+  { state: 'claimed', preimage: SECRET },
+  { state: 'claimed', preimage: OTHER_SECRET },
+  { state: 'refunded' },
+  { state: 'unusable', reason: 'u' },
+]
+
 const MOVES: Move[] = [
-  { name: 'markFundingSeen', step: (s) => s.markFundingSeen(t(9)), leg: ['from', 'locking'] },
-  { name: 'markFunded', step: (s) => s.markFunded(t(9), ref('lock')), leg: ['from', 'locked'] },
-  { name: 'startFill', step: (s) => s.startFill(t(9)), leg: ['to', 'locking'] },
-  { name: 'startFill sent', step: (s) => s.startFill(t(9), ref('pay')), leg: ['to', 'locking'] },
+  ...(['from', 'to'] as const).flatMap((side) => SEEN.map((shown) => ({ name: 'record', step: seen(side, shown) }))),
+  { name: 'startFill', step: (s) => s.startFill(t(9)) },
+  { name: 'startFill sent', step: (s) => s.startFill(t(9), ref('pay')) },
   { name: 'abortFill', step: (s) => s.abortFill(t(9)) },
-  { name: 'markToLocked', step: (s) => s.markToLocked(t(9)), leg: ['to', 'locked'] },
-  { name: 'markFilled', step: (s) => s.markFilled(t(9), SECRET) },
-  { name: 'markFilled wrong', step: (s) => s.markFilled(t(9), OTHER_SECRET) },
-  { name: 'startSettle', step: (s) => s.startSettle(t(9)), leg: ['from', 'claiming'] },
-  { name: 'markSettled', step: (s) => s.markSettled(t(9)), leg: ['from', 'claimed'] },
-  { name: 'startRefund', step: (s) => s.startRefund(t(9)), leg: ['to', 'refunding'] },
-  { name: 'markRefunded', step: (s) => s.markRefunded(t(9)), leg: ['to', 'refunded'] },
-  { name: 'startClientRefund', step: (s) => s.startClientRefund(t(9)), leg: ['from', 'refunding'] },
-  { name: 'markClientRefunded', step: (s) => s.markClientRefunded(t(9)), leg: ['from', 'refunded'] },
-  { name: 'markOfferFilled', step: (s) => s.markOfferFilled(t(9)) },
+  { name: 'startSettle', step: (s) => s.startSettle(t(9)) },
+  { name: 'startRefund', step: (s) => s.startRefund(t(9)) },
+  { name: 'startClientRefund', step: (s) => s.startClientRefund(t(9)) },
   { name: 'refuse', step: (s) => s.refuse('r') },
   { name: 'markLost', step: (s) => s.markLost('l') },
   { name: 'stick', step: (s) => s.stick('s') },
   { name: 'rearm', step: (s) => s.rearm() },
-  { name: 'recordFact', step: (s) => s.recordFact('to', { refund: ref('bump') }) },
 ]
 
 const STARTS: (() => Swap)[] = [
@@ -343,10 +316,10 @@ describe('any sequence of steps', () => {
         } catch (error) {
           expect(error).toBeInstanceOf(DomainError)
         }
-        if (move.leg) expect(before.allows(...move.leg), `allows disagrees with ${move.name}`).toBe(after !== null)
+        if (move.name === 'record') expect(after, 'what a rail shows must never throw').not.toBeNull()
         if (move.name === 'rearm') expect(before.canRearm).toBe(after !== null)
         if (move.name === 'abortFill' && after !== null) expect(before.canAbortFill).toBe(true)
-        expect(before.snapshot).toBe(snapshot)
+        expect(before.snapshot).toEqual(snapshot)
         if (after === null) continue
         swap = after
         reached.add(swap.state)

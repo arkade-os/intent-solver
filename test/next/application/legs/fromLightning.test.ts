@@ -19,9 +19,12 @@ const unfilled = (): Swap =>
     from: { rail: 'lightning', amount: btc(5_000n), contract: 'lightning', version: null },
     to: { rail: 'arkade', amount: btc(4_950n), contract: 'vhtlc', version: null },
   })
-const filling = (): Swap => unfilled().markFunded(t(1_001), ref(HASH), t(HTLC_EXPIRES_AT)).startFill(t(1_002))
-const toLocked = (): Swap => filling().markToLocked(t(1_003), ref('lockup:0'))
-const filled = (): Swap => toLocked().markFilled(t(1_004), SECRET)
+const filling = (): Swap =>
+  unfilled()
+    .record('from', { state: 'locked', units: 5_000n, reference: ref(HASH), expiresAt: t(HTLC_EXPIRES_AT) }, t(1_001))
+    .startFill(t(1_002))
+const toLocked = (): Swap => filling().record('to', { state: 'locked', reference: ref('lockup:0') }, t(1_003))
+const filled = (): Swap => toLocked().record('to', { state: 'claimed', preimage: SECRET }, t(1_004))
 
 /** A node that answers what it is told to and remembers what it was asked to close. */
 const nodeSaying = (answer: HoldState | Error, cancel?: () => Promise<void>) => {
@@ -62,15 +65,15 @@ describe('a hold invoice on our Lightning node', () => {
   afterEach(() => rmSync(dir, { recursive: true, force: true }))
 
   it('is pending until a payer pays, then armed until its HTLC expires', async () => {
-    expect(await invoice.state(unfilled())).toEqual({ status: 'pending', htlcExpiresAt: null })
+    expect(await invoice.read(unfilled())).toEqual({ status: 'pending', htlcExpiresAt: null })
     node.armHold(HASH, HTLC_EXPIRES_AT)
-    expect(await invoice.state(unfilled())).toEqual({ status: 'armed', htlcExpiresAt: HTLC_EXPIRES_AT })
+    expect(await invoice.read(unfilled())).toEqual({ status: 'armed', htlcExpiresAt: HTLC_EXPIRES_AT })
   })
 
   it('is settled with the preimage', async () => {
     node.armHold(HASH, HTLC_EXPIRES_AT)
     await invoice.settle(filled())
-    expect(await invoice.state(filled())).toEqual({ status: 'settled', htlcExpiresAt: null })
+    expect(await invoice.read(filled())).toEqual({ status: 'settled', htlcExpiresAt: null })
   })
 
   it('cannot be settled before the preimage is known', async () => {
@@ -81,8 +84,8 @@ describe('a hold invoice on our Lightning node', () => {
 
   it('shows as cancelled once the node gave it up', async () => {
     await node.cancelHold(HASH)
-    expect(await invoice.state(unfilled())).toEqual({ status: 'cancelled', htlcExpiresAt: null })
-    expect(await invoice.state(filled())).toEqual({ status: 'cancelled', htlcExpiresAt: null })
+    expect(await invoice.read(unfilled())).toEqual({ status: 'cancelled', htlcExpiresAt: null })
+    expect(await invoice.read(filled())).toEqual({ status: 'cancelled', htlcExpiresAt: null })
   })
 
   it('closes an invoice nobody paid', async () => {
@@ -103,38 +106,38 @@ describe('the state of a hold', () => {
   })
 
   it('gives the expiry only for an armed hold, and none when the node gives no usable one', async () => {
-    expect(await saying('armed', null).invoice.state(unfilled())).toEqual({ status: 'armed', htlcExpiresAt: null })
-    expect(await saying('armed', 9_000.9).invoice.state(unfilled())).toEqual({ status: 'armed', htlcExpiresAt: 9_000 })
+    expect(await saying('armed', null).invoice.read(unfilled())).toEqual({ status: 'armed', htlcExpiresAt: null })
+    expect(await saying('armed', 9_000.9).invoice.read(unfilled())).toEqual({ status: 'armed', htlcExpiresAt: 9_000 })
     for (const unusable of [-1, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1, 1e300]) {
-      expect(await saying('armed', unusable).invoice.state(unfilled())).toEqual({
+      expect(await saying('armed', unusable).invoice.read(unfilled())).toEqual({
         status: 'armed',
         htlcExpiresAt: null,
       })
     }
     for (const status of ['pending', 'settled', 'cancelled', 'unknown'] as const) {
-      expect((await saying(status, HTLC_EXPIRES_AT).invoice.state(unfilled())).htlcExpiresAt).toBeNull()
+      expect((await saying(status, HTLC_EXPIRES_AT).invoice.read(unfilled())).htlcExpiresAt).toBeNull()
     }
   })
 
   it('is unknown when the node says something this code does not know', async () => {
-    expect(await saying('unknown').invoice.state(unfilled())).toEqual({ status: 'unknown', htlcExpiresAt: null })
-    expect((await saying('half_settled' as HoldStatus).invoice.state(unfilled())).status).toBe('unknown')
+    expect(await saying('unknown').invoice.read(unfilled())).toEqual({ status: 'unknown', htlcExpiresAt: null })
+    expect((await saying('half_settled' as HoldStatus).invoice.read(unfilled())).status).toBe('unknown')
   })
 
   it('stops the fill when the node cannot be read', async () => {
-    await expect(nodeSaying(DOWN).invoice.state(unfilled())).rejects.toThrow('node unreachable')
+    await expect(nodeSaying(DOWN).invoice.read(unfilled())).rejects.toThrow('node unreachable')
   })
 
   it('is unknown, not an error, when the node cannot be read once the fill has started', async () => {
     for (const swap of [filling(), toLocked(), filled()]) {
-      expect(await nodeSaying(DOWN).invoice.state(swap)).toEqual({ status: 'unknown', htlcExpiresAt: null })
+      expect(await nodeSaying(DOWN).invoice.read(swap)).toEqual({ status: 'unknown', htlcExpiresAt: null })
     }
   })
 
   it('does not believe a node that calls a hold pending after we filled against it', async () => {
-    expect((await saying('pending').invoice.state(unfilled())).status).toBe('pending')
+    expect((await saying('pending').invoice.read(unfilled())).status).toBe('pending')
     for (const swap of [filling(), toLocked(), filled()]) {
-      expect((await saying('pending').invoice.state(swap)).status).toBe('unknown')
+      expect((await saying('pending').invoice.read(swap)).status).toBe('unknown')
     }
   })
 
@@ -146,7 +149,7 @@ describe('the state of a hold', () => {
       to: { rail: 'arkade', amount: btc(4_950n), contract: 'payment', version: null },
     })
     const { invoice, closed } = saying('pending')
-    await expect(invoice.state(offer)).rejects.toThrow('needs a hashlock')
+    await expect(invoice.read(offer)).rejects.toThrow('needs a hashlock')
     await expect(invoice.settle(offer)).rejects.toThrow('needs a hashlock')
     await expect(invoice.closeIfNotPaid(offer)).rejects.toThrow('needs a hashlock')
     expect(closed).toEqual([])
@@ -200,5 +203,34 @@ describe('closing an invoice', () => {
     }
     await new FromLightning(cannotClose).closeIfNotPaid(unfilled())
     expect(asked).toBe(false)
+  })
+})
+
+describe('a hold invoice: what it shows the swap', () => {
+  it('is locked for the whole amount once armed, until its HTLC expires', async () => {
+    expect(await saying('armed', HTLC_EXPIRES_AT).invoice.observe(unfilled())).toEqual({
+      state: 'locked',
+      units: 5_000n,
+      expiresAt: HTLC_EXPIRES_AT,
+    })
+  })
+
+  it('shows no expiry when the node gives none, so nothing is filled against it', async () => {
+    expect(await saying('armed').invoice.observe(unfilled())).toStrictEqual({
+      state: 'locked',
+      units: 5_000n,
+      expiresAt: undefined,
+    })
+  })
+
+  it.each(['pending', 'settled', 'cancelled', 'unknown'] as const)(
+    'says nothing while the node calls it %s',
+    async (status) => {
+      expect(await saying(status).invoice.observe(unfilled())).toEqual({ state: 'unknown' })
+    },
+  )
+
+  it('is not read once the fill is started', async () => {
+    expect(await nodeSaying(DOWN).invoice.observe(filling())).toEqual({ state: 'unknown' })
   })
 })

@@ -5,9 +5,10 @@ import { rawDelaySeconds } from '@arkade-os/solver-core/core/timelocks.js'
 import { SendSwapService } from '@arkade-os/solver-corridors/send/orchestrator.js'
 import { FromArkade } from '@arkade-os/solver-next/application/legs/from_arkade.js'
 import { ToLightning } from '@arkade-os/solver-next/application/legs/to_lightning.js'
-import { SEND_WINDOWS, sendStep } from '@arkade-os/solver-next/application/lightning_send.js'
+import { SEND_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
+import { sendStep } from '@arkade-os/solver-next/infrastructure/db/send_swap_step.js'
 import { look } from '@arkade-os/solver-next/application/look.js'
-import type { HtlcBlocks } from '@arkade-os/solver-next/domain/swap/lightning_send.js'
+import type { HtlcBlocks } from '@arkade-os/solver-next/application/legs/lightning_send_rules.js'
 import { swapFromSendRow, type SendSwapRecord } from '@arkade-os/solver-next/infrastructure/db/send_swap_row.js'
 import type { ClientLockupContract, ClientLockupOutput } from '@arkade-os/solver-next/ports/arkade.js'
 import { forgeInvoiceWithPreimage } from '@arkade-os/solver-rails-fake/ln/fake/bolt11.js'
@@ -154,7 +155,6 @@ const LEGS = {
       refundOpensAt: async () => s.refundOpensAt,
       secondsToRefundAlone: () => rawDelaySeconds(s.rawRefundAloneDelay),
     },
-    () => t(NOW),
     { maxLockupOutputs: 4, longestWaitForTheLockup: 15 * MINUTE },
   ),
   to: new ToLightning({ payInvoice: notCalled, getPayment: notCalled }, { of: async () => blocksOf(s) }),
@@ -220,7 +220,7 @@ describe('the Lightning send decision', () => {
       const step = HANDED_OVER.includes(s.state) ? { do: 'hand_over' } : sendStep(before, looked)
       expect(step, JSON.stringify({ ...s, invoice: s.invoice.minFinalCltvBlocks })).toEqual(old)
       if (step.do === 'adopt_lockup') {
-        expect((await LEGS.from.state(before)).spendable).toEqual(outputs.filter((o) => !('assets' in o)))
+        expect((await LEGS.from.read(before)).spendable).toEqual(outputs.filter((o) => !('assets' in o)))
       }
       reached.add(
         step.do === 'fail'
