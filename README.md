@@ -548,7 +548,7 @@ the signed card and never bid on in open discovery (§ 4.6):
 
 | Setting                | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `rfq.contractVersions` | string identifiers this deployment serves. The defaults are `lightning-send-v2`, `lightning-receive-v2`, `onchain-send-v2`, `asset-swap-directed-nonce`, `asset-swap-directed`, `evm-send-v1`, `evm-receive-v1`, `unified-htlc-v1`, plus the versions each injected corridor declares. An explicit list replaces those defaults. Asset RFQ needs `asset-swap-directed-nonce` or `asset-swap-directed` in an explicit list. Include both to support repeat swaps with updated clients and continue serving older clients. A corridor with no enabled versions refuses new quotes. Status, recovery and sweep continue for rows already negotiated. Removing a method's baseline refuses every client that names no version. Identifiers are opaque strings: a name, or a content hash as hex or `sha256:` plus hex or unpadded base64url (a raw base64 `+`, `/` or `=` is refused). An empty, repeated or malformed identifier refuses at startup |
+| `rfq.contractVersions` | string identifiers this deployment serves. The defaults are `lightning-send-v2`, `lightning-receive-v2`, `onchain-send-v2`, `asset-swap-directed-nonce`, `asset-swap-directed`, `asset-swap-directed-nonce-v2`, `evm-send-v1`, `evm-receive-v1`, `unified-htlc-v1`, plus the versions each injected corridor declares. An explicit list replaces those defaults. Asset RFQ needs at least one of the three `asset-swap-directed` versions. A corridor with no enabled versions refuses new quotes. Status, recovery and sweep continue for rows already negotiated. Removing a method's baseline refuses every client that names no version. Identifiers are opaque strings: a name, or a content hash as hex or `sha256:` plus hex or unpadded base64url (a raw base64 `+`, `/` or `=` is refused). An empty, repeated or malformed identifier refuses at startup |
 
 Lightning sends and receives serve `unified-htlc-v1` by default. Unified
 settlement requires an arkd that runs Arkade Script in its signer. With an
@@ -556,13 +556,18 @@ explicit allowlist, include `unified-htlc-v1` to serve new clients and keep the
 Lightning baseline versions to serve clients that omit version negotiation.
 Bitcoin sends continue to serve their baseline version for released clients.
 
+`asset-swap-directed-nonce-v2` requires an arkd that runs Arkade Script in its
+signer. Use the other asset contract versions in an explicit allowlist when
+running against an older operator. Keep `asset-swap-directed-nonce` and
+`asset-swap-directed` to serve existing clients.
+
 To retire the legacy HTLC versions, set this allowlist and restart the solver:
 
 ```dotenv
-RFQ_CONTRACT_VERSIONS=unified-htlc-v1,asset-swap-directed-nonce,asset-swap-directed,evm-send-v1,evm-receive-v1
+RFQ_CONTRACT_VERSIONS=unified-htlc-v1,asset-swap-directed-nonce,asset-swap-directed,asset-swap-directed-nonce-v2,evm-send-v1,evm-receive-v1
 ```
 
-The equivalent JSON config is `rfq.contractVersions` with the same five IDs.
+The equivalent JSON config is `rfq.contractVersions` with the same six IDs.
 Add any versions needed by injected corridors. Both Lightning directions remain
 discoverable on signed cards and through open RFQ. New Lightning quotes require
 clients to advertise `unified-htlc-v1`. Arkade-to-Bitcoin quotes are unavailable
@@ -623,8 +628,9 @@ Console rows are the live serve list. Add `BTC/<asset id>` or two distinct
 Arkade asset IDs plus a feed and payout limits. For two assets, enter the base
 asset ID under **Advanced** and give the market its own symbol. Enable
 **answer RFQ quotes**. Two-asset quotes require `asset-swap-directed-nonce`
-in `rfq.contractVersions`. Disabling or deleting a row stops new quotes
-without a restart. The RFQ store and service are always constructed, even
+or `asset-swap-directed-nonce-v2` in `rfq.contractVersions`. Disabling or
+deleting a row stops new quotes without a restart. The RFQ store and service
+are always constructed, even
 with an empty list. The discovery card (`#discovery`) is assembled from those
 live rows. To advertise a market, use a feed whose base precision is at
 least its quote precision, as the card schema requires non-negative

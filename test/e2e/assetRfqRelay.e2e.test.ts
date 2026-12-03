@@ -604,6 +604,7 @@ describe('e2e arkade asset RFQ over relay — quote, deposit, fill, both directi
   it(
     'funds the carrier the solver published, and attaches none to a BTC deposit',
     async () => {
+      // The client rejects a published carrier above the operator's dust minimum.
       const published = arkade.ctx.dustSats
       const { ingress, store, tickAll } = await harness({ carrierSats: published })
       try {
