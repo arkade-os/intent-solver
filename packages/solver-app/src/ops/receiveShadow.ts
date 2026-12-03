@@ -4,7 +4,6 @@ import type { ReceiveAction } from '@arkade-os/solver-core/core/receivePlan.js'
 import { rawDelaySeconds } from '@arkade-os/solver-core/core/timelocks.js'
 import type { HoldState } from '@arkade-os/solver-core/ports/lightning.js'
 import type { OnchainBackend } from '@arkade-os/solver-core/ports/onchain.js'
-import { json } from '@arkade-os/solver-core/util/poll.js'
 import { hex } from '@scure/base'
 import { refundDeadlineReached, refundDeadlineSeconds } from '@arkade-os/solver-corridors/chainClock.js'
 import type { ReceiveSwapRow } from '@arkade-os/solver-corridors/db/receiveSwaps.js'
@@ -22,6 +21,9 @@ import {
 } from '@arkade-os/solver-next/infrastructure/db/receive_swap_step.js'
 import type { FundedOutput, LockupContract, LockupOutpoint } from '@arkade-os/solver-next/ports/arkade.js'
 import type { ChainTipProvider } from '@arkade-os/solver-rails/onchain/chainTip.js'
+import { shadowReport, type ShadowCounts } from './shadowReport.js'
+
+export type { ShadowCounts }
 
 export interface ReceiveShadowDeps {
   readonly ln: { getHoldState(paymentHash: string): Promise<HoldState> }
@@ -36,14 +38,6 @@ export interface ReceiveShadowDeps {
   readonly now: () => number
   readonly acceptUnilateralGap: boolean
   readonly log: (line: string) => void
-}
-
-export interface ShadowCounts {
-  compared: number
-  same: number
-  different: number
-  skipped: number
-  failed: number
 }
 
 const readOnly = async (): Promise<never> => {
@@ -72,8 +66,6 @@ const contractOf = (row: ReceiveSwapRow): LockupContract => ({
 })
 
 const NOT_COMPARED: readonly ReceiveAction['do'][] = ['arm_coupled', 'record_settled']
-const SUMMARY_EVERY = 500
-const DIFFS_REMEMBERED = 10_000
 
 /**
  * Asks the new model what it would do with a `receive_swap` row and logs where that differs from what
@@ -82,7 +74,7 @@ const DIFFS_REMEMBERED = 10_000
  */
 export const createReceiveShadow = (deps: ReceiveShadowDeps) => {
   const preimages = new LockupPreimageReader(deps.arkade, deps.onchain, () => {})
-  const counts: ShadowCounts = { compared: 0, same: 0, different: 0, skipped: 0, failed: 0 }
+  const report = shadowReport('receive_shadow', deps.log)
 
   const decide = async (row: ReceiveSwapRow, seen: ReceiveReadsSeen): Promise<ReceiveStep> => {
     const legs = {
@@ -119,15 +111,6 @@ export const createReceiveShadow = (deps: ReceiveShadowDeps) => {
     return receiveStep(swap, await look(swap, legs, UnixSeconds.of(deps.now()), RECEIVE_WINDOWS))
   }
 
-  const logged = new Set<string>()
-
-  const counted = (outcome: keyof ShadowCounts): void => {
-    counts[outcome] += 1
-    if ((counts.compared + counts.skipped + counts.failed) % SUMMARY_EVERY === 0) {
-      deps.log(`receive_shadow ${json(counts)}`)
-    }
-  }
-
   // A payment between two of our own clients is not compared yet.
   const coupled = async (row: ReceiveSwapRow, old: ReceiveAction, seen: ReceiveReadsSeen): Promise<boolean> => {
     if (NOT_COMPARED.includes(old.do) || ('coupled' in old && old.coupled)) return true
@@ -135,39 +118,16 @@ export const createReceiveShadow = (deps: ReceiveShadowDeps) => {
   }
 
   return {
-    counts: (): ShadowCounts => ({ ...counts }),
+    counts: report.counts,
 
     /** Never throws: a shadow that fails is counted, and today's code goes on as if it were not there. */
     async compare(row: ReceiveSwapRow, old: ReceiveAction, seen: ReceiveReadsSeen = {}): Promise<void> {
       try {
-        if (await coupled(row, old, seen)) return counted('skipped')
-        const next = await decide(row, seen)
-        const oldReason = 'reason' in old ? old.reason : undefined
-        if (asOneRefund(old).do === next.do && oldReason === next.reason) {
-          counts.same += 1
-          return counted('compared')
-        }
-        counts.different += 1
-        // A row that keeps differing the same way is logged once, not on every tick.
-        const difference = `${row.id} ${row.state} ${old.do} ${next.do}`
-        if (logged.has(difference)) return counted('compared')
-        if (logged.size >= DIFFS_REMEMBERED) logged.clear()
-        logged.add(difference)
-        deps.log(
-          `receive_shadow_diff ${json({
-            swapId: row.id,
-            state: row.state,
-            old: old.do,
-            next: next.do,
-            ...(oldReason === undefined ? {} : { oldReason }),
-            ...(next.reason === undefined ? {} : { nextReason: next.reason }),
-          })}`,
-        )
-        counted('compared')
+        if (await coupled(row, old, seen)) return report.skipped()
+        const reason = 'reason' in old ? old.reason : undefined
+        report.compared(row, { do: asOneRefund(old).do, reason }, await decide(row, seen))
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error)
-        deps.log(`receive_shadow_failed ${json({ swapId: row.id, state: row.state, error: message })}`)
-        counted('failed')
+        report.failed(row, error)
       }
     },
   }

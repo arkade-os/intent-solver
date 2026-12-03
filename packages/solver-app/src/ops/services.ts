@@ -66,6 +66,7 @@ import {
   createArkadeContext,
   findClaimPreimage,
   findLockupOutpoints,
+  MAX_LOCKUP_SPEND_INPUTS,
   type ArkadeContext,
 } from '@arkade-os/solver-arkade/arkade/wallet.js'
 import type { LightningBackend } from '@arkade-os/solver-core/ports/lightning.js'
@@ -117,6 +118,7 @@ import { ReceiveSwapService } from '@arkade-os/solver-corridors/receive/orchestr
 import { driveCoupledPeers } from '@arkade-os/solver-corridors/coupledHandoff.js'
 import { receiveArkadeOpsFromContext } from '@arkade-os/solver-corridors/receive/arkadeOps.js'
 import { createReceiveShadow } from './receiveShadow.js'
+import { createSendShadow } from './sendShadow.js'
 import { json, log, messageOf, nowSeconds } from '@arkade-os/solver-core/util/poll.js'
 import { watchRail, type RailWatch } from './railWatch.js'
 import { createSerialiser } from '@arkade-os/solver-core/util/serialise.js'
@@ -1110,6 +1112,17 @@ export const createServices = async (
         sendHintScidDenylist: config.sendHintScidDenylist,
         network: config.network,
         approvalGate: gateFor('arkade:BTC->lightning:BTC'),
+        onPlanned: config.sendShadow
+          ? createSendShadow({
+              providerPubkey: () => arkadeOps.providerPubkey,
+              ln: rail!.ln,
+              hintDenylist: config.sendHintScidDenylist,
+              lockupTimeout: config.lockupTimeoutSeconds,
+              maxLockupOutputs: MAX_LOCKUP_SPEND_INPUTS,
+              now: nowSeconds,
+              log,
+            }).compare
+          : undefined,
         // Every other corridor's store, so a hash that is live anywhere is
         // spoken for here too.
         //

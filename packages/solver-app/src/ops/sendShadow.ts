@@ -1,0 +1,117 @@
+import type { SendAction } from '@arkade-os/solver-core/core/sendPlan.js'
+import { rawDelaySeconds } from '@arkade-os/solver-core/core/timelocks.js'
+import { decodeInvoice } from '@arkade-os/solver-core/invoice/decode.js'
+import type { SendSwapRow } from '@arkade-os/solver-corridors/db/swaps.js'
+import type { SendReadsSeen } from '@arkade-os/solver-corridors/send/readsSeen.js'
+import { FromArkade } from '@arkade-os/solver-next/application/legs/from_arkade.js'
+import { ToLightning } from '@arkade-os/solver-next/application/legs/to_lightning.js'
+import { look } from '@arkade-os/solver-next/application/look.js'
+import { SEND_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
+import { UnixSeconds } from '@arkade-os/solver-next/domain/shared/time.js'
+import { swapFromSendRow } from '@arkade-os/solver-next/infrastructure/db/send_swap_row.js'
+import { sendStep, type SendStep } from '@arkade-os/solver-next/infrastructure/db/send_swap_step.js'
+import type { ClientLockupContract } from '@arkade-os/solver-next/ports/arkade.js'
+import { shadowReport } from './shadowReport.js'
+
+export interface SendShadowDeps {
+  readonly providerPubkey: () => string
+  readonly ln: { readonly routeCltvBudgetBlocks: number; readonly enforcesRouteCltv: boolean }
+  readonly hintDenylist: ReadonlySet<string>
+  readonly lockupTimeout: number
+  readonly maxLockupOutputs: number
+  readonly now: () => number
+  readonly log: (line: string) => void
+}
+
+const readOnly = async (): Promise<never> => {
+  throw new Error('the shadow only reads')
+}
+
+const notRead = (what: string) => (): never => {
+  throw new Error(`today's planner did not read ${what}`)
+}
+
+const contractOf = (row: SendSwapRow): ClientLockupContract => ({
+  id: row.id,
+  pkScript: row.pkScript,
+  amountSats: row.amountSats,
+  lockedSats: row.lockupValue,
+  adopted: row.lockupOutpoints === null ? null : JSON.parse(row.lockupOutpoints),
+  quotedAt: row.createdAt,
+  quotedRefundOpensAt: row.quotedRefundDeadline,
+  refundLocktime: row.refundLocktime,
+  refundWithoutReceiverDelay: row.refundWithoutReceiverDelay,
+})
+
+// A payment between two of our own clients, and everything after the payment is started, is not compared yet.
+const NOT_COMPARED: readonly SendAction['do'][] = ['collect', 'refuse_coupled', 'hand_over']
+
+const notCompared = (row: SendSwapRow, old: SendAction, seen: SendReadsSeen): boolean => {
+  if (NOT_COMPARED.includes(old.do) || seen.coupledReceive) return true
+  const failed = seen.failedReceive
+  return Boolean(failed && failed.state === 'refused' && failed.invoice.toLowerCase() === row.invoice.toLowerCase())
+}
+
+/**
+ * Asks the new model what it would do with a `swap` row and logs where that differs from what today's
+ * planner decided. It answers the new model only from what today's planner read on this tick, and reads
+ * nothing itself. It holds no way to pay, claim, refund or write.
+ */
+export const createSendShadow = (deps: SendShadowDeps) => {
+  const report = shadowReport('send_shadow', deps.log)
+
+  const decide = async (row: SendSwapRow, seen: SendReadsSeen): Promise<SendStep> => {
+    const invoice = decodeInvoice(row.invoice, deps.hintDenylist)
+    const legs = {
+      from: new FromArkade(
+        { contract: async () => contractOf(row) },
+        {
+          available: async () => [...(seen.available ?? notRead('the lockup')())],
+          claimKeyStillOurs: () => row.receiverPubkey === deps.providerPubkey(),
+          claimsOutlastTheBatch: () => seen.claimsOutlastTheBatch,
+          refundOpensAt: async () => seen.refundDeadline ?? notRead('the refund deadline')(),
+          secondsToRefundAlone: () => rawDelaySeconds(row.refundWithoutReceiverDelay),
+        },
+        { maxLockupOutputs: deps.maxLockupOutputs, longestWaitForTheLockup: deps.lockupTimeout },
+      ),
+      to: new ToLightning(
+        { payInvoice: readOnly, getPayment: readOnly },
+        {
+          of: async () => ({
+            finalHop: invoice.minFinalCltvBlocks,
+            worstRouteHint: invoice.worstRouteHintCltvBlocks,
+            bestRouteHint: invoice.bestRouteHintCltvBlocks,
+            routeBudget: deps.ln.routeCltvBudgetBlocks,
+            nodeCapsTheRoute: deps.ln.enforcesRouteCltv,
+          }),
+        },
+      ),
+    }
+    const swap = swapFromSendRow({ ...row, invoiceSats: invoice.amountSats })
+    // Asking for approval is an action. A fill today's planner never asked about is let through, so it shows as a difference.
+    const approved = async (): Promise<boolean> => seen.approved ?? true
+    return sendStep(swap, await look(swap, legs, UnixSeconds.of(deps.now()), SEND_WINDOWS, approved))
+  }
+
+  return {
+    counts: report.counts,
+
+    /** Never throws: a shadow that fails is counted, and today's code goes on as if it were not there. */
+    async compare(row: SendSwapRow, old: SendAction, seen: SendReadsSeen): Promise<void> {
+      try {
+        if (notCompared(row, old, seen)) return report.skipped()
+        const next = await decide(row, seen)
+        const lockupValue = 'lockupValue' in old ? old.lockupValue : undefined
+        const sameValue = lockupValue === next.lockupValue
+        const reason = 'reason' in old ? old.reason : undefined
+        report.compared(
+          row,
+          { do: old.do, reason },
+          sameValue ? next : { ...next, do: `${next.do} (other lockup value)` },
+        )
+      } catch (error) {
+        report.failed(row, error)
+      }
+    },
+  }
+}

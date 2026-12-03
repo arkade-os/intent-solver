@@ -1,0 +1,70 @@
+import { json } from '@arkade-os/solver-core/util/poll.js'
+
+export interface ShadowCounts {
+  compared: number
+  same: number
+  different: number
+  skipped: number
+  failed: number
+}
+
+interface Row {
+  readonly id: string
+  readonly state: string
+}
+
+interface Said {
+  readonly do: string
+  readonly reason?: string | null
+}
+
+const SUMMARY_EVERY = 500
+const DIFFS_REMEMBERED = 10_000
+
+/** Counts what a shadow compared and logs where the new model differed, under `name`. */
+export const shadowReport = (name: string, log: (line: string) => void) => {
+  const counts: ShadowCounts = { compared: 0, same: 0, different: 0, skipped: 0, failed: 0 }
+  const logged = new Set<string>()
+
+  const counted = (outcome: keyof ShadowCounts): void => {
+    counts[outcome] += 1
+    if ((counts.compared + counts.skipped + counts.failed) % SUMMARY_EVERY === 0) log(`${name} ${json(counts)}`)
+  }
+
+  return {
+    counts: (): ShadowCounts => ({ ...counts }),
+    skipped: (): void => counted('skipped'),
+
+    compared(row: Row, old: Said, next: Said): void {
+      const oldReason = old.reason ?? undefined
+      const nextReason = next.reason ?? undefined
+      if (old.do === next.do && oldReason === nextReason) {
+        counts.same += 1
+        return counted('compared')
+      }
+      counts.different += 1
+      // A row that keeps differing the same way is logged once, not on every tick.
+      const difference = `${row.id} ${row.state} ${old.do} ${next.do}`
+      if (logged.has(difference)) return counted('compared')
+      if (logged.size >= DIFFS_REMEMBERED) logged.clear()
+      logged.add(difference)
+      log(
+        `${name}_diff ${json({
+          swapId: row.id,
+          state: row.state,
+          old: old.do,
+          next: next.do,
+          ...(oldReason === undefined ? {} : { oldReason }),
+          ...(nextReason === undefined ? {} : { nextReason }),
+        })}`,
+      )
+      counted('compared')
+    },
+
+    failed(row: Row, error: unknown): void {
+      const message = error instanceof Error ? error.message : String(error)
+      log(`${name}_failed ${json({ swapId: row.id, state: row.state, error: message })}`)
+      counted('failed')
+    },
+  }
+}

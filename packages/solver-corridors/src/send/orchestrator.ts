@@ -81,6 +81,7 @@ import {
   planSend,
   submittedWithinGrace,
   type FailedPaymentRecourse,
+  type SendAction,
   type SendReads,
 } from '@arkade-os/solver-core/core/sendPlan.js'
 import { UniqueConstraintError } from '@arkade-os/solver-core/core/driver.js'
@@ -88,6 +89,7 @@ import { UniqueConstraintError } from '@arkade-os/solver-core/core/driver.js'
 import type { CovenantScriptRow } from '@arkade-os/solver-arkade/arkade/covenantRow.js'
 import { adoptedOnly, outpointKey, unadopted } from '../legs/arkadeLockup.js'
 import { claimClientLockup } from '../legs/clientLockupClaim.js'
+import { recordingReads, type SendReadsSeen } from './readsSeen.js'
 export type { CovenantScriptRow }
 
 import type { ArkadeOps } from '@arkade-os/solver-arkade/arkade/arkadeOps.js'
@@ -309,8 +311,16 @@ export interface SendServiceDeps {
    * claim or refund, which move money toward the solver.
    */
   approvalGate?: ApprovalCheck
+  /**
+   * Told what the planner chose for a row, and what it read to choose it, before that step is carried out.
+   * For comparing another model against this one. It cannot change the step, and the tick stops waiting for it
+   * after `ON_PLANNED_DEADLINE_MS`.
+   */
+  onPlanned?: (row: SendSwapRow, next: SendAction, seen: SendReadsSeen) => Promise<void>
   now?: () => number
 }
+
+const ON_PLANNED_DEADLINE_MS = 2_000
 
 /**
  * How many swaps one sweep drives at once.
@@ -411,6 +421,8 @@ type SelfPaymentVerdict =
 /** The planner's reads for one tick, and the lockup outputs it read, which adopting them needs in full. */
 interface TickReads extends SendReads {
   lockupOutputs: FundedOutput[] | null
+  /** Every output a read of this tick found at the lockup address. */
+  available: FundedOutput[] | null
 }
 
 export class SendSwapService {
@@ -1030,6 +1042,7 @@ export class SendSwapService {
     const { ln, arkade, coupling } = this.deps
     const reads: TickReads = {
       lockupOutputs: null,
+      available: null,
       now: this.now,
       lockupTimeout: () => this.lockupTimeout,
       maxLockupOutputs: () => MAX_LOCKUP_SPEND_INPUTS,
@@ -1043,6 +1056,7 @@ export class SendSwapService {
         const all = await this.availableLockups(row)
         const spendable = satsOutputs(all)
         reads.lockupOutputs = spendable
+        reads.available = all
         return { held: all.reduce((sum, o) => sum + o.value, 0), spendable }
       },
       refundDeadline: () =>
@@ -1065,16 +1079,40 @@ export class SendSwapService {
           : await ln.getKnownInvoiceState?.(row.paymentHash)
         return own?.status ?? null
       },
-      payDeadline: (refundDeadline) => this.payDeadline(row, refundDeadline),
+      payDeadline: async (refundDeadline) => {
+        reads.available = await this.availableLockups(row)
+        return this.payDeadline(row, refundDeadline, reads.available)
+      },
       approved: async () => Boolean(await askApproval(this.deps.approvalGate, row.id, row.amountSats)),
     }
     return reads
   }
 
+  private async plan(row: SendSwapRow, reads: TickReads): Promise<SendAction> {
+    const { onPlanned } = this.deps
+    if (!onPlanned) return planSend(row, reads)
+    const recording = recordingReads(reads)
+    const next = await planSend(row, recording.reads)
+    const claimsOutlastTheBatch =
+      this.deps.network === 'regtest' || (this.batchClaimReady(row) && row.lockupOutpoints !== null)
+    const seen = {
+      ...recording.seen,
+      claimsOutlastTheBatch,
+      ...(reads.available ? { available: reads.available } : {}),
+    }
+    let deadline: ReturnType<typeof setTimeout> | undefined
+    await Promise.race([
+      onPlanned(row, next, seen).catch(() => undefined),
+      new Promise<void>((resolve) => (deadline = setTimeout(resolve, ON_PLANNED_DEADLINE_MS))),
+    ])
+    clearTimeout(deadline)
+    return next
+  }
+
   private async whenQuoted(row: SendSwapRow): Promise<boolean> {
     const { store } = this.deps
     const reads = this.readsFor(row)
-    const next = await planSend(row, reads)
+    const next = await this.plan(row, reads)
     if (next.do === 'fail') {
       if (next.lockupValue !== undefined) await store.patch(row.id, { lockup_value: next.lockupValue })
       await store.fail(row.id, 'quoted', next.reason)
@@ -1096,7 +1134,7 @@ export class SendSwapService {
 
   private async whenFunded(row: SendSwapRow): Promise<boolean> {
     const { store } = this.deps
-    const next = await planSend(row, this.readsFor(row))
+    const next = await this.plan(row, this.readsFor(row))
     if (next.do === 'wait' && next.alert !== undefined) this.onTickError?.(row.id, new Error(next.alert))
     if (next.do === 'fail') {
       await store.fail(row.id, 'funded', next.reason)
@@ -1504,8 +1542,8 @@ export class SendSwapService {
     return [...spendable, ...swept.filter((output) => !seen.has(outpointKey(output)))]
   }
 
-  private async payDeadline(row: SendSwapRow, refundDeadline: number): Promise<number> {
-    const outputs = await this.availableLockups(row)
+  private async payDeadline(row: SendSwapRow, refundDeadline: number, read?: FundedOutput[]): Promise<number> {
+    const outputs = read ?? (await this.availableLockups(row))
     const held = outputs.reduce((sum, o) => sum + o.value, 0)
     const funded = row.lockupValue ?? held
     const adopted = adoptedOutpoints(row)
