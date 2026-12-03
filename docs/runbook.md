@@ -1869,7 +1869,8 @@ settlement. Non-interactive claim execution depends on the chosen service.
 
 A new RFQ carrying bare ciphertext or a malformed packet is refused before
 an invoice is issued. Send a framed claim packet or omit `profile.claim_packet`
-and use a collaborative claim.
+and use a collaborative claim. A `unified-htlc-v1` receive takes no
+`profile.claim_packet` at all: one is refused as `invalid_claim_packet`.
 
 If a lockup was already funded without the packet extension, upgrading cannot
 add a packet to that transaction. A service that already received a reveal

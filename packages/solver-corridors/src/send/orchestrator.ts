@@ -826,6 +826,11 @@ export class SendSwapService {
     }
   }
 
+  /** For a quote that never reached the client. */
+  async withdrawQuote(swap: SendSwapRow, reason: string): Promise<void> {
+    await this.deps.store.fail(swap.id, 'quoted', reason)
+  }
+
   private async lightningFloatRequirement(requiredSats: number) {
     const balance = await this.deps.ln.getBalance()
     if (!Number.isSafeInteger(balance.availableSats) || balance.availableSats < 0) {
@@ -1559,7 +1564,7 @@ export class SendSwapService {
     const arkade = this.deps.arkade
     return !!(
       row.receiverPkScript &&
-      row.nonInteractiveParameters === true &&
+      (row.nonInteractiveParameters === true || row.contractVersion === RFQ_UNIFIED_HTLC_V1) &&
       arkade.findSweptLockups &&
       arkade.claimSwept &&
       arkade.verifySweptClaim &&

@@ -899,8 +899,8 @@ the Arkade server's own key `X` tweaked by that leaf's covenant, `t(X, fn)`,
 and `X` is the `signerPubkey` the client reads from its own `/v1/info`.
 `profile.emulator_pubkey` MUST be absent: a request naming it is refused
 `unsupported_payload`, `error_code` `unsupported_emulator_pubkey`. arkd has
-signed for `t(X, fn)` since `ArkLabsHQ/arkd#127`. Deployments using an older
-signer must exclude `unified-htlc-v1` from `rfq.contractVersions`. The deprecated
+signed for `t(X, fn)` since `ArkLabsHQ/arkd#127`, first released in v0.9.27.
+The reference solver does not quote `unified-htlc-v1` against an older arkd. The deprecated
 covclaimd signs through the emulator, which cannot sign for `t(X, fn)`. A
 `UnifiedHTLC` claim template for `arkade-os/executor` is to
 replace it as the claim service; until one is registered, a receiving client
@@ -1237,7 +1237,7 @@ The client is paid over Lightning and the sats land on Arkade
   client), `payout_address` (the client's Arkade address), and `payout_pubkey`
   (the client's x-only receiver key for a collaborative claim). The client can
   include an optional base64-encoded `claim_packet` sealed to a claim service of
-  its choice. The encoded field must contain 1–2048 characters. Omit it for
+  its choice, except under `unified-htlc-v1` (below). The encoded field must contain 1–2048 characters. Omit it for
   a self-claim.
 - **Claim packet format** uses a 1-byte type, a 2-byte big-endian length and
   the value for each TLV. The packet includes ciphertext (`0x01`) and the
@@ -1286,7 +1286,9 @@ The client is paid over Lightning and the sats land on Arkade
   validate this delay and use it to derive the lockup. The solver uses the
   same delay for the invoice's minimum final CLTV delta and persisted swap.
   A claim service pushes `nonInteractiveClaim` through arkd, which covclaimd
-  cannot do (§ 6).
+  cannot do (§ 6). `profile.claim_packet` MUST therefore be absent: a request
+  carrying it is refused `unsupported_payload`, `error_code`
+  `invalid_claim_packet`.
 
 #### 7.1.3 `arkade:BTC->onchain:BTC` — implemented today
 

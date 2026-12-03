@@ -105,7 +105,8 @@ describe('rfq dispatch — receive pairs', () => {
       ...receiveQuote,
       swap: { ...receiveQuote.swap, contractVersion: RFQ_UNIFIED_HTLC_V1 },
     })
-    const services = { ...sendServices, receive: { quote } as never }
+    const withdrawQuote = vi.fn(async () => {})
+    const services = { ...sendServices, receive: { quote, withdrawQuote } as never }
     const request = lightningReceivePayload({ contract_versions: [RFQ_UNIFIED_HTLC_V1] })
     const outcome = await dispatch(services, request)
     expect(outcome.payload).toMatchObject({
@@ -120,5 +121,6 @@ describe('rfq dispatch — receive pairs', () => {
     // A mistakenly loaded baseline row has no profile.amount under the new version.
     quote.mockResolvedValueOnce(receiveQuote)
     await expect(dispatch(services, request)).rejects.toThrow(/UnifiedHTLC quote schema: .*profile.amount/)
+    expect(withdrawQuote).toHaveBeenCalledOnce()
   })
 })

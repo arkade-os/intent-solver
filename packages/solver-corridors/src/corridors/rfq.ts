@@ -130,11 +130,20 @@ const htlcWire = (contract: HtlcWireContract) => {
         }
       }
     },
-    quote(payload: Record<string, unknown>, options?: QuoteOptions): RfqOutcome {
+    /** `withdraw` retires a quote created for this request; a re-emitted one passes none. */
+    async quote(
+      payload: Record<string, unknown>,
+      options?: QuoteOptions,
+      withdraw?: (reason: string) => Promise<void>,
+    ): Promise<RfqOutcome> {
       if (options?.contractVersion === RFQ_UNIFIED_HTLC_V1) {
         const parsed = contract.quote.safeParse({ ...payload, [RFQ_CONTRACT_VERSION_KEY]: RFQ_UNIFIED_HTLC_V1 })
         // The transport's pricing_unavailable path reports a solver failure without returning invalid terms.
-        if (!parsed.success) throw new Error(`UnifiedHTLC quote schema: ${zodDetail(parsed.error)}`)
+        if (!parsed.success) {
+          const reason = `UnifiedHTLC quote schema: ${zodDetail(parsed.error)}`
+          await withdraw?.(reason).catch(() => undefined)
+          throw new Error(reason)
+        }
       }
       return { kind: 'quote', payload }
     },
@@ -171,6 +180,7 @@ export const respondToLightningReceiveRfqRequest = async (
     return lightningReceiveHtlc.quote(
       lightningReceiveRfqQuotePayload(outcome.swap, outcome.validUntil, request.rfq_id),
       options,
+      (reason) => service.withdrawQuote(outcome.swap, reason),
     )
   }
   return { kind: 'refused', payload: rfqRefusalPayload(request.rfq_id, outcome.reason), detail: outcome.reason }
@@ -270,7 +280,11 @@ export const respondToLightningRfqRequest = async (
     throw error
   }
   if (outcome.accepted) {
-    return lightningSendHtlc.quote(rfqQuotePayload(outcome.swap, outcome.lockupDeadline, request.rfq_id), options)
+    return lightningSendHtlc.quote(
+      rfqQuotePayload(outcome.swap, outcome.lockupDeadline, request.rfq_id),
+      options,
+      (reason) => service.withdrawQuote(outcome.swap, reason),
+    )
   }
 
   if (outcome.reason === 'duplicate_swap') {

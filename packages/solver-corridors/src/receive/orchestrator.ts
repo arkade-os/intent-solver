@@ -408,6 +408,8 @@ export class ReceiveSwapService {
     if (unifiedHtlc && request.emulatorPubkey !== undefined) {
       return { accepted: false, reason: 'unsupported_emulator_pubkey' }
     }
+    // covclaimd cannot sign for `t(X, fn)`: stamping its packet would only look like offline cover.
+    if (unifiedHtlc && request.claimPacket !== null) return { accepted: false, reason: 'invalid_claim_packet' }
     const emulatorPubkey = unifiedHtlc ? null : await quoteCosignerKey(arkade, request.emulatorPubkey)
     if (!unifiedHtlc && emulatorPubkey === null) return { accepted: false, reason: 'unsupported_emulator_pubkey' }
     // `totalCommitted()`, not this store's own `committedSats()`: the cap is
@@ -452,7 +454,15 @@ export class ReceiveSwapService {
       // Converted to the unit the script is written in exactly here, once, and the SAME
       // value goes into both the covenant and the row — see `absoluteLocktimeFor`.
       const refundDeadline = now + MAX_REFUND_HORIZON
-      const ladder = unifiedHtlc ? unilateralLadderFor(arkade.delays, refundDeadline, now) : arkade.delays
+      let ladder = arkade.delays
+      if (unifiedHtlc) {
+        try {
+          ladder = unilateralLadderFor(arkade.delays, refundDeadline, now)
+        } catch (error) {
+          log('receive_ladder_unservable', json({ rfqRef: request.rfqId?.slice(0, 12), error: messageOf(error) }))
+          return { accepted: false, reason: 'recourse_window_unservable' }
+        }
+      }
       const refundLocktime = await absoluteLocktimeFor(
         refundDeadline,
         ladder.unilateralClaimDelay,
@@ -616,6 +626,11 @@ export class ReceiveSwapService {
     } finally {
       reservation.release()
     }
+  }
+
+  /** For a quote that never reached the client. */
+  async withdrawQuote(swap: ReceiveSwapRow, reason: string): Promise<void> {
+    if (await this.deps.store.fail(swap.id, 'quoted', reason)) await this.retireInvoice(swap.paymentHash)
   }
 
   /**

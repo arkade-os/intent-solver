@@ -54,7 +54,9 @@ export const openRfqPreview = (
     // `createCorridorSet` gates the QUOTE path only, so a disabled corridor is still in the set and would
     // price here — a bid the directed RFQ then refuses. Any one version serves: negotiation picks among them.
     const served = (...versions: readonly string[]): boolean =>
-      versions.some((version) => rfqContractEnabled(source.policy.rfqContractVersions, version))
+      versions.some((version) =>
+        rfqContractEnabled(source.policy.rfqContractVersions, version, source.withheldContractVersions),
+      )
     if (!source.corridors.get(pair)) return undefined
     const amount = BigInt(open.amount)
     let fromAmount: bigint

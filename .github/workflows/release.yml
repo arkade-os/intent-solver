@@ -91,12 +91,7 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           set -eu
-          node -e '
-            const overrides = Object.values(require("./package.json").pnpm?.overrides ?? {});
-            if (overrides.some((pin) => /^(file|link):/.test(pin))) {
-              throw new Error("Replace local dependency overrides with published versions before publishing packages.");
-            }
-          '
+          node scripts/check-local-pins.mjs
           pnpm -r --filter './packages/*' publish --access public --no-git-checks --provenance
 
       - name: Say what happened

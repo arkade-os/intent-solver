@@ -185,8 +185,10 @@ export const REFUSAL_EXPLANATIONS: Record<RefusalReason, RefusalExplanation> = {
     whatToDo: 'Nothing. The client supplied an address we could not pay.',
   },
   invalid_claim_packet: {
-    meaning: 'The supplied claim packet could not be attached to the Arkade funding transaction.',
-    whatToDo: 'Ask the client for a valid sealed claim packet or have them omit it for a collaborative claim.',
+    meaning:
+      'The supplied claim packet could not be attached to the Arkade funding transaction, or the quote is `unified-htlc-v1`, which takes none.',
+    whatToDo:
+      'Ask the client for a valid sealed claim packet or have them omit it for a collaborative claim. On `unified-htlc-v1` they must omit it.',
   },
   contract_version_unsupported: {
     meaning: 'This corridor cannot quote the requested settlement contracts.',

@@ -49,7 +49,8 @@ import {
   NO_RECORD_GRACE_SECONDS,
   ORPHANED_REGISTRATION_SECONDS,
 } from '@arkade-os/solver-corridors/send/orchestrator.js'
-import { rfqStateFromRow, rfqStatusPayload } from '@arkade-os/solver-corridors/wire/payloads.js'
+import { RFQ_PAIR_SEND, rfqStateFromRow, rfqStatusPayload } from '@arkade-os/solver-corridors/wire/payloads.js'
+import { respondToLightningRfqRequest } from '@arkade-os/solver-corridors/corridors/rfq.js'
 import { covenantScriptFromRow } from '@arkade-os/solver-corridors/send/arkadeOps.js'
 import { rawDelaySeconds, relativeDelayFrom, secondsForBlockRung } from '@arkade-os/solver-core/core/timelocks.js'
 import { giveSatsFor } from '@arkade-os/solver-core/core/corridorPolicy.js'
@@ -640,6 +641,36 @@ describe('an open-RFQ bid', () => {
 })
 
 describe('quote', () => {
+  it('withdraws the row when the unified quote fails its schema, freeing the payment hash', async () => {
+    const quote = service.quote.bind(service)
+    const spy = vi.spyOn(service, 'quote').mockImplementation(async (...args) => {
+      const outcome = await quote(...args)
+      return outcome.accepted ? { ...outcome, lockupDeadline: 0 } : outcome
+    })
+    const rfqId = 'ab'.repeat(32)
+
+    await expect(
+      respondToLightningRfqRequest(
+        service,
+        store,
+        {
+          v: 1,
+          type: 'rfq_request',
+          rfq_id: rfqId,
+          pair: RFQ_PAIR_SEND,
+          amount_side: 'to',
+          profile: { invoice: INVOICE, refund_address: REFUND_ADDRESS, client_refund_pubkey: CLIENT_REFUND_PUBKEY },
+        },
+        { contractVersion: RFQ_UNIFIED_HTLC_V1 },
+      ),
+    ).rejects.toThrow(/quote schema: .*valid_until/)
+
+    expect((await store.findByRfqId(rfqId))?.state).toBe('refused')
+    expect(await store.committedSats()).toBe(0)
+    spy.mockRestore()
+    await quoted(RFQ_UNIFIED_HTLC_V1)
+  })
+
   it('refuses before creating a swap when Lightning float cannot cover the payment and routing fee', async () => {
     ln.feeEstimate = { feeSats: 278 }
     ln.balance = { availableSats: AMOUNT + 277, incomingSats: 1_000_000 }
@@ -1433,6 +1464,27 @@ describe('tick: refusals before money moves', () => {
       ])
       expect(JSON.parse(row.claimBatch!)).toMatchObject([{ fundingOutpoints: [first], commitmentTxid: 'b'.repeat(64) }])
       expect(arkade.claimCalls).toHaveLength(0)
+    })
+
+    it('claims a swept unified-htlc-v1 lockup in a batch', async () => {
+      const batch = batchClaimFake()
+      const outcome = await service.quote(FORGED.invoice, REFUND_ADDRESS, {
+        clientRefundPubkey: CLIENT_REFUND_PUBKEY,
+        contractVersion: RFQ_UNIFIED_HTLC_V1,
+      })
+      if (!outcome.accepted) throw new Error(`quote refused: ${outcome.reason}`)
+      const output = { txid: first.txid, vout: 0, value: outcome.swap.amountSats }
+      arkade.lockups = [{ ...output, expiresAt: clock + 60 }]
+      ln.payments.set('pay-1', { id: 'pay-1', status: 'pending' })
+      expect((await service.tick(outcome.swap.id)).state).toBe('paid')
+
+      arkade.lockups = []
+      arkade.sweptLockups = [output]
+      ln.payments.set('pay-1', { id: 'pay-1', status: 'succeeded', preimage: FORGED_PREIMAGE })
+      const row = await service.tick(outcome.swap.id)
+
+      expect(row.state).toBe('claimed')
+      expect(batch.calls).toMatchObject([{ outputs: [output], expectedSats: output.value }])
     })
 
     it('recovers a finalized batch after a crash without registering another claim', async () => {

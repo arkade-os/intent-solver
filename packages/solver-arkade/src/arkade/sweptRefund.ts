@@ -3,7 +3,7 @@
  *
  * `refundSwapScript` is OFFCHAIN and arkd refuses a swept input offchain, so
  * the same `nonInteractiveRefund` leaf is spent as a BATCH INTENT. Three traps
- * shape the layout, each confirmed where it is enforced:
+ * shape the baseline layout, each confirmed where it is enforced:
  *
  *  - vin k is refunded by OUTPUT k: the proof puts a BIP-322 `toSpend` copy at
  *    input 0 and the coins from input 1 (ts-sdk `craftToSignTx`), the emulator
@@ -16,6 +16,9 @@
  *    `arkade.createArkadeBatchHandler`, which submits forfeits unconditionally
  *    (arkd rejects an empty pair) through the emulator, which drops any it did
  *    not sign itself.
+ *
+ * `UnifiedHTLC` differs: its covenant accepts a proof only at vin 1, paying
+ * output 0, so each swept output takes its own intent and the extension goes last.
  *
  * A FEE COIN IS NEEDED because the covenant forces every refund output to be at
  * least its own input, so a lockup contributes nothing to the fee arkd prices.
@@ -299,13 +302,16 @@ export const refundSweptSwapScript = async (
   const info = await ctx.wallet.arkProvider.getInfo()
   const estimator = new Estimator(info.fees.intentFee)
   const walletPkScript = ArkAddress.decode(await ctx.wallet.getAddress()).pkScript
-  const { coin: feeCoin, change, release } = await planFee(ctx, estimator, swept, refundPkScript, walletPkScript)
+  const releases: (() => void)[] = []
 
-  try {
-    const coins = await withPrevTxs(intentCoinsFor(script, swept, feeCoin), ctx.wallet.indexerProvider)
+  const refundIntent = async (group: readonly FundedOutput[]): Promise<string> => {
+    const { coin: feeCoin, change, release } = await planFee(ctx, estimator, group, refundPkScript, walletPkScript)
+    // Held until every intent is done: the indexer may still list a spent fee coin.
+    releases.push(release)
+    const coins = await withPrevTxs(intentCoinsFor(script, group, feeCoin), ctx.wallet.indexerProvider)
     const changePkScript = change > 0n ? walletPkScript : undefined
     const payouts = [
-      ...swept.map((output) => ({ script: refundPkScript, amount: BigInt(output.value) })),
+      ...group.map((output) => ({ script: refundPkScript, amount: BigInt(output.value) })),
       ...(changePkScript ? [{ script: changePkScript, amount: change }] : []),
     ]
     const session = ctx.identity.signerSession()
@@ -318,14 +324,12 @@ export const refundSweptSwapScript = async (
       expire_at: 0,
       cosigners_public_keys: [cosigner],
     }
-    const proof = Intent.create(message, coins, [
-      Extension.create([
-        EmulatorPacket.create(
-          swept.map((_, index) => ({ vin: index + 1, script: script.refundArkadeScript, witness: EMPTY_RAW_WITNESS })),
-        ),
-      ]).txOut(),
-      ...payouts,
-    ])
+    const extension = Extension.create([
+      EmulatorPacket.create(
+        group.map((_, index) => ({ vin: index + 1, script: script.refundArkadeScript, witness: EMPTY_RAW_WITNESS })),
+      ),
+    ]).txOut()
+    const proof = Intent.create(message, coins, script.unifiedHtlc ? [...payouts, extension] : [extension, ...payouts])
     const signedProof = await ctx.identity.sign(proof)
 
     const covenantKey = script.emulatorKey
@@ -352,7 +356,7 @@ export const refundSweptSwapScript = async (
         // The fee coin's outpoint too: arkd tags each connector chunk with the input its forfeit serves.
         ctx.wallet.arkProvider.getEventStream(abort.signal, [
           cosigner,
-          ...[...swept, ...(feeCoin ? [feeCoin] : [])].map((coin) => `${coin.txid}:${coin.vout}`),
+          ...[...group, ...(feeCoin ? [feeCoin] : [])].map((coin) => `${coin.txid}:${coin.vout}`),
         ]),
         sweptRefundBatchHandler({
           intentId,
@@ -369,7 +373,22 @@ export const refundSweptSwapScript = async (
       clearTimeout(timer)
       abort.abort()
     }
-  } finally {
-    release()
   }
+
+  const txids: string[] = []
+  const failures: unknown[] = []
+  try {
+    // One bad output (anyone can add one to a lockup) must not hold back the rest.
+    for (const group of script.unifiedHtlc ? swept.map((output) => [output]) : [swept]) {
+      try {
+        txids.push(await refundIntent(group))
+      } catch (error) {
+        failures.push(error)
+      }
+    }
+  } finally {
+    for (const release of releases) release()
+  }
+  if (failures.length > 0) throw failures[0]
+  return txids.at(-1)!
 }

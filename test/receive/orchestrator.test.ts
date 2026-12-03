@@ -11,7 +11,11 @@ import { appendArkadeScript } from '@arkade-os/swap'
 import { deriveLightningReceive, type RfqQuote } from '@arkade-os/swap/protocol'
 import { RFQ_UNIFIED_HTLC_V1 } from '@arkade-os/solver-core/core/rfqContract.js'
 import { deriveUnilateralDelays } from '@arkade-os/solver-core/core/timelocks.js'
-import { lightningReceiveRfqQuotePayload } from '@arkade-os/solver-corridors/wire/lightningReceivePayloads.js'
+import {
+  lightningReceiveRfqQuotePayload,
+  RFQ_PAIR_RECEIVE,
+} from '@arkade-os/solver-corridors/wire/lightningReceivePayloads.js'
+import { respondToLightningReceiveRfqRequest } from '@arkade-os/solver-corridors/corridors/rfq.js'
 import {
   EMPTY_LOCKUP_GRACE,
   REFUND_CENSORSHIP_GRACE,
@@ -229,6 +233,55 @@ const quoteRequest = (over: Partial<Parameters<ReceiveSwapService['quote']>[0]> 
 })
 
 describe('ReceiveSwapService.quote', () => {
+  it('refuses by name when the unified ladder cannot be built', async () => {
+    arkade.ops.delays = { ...deriveUnilateralDelays(2048), unilateralClaimDelay: 20 }
+    const outcome = await service.quote(quoteRequest({ contractVersion: RFQ_UNIFIED_HTLC_V1 }))
+    expect(outcome).toEqual({ accepted: false, reason: 'recourse_window_unservable' })
+  })
+
+  it('withdraws the row and invoice when the unified quote fails its schema', async () => {
+    arkade.ops.delays = deriveUnilateralDelays(2048)
+    const quote = service.quote.bind(service)
+    vi.spyOn(service, 'quote').mockImplementation(async (request) => {
+      const outcome = await quote(request)
+      return outcome.accepted ? { ...outcome, validUntil: 0 } : outcome
+    })
+    const cancel = vi.spyOn(ln, 'cancelHold')
+    const rfqId = 'ab'.repeat(32)
+
+    await expect(
+      respondToLightningReceiveRfqRequest(
+        service,
+        {
+          v: 1,
+          type: 'rfq_request',
+          rfq_id: rfqId,
+          pair: RFQ_PAIR_RECEIVE,
+          amount: 5_000,
+          amount_side: 'to',
+          profile: {
+            payment_hash: paymentHash,
+            payout_address: CLIENT_PAYOUT_ADDRESS,
+            payout_pubkey: clientPayoutPubkey,
+          },
+        },
+        { contractVersion: RFQ_UNIFIED_HTLC_V1 },
+      ),
+    ).rejects.toThrow(/quote schema: .*valid_until/)
+
+    expect((await store.findByRfqId(rfqId))?.state).toBe('refused')
+    expect(cancel).toHaveBeenCalledWith(paymentHash)
+    expect(await store.committedSats()).toBe(0)
+  })
+
+  it('refuses a claim packet on unified-htlc-v1 before minting an invoice', async () => {
+    arkade.ops.delays = deriveUnilateralDelays(2048)
+    const mint = vi.spyOn(ln, 'createHoldInvoice')
+    const outcome = await service.quote(quoteRequest({ contractVersion: RFQ_UNIFIED_HTLC_V1, claimPacket: 'AQ==' }))
+    expect(outcome).toEqual({ accepted: false, reason: 'invalid_claim_packet' })
+    expect(mint).not.toHaveBeenCalled()
+  })
+
   it('binds the payout and reloads the client-derived unified script', async () => {
     arkade.ops.delays = deriveUnilateralDelays(2048)
     const mint = vi.spyOn(ln, 'createHoldInvoice')
