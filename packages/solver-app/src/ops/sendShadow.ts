@@ -78,11 +78,15 @@ export const createSendShadow = (deps: SendShadowDeps) => {
         { payInvoice: readOnly, getPayment: readOnly },
         {
           of: async () => ({
-            finalHop: invoice.minFinalCltvBlocks,
-            worstRouteHint: invoice.worstRouteHintCltvBlocks,
-            bestRouteHint: invoice.bestRouteHintCltvBlocks,
-            routeBudget: deps.ln.routeCltvBudgetBlocks,
-            nodeCapsTheRoute: deps.ln.enforcesRouteCltv,
+            invoice: row.invoice,
+            quotedRoutingFeeSats: row.quotedRoutingFeeSats,
+            blocks: {
+              finalHop: invoice.minFinalCltvBlocks,
+              worstRouteHint: invoice.worstRouteHintCltvBlocks,
+              bestRouteHint: invoice.bestRouteHintCltvBlocks,
+              routeBudget: deps.ln.routeCltvBudgetBlocks,
+              nodeCapsTheRoute: deps.ln.enforcesRouteCltv,
+            },
           }),
         },
       ),

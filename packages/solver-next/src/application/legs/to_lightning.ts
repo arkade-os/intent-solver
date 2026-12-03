@@ -3,16 +3,16 @@ import { RuleViolated } from '../../domain/shared/error.js'
 import type { UnixSeconds } from '../../domain/shared/time.js'
 import { Preimage, type Hashlock } from '../../domain/swap/hashlock.js'
 import { Reference, type Observation } from '../../domain/swap/leg.js'
-import { SECONDS_PER_BLOCK, SHORTEST_INVOICE_LIFE_LEFT, type HtlcBlocks } from './lightning_send_rules.js'
-import type { Swap } from '../../domain/swap/swap.js'
 import {
-  PaymentResultStatus,
-  SendHtlcStatus,
-  type PayInvoiceParams,
-  type PayingNode,
-  type PaymentResult,
-} from '../../ports/lightning.js'
-import type { LegReader } from './leg.js'
+  SECONDS_PER_BLOCK,
+  SHORTEST_INVOICE_LIFE_LEFT,
+  blocksThePaymentMayTake,
+  routingFeeCapSats,
+  type HtlcBlocks,
+} from './lightning_send_rules.js'
+import type { Swap } from '../../domain/swap/swap.js'
+import { PaymentResultStatus, SendHtlcStatus, type PayingNode, type PaymentResult } from '../../ports/lightning.js'
+import type { ToLeg } from './leg.js'
 
 export const SEND_INVOICE_EXPIRES_TOO_SOON = 'refused to pay: invoice_expires_too_soon'
 
@@ -38,7 +38,12 @@ export interface Payment {
   readonly noRecord: boolean
 }
 
-export type PayOrder = Omit<PayInvoiceParams, 'idempotencyKey'>
+export interface InvoiceToPay {
+  readonly invoice: string
+  readonly blocks: HtlcBlocks
+  /** The routing fee the quote was priced with. Null where the quote kept none. */
+  readonly quotedRoutingFeeSats: number | null
+}
 
 const payment = (status: PaymentStatus, known: Partial<Payment> = {}): Payment => ({
   status,
@@ -62,28 +67,35 @@ const wellFormed = (revealed: string): Preimage | null => {
 }
 
 /** The `to` leg of a Lightning send: our node pays the client's invoice and learns the preimage. */
-export class ToLightning implements LegReader {
+export class ToLightning implements ToLeg {
   constructor(
     private readonly node: PayingNode,
-    private readonly blocks?: { of(swap: Swap): Promise<HtlcBlocks> },
+    private readonly invoices: { of(swap: Swap): Promise<InvoiceToPay> },
   ) {}
 
-  /** Once the payment is started this leg is not read here yet. */
   async observe(swap: Swap, now: UnixSeconds): Promise<Observation> {
-    if (swap.to.state !== 'pending' || !this.blocks) return { state: 'unknown' }
+    if (swap.to.state === 'locking') return this.sent(swap)
+    if (swap.to.state !== 'pending') return { state: 'unknown' }
     const { validUntil } = swap.quote
     const lifeLeft = validUntil === null ? Infinity : validUntil - now
     if (lifeLeft > 0 && lifeLeft < SHORTEST_INVOICE_LIFE_LEFT) {
       return { state: 'unusable', reason: SEND_INVOICE_EXPIRES_TOO_SOON }
     }
     // The shortest HTLC the invoice can be paid with, and the longest one a node that cannot cap the route may get.
-    const { finalHop, bestRouteHint, worstRouteHint, routeBudget, nodeCapsTheRoute } = await this.blocks.of(swap)
+    const { blocks } = await this.invoices.of(swap)
+    const { finalHop, bestRouteHint, worstRouteHint, routeBudget, nodeCapsTheRoute } = blocks
     const hint = nodeCapsTheRoute ? bestRouteHint : worstRouteHint
     return {
       state: 'pending',
       expiresAt: (now + (finalHop + hint + 1) * SECONDS_PER_BLOCK) as UnixSeconds,
       refundAloneAfter: nodeCapsTheRoute ? undefined : (finalHop + hint + routeBudget) * SECONDS_PER_BLOCK,
     }
+  }
+
+  // A payment that failed, or that the node does not know, is not judged here yet.
+  private async sent(swap: Swap): Promise<Observation> {
+    const { status, preimage } = await this.read(swap)
+    return status === PaymentStatus.Paid && preimage !== null ? { state: 'claimed', preimage } : { state: 'unknown' }
   }
 
   async read(swap: Swap): Promise<Payment> {
@@ -107,11 +119,30 @@ export class ToLightning implements LegReader {
     }
   }
 
-  /** A throw does not mean nothing was sent: read it again. Record the id before anything else. */
-  async fill(swap: Swap, order: PayOrder): Promise<{ id: Reference; payment: Payment }> {
-    // The key production already sends, so a payment started by today's code is not paid again.
-    const result = await this.node.payInvoice({ ...order, idempotencyKey: `swap-${hashOf(swap)}` })
-    return { id: Reference.of(result.id), payment: this.judged(swap, result) }
+  /** A throw does not mean nothing was sent: observe again. The HTLC is capped to end before the deposit does. */
+  async fill(swap: Swap, now: UnixSeconds): Promise<Reference> {
+    const deadline = swap.from.expiresAt
+    if (deadline === null) throw new RuleViolated(`swap ${swap.id}: the deposit has no deadline to pay within`)
+    const { invoice, blocks, quotedRoutingFeeSats } = await this.invoices.of(swap)
+    const maxCltvBlocks = blocksThePaymentMayTake(blocks, deadline, now)
+    const shortestRoute = blocks.finalHop + (blocks.nodeCapsTheRoute ? blocks.bestRouteHint : blocks.worstRouteHint)
+    // `next` refuses such a fill in the same pass. Checked again here, so no caller can send an order no route fits.
+    if (maxCltvBlocks <= shortestRoute) {
+      throw new RuleViolated(`swap ${swap.id}: the deposit ends too soon for the payment's HTLC`)
+    }
+    const sent = await this.node.payInvoice({
+      invoice,
+      maxFeeSats: quotedRoutingFeeSats ?? routingFeeCapSats(Number(swap.to.amount.units)),
+      maxCltvBlocks,
+      // The key production already sends, so a payment started by today's code is not paid again.
+      idempotencyKey: `swap-${hashOf(swap)}`,
+    })
+    return Reference.of(sent.id)
+  }
+
+  /** A payment that fails comes back by itself: there is nothing to take back. */
+  async refund(): Promise<null> {
+    return null
   }
 
   private judged(swap: Swap, seen: PaymentResult): Payment {
