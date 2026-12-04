@@ -35,6 +35,7 @@ import type { Limits } from '@arkade-os/solver-core/core/limits.js'
 import { FREE, type Fee } from '@arkade-os/solver-core/core/corridorPolicy.js'
 import { fixedFeePricing, type PricingStrategy } from '@arkade-os/solver-core/core/pricing.js'
 import { paymentHashFromPreimage } from '@arkade-os/solver-core/core/preimage.js'
+import { RFQ_ONCHAIN_SEND_V2 } from '@arkade-os/solver-core/core/rfqContract.js'
 import { arkadeAddressPkScript, clientFundedLockupScript } from '@arkade-os/solver-arkade/arkade/quoteLockup.js'
 import { COLLATERAL_ALREADY_ASSIGNED, type ClaimCollateral } from '@arkade-os/solver-core/core/sendCollateral.js'
 import { claimOutputs, satsOutputs, type FundedOutput } from '@arkade-os/solver-arkade/arkade/wallet.js'
@@ -138,6 +139,7 @@ export interface OnchainSendServiceDeps {
 
 export type QuoteRefusal =
   | OnchainSendAcceptanceRefusal
+  | 'contract_version_unsupported'
   | 'rate_limited'
   | 'fee_consumes_swap'
   | 'payout_below_dust'
@@ -175,6 +177,7 @@ export interface OnchainQuoteRequest {
   clientRefundPubkey: string
   /** The co-signer key the client derived with, x-only. Absent: the default. */
   emulatorPubkey?: string
+  contractVersion?: string
   rfqId?: string
 }
 
@@ -316,6 +319,9 @@ export class OnchainSendSwapService {
   shouldSkipTick?: (id: string) => boolean
 
   async quote(request: OnchainQuoteRequest): Promise<QuoteOutcome> {
+    if (request.contractVersion !== undefined && request.contractVersion !== RFQ_ONCHAIN_SEND_V2) {
+      return { accepted: false, reason: 'contract_version_unsupported' }
+    }
     const { store, arkade, limits, network } = this.deps
 
     // Only a refund to THIS server is recoverable without another deployment's cooperation.

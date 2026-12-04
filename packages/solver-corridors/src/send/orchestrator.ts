@@ -58,6 +58,7 @@ import {
   type DroppedHint,
 } from '@arkade-os/solver-core/invoice/decode.js'
 import { preimageMatchesHash } from '@arkade-os/solver-core/core/preimage.js'
+import { RFQ_UNIFIED_HTLC_V1 } from '@arkade-os/solver-core/core/rfqContract.js'
 import { arkadeAddressPkScript, clientFundedLockupScript } from '@arkade-os/solver-arkade/arkade/quoteLockup.js'
 import { quoteCosignerKey } from '@arkade-os/solver-arkade/arkade/cosignerKey.js'
 import { claimOutputs, satsOutputs } from '@arkade-os/solver-arkade/arkade/wallet.js'
@@ -526,7 +527,13 @@ export class SendSwapService {
   async quote(
     rawInvoice: string,
     refundAddress: string,
-    options: { rfqId?: string; requesterKey?: string; clientRefundPubkey: string; emulatorPubkey?: string },
+    options: {
+      rfqId?: string
+      requesterKey?: string
+      clientRefundPubkey: string
+      emulatorPubkey?: string
+      contractVersion?: string
+    },
   ): Promise<QuoteOutcome> {
     const { store, arkade, limits, invoicePrefix } = this.deps
 
@@ -605,8 +612,12 @@ export class SendSwapService {
     if (options.requesterKey !== undefined && !this.quoteLimiter.take(options.requesterKey)) {
       return { accepted: false, reason: 'rate_limited' }
     }
-    const emulatorPubkey = await this.cosignerKey(options.emulatorPubkey)
-    if (emulatorPubkey === null) return { accepted: false, reason: 'unsupported_emulator_pubkey' }
+    const unifiedHtlc = options.contractVersion === RFQ_UNIFIED_HTLC_V1
+    if (unifiedHtlc && options.emulatorPubkey !== undefined) {
+      return { accepted: false, reason: 'unsupported_emulator_pubkey' }
+    }
+    const emulatorPubkey = unifiedHtlc ? null : await this.cosignerKey(options.emulatorPubkey)
+    if (!unifiedHtlc && emulatorPubkey === null) return { accepted: false, reason: 'unsupported_emulator_pubkey' }
     // The Lightning receive corridor, asked FIRST and by name, because its
     // answer is the one that can be something other than a refusal: a live row
     // there means this client is refreshing Arkade funds through us.
@@ -658,45 +669,52 @@ export class SendSwapService {
       this.now,
       this.deps.chainTip,
     )
-    const buildLockup = () =>
-      clientFundedLockupScript(
-        { ...arkade, emulatorPubkey },
-        {
-          paymentHash: decoded.paymentHash,
-          refundLocktime,
-          delays: ladder,
-          clientRefundPubkey: options.clientRefundPubkey,
-          refundPkScript,
-        },
-      )
-    let script = buildLockup()
-    let pkScript = hex.encode(script.pkScript)
-    const history = await store.quoteScriptHistory(decoded.paymentHash, pkScript)
-    if (history.used) {
-      // Older refused rows can still refund late deposits at their own script.
-      const unit = absoluteLocktimeUnit(refundLocktime)
-      const next = Math.max(history[unit] ?? refundLocktime, refundLocktime) + 1
-      if (absoluteLocktimeUnit(next) !== unit) return { accepted: false, reason: 'cltv_too_large' }
-      quotedRefundDeadline += (next - refundLocktime) * (unit === 'blocks' ? NOMINAL_BLOCK_SECONDS : 1)
-      try {
-        ladder = unilateralLadderFor(arkade.delays, quotedRefundDeadline, quotedAt)
-        if (unit === 'blocks' && relativeDelayFrom(ladder.unilateralClaimDelay).unit === 'seconds') {
-          quotedRefundDeadline = Math.max(quotedRefundDeadline, (history.seconds ?? 0) + 1)
+    const prepareLockup = async (minimumClaimSats?: number) => {
+      const buildLockup = () =>
+        clientFundedLockupScript(
+          { ...arkade, emulatorPubkey },
+          {
+            paymentHash: decoded.paymentHash,
+            refundLocktime,
+            delays: ladder,
+            clientRefundPubkey: options.clientRefundPubkey,
+            refundPkScript,
+          },
+          minimumClaimSats,
+        )
+      let script = buildLockup()
+      let pkScript = hex.encode(script.pkScript)
+      const history = await store.quoteScriptHistory(decoded.paymentHash, pkScript)
+      if (history.used) {
+        // Older refused rows can still refund late deposits at their own script.
+        const unit = absoluteLocktimeUnit(refundLocktime)
+        const next = Math.max(history[unit] ?? refundLocktime, refundLocktime) + 1
+        if (absoluteLocktimeUnit(next) !== unit) return { accepted: false, reason: 'cltv_too_large' } as const
+        quotedRefundDeadline += (next - refundLocktime) * (unit === 'blocks' ? NOMINAL_BLOCK_SECONDS : 1)
+        try {
           ladder = unilateralLadderFor(arkade.delays, quotedRefundDeadline, quotedAt)
-          refundLocktime = quotedRefundDeadline
-        } else {
-          refundLocktime = next
+          if (unit === 'blocks' && relativeDelayFrom(ladder.unilateralClaimDelay).unit === 'seconds') {
+            quotedRefundDeadline = Math.max(quotedRefundDeadline, (history.seconds ?? 0) + 1)
+            ladder = unilateralLadderFor(arkade.delays, quotedRefundDeadline, quotedAt)
+            refundLocktime = quotedRefundDeadline
+          } else {
+            refundLocktime = next
+          }
+        } catch (error) {
+          return {
+            accepted: false,
+            reason: 'cltv_too_large',
+            detail: error instanceof Error ? error.message : String(error),
+          } as const
         }
-      } catch (error) {
-        return {
-          accepted: false,
-          reason: 'cltv_too_large',
-          detail: error instanceof Error ? error.message : String(error),
-        }
+        script = buildLockup()
+        pkScript = hex.encode(script.pkScript)
       }
-      script = buildLockup()
-      pkScript = hex.encode(script.pkScript)
+      return { accepted: true, script, pkScript } as const
     }
+    // The unified script binds the amount priced by the Lightning fee probe.
+    const baselineLockup = unifiedHtlc ? undefined : await prepareLockup()
+    if (baselineLockup?.accepted === false) return baselineLockup
     const feeEstimate = coupled
       ? null
       : ((await this.deps.ln.estimateSendFee?.({
@@ -734,6 +752,9 @@ export class SendSwapService {
             ),
           }
     const lockupSats = giveSatsFor(decoded.amountSats, quoteFee)
+    const lockup = baselineLockup ?? (await prepareLockup(lockupSats))
+    if (!lockup.accepted) return lockup
+    const { script, pkScript } = lockup
     // RESERVED, not merely observed: the row below is what makes this swap
     // visible to `totalCommitted()`, and until it lands a concurrent quote
     // reads the same headroom and takes it too. Handed back in the
@@ -785,9 +806,10 @@ export class SendSwapService {
           lockupAddress: script.address(arkade.hrp, serverKey).encode(),
           refundPkScript: hex.encode(refundPkScript),
           emulatorPubkey,
+          contractVersion: unifiedHtlc ? RFQ_UNIFIED_HTLC_V1 : undefined,
           clientRefundPubkey: options.clientRefundPubkey,
           receiverPkScript: arkade.receiverPkScript,
-          nonInteractiveParameters: true,
+          nonInteractiveParameters: !unifiedHtlc,
           quotedRoutingFeeSats: coupled ? undefined : routingFeeSats,
           rfqId: options.rfqId,
         })
@@ -802,6 +824,11 @@ export class SendSwapService {
     } finally {
       reservation.release()
     }
+  }
+
+  /** For a quote that never reached the client. */
+  async withdrawQuote(swap: SendSwapRow, reason: string): Promise<void> {
+    await this.deps.store.fail(swap.id, 'quoted', reason)
   }
 
   private async lightningFloatRequirement(requiredSats: number) {
@@ -1537,7 +1564,7 @@ export class SendSwapService {
     const arkade = this.deps.arkade
     return !!(
       row.receiverPkScript &&
-      row.nonInteractiveParameters === true &&
+      (row.nonInteractiveParameters === true || row.contractVersion === RFQ_UNIFIED_HTLC_V1) &&
       arkade.findSweptLockups &&
       arkade.claimSwept &&
       arkade.verifySweptClaim &&

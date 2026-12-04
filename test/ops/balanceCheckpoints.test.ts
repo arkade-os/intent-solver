@@ -21,7 +21,7 @@ import {
 import { createNotifier } from '@arkade-os/solver-app/ops/notify.js'
 import { schnorr } from '@noble/curves/secp256k1.js'
 import { CovenantSwapScript } from '@arkade-os/solver-arkade/arkade/covenant.js'
-import { LOCKUP_CONTRACT_TYPE, lockupContractRegistration } from '@arkade-os/solver-arkade/arkade/vtxoLifecycle.js'
+import { LOCKUP_CONTRACT_TYPES, lockupContractRegistration } from '@arkade-os/solver-arkade/arkade/vtxoLifecycle.js'
 import { RebalanceStore } from '../../packages/solver-app/src/ops/rebalanceStore.js'
 import { betterSqliteDriver } from '@arkade-os/solver-db/driver.js'
 import type { RebalanceFailedSendResolution, RebalanceTransfer } from '@arkade-os/solver-core/ports/rebalance.js'
@@ -1776,7 +1776,7 @@ describe('balance checkpoints', () => {
     f.lockups.push(lockup(USER, SOLVER, 300), lockup(SOLVER, USER, 200))
     f.arkade.total += 500
     expect((await f.sample()).arkade?.totalSats).toBe('1200')
-    expect(f.getContractsWithVtxos).toHaveBeenCalledWith({ type: [LOCKUP_CONTRACT_TYPE] }, undefined, {
+    expect(f.getContractsWithVtxos).toHaveBeenCalledWith({ type: LOCKUP_CONTRACT_TYPES }, undefined, {
       maxSyncAgeMs: Number.MAX_SAFE_INTEGER,
       unspentOnly: true,
     })

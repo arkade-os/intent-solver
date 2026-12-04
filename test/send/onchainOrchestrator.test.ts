@@ -5,6 +5,7 @@ import { schnorr } from '@noble/curves/secp256k1.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { hex } from '@scure/base'
 import { SigHash, Transaction } from '@scure/btc-signer'
+import { RFQ_UNIFIED_HTLC_V1 } from '@arkade-os/solver-core/core/rfqContract.js'
 import {
   OnchainSendSwapService,
   covenantRowFor,
@@ -225,6 +226,15 @@ describe('OnchainSendSwapService', () => {
     if (!quoted.accepted) throw new Error('expected acceptance')
     return quoted.swap
   }
+
+  it('refuses direct onchain UnifiedHTLC quotes', async () => {
+    const request = { paymentHash, amountSats: 50_000, payoutPubkey, refundAddress: REFUND_ADDRESS, clientRefundPubkey }
+    expect(await service.quote({ ...request, contractVersion: RFQ_UNIFIED_HTLC_V1 })).toEqual({
+      accepted: false,
+      reason: 'contract_version_unsupported',
+    })
+    expect(await deps.store.committedSats()).toBe(0)
+  })
 
   it("keeps the client's solo refund shut until the last Arkade claim, however short the base ladder", async () => {
     const swap = await quoteSwap()

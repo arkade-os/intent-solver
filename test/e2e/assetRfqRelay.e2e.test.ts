@@ -208,9 +208,7 @@ const market = (over: Partial<AssetRfqMarket> = {}): AssetRfqMarket => ({
 
 const emulatorXOnly = (): Uint8Array => hex.decode(arkade.emulator.pubkey).slice(-32)
 
-// TODO(#441): drop this pin once the solver serves asset-swap-directed-nonce-v2 and REGTEST_REF
-// runs arkd v0.9.27 or later. SDK 0.5.18 defaults new covenants to arkd's own key, which the
-// pinned arkd v0.9.16 cannot co-sign, and the solver on main accepts only the emulator's key.
+// The client defaults new covenants to arkd's own key, which this stack's arkd cannot co-sign.
 const requestSwap: typeof requestArkadeSwap = (wallet, transport, params) =>
   requestArkadeSwap(wallet, transport, { ...params, emulatorPubkey: arkade.emulator.pubkey })
 
@@ -606,8 +604,7 @@ describe('e2e arkade asset RFQ over relay — quote, deposit, fill, both directi
   it(
     'funds the carrier the solver published, and attaches none to a BTC deposit',
     async () => {
-      // The dust, which is all a priced market publishes: since swap 0.1.14 a client refuses a
-      // carrier above it as carrier_malformed, so a figure above the dust proves nothing here.
+      // The client rejects a published carrier above the operator's dust minimum.
       const published = arkade.ctx.dustSats
       const { ingress, store, tickAll } = await harness({ carrierSats: published })
       try {

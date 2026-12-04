@@ -18,6 +18,8 @@
  * third-party code from the host's point of view.
  */
 import { ArkAddress } from '@arkade-os/sdk'
+import { RFQ_UNIFIED_HTLC_V1 } from '@arkade-os/solver-core/core/rfqContract.js'
+import { RFQ_CONTRACT_VERSION_KEY } from '@arkade-os/swap/rfq-contract'
 import { hex } from '@scure/base'
 import { lockupDeadlineFor } from '@arkade-os/solver-core/core/send.js'
 import {
@@ -46,6 +48,7 @@ import type { SwapStore } from '../db/swaps.js'
 import type { OnchainSendSwapStore } from '../db/onchainSwaps.js'
 import { RFQ_PAIR_SEND, RfqRequest, rfqQuotePayload, rfqRefusalPayload } from '../wire/payloads.js'
 import { RFQ_PAIR_ONCHAIN_SEND, OnchainRfqRequest, onchainRfqQuotePayload } from '../wire/onchainPayloads.js'
+import { RFQ_CONTRACT_SCHEMAS } from '../wire/rfqContractSchemas.js'
 
 const INVOICE_ERROR_CODES: Record<InvoiceRejection, RfqRefusalErrorCode> = {
   too_long: 'invoice_too_long',
@@ -94,6 +97,62 @@ export const parseRfq = <T extends { rfq_id: string; pair: string }>(
   return { request: parsed.data }
 }
 
+type WireValidator = Pick<ZodType, 'safeParse'>
+
+type HtlcWireContract = {
+  request: { omit(mask: { contract_versions: true }): WireValidator }
+  quote: WireValidator
+}
+
+const htlcWire = (contract: HtlcWireContract) => {
+  const schema = contract.request.omit({ contract_versions: true })
+  return {
+    requestError(
+      payload: unknown,
+      request: { rfq_id: string; profile: { emulator_pubkey?: string } },
+      options?: QuoteOptions,
+    ): RfqOutcome | undefined {
+      if (options?.contractVersion !== RFQ_UNIFIED_HTLC_V1) return
+      // Keep the typed refusal for a legacy key sent with the single-operator version.
+      if (request.profile.emulator_pubkey !== undefined) {
+        return {
+          kind: 'refused',
+          payload: rfqRefusalPayload(request.rfq_id, 'unsupported_emulator_pubkey'),
+          detail: 'unsupported_emulator_pubkey',
+        }
+      }
+      const parsed = schema.safeParse(payload)
+      if (!parsed.success) {
+        return {
+          kind: 'invalid',
+          payload: rfqRefusalPayload(request.rfq_id, 'unsupported_payload'),
+          detail: `UnifiedHTLC request schema: ${zodDetail(parsed.error)}`,
+        }
+      }
+    },
+    /** `withdraw` retires a quote created for this request; a re-emitted one passes none. */
+    async quote(
+      payload: Record<string, unknown>,
+      options?: QuoteOptions,
+      withdraw?: (reason: string) => Promise<void>,
+    ): Promise<RfqOutcome> {
+      if (options?.contractVersion === RFQ_UNIFIED_HTLC_V1) {
+        const parsed = contract.quote.safeParse({ ...payload, [RFQ_CONTRACT_VERSION_KEY]: RFQ_UNIFIED_HTLC_V1 })
+        // The transport's pricing_unavailable path reports a solver failure without returning invalid terms.
+        if (!parsed.success) {
+          const reason = `UnifiedHTLC quote schema: ${zodDetail(parsed.error)}`
+          await withdraw?.(reason).catch(() => undefined)
+          throw new Error(reason)
+        }
+      }
+      return { kind: 'quote', payload }
+    },
+  }
+}
+
+const lightningSendHtlc = htlcWire(RFQ_CONTRACT_SCHEMAS['unified-htlc-v1.lightning-send'])
+const lightningReceiveHtlc = htlcWire(RFQ_CONTRACT_SCHEMAS['unified-htlc-v1.lightning-receive'])
+
 export const respondToLightningReceiveRfqRequest = async (
   service: ReceiveSwapService,
   payload: unknown,
@@ -102,6 +161,8 @@ export const respondToLightningReceiveRfqRequest = async (
   const parsed = parseRfq(LightningReceiveRfqRequest, payload, RFQ_PAIR_RECEIVE)
   if ('invalid' in parsed) return parsed.invalid
   const { request } = parsed
+  const invalid = lightningReceiveHtlc.requestError(payload, request, options)
+  if (invalid) return invalid
 
   const outcome = await service.quote({
     paymentHash: request.profile.payment_hash,
@@ -113,12 +174,14 @@ export const respondToLightningReceiveRfqRequest = async (
     emulatorPubkey: request.profile.emulator_pubkey,
     rfqId: request.rfq_id,
     requesterKey: options?.requesterKey,
+    contractVersion: options?.contractVersion,
   })
   if (outcome.accepted) {
-    return {
-      kind: 'quote',
-      payload: lightningReceiveRfqQuotePayload(outcome.swap, outcome.validUntil, request.rfq_id),
-    }
+    return lightningReceiveHtlc.quote(
+      lightningReceiveRfqQuotePayload(outcome.swap, outcome.validUntil, request.rfq_id),
+      options,
+      (reason) => service.withdrawQuote(outcome.swap, reason),
+    )
   }
   return { kind: 'refused', payload: rfqRefusalPayload(request.rfq_id, outcome.reason), detail: outcome.reason }
 }
@@ -128,7 +191,7 @@ export const respondToLightningRfqRequest = async (
   store: SwapStore,
   payload: unknown,
   /** The transport's requester identity, for quote admission control. */
-  options?: { requesterKey?: string },
+  options?: QuoteOptions,
 ): Promise<RfqOutcome> => {
   const parsed = parseRfq(RfqRequest, payload, RFQ_PAIR_SEND, 'rfq_request schema')
   if ('invalid' in parsed) return parsed.invalid
@@ -144,6 +207,8 @@ export const respondToLightningRfqRequest = async (
       detail: `amount_side is '${request.amount_side}', must be 'to' — a client bolt11 forces exact-out`,
     }
   }
+  const invalid = lightningSendHtlc.requestError(payload, request, options)
+  if (invalid) return invalid
 
   // Decode locally for the natural key and the amount cross-check. Decode
   // failures are payload failures — the closed enum never leaks onto the RFQ
@@ -200,6 +265,7 @@ export const respondToLightningRfqRequest = async (
     outcome = await service.quote(request.profile.invoice, request.profile.refund_address, {
       rfqId: request.rfq_id,
       requesterKey: options?.requesterKey,
+      contractVersion: options?.contractVersion,
       clientRefundPubkey: request.profile.client_refund_pubkey,
       emulatorPubkey: request.profile.emulator_pubkey,
     })
@@ -214,7 +280,11 @@ export const respondToLightningRfqRequest = async (
     throw error
   }
   if (outcome.accepted) {
-    return { kind: 'quote', payload: rfqQuotePayload(outcome.swap, outcome.lockupDeadline, request.rfq_id) }
+    return lightningSendHtlc.quote(
+      rfqQuotePayload(outcome.swap, outcome.lockupDeadline, request.rfq_id),
+      options,
+      (reason) => service.withdrawQuote(outcome.swap, reason),
+    )
   }
 
   if (outcome.reason === 'duplicate_swap') {
@@ -242,18 +312,20 @@ export const respondToLightningRfqRequest = async (
       existing?.state === 'quoted' &&
       existing.clientRefundPubkey === request.profile.client_refund_pubkey &&
       existing.refundPkScript === hex.encode(ArkAddress.decode(request.profile.refund_address).pkScript) &&
-      // A refused key is null too, and must not match a row quoted before the column existed.
-      existing.emulatorPubkey !== null &&
-      existing.emulatorPubkey === (await service.cosignerKey(request.profile.emulator_pubkey))
+      (options?.contractVersion === RFQ_UNIFIED_HTLC_V1
+        ? existing.contractVersion === RFQ_UNIFIED_HTLC_V1 && request.profile.emulator_pubkey === undefined
+        : existing.contractVersion == null &&
+          existing.emulatorPubkey !== null &&
+          existing.emulatorPubkey === (await service.cosignerKey(request.profile.emulator_pubkey)))
     ) {
-      return {
-        kind: 'quote',
-        payload: rfqQuotePayload(
+      return lightningSendHtlc.quote(
+        rfqQuotePayload(
           existing,
           lockupDeadlineFor(existing.createdAt, existing.invoiceExpiresAt, service.lockupTimeout),
           request.rfq_id,
         ),
-      }
+        options,
+      )
     }
   }
   return {
@@ -297,6 +369,7 @@ export const respondToOnchainRfqRequest = async (
     emulatorPubkey: request.profile.emulator_pubkey,
     rfqId: request.rfq_id,
     requesterKey: options?.requesterKey,
+    contractVersion: options?.contractVersion,
   })
   if (outcome.accepted) {
     return { kind: 'quote', payload: onchainRfqQuotePayload(outcome.swap, outcome.lockupDeadline, request.rfq_id) }

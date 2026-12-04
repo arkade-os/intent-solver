@@ -96,9 +96,7 @@ describe('e2e arkade offers — publish, discover, settle', () => {
       const offer = await createOffer(arkade.ctx.wallet, {
         wantAmount,
         wantAsset: asset.AssetId.fromString(held.assetId),
-        // TODO(#441): drop this pin once the solver serves asset-swap-directed-nonce-v2 and REGTEST_REF
-        // runs arkd v0.9.27 or later. SDK 0.5.18 defaults new covenants to arkd's own key, which the
-        // pinned arkd v0.9.16 cannot co-sign, and the solver on main accepts only the emulator's key.
+        // The SDK defaults new covenants to arkd's own key, which this stack's arkd cannot co-sign.
         emulatorPubkey: arkade.emulator.pubkey,
       })
       const fundingTxid = await arkade.ctx.wallet.send({

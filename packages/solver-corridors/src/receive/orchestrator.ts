@@ -35,7 +35,11 @@ import {
   minFinalCltvBlocksFor,
   SETTLE_SAFETY_MARGIN,
 } from '@arkade-os/solver-core/core/receive.js'
-import { MIN_CLAIM_WINDOW, refundWithoutReceiverDelayCovers } from '@arkade-os/solver-core/core/send.js'
+import {
+  MIN_CLAIM_WINDOW,
+  refundWithoutReceiverDelayCovers,
+  unilateralLadderFor,
+} from '@arkade-os/solver-core/core/send.js'
 import {
   planReceive,
   planRefundFailed,
@@ -51,7 +55,8 @@ import { fixedFeePricing, type PricingStrategy } from '@arkade-os/solver-core/co
 import { RFQ_PAIR_RECEIVE } from '../wire/lightningReceivePayloads.js'
 import { scriptHashFromPaymentHash } from '@arkade-os/solver-core/core/preimage.js'
 import { CovenantSwapScript } from '@arkade-os/solver-arkade/arkade/covenant.js'
-import { arkadeAddressPkScript } from '@arkade-os/solver-arkade/arkade/quoteLockup.js'
+import { RFQ_UNIFIED_HTLC_V1 } from '@arkade-os/solver-core/core/rfqContract.js'
+import { arkadeAddressPkScript, lockupCovenant } from '@arkade-os/solver-arkade/arkade/quoteLockup.js'
 import { satsOutputs, type FundedOutput } from '@arkade-os/solver-arkade/arkade/wallet.js'
 import { quoteCosignerKey } from '@arkade-os/solver-arkade/arkade/cosignerKey.js'
 import { unilateralExitRecourse } from '@arkade-os/solver-arkade/arkade/unilateralExit.js'
@@ -132,6 +137,8 @@ export const receiveCovenantRowFor = (row: ReceiveSwapRow): CovenantScriptRow =>
   refundLocktime: row.refundLocktime,
   claimDelay: row.claimDelay,
   emulatorPubkey: row.emulatorPubkey,
+  contractVersion: row.contractVersion,
+  amountSats: row.payoutSats,
   refundPkScript: row.solverRefundPkScript,
   pkScript: row.pkScript,
   clientRefundPubkey: row.solverPubkey,
@@ -265,6 +272,7 @@ export interface ReceiveQuoteRequest {
   claimPacket: string | null
   /** The co-signer key the client derived with, x-only. Absent: the default. */
   emulatorPubkey?: string
+  contractVersion?: string
   rfqId?: string
 }
 
@@ -396,8 +404,14 @@ export class ReceiveSwapService {
     if (request.requesterKey !== undefined && !this.quoteLimiter.take(request.requesterKey)) {
       return { accepted: false, reason: 'rate_limited' }
     }
-    const emulatorPubkey = await quoteCosignerKey(arkade, request.emulatorPubkey)
-    if (emulatorPubkey === null) return { accepted: false, reason: 'unsupported_emulator_pubkey' }
+    const unifiedHtlc = request.contractVersion === RFQ_UNIFIED_HTLC_V1
+    if (unifiedHtlc && request.emulatorPubkey !== undefined) {
+      return { accepted: false, reason: 'unsupported_emulator_pubkey' }
+    }
+    // covclaimd cannot sign for `t(X, fn)`: stamping its packet would only look like offline cover.
+    if (unifiedHtlc && request.claimPacket !== null) return { accepted: false, reason: 'invalid_claim_packet' }
+    const emulatorPubkey = unifiedHtlc ? null : await quoteCosignerKey(arkade, request.emulatorPubkey)
+    if (!unifiedHtlc && emulatorPubkey === null) return { accepted: false, reason: 'unsupported_emulator_pubkey' }
     // `totalCommitted()`, not this store's own `committedSats()`: the cap is
     // the HOUSE's, so a corridor must not be able to spend it four times over.
     // Kept across the merge with main's coupled-send check above, which is a
@@ -439,31 +453,39 @@ export class ReceiveSwapService {
       //
       // Converted to the unit the script is written in exactly here, once, and the SAME
       // value goes into both the covenant and the row — see `absoluteLocktimeFor`.
+      const refundDeadline = now + MAX_REFUND_HORIZON
+      let ladder = arkade.delays
+      if (unifiedHtlc) {
+        try {
+          ladder = unilateralLadderFor(arkade.delays, refundDeadline, now)
+        } catch (error) {
+          log('receive_ladder_unservable', json({ rfqRef: request.rfqId?.slice(0, 12), error: messageOf(error) }))
+          return { accepted: false, reason: 'recourse_window_unservable' }
+        }
+      }
       const refundLocktime = await absoluteLocktimeFor(
-        now + MAX_REFUND_HORIZON,
-        arkade.delays.unilateralClaimDelay,
+        refundDeadline,
+        ladder.unilateralClaimDelay,
         this.now,
         this.deps.chainTip,
       )
-      const script = new CovenantSwapScript({
-        receiver: hex.decode(request.payoutPubkey),
-        server: serverKey,
-        preimageHash: scriptHashFromPaymentHash(request.paymentHash),
-        refundLocktime,
-        claimDelay: arkade.delays.unilateralClaimDelay,
-        client: hex.decode(arkade.solverPubkey),
-        clientRefundDelay: arkade.delays.unilateralRefundWithoutReceiverDelay,
-        refundWithoutServerDelay: arkade.delays.unilateralRefundDelay,
-        // Every quote from here on carries the current, full covenant suite.
-        nonInteractiveParameters: {
-          emulatorPubkey: hex.decode(emulatorPubkey),
-          receiverPkScript: payoutPkScript,
-          senderPkScript: hex.decode(arkade.solverRefundPkScript),
-        },
-      })
-      if (request.claimPacket !== null && !claimPacketStamp(request.claimPacket, script)) {
-        return { accepted: false, reason: 'invalid_claim_packet' }
-      }
+      const scriptFor = () =>
+        new CovenantSwapScript({
+          receiver: hex.decode(request.payoutPubkey),
+          server: serverKey,
+          preimageHash: scriptHashFromPaymentHash(request.paymentHash),
+          refundLocktime,
+          claimDelay: ladder.unilateralClaimDelay,
+          client: hex.decode(arkade.solverPubkey),
+          clientRefundDelay: ladder.unilateralRefundWithoutReceiverDelay,
+          refundWithoutServerDelay: ladder.unilateralRefundDelay,
+          ...lockupCovenant({
+            emulatorPubkey,
+            receiverPkScript: payoutPkScript,
+            senderPkScript: hex.decode(arkade.solverRefundPkScript),
+            amountSats: unifiedHtlc ? payoutSats : undefined,
+          }),
+        })
 
       // `E` is chosen here, not merely inspected at funding time. The final CLTV
       // delta is the one part of the htlc's deadline that is ours to set, and it
@@ -473,7 +495,7 @@ export class ReceiveSwapService {
       // the operator has accepted that window, in which case gates (b) and (c)
       // set the delta instead and this stays well inside the ceiling below.
       const minFinalCltvBlocks = minFinalCltvBlocksFor(
-        arkade.delays.unilateralRefundWithoutReceiverDelay,
+        ladder.unilateralRefundWithoutReceiverDelay,
         this.deps.acceptUnilateralGap,
       )
       if (minFinalCltvBlocks > MAX_FINAL_CLTV_BLOCKS) {
@@ -526,6 +548,10 @@ export class ReceiveSwapService {
         if (payoutSats <= 0) return { accepted: false, reason: 'fee_consumes_swap' }
         if (payoutSats < (arkade.minOutputSats ?? 0)) return { accepted: false, reason: 'payout_below_dust' }
       }
+      const script = scriptFor()
+      if (request.claimPacket !== null && !claimPacketStamp(request.claimPacket, script)) {
+        return { accepted: false, reason: 'invalid_claim_packet' }
+      }
       const held = await mint(holdSats)
       if (request.amountSide !== 'to' && held.payableSats !== giveSats) {
         await this.retireInvoice(request.paymentHash)
@@ -558,14 +584,15 @@ export class ReceiveSwapService {
           refundLocktime,
           solverPubkey: arkade.solverPubkey,
           serverPubkey: arkade.serverPubkey,
-          claimDelay: arkade.delays.unilateralClaimDelay,
-          refundDelay: arkade.delays.unilateralRefundDelay,
-          refundWithoutReceiverDelay: arkade.delays.unilateralRefundWithoutReceiverDelay,
+          claimDelay: ladder.unilateralClaimDelay,
+          refundDelay: ladder.unilateralRefundDelay,
+          refundWithoutReceiverDelay: ladder.unilateralRefundWithoutReceiverDelay,
           emulatorPubkey,
+          contractVersion: unifiedHtlc ? RFQ_UNIFIED_HTLC_V1 : undefined,
           pkScript: hex.encode(script.pkScript),
           lockupAddress: script.address(arkade.hrp, serverKey).encode(),
           solverRefundPkScript: arkade.solverRefundPkScript,
-          nonInteractiveParameters: true,
+          nonInteractiveParameters: !unifiedHtlc,
           rfqId: request.rfqId,
         })
         try {
@@ -599,6 +626,11 @@ export class ReceiveSwapService {
     } finally {
       reservation.release()
     }
+  }
+
+  /** For a quote that never reached the client. */
+  async withdrawQuote(swap: ReceiveSwapRow, reason: string): Promise<void> {
+    if (await this.deps.store.fail(swap.id, 'quoted', reason)) await this.retireInvoice(swap.paymentHash)
   }
 
   /**

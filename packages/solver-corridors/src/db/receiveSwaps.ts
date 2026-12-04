@@ -109,7 +109,8 @@ export interface ReceiveSwapRow {
   claimDelay: number
   refundDelay: number
   refundWithoutReceiverDelay: number
-  emulatorPubkey: string
+  emulatorPubkey: string | null
+  contractVersion?: string | null
   /** The derived covenant lockup's pkScript, hex. */
   pkScript: string
   lockupAddress: string
@@ -184,10 +185,11 @@ const toRow = (raw: Raw): ReceiveSwapRow => ({
   claimDelay: Number(raw.claim_delay),
   refundDelay: Number(raw.refund_delay),
   refundWithoutReceiverDelay: Number(raw.refund_without_receiver_delay),
-  emulatorPubkey: String(raw.emulator_pubkey),
+  emulatorPubkey: raw.emulator_pubkey === '' ? null : text(raw.emulator_pubkey),
   pkScript: String(raw.pk_script),
   lockupAddress: String(raw.lockup_address),
   solverRefundPkScript: String(raw.solver_refund_pk_script),
+  contractVersion: text(raw.contract_version),
   nonInteractiveParameters:
     raw.non_interactive_parameters === null || raw.non_interactive_parameters === undefined
       ? null
@@ -224,7 +226,8 @@ export interface ReceiveQuoteRecord {
   claimDelay: number
   refundDelay: number
   refundWithoutReceiverDelay: number
-  emulatorPubkey: string
+  emulatorPubkey: string | null
+  contractVersion?: string | null
   pkScript: string
   lockupAddress: string
   solverRefundPkScript: string
@@ -319,7 +322,7 @@ export class ReceiveSwapStore extends BaseSwapStore<ReceiveSwapRow, ReceiveSwapS
       quote.claimDelay,
       quote.refundDelay,
       quote.refundWithoutReceiverDelay,
-      quote.emulatorPubkey,
+      quote.emulatorPubkey ?? '',
       quote.pkScript,
       quote.lockupAddress,
       quote.solverRefundPkScript,
@@ -327,6 +330,7 @@ export class ReceiveSwapStore extends BaseSwapStore<ReceiveSwapRow, ReceiveSwapS
       quote.rfqId ?? null,
       quote.invoiceWalletFingerprint ?? null,
       quote.invoiceBackendName ?? null,
+      quote.contractVersion ?? null,
     ])
     await this.recordEvent(quote.id, null, 'quoted', null)
     return this.get(quote.id)

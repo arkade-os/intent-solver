@@ -6,10 +6,14 @@ import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js'
 import { buildAdminApp } from '@arkade-os/solver-app/admin/server.js'
 import { cardErrors, validateCard } from '@arkade-os/solver-discovery'
 import { cardOmissions, deploymentCard, type CardSource } from '@arkade-os/solver-app/admin/routes/card.js'
+import { openRfqPairs } from '@arkade-os/solver-app/ops/openRfq.js'
 import {
   RFQ_ASSET_SWAP_DIRECTED,
   RFQ_ASSET_SWAP_DIRECTED_NONCE,
+  RFQ_ASSET_SWAP_DIRECTED_NONCE_V2,
   RFQ_CONTRACT_VERSIONS,
+  RFQ_LIGHTNING_SEND_V2,
+  RFQ_UNIFIED_HTLC_V1,
 } from '@arkade-os/solver-core/core/rfqContract.js'
 import { verifyCardSig, type SolverCard } from '@arkade-os/solver-core/core/registryCard.js'
 import { AdPublisher, type AdPublishMode } from '@arkade-os/solver-transport/relay/adPublisher.js'
@@ -260,7 +264,7 @@ describe('GET /api/card', () => {
     const off = await withoutContractVersion(configured)
     expect(off.card!.markets.some((m) => quoteId(m) === `arkade:mutinynet/asset:${ASSET}`)).toBe(false)
     expect(off.cardOmitted).toEqual([
-      `asset RFQ markets are omitted: none of ${RFQ_ASSET_SWAP_DIRECTED_NONCE}, ${RFQ_ASSET_SWAP_DIRECTED} is in rfq.contractVersions`,
+      `asset RFQ markets are omitted: none of ${RFQ_ASSET_SWAP_DIRECTED_NONCE}, ${RFQ_ASSET_SWAP_DIRECTED}, ${RFQ_ASSET_SWAP_DIRECTED_NONCE_V2} is in rfq.contractVersions`,
     ])
     const faulty = await withoutContractVersion({ ...configured, baseDecimals: 6 })
     expect(faulty.cardOmitted.join(' ')).toContain('the BTC leg is 8 decimals (sats), got 6')
@@ -275,7 +279,7 @@ describe('GET /api/card', () => {
           }),
         )
       ).body
-    for (const version of [RFQ_ASSET_SWAP_DIRECTED_NONCE, RFQ_ASSET_SWAP_DIRECTED]) {
+    for (const version of [RFQ_ASSET_SWAP_DIRECTED_NONCE, RFQ_ASSET_SWAP_DIRECTED, RFQ_ASSET_SWAP_DIRECTED_NONCE_V2]) {
       const directedOnly = await servingOnly([version])
       expect(directedOnly.card!.markets.some((m) => quoteId(m) === `arkade:mutinynet/asset:${ASSET}`)).toBe(true)
       expect(directedOnly.cardOmitted.join(' ')).not.toContain('asset RFQ markets are omitted')
@@ -322,6 +326,8 @@ describe('GET /api/card', () => {
     const hintOnly = await read(RFQ_ASSET_SWAP_DIRECTED_NONCE, null)
     expect(hintOnly.card!.markets.some((m) => quoteId(m) === `arkade:mutinynet/asset:${ASSET}`)).toBe(false)
     expect(hintOnly.cardOmitted.join(' ')).toContain('relay.url is not set')
+    const singleKey = await read(RFQ_ASSET_SWAP_DIRECTED_NONCE_V2)
+    expect(singleKey.card!.markets.some((m) => quoteId(m) === `arkade:mutinynet/asset:${ASSET}`)).toBe(true)
     const on = await read(RFQ_ASSET_SWAP_DIRECTED_NONCE)
     expect(validateCard(on.card).ok).toBe(true)
     expect(cardErrors(on.card!, 'mutinynet')).toEqual([])
@@ -739,10 +745,12 @@ describe('deploymentCard', () => {
     expect(verifyCardSig(card)).toBe(true)
   })
 
-  it('omits a direction whose RFQ contract version is disabled', async () => {
+  it('omits a direction with no enabled version', async () => {
     const source = sourceOf(
       makeDeps({
-        rfqContractVersions: RFQ_CONTRACT_VERSIONS.filter((version) => version !== 'lightning-send-v2'),
+        rfqContractVersions: RFQ_CONTRACT_VERSIONS.filter(
+          (version) => version !== RFQ_LIGHTNING_SEND_V2 && version !== RFQ_UNIFIED_HTLC_V1,
+        ),
       }),
     )
     const card = await deploymentCard(source)
@@ -750,7 +758,25 @@ describe('deploymentCard', () => {
       String((market.quote_asset as { id?: unknown }).id).includes('bolt11:'),
     )
     expect(lightning?.max_quote_amount).toBe('0')
-    expect(cardOmissions(source).join(' ')).toContain('lightning-send-v2')
+    expect(cardOmissions(source)).toEqual([
+      'arkade:BTC->lightning:BTC is enabled but omitted: no supported version in rfq.contractVersions (unified-htlc-v1, lightning-send-v2)',
+    ])
+  })
+
+  it('advertises both unified-only Lightning directions on public and inline cards', async () => {
+    const source = sourceOf(makeDeps({ rfqContractVersions: [RFQ_UNIFIED_HTLC_V1] }))
+    const arkade = 'arkade:mutinynet/slip44:1'
+    const lightning = 'bolt11:mutinynet/slip44:1'
+    const pairs = [`${arkade}->${lightning}`, `${lightning}->${arkade}`]
+    for (const options of [{}, { includeEvm: true }]) {
+      const card = await deploymentCard(source, undefined, options)
+      expect(verifyCardSig(card)).toBe(true)
+      expect(validateCard(card).ok).toBe(true)
+      expect(openRfqPairs(card)).toEqual(pairs)
+    }
+    expect(cardOmissions(source)).toEqual([
+      'arkade:BTC->onchain:BTC is enabled but omitted: no supported version in rfq.contractVersions (onchain-send-v2)',
+    ])
   })
 
   it('reports omitted asset RFQ markets only when there are some to omit', () => {

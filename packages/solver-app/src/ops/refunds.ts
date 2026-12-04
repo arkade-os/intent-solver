@@ -23,6 +23,7 @@ import { refundSweptSwapScript } from '@arkade-os/solver-arkade/arkade/sweptRefu
 import { assertCovenantScriptRow } from '@arkade-os/solver-arkade/arkade/covenantRow.js'
 import { covenantScriptFromRow } from '@arkade-os/solver-corridors/send/arkadeOps.js'
 import { EXPOSED } from '@arkade-os/solver-corridors/db/swaps.js'
+import { RFQ_UNIFIED_HTLC_V1 } from '@arkade-os/solver-core/core/rfqContract.js'
 import { nowSeconds } from '@arkade-os/solver-core/util/poll.js'
 import { COLLATERAL_ALREADY_ASSIGNED } from '@arkade-os/solver-core/core/sendCollateral.js'
 import { paymentVerdict } from './paymentVerdict.js'
@@ -58,7 +59,7 @@ export const satsLeftAtLockup = async (services: Services, corridor: string, id:
  */
 export const refundNow = async (services: Services, id: string): Promise<RefundOutcome> => {
   const row = await services.store.get(id)
-  if (!row.refundPkScript || !row.emulatorPubkey) {
+  if (!row.refundPkScript || (!row.emulatorPubkey && row.contractVersion !== RFQ_UNIFIED_HTLC_V1)) {
     throw new Error(`swap ${id} is not a covenant swap: missing refund destination or emulator key`)
   }
   // An exposed or claimed row may have paid the client already; the backend

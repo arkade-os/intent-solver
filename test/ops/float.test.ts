@@ -23,6 +23,7 @@ import {
   lockupContractRegistration,
   runVtxoLifecycle,
   LOCKUP_CONTRACT_TYPE,
+  LOCKUP_CONTRACT_TYPES,
 } from '@arkade-os/solver-arkade/arkade/vtxoLifecycle.js'
 import type { LockupDeadline, VtxoLifecycleReport } from '@arkade-os/solver-arkade/arkade/vtxoLifecycle.js'
 import {
@@ -261,7 +262,7 @@ describe('a failing contract read costs recovery only', () => {
   it('asks the repository only for lockup rows', async () => {
     const seen: unknown[] = []
     await runFloatLifecycle(servicesWithLockupRead(async () => [], seen))
-    expect(seen).toContainEqual({ type: [LOCKUP_CONTRACT_TYPE] })
+    expect(seen).toContainEqual({ type: LOCKUP_CONTRACT_TYPES })
   })
 })
 
