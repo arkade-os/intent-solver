@@ -1,5 +1,5 @@
 import type { ValueOf } from '../shared/brand.js'
-import type { LegState } from './leg.js'
+import { LegState } from './leg.js'
 
 export const SwapOutcome = {
   Refused: 'refused',
@@ -8,6 +8,8 @@ export const SwapOutcome = {
 } as const
 
 export type SwapOutcome = ValueOf<typeof SwapOutcome>
+
+const { Pending, Locking, Locked, Claiming, Claimed, Refunding, Refunded } = LegState
 
 type Pair = readonly [from: LegState, to: LegState]
 
@@ -20,34 +22,34 @@ interface Derived {
 const DERIVED = {
   quoted: {
     pairs: [
-      ['pending', 'pending'],
-      ['locking', 'pending'],
+      [Pending, Pending],
+      [Locking, Pending],
     ],
     exposed: false,
     terminal: false,
   },
-  funded: { pairs: [['locked', 'pending']], exposed: false, terminal: false },
-  filling: { pairs: [['locked', 'locking']], exposed: true, terminal: false },
+  funded: { pairs: [[Locked, Pending]], exposed: false, terminal: false },
+  filling: { pairs: [[Locked, Locking]], exposed: true, terminal: false },
   awaiting_claim: {
     pairs: [
-      ['locked', 'locked'],
-      ['locked', 'claiming'],
+      [Locked, Locked],
+      [Locked, Claiming],
     ],
     exposed: true,
     terminal: false,
   },
-  filled: { pairs: [['locked', 'claimed']], exposed: true, terminal: false },
-  settling: { pairs: [['claiming', 'claimed']], exposed: true, terminal: false },
-  settled: { pairs: [['claimed', 'claimed']], exposed: false, terminal: true },
+  filled: { pairs: [[Locked, Claimed]], exposed: true, terminal: false },
+  settling: { pairs: [[Claiming, Claimed]], exposed: true, terminal: false },
+  settled: { pairs: [[Claimed, Claimed]], exposed: false, terminal: true },
   // Either side is unwinding and our payout is not back yet. A `from` that fails back while
   // `to` is still locked belongs here: the only safe move left is to refund `to`.
   refunding: {
     pairs: [
-      ['locked', 'refunding'],
-      ['refunding', 'refunding'],
-      ['refunded', 'refunding'],
-      ['refunding', 'locked'],
-      ['refunded', 'locked'],
+      [Locked, Refunding],
+      [Refunding, Refunding],
+      [Refunded, Refunding],
+      [Refunding, Locked],
+      [Refunded, Locked],
     ],
     exposed: true,
     terminal: false,
@@ -55,11 +57,11 @@ const DERIVED = {
   // Not `claiming` or `claimed` on `from`: taking the client's funds with ours back is no refund, so it derives nothing.
   refunded: {
     pairs: [
-      ['pending', 'refunded'],
-      ['locking', 'refunded'],
-      ['locked', 'refunded'],
-      ['refunding', 'refunded'],
-      ['refunded', 'refunded'],
+      [Pending, Refunded],
+      [Locking, Refunded],
+      [Locked, Refunded],
+      [Refunding, Refunded],
+      [Refunded, Refunded],
     ],
     exposed: false,
     terminal: true,

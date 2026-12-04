@@ -31,11 +31,17 @@ export interface LockupRules {
   readonly longestWait: number
 }
 
+export const LockupDo = {
+  Adopt: 'adopt',
+  Wait: 'wait',
+  Refuse: 'refuse',
+} as const
+
 export type LockupStep =
-  | { readonly do: 'adopt' }
-  | { readonly do: 'wait' }
+  | { readonly do: typeof LockupDo.Adopt }
+  | { readonly do: typeof LockupDo.Wait }
   /** `heldSats` is what the client has to take back. Null when nothing is there. */
-  | { readonly do: 'refuse'; readonly reason: string; readonly heldSats: number | null }
+  | { readonly do: typeof LockupDo.Refuse; readonly reason: string; readonly heldSats: number | null }
 
 // The words are what clients and logs already see.
 const whyTooLate = (rules: LockupRules, claimable: number, now: number): string => {
@@ -48,7 +54,11 @@ const whyTooLate = (rules: LockupRules, claimable: number, now: number): string 
 export const whatToDoWithTheLockup = (seen: ClientLockupSeen, rules: LockupRules, now: UnixSeconds): LockupStep => {
   const { heldSats, spendableSats } = seen
   const { amountSats, maxOutputs } = rules
-  const refuse = (reason: string): LockupStep => ({ do: 'refuse', reason, heldSats: heldSats > 0 ? heldSats : null })
+  const refuse = (reason: string): LockupStep => ({
+    do: LockupDo.Refuse,
+    reason,
+    heldSats: heldSats > 0 ? heldSats : null,
+  })
   const claimable = spendableSats.reduce((sum, sats) => sum + sats, 0)
 
   if (claimable > amountSats) return refuse(`overfunded lockup: ${claimable} > ${amountSats} sats`)
@@ -60,7 +70,7 @@ export const whatToDoWithTheLockup = (seen: ClientLockupSeen, rules: LockupRules
   }
   const tooLate = now >= lockupDeadline(rules.quotedAt, rules.invoiceExpiresAt, rules.longestWait)
   if (tooLate) return refuse(whyTooLate(rules, claimable, now))
-  return claimable === amountSats ? { do: 'adopt' } : { do: 'wait' }
+  return claimable === amountSats ? { do: LockupDo.Adopt } : { do: LockupDo.Wait }
 }
 
 /** How many blocks the payment's HTLC can take, as the invoice asks and the node allows. */

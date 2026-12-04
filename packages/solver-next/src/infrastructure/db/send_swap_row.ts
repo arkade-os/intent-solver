@@ -1,17 +1,31 @@
+import type { ValueOf } from '../../domain/shared/brand.js'
+import { Rail } from '../../domain/shared/endpoint.js'
 import { Amount } from '../../domain/shared/amount.js'
 import { Asset } from '../../domain/shared/asset.js'
 import { RfqId, SwapId } from '../../domain/shared/ids.js'
 import { UnixSeconds } from '../../domain/shared/time.js'
 import { Hashlock, Preimage } from '../../domain/swap/hashlock.js'
-import { Leg, Reference, type LegState } from '../../domain/swap/leg.js'
+import { ContractKind, Leg, LegState, Reference, Side } from '../../domain/swap/leg.js'
 import { Quote } from '../../domain/swap/quote.js'
 import { Swap } from '../../domain/swap/swap.js'
 import { SwapOutcome } from '../../domain/swap/swap_state.js'
 
 const BTC = Asset.of('BTC')
 
-type Failed = 'refused' | 'stuck'
-type Lived = 'quoted' | 'funded' | 'paying' | 'paid' | 'claiming' | 'claimed'
+/** The states of the legacy table, as its rows spell them. */
+export const SendRowState = {
+  Quoted: 'quoted',
+  Funded: 'funded',
+  Paying: 'paying',
+  Paid: 'paid',
+  Claiming: 'claiming',
+  Claimed: 'claimed',
+  Refused: 'refused',
+  Stuck: 'stuck',
+} as const
+
+type Failed = typeof SendRowState.Refused | typeof SendRowState.Stuck
+type Lived = Exclude<ValueOf<typeof SendRowState>, Failed>
 
 /** The columns of `swap` a Lightning send is read from. The table has more; they describe the contract and the payment. */
 export interface SendSwapRecord {
@@ -38,30 +52,31 @@ export interface SendSwapRecord {
 
 const legsAt = (row: SendSwapRecord, state: Lived): readonly [from: LegState, to: LegState] => {
   switch (state) {
-    case 'quoted':
-      return ['pending', 'pending']
-    case 'funded':
-      return ['locked', 'pending']
-    case 'paying':
-      return ['locked', 'locking']
-    case 'paid':
+    case SendRowState.Quoted:
+      return [LegState.Pending, LegState.Pending]
+    case SendRowState.Funded:
+      return [LegState.Locked, LegState.Pending]
+    case SendRowState.Paying:
+      return [LegState.Locked, LegState.Locking]
+    case SendRowState.Paid:
       // The node says it paid. Until the preimage is read the domain has nothing to call the leg filled with.
-      return ['locked', row.preimage ? 'claimed' : 'locking']
-    case 'claiming':
-      return ['claiming', 'claimed']
-    case 'claimed':
-      return ['claimed', 'claimed']
+      return [LegState.Locked, row.preimage ? LegState.Claimed : LegState.Locking]
+    case SendRowState.Claiming:
+      return [LegState.Claiming, LegState.Claimed]
+    case SendRowState.Claimed:
+      return [LegState.Claimed, LegState.Claimed]
   }
 }
 
 // A failed row forgets the state it failed from. This is the furthest one its columns still prove.
 const lastProven = (row: SendSwapRecord): Lived => {
-  if (row.preimage) return 'paid'
-  if (row.paymentId !== null || row.payAttemptedAt !== null) return 'paying'
-  return row.lockupTxid !== null ? 'funded' : 'quoted'
+  if (row.preimage) return SendRowState.Paid
+  if (row.paymentId !== null || row.payAttemptedAt !== null) return SendRowState.Paying
+  return row.lockupTxid !== null ? SendRowState.Funded : SendRowState.Quoted
 }
 
-const isFailed = (state: Lived | Failed): state is Failed => state === 'refused' || state === 'stuck'
+const isFailed = (state: Lived | Failed): state is Failed =>
+  state === SendRowState.Refused || state === SendRowState.Stuck
 
 const references = (...values: (string | null)[]): Reference[] =>
   values.filter((value): value is string => value !== null).map(Reference.of)
@@ -72,11 +87,11 @@ export const swapFromSendRow = (row: SendSwapRecord): Swap => {
   const failed = isFailed(row.state)
   // A `paid` row with a payment id is still waiting for the node to show the preimage. One found on such a
   // row was put there by hand, and today's code polls on without it.
-  const polling = row.state === 'paid' && row.paymentId !== null
+  const polling = row.state === SendRowState.Paid && row.paymentId !== null
   const [from, to] = legsAt(polling ? { ...row, preimage: null } : row, failed ? lastProven(row) : row.state)
   // The row keeps one timestamp for both legs; only the payment attempt has its own.
   const changed = UnixSeconds.of(row.updatedAt)
-  const sentAt = to === 'locking' ? time(row.payAttemptedAt) : null
+  const sentAt = to === LegState.Locking ? time(row.payAttemptedAt) : null
   const lockup =
     row.lockupTxid === null || row.lockupVout === null ? row.lockupTxid : `${row.lockupTxid}:${row.lockupVout}`
   return Swap.restore(
@@ -89,23 +104,33 @@ export const swapFromSendRow = (row: SendSwapRecord): Swap => {
       }),
       hashlock: Hashlock.of(row.paymentHash),
       // Only where the state says the payment was claimed: see the receive row.
-      preimage: to === 'claimed' && row.preimage ? Preimage.of(row.preimage) : null,
+      preimage: to === LegState.Claimed && row.preimage ? Preimage.of(row.preimage) : null,
       from: Leg.restore(
-        'from',
-        { rail: 'arkade', amount: Amount.of(BTC, BigInt(row.amountSats)), contract: 'vhtlc', version: null },
+        Side.From,
+        {
+          rail: Rail.Arkade,
+          amount: Amount.of(BTC, BigInt(row.amountSats)),
+          contract: ContractKind.Vhtlc,
+          version: null,
+        },
         from,
         { funding: references(lockup), claim: references(row.claimArkTxid), refund: references(row.refundArkTxid) },
         changed,
         time(row.quotedRefundDeadline),
       ),
       to: Leg.restore(
-        'to',
-        { rail: 'lightning', amount: Amount.of(BTC, BigInt(row.invoiceSats)), contract: 'lightning', version: null },
+        Side.To,
+        {
+          rail: Rail.Lightning,
+          amount: Amount.of(BTC, BigInt(row.invoiceSats)),
+          contract: ContractKind.Lightning,
+          version: null,
+        },
         to,
         { funding: references(row.paymentId), claim: [], refund: [] },
         sentAt ?? changed,
       ),
-      outcome: failed ? (row.state === 'refused' ? SwapOutcome.Refused : SwapOutcome.Stuck) : null,
+      outcome: failed ? (row.state === SendRowState.Refused ? SwapOutcome.Refused : SwapOutcome.Stuck) : null,
       outcomeReason: failed ? row.failureReason : null,
     },
     // The row has no revision column. Every write moves `updated_at` forward, so it serves as one.

@@ -1098,6 +1098,7 @@ export const createServices = async (
       ? createSendShadow({
           providerPubkey: () => arkadeOps.providerPubkey,
           ln: rail!.ln,
+          backendName: config.lnBackend ?? undefined,
           hintDenylist: config.sendHintScidDenylist,
           lockupTimeout: config.lockupTimeoutSeconds,
           maxLockupOutputs: MAX_LOCKUP_SPEND_INPUTS,
