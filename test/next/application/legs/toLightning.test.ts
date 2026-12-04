@@ -223,12 +223,26 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
   })
 
   it('says nothing about a started payment until it is paid and its preimage is here', async () => {
-    expect(await legWith().observe(filling(), t(1_500))).toEqual({ state: 'unknown' })
     for (const payment of [{ status: 'pending' }, { status: 'succeeded' }] as const) {
       expect(await nodeSaying({ payment }).leg.observe(sent(), t(1_500)), payment.status).toEqual({ state: 'unknown' })
     }
     const paid = nodeSaying({ payment: { status: 'succeeded', preimage: SECRET } })
     expect(await paid.leg.observe(sent(), t(1_500))).toEqual({ state: 'claimed', preimage: SECRET })
+  })
+
+  it('may be sent again when the node cannot be asked about it by its hash', async () => {
+    expect(await legWith().observe(filling(), t(1_500))).toEqual({
+      state: 'pending',
+      expiresAt: 1_500 + (40 + 18 + 1) * 600,
+      refundAloneAfter: undefined,
+      mayResend: true,
+    })
+  })
+
+  it('never left, once the node says it holds nothing on the hash and a minute has passed', async () => {
+    const { leg } = nodeSaying({ htlc: null })
+    expect(await leg.observe(filling(), t(1_002 + 59))).toEqual({ state: 'unknown' })
+    expect(await leg.observe(filling(), t(1_002 + 60))).toEqual({ state: 'pending', nothingWentOut: true })
   })
 
   it('does not believe that a payment sent under a minute ago was never heard of', async () => {

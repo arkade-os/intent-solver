@@ -128,6 +128,14 @@ describe('recording what a rail shows', () => {
     expect(states(filling.record('to', { ...gone, nothingWentOut: false }, t(1_300)))).toBe('locked/locking/stuck')
   })
 
+  it('takes back a fill the rail is certain never left and goes on, when the leg is otherwise usable', () => {
+    const paying = quoted({ to: { rail: 'lightning', amount: btc(9_990n), contract: 'lightning', version: null } })
+    const filling = paying.record('from', locked(), t(1_100)).startFill(t(1_200))
+    const back = filling.record('to', { state: 'pending', nothingWentOut: true }, t(1_300))
+    expect(states(back)).toBe('locked/pending/funded')
+    expect(states(filling.record('to', { state: 'pending' }, t(1_300)))).toBe('locked/locking/filling')
+  })
+
   it('does not take back a fill whose transaction may still land, whatever the rail says', () => {
     const onchain = quoted().record('from', locked(), t(1_100)).startFill(t(1_200), ref('txid'))
     const gone: Observation = { state: 'unusable', reason: 'gone', nothingWentOut: true }

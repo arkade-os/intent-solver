@@ -49,9 +49,12 @@ const contractOf = (row: SendSwapRow): ClientLockupContract => ({
 const NOT_COMPARED: readonly SendAction['do'][] = ['collect', 'refuse_coupled', 'hand_over']
 
 const IN_FLIGHT = 'in_flight'
+const RESENT = 'resent'
 const REFUND_DID_NOT_LAND = 'the refund did not land'
 // The table tells a payment the node has not failed (`paid`) from one not yet asked about (`paying`); a swap does not.
 const afterPayment = ({ state, failureReason }: SendSwapRow, seen: SendStepSeen): string => {
+  // Where a resent payment left the row is the node's answer to the send, not a decision.
+  if (seen.resent) return RESENT
   if (state === 'paying' || state === 'paid') return IN_FLIGHT
   if (state === 'claimed') return 'claiming'
   // The step chose to refuse and give the lockup back; the row is parked only because that send did not land.
@@ -134,13 +137,15 @@ export const createSendShadow = (deps: SendShadowDeps) => {
           }
         : {}),
     }
-    const legs = { from: lockup(row, {}), to: new ToLightning(node, toPay) }
+    const legs = { from: lockup(row, seen), to: new ToLightning(node, toPay) }
     let swap: Swap = before
     for (let pass = 0; pass < 3; pass++) {
       const looked = await look(swap, legs, UnixSeconds.of(deps.now()), SEND_WINDOWS)
       if (looked.swap.outcome !== null) return looked.swap.outcome
       if (looked.step.do === 'settle') return 'claiming'
+      if (looked.step.do === 'fill') return RESENT
       if (looked.step.do === 'stick') return 'stuck'
+      if (looked.step.do === 'refuse') return 'refused'
       if (looked.swap === swap) break
       swap = looked.swap
     }
@@ -171,6 +176,8 @@ export const createSendShadow = (deps: SendShadowDeps) => {
     /** The same for one step of a row whose payment is started: where the step left the row, against where the model would. */
     async compareStep(before: SendSwapRow, after: SendSwapRow, seen: SendStepSeen): Promise<void> {
       try {
+        // No writer leaves a `paying` row without its key; only a hand edit does, and a swap has no such state.
+        if (before.state === 'paying' && before.idempotencyKey === null) return report.skipped()
         const next = await stateAfter(before, seen)
         report.compared(before, { do: afterPayment(after, seen) }, { do: next }, after.failureReason)
       } catch (error) {

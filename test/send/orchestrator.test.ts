@@ -5087,6 +5087,28 @@ describe('SendSwapService.tick — onPlanned', () => {
     expect(told[1]).toEqual(['paid', 'claiming', 'succeeded'])
   })
 
+  it('is not told about a step that threw', async () => {
+    const told: string[] = []
+    const svc = watched(async () => undefined)
+    const id = await fundedWith(svc)
+    await svc.tick(id)
+    const listening = new SendSwapService({
+      store,
+      ln,
+      arkade,
+      limits: { minSats: 500, maxSats: 10_000 },
+      invoicePrefix: 'bc',
+      maxExposedSats: 5_000,
+      totalCommitted: () => store.committedSats(),
+      admission: new AdmissionControl(),
+      now: () => clock,
+      onStepped: async (before) => void told.push(before.state),
+    })
+    ln.payments.delete('pay-1')
+    await expect(listening.tick(id)).rejects.toThrow()
+    expect(told).toEqual([])
+  })
+
   it('lets the new model agree on a payment in flight and on one that shows its preimage', async () => {
     const it = shadow()
     const svc = new SendSwapService({
@@ -5119,6 +5141,7 @@ describe('SendSwapService.tick — onPlanned', () => {
       {
         canAskByHash: false,
         canAskOwnInvoice: false,
+        claimsOutlastTheBatch: false,
         payment: { id: 'pay-1', status: 'pending' },
       },
     )

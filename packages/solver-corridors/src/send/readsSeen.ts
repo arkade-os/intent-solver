@@ -20,6 +20,12 @@ export interface SendStepSeen {
   /** Null: the node holds nothing against the hash. */
   htlc?: SendHtlcState | null
   canAskOwnInvoice: boolean
+  claimsOutlastTheBatch: boolean
+  /** The lockup as the step read it before sending the payment again. */
+  available?: readonly FundedOutput[]
+  refundDeadline?: number
+  /** The step sent the payment again; where it left the row then depends on the node's answer. */
+  resent?: boolean
   /** Null: the invoice is not this node's. */
   ownInvoice?: HoldState | null | 'threw'
 }

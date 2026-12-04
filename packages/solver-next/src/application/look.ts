@@ -39,7 +39,9 @@ export const look = async (
   const payout = !isOver(to.state) && payoutPossible ? await legs.to.observe(swap, now) : UNREAD
   // A fill the rail shows before it is on record is taken on before anything else is asked.
   const fillFound = to.state === 'pending' && (payout.state === 'locked' || payout.state === 'claimed')
-  const deposit = !isOver(from.state) && !fillFound ? await legs.from.observe(swap, now) : UNREAD
+  // While our fill is in flight the deposit matters only if the fill may be sent again.
+  const inFlight = to.state === 'locking' && !(payout.state === 'pending' && payout.mayResend)
+  const deposit = !isOver(from.state) && !fillFound && !inFlight ? await legs.from.observe(swap, now) : UNREAD
   const seen: Seen = { from: deposit, to: payout }
   const recorded = swap.record('from', seen.from, now).record('to', seen.to, now)
   if (moved(swap, recorded)) return { swap: recorded, step: WAIT, seen }

@@ -88,6 +88,10 @@ export class ToLightning implements ToLeg {
   async observe(swap: Swap, now: UnixSeconds): Promise<Observation> {
     if (swap.to.state === 'locking') return this.sent(swap, now)
     if (swap.to.state !== 'pending') return { state: 'unknown' }
+    return this.unsent(swap, now)
+  }
+
+  private async unsent(swap: Swap, now: UnixSeconds): Promise<Observation> {
     const { validUntil } = swap.quote
     const lifeLeft = validUntil === null ? Infinity : validUntil - now
     if (lifeLeft > 0 && lifeLeft < SHORTEST_INVOICE_LIFE_LEFT) {
@@ -104,12 +108,19 @@ export class ToLightning implements ToLeg {
     }
   }
 
-  // A payment the node does not know, and one that has to be sent again, are not judged here yet.
   private async sent(swap: Swap, now: UnixSeconds): Promise<Observation> {
     const { status, preimage, noRecord } = await this.read(swap)
     if (status === PaymentStatus.Paid && preimage !== null) return { state: 'claimed', preimage }
+    const justSent = tooSoonToBelieveNoRecord(swap.to.since, now)
+    if (status === PaymentStatus.NotSent)
+      return justSent ? { state: 'unknown' } : { state: 'pending', nothingWentOut: true }
+    // A node that cannot be asked by the hash is sent the payment again: the key makes that the same payment.
+    if (swap.to.fact('funding') === null && !this.node.getSendHtlcState) {
+      const again = await this.unsent(swap, now)
+      return again.state === 'pending' ? { ...again, mayResend: true } : again
+    }
     if (status !== PaymentStatus.Failed) return { state: 'unknown' }
-    if (noRecord && tooSoonToBelieveNoRecord(swap.to.since, now)) return { state: 'unknown' }
+    if (noRecord && justSent) return { state: 'unknown' }
     return this.failed(swap)
   }
 
