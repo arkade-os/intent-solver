@@ -1110,6 +1110,7 @@ const commands: Record<string, (args: string[]) => Promise<void>> = {
       corridors: services.corridors,
       readers: services.readers,
       network: config.network,
+      evmChainId: config.evmChain?.chainId,
       // The socket peer is the requester identity. Behind a reverse proxy this
       // becomes the proxy's address for everyone — deploy direct, or the quota
       // is shared by all clients (fail-closed, never spoofable).
@@ -1207,6 +1208,7 @@ const commands: Record<string, (args: string[]) => Promise<void>> = {
       corridors: services.corridors,
       readers: services.readers,
       providerPubkey: services.providerPubkey,
+      pairScope: { network: config.network, evmChainId: config.evmChain?.chainId },
       onError,
       onRefusal,
       onQuoteTiming: latencyDiagnostics ? (sample) => log('rfq_relay_timing', json(sample)) : undefined,

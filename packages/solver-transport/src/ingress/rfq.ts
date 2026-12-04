@@ -22,6 +22,7 @@ import {
   extractRfqId,
   zodDetail,
 } from '@arkade-os/solver-core/core/rfqProtocol.js'
+import { isCaip19Pair, resolveRfqPair, type RfqPairScope } from '@arkade-os/solver-core/core/rfqPairs.js'
 
 /**
  * `detail` says why a request was turned away, for the LOG only: the closed refusal vocabulary is deliberately
@@ -114,12 +115,43 @@ const enforceWireContract = (pair: string, rfqId: string | undefined, outcome: C
   return (payload === outcome.payload ? outcome : { ...outcome, payload }) as RfqOutcome
 }
 
+type RequestOptions = {
+  /** The transport's requester identity, for quote admission control. */
+  requesterKey?: string
+  /** Where CAIP-19 pairs resolve. Absent, every CAIP-19 pair is `unsupported_pair`. */
+  pairScope?: RfqPairScope
+}
+
+/**
+ * § 2.2: the settlement module gets the short-form request it is keyed by, and the client an answer that names
+ * the pair as the request spelled it, since a `v: 1` client compares the two byte for byte.
+ */
+const respondToCaip19Request = async (
+  corridors: CorridorSet,
+  payload: Record<string, unknown>,
+  pair: string,
+  options?: RequestOptions,
+): Promise<RfqOutcome> => {
+  const short = options?.pairScope && resolveRfqPair(pair, options.pairScope)
+  if (!short) {
+    return {
+      kind: 'invalid',
+      payload: rfqRefusalPayload(extractRfqId(payload), 'unsupported_pair'),
+      detail: `pair '${pair}' is not served here`,
+    }
+  }
+  const outcome = await respondToRfqRequest(corridors, { ...payload, pair: short }, options)
+  if (outcome.payload.pair === undefined) return outcome
+  if (outcome.payload.pair !== short)
+    throw new Error(`a quote for ${short} answered for ${String(outcome.payload.pair)}`)
+  return { ...outcome, payload: { ...outcome.payload, pair } }
+}
+
 /** Handle one `rfq_request`, dispatched to the corridor that serves its `pair`. */
 export const respondToRfqRequest = async (
   corridors: CorridorSet,
   payload: unknown,
-  /** The transport's requester identity, for quote admission control. */
-  options?: { requesterKey?: string },
+  options?: RequestOptions,
 ): Promise<RfqOutcome> => {
   const pair = extractPair(payload)
 
@@ -134,6 +166,8 @@ export const respondToRfqRequest = async (
       detail: 'no pair on the request',
     }
   }
+
+  if (isCaip19Pair(pair)) return respondToCaip19Request(corridors, payload as Record<string, unknown>, pair, options)
 
   // A NAMED pair this solver does not serve is `unsupported_pair`, never another corridor's schema failure
   // (`unsupported_payload`): an operator can switch a corridor off, so this is a routine answer, not bad input.
