@@ -69,7 +69,12 @@ describe('withheldContractVersions', () => {
     },
   )
 
-  it.each(['v0.9.26', 'v0.9.9', 'v0.8.40', 'v0.9.27-rc.7', 'dev', ''])(
+  it.each(['', 'dev'])('withholds nothing from the unreadable version %j', (version) => {
+    // operators do not always advertise one: mutinynet's /v1/info leaves it empty
+    expect(withheldContractVersions(version).size).toBe(0)
+  })
+
+  it.each(['v0.9.26', 'v0.9.9', 'v0.8.40', 'v0.9.27-rc.7'])(
     'withholds the covenant-signer versions from %j',
     (version) => {
       const withheld = withheldContractVersions(version)

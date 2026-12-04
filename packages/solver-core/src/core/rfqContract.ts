@@ -74,14 +74,15 @@ const releaseOf = (version: string): { parts: number[]; preRelease: boolean } | 
 }
 
 /**
- * The versions not to quote against an arkd reporting `reported`. An unreadable string counts as too old,
- * and so does a pre-release of the minimum: some of its release candidates lack the change.
+ * The versions not to quote against an arkd reporting `reported`: one read as older than the minimum, or
+ * as a pre-release of it, since some of its release candidates lack the change. An unreadable string is
+ * not judged: operators do not always advertise a version (mutinynet's `/v1/info` leaves it empty).
  */
 export const withheldContractVersions = (reported: string): ReadonlySet<string> => {
   const found = releaseOf(reported)
   const minimum = releaseOf(MIN_COVENANT_SIGNER_ARKD)!.parts
   const differs = found?.parts.findIndex((part, i) => part !== minimum[i])
-  const enough = found !== null && (differs === -1 ? !found.preRelease : found.parts[differs!]! > minimum[differs!]!)
+  const enough = found === null || (differs === -1 ? !found.preRelease : found.parts[differs!]! > minimum[differs!]!)
   return new Set(enough ? [] : COVENANT_SIGNER_VERSIONS)
 }
 
