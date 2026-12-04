@@ -20,6 +20,8 @@ export interface SendStepSeen {
   /** Null: the node holds nothing against the hash. */
   htlc?: SendHtlcState | null
   canAskOwnInvoice: boolean
+  /** Which wallet answered when the step asked. Null: it could not be read. */
+  wallet?: string | null
   claimsOutlastTheBatch: boolean
   /** The lockup as the step read it before sending the payment again. */
   available?: readonly FundedOutput[]

@@ -55,6 +55,8 @@ export interface InvoiceToPay {
   readonly blocks: HtlcBlocks
   /** The routing fee the quote was priced with. Null where the quote kept none. */
   readonly quotedRoutingFeeSats: number | null
+  /** The node the payment was started on, as far as that was kept. */
+  readonly startedOn?: { readonly backend: string | null; readonly wallet: string | null }
 }
 
 const payment = (status: PaymentStatus, known: Partial<Payment> = {}): Payment => ({
@@ -83,6 +85,7 @@ export class ToLightning implements ToLeg {
   constructor(
     private readonly node: PayingNode,
     private readonly invoices: { of(swap: Swap): Promise<InvoiceToPay> },
+    private readonly backendName?: string,
   ) {}
 
   async observe(swap: Swap, now: UnixSeconds): Promise<Observation> {
@@ -109,13 +112,20 @@ export class ToLightning implements ToLeg {
   }
 
   private async sent(swap: Swap, now: UnixSeconds): Promise<Observation> {
+    const byHashAlone = swap.to.fact('funding') === null
+    const node = byHashAlone ? await this.nodeAnswering(swap) : null
+    if (node?.other)
+      return { state: 'unusable', reason: `refused to re-submit: ${node.other} — reconcile before retry` }
     const { status, preimage, noRecord } = await this.read(swap)
     if (status === PaymentStatus.Paid && preimage !== null) return { state: 'claimed', preimage }
+    if (node?.unconfirmed) {
+      throw new RuleViolated(`swap ${swap.id}: not re-submitting: cannot read which Lightning node is answering`)
+    }
     const justSent = tooSoonToBelieveNoRecord(swap.to.since, now)
     if (status === PaymentStatus.NotSent)
       return justSent ? { state: 'unknown' } : { state: 'pending', nothingWentOut: true }
     // A node that cannot be asked by the hash is sent the payment again: the key makes that the same payment.
-    if (swap.to.fact('funding') === null && !this.node.getSendHtlcState) {
+    if (byHashAlone && !this.node.getSendHtlcState) {
       const again = await this.unsent(swap, now)
       return again.state === 'pending' ? { ...again, mayResend: true } : again
     }
@@ -142,6 +152,22 @@ export class ToLightning implements ToLeg {
     }
     // Learned by the hash alone, production parks it for a person even with the client refunded.
     return swap.to.fact('funding') === null ? stuck(SEND_PAYMENT_RETURNED) : neverLeft(SEND_PAYMENT_FAILED)
+  }
+
+  // A payment committed on another node is invisible to this one, so asking by the hash proves nothing and
+  // sending again would pay twice. A side that kept nothing cannot be compared and does not count as different.
+  private async nodeAnswering(swap: Swap): Promise<{ other: string | null; unconfirmed: boolean }> {
+    const { startedOn } = await this.invoices.of(swap)
+    const wallet = await this.node.walletFingerprint?.().catch(() => undefined)
+    const { backend = null, wallet: startedWallet = null } = startedOn ?? {}
+    const differs =
+      Boolean(backend && this.backendName && backend !== this.backendName) ||
+      Boolean(startedWallet && wallet && startedWallet !== wallet)
+    const other = differs
+      ? `payment attempted on ${backend ?? '?'}/${startedWallet ?? '?'}, ` +
+        `now on ${this.backendName ?? '?'}/${wallet ?? '?'}; a payment there is invisible here`
+      : null
+    return { other, unconfirmed: Boolean(startedWallet && !wallet) }
   }
 
   async read(swap: Swap): Promise<Payment> {

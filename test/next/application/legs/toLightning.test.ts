@@ -245,6 +245,52 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
     expect(await leg.observe(filling(), t(1_002 + 60))).toEqual({ state: 'pending', nothingWentOut: true })
   })
 
+  describe('a payment started on a node that kept its name', () => {
+    const startedOn = { backend: 'node-a', wallet: 'wallet-a' }
+    const legOn = (
+      backendName: string | undefined,
+      wallet: string | Error | undefined,
+      htlc: SendHtlcState | null = null,
+    ) => {
+      const node: PayingNode = {
+        payInvoice: async () => Promise.reject(DOWN),
+        getPayment: async () => Promise.reject(DOWN),
+        getSendHtlcState: async () => htlc,
+        ...(wallet === undefined
+          ? {}
+          : { walletFingerprint: async () => (wallet instanceof Error ? Promise.reject(wallet) : wallet) }),
+      }
+      const invoice = { invoice: 'lnbcrt1invoice', blocks: BLOCKS, quotedRoutingFeeSats: null, startedOn }
+      return new ToLightning(node, { of: async () => invoice }, backendName)
+    }
+
+    it('is left to a person when another backend or another wallet is answering now', async () => {
+      expect(await legOn('node-b', 'wallet-a').observe(filling(), t(1_500))).toEqual({
+        state: 'unusable',
+        reason:
+          'refused to re-submit: payment attempted on node-a/wallet-a, now on node-b/wallet-a; ' +
+          'a payment there is invisible here — reconcile before retry',
+      })
+      expect((await legOn('node-a', 'wallet-b').observe(filling(), t(1_500))).state).toBe('unusable')
+    })
+
+    it('is read as usual on the same node, and where the side answering kept no name to compare', async () => {
+      const neverLeft = { state: 'pending', nothingWentOut: true }
+      expect(await legOn('node-a', 'wallet-a').observe(filling(), t(1_500))).toEqual(neverLeft)
+      expect(await legOn(undefined, 'wallet-a').observe(filling(), t(1_500))).toEqual(neverLeft)
+    })
+
+    it('is not judged while the wallet answering cannot be read, unless the payment shows its preimage', async () => {
+      await expect(legOn('node-a', DOWN).observe(filling(), t(1_500))).rejects.toThrow(RuleViolated)
+      await expect(legOn('node-a', undefined).observe(filling(), t(1_500))).rejects.toThrow(RuleViolated)
+      const paid: SendHtlcState = { status: 'settled', preimage: SECRET }
+      expect(await legOn('node-a', DOWN, paid).observe(filling(), t(1_500))).toEqual({
+        state: 'claimed',
+        preimage: SECRET,
+      })
+    })
+  })
+
   it('does not believe that a payment sent under a minute ago was never heard of', async () => {
     const { leg } = nodeSaying({ payment: { status: 'failed', evidence: 'no_record' } })
     expect(await leg.observe(sent(), t(1_002 + 59))).toEqual({ state: 'unknown' })

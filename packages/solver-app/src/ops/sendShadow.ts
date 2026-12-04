@@ -18,6 +18,7 @@ import { shadowReport } from './shadowReport.js'
 export interface SendShadowDeps {
   readonly providerPubkey: () => string
   readonly ln: { readonly routeCltvBudgetBlocks: number; readonly enforcesRouteCltv: boolean }
+  readonly backendName?: string
   readonly hintDenylist: ReadonlySet<string>
   readonly lockupTimeout: number
   readonly maxLockupOutputs: number
@@ -85,6 +86,7 @@ export const createSendShadow = (deps: SendShadowDeps) => {
         of: async () => ({
           invoice: row.invoice,
           quotedRoutingFeeSats: row.quotedRoutingFeeSats,
+          startedOn: { backend: row.paymentBackend, wallet: row.paymentWallet },
           blocks: {
             finalHop: invoice.minFinalCltvBlocks,
             worstRouteHint: invoice.worstRouteHintCltvBlocks,
@@ -128,6 +130,7 @@ export const createSendShadow = (deps: SendShadowDeps) => {
       ...(seen.canAskByHash
         ? { getSendHtlcState: async () => (seen.htlc === undefined ? notRead('the payment by its hash')() : seen.htlc) }
         : {}),
+      ...(typeof seen.wallet === 'string' ? { walletFingerprint: async () => seen.wallet as string } : {}),
       ...(seen.canAskOwnInvoice
         ? {
             getOwnInvoiceState: async () => {
@@ -137,7 +140,7 @@ export const createSendShadow = (deps: SendShadowDeps) => {
           }
         : {}),
     }
-    const legs = { from: lockup(row, seen), to: new ToLightning(node, toPay) }
+    const legs = { from: lockup(row, seen), to: new ToLightning(node, toPay, deps.backendName) }
     let swap: Swap = before
     for (let pass = 0; pass < 3; pass++) {
       const looked = await look(swap, legs, UnixSeconds.of(deps.now()), SEND_WINDOWS)
