@@ -259,8 +259,15 @@ const requestFor = (pair: string, amount: bigint, rfqId = randomBytes(32).toStri
  * an earlier run's unspent deposit read as this one's funding. */
 const depositSats = (base: number): bigint => BigInt(base + randomInt(1, 400))
 
+// TODO(#441): drop this pin once the solver serves asset-swap-directed-nonce-v2 and REGTEST_REF
+// runs arkd v0.9.27 or later. SDK 0.5.18 defaults new covenants to arkd's own key, which the
+// pinned arkd v0.9.16 cannot co-sign, and the solver on main accepts only the emulator's key.
 const clientOffer = async (wantAmount: bigint) =>
-  createOffer(arkade.ctx.wallet, { wantAmount, wantAsset: asset.AssetId.fromString(assetId) })
+  createOffer(arkade.ctx.wallet, {
+    wantAmount,
+    wantAsset: asset.AssetId.fromString(assetId),
+    emulatorPubkey: arkade.emulator.pubkey,
+  })
 
 describe('e2e arkade asset RFQ — quote, deposit, fill', () => {
   it(
