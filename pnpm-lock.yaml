@@ -82,8 +82,8 @@ importers:
         specifier: 0.4.0
         version: 0.4.0
       '@arkade-os/swap':
-        specifier: 0.1.20
-        version: 0.1.20(typescript@5.9.3)
+        specifier: 0.1.22
+        version: 0.1.22(typescript@5.9.3)
       '@foundry-rs/anvil':
         specifier: 1.7.1
         version: 1.7.1
@@ -118,8 +118,8 @@ importers:
   packages/solver-app:
     dependencies:
       '@arkade-os/sdk':
-        specifier: 0.5.18
-        version: 0.5.18
+        specifier: 0.5.20
+        version: 0.5.20
       '@arkade-os/solver-arkade':
         specifier: workspace:*
         version: link:../solver-arkade
@@ -151,8 +151,8 @@ importers:
         specifier: workspace:*
         version: link:../solver-transport
       '@arkade-os/swap':
-        specifier: 0.1.20
-        version: 0.1.20(typescript@5.9.3)
+        specifier: 0.1.22
+        version: 0.1.22(typescript@5.9.3)
       '@hono/node-server':
         specifier: ^2.1.0
         version: 2.1.0(hono@4.13.0)
@@ -181,14 +181,14 @@ importers:
   packages/solver-arkade:
     dependencies:
       '@arkade-os/sdk':
-        specifier: 0.5.18
-        version: 0.5.18
+        specifier: 0.5.20
+        version: 0.5.20
       '@arkade-os/solver-core':
         specifier: workspace:*
         version: link:../solver-core
       '@arkade-os/swap':
-        specifier: 0.1.20
-        version: 0.1.20(typescript@5.9.3)
+        specifier: 0.1.22
+        version: 0.1.22(typescript@5.9.3)
       '@noble/hashes':
         specifier: ^2.0.0
         version: 2.2.0
@@ -209,8 +209,8 @@ importers:
   packages/solver-core:
     dependencies:
       '@arkade-os/swap':
-        specifier: 0.1.20
-        version: 0.1.20(typescript@5.9.3)
+        specifier: 0.1.22
+        version: 0.1.22(typescript@5.9.3)
       '@noble/curves':
         specifier: ^2.2.0
         version: 2.2.0
@@ -230,8 +230,8 @@ importers:
   packages/solver-corridors:
     dependencies:
       '@arkade-os/sdk':
-        specifier: 0.5.18
-        version: 0.5.18
+        specifier: 0.5.20
+        version: 0.5.20
       '@arkade-os/solver-arkade':
         specifier: workspace:*
         version: link:../solver-arkade
@@ -245,8 +245,8 @@ importers:
         specifier: workspace:*
         version: link:../solver-rails
       '@arkade-os/swap':
-        specifier: 0.1.20
-        version: 0.1.20(typescript@5.9.3)
+        specifier: 0.1.22
+        version: 0.1.22(typescript@5.9.3)
       '@noble/hashes':
         specifier: ^2.0.0
         version: 2.2.0
@@ -260,8 +260,8 @@ importers:
   packages/solver-corridors-evm:
     dependencies:
       '@arkade-os/sdk':
-        specifier: 0.5.18
-        version: 0.5.18
+        specifier: 0.5.20
+        version: 0.5.20
       '@arkade-os/solver-arkade':
         specifier: workspace:*
         version: link:../solver-arkade
@@ -414,30 +414,6 @@ packages:
     resolution: {integrity: sha512-+90ob+ruUhb5RfdZhfryIb0H+G3BDtQ+IiQvNJwpwN/gMRcMm9jwJpUBAf5yqhPCWY8KsPNcKFzt5IzCmtqzxQ==}
     engines: {node: '>=20'}
 
-  '@arkade-os/sdk@0.5.18':
-    resolution: {integrity: sha512-1kwMfT6mIr4BUGVBaklJfGE3+TpVDj4cBYIC2Hn7n7roGk++o15c/RZtAnggI50AoYAAB5QbMxx6lu6djCZqaQ==}
-    engines: {node: '>=22.13.0 <27'}
-    peerDependencies:
-      '@arkade-os/compiler': ^0.1.0
-      '@react-native-async-storage/async-storage': '>=1.0.0'
-      expo: '>=54.0.0'
-      expo-background-task: ~1.0.10 || >=55.0.0
-      expo-sqlite: ~16.0.10 || >=55.0.0
-      expo-task-manager: ~14.0.9 || >=55.0.0
-    peerDependenciesMeta:
-      '@arkade-os/compiler':
-        optional: true
-      '@react-native-async-storage/async-storage':
-        optional: true
-      expo:
-        optional: true
-      expo-background-task:
-        optional: true
-      expo-sqlite:
-        optional: true
-      expo-task-manager:
-        optional: true
-
   '@arkade-os/sdk@0.5.20':
     resolution: {integrity: sha512-bq9zBcV2DxWkPdkBMDvTmBD8jedvDg0UbaGNIyQSTJ3UHZWWaqkmMJHYdJj3PBPDfeFtu67CO6THCA7afqgRSA==}
     engines: {node: '>=22.13.0 <27'}
@@ -466,8 +442,8 @@ packages:
     resolution: {integrity: sha512-oIKsS4lt8yXbUDKzo2uLd4cbZZLEN6/iGQlaOaW72mA7dvtLCznylVEpUTvpdIggQIIRd6DpvFzN/DlJXecBRg==}
     engines: {node: '>=20.19'}
 
-  '@arkade-os/swap@0.1.20':
-    resolution: {integrity: sha512-YNo+x1XCLGVnY4saCWag1vrOaLpuIGp+rI0jIbPDTaBLuqFj4P/eVVXrpSeEL2rcYZZoO9X5/Q1RenIL12GIUg==}
+  '@arkade-os/swap@0.1.22':
+    resolution: {integrity: sha512-T4oyEtccWaewLt0ncoNKWngb/SlLEA3FeTKLFc2gIMGbEY93dSxom+LsxbJ91aUrvG6uubEOok97fuKgCW4hNQ==}
     engines: {node: '>=22.13.0'}
 
   '@bitcoinerlab/descriptors-core@3.1.7':
@@ -1726,26 +1702,6 @@ snapshots:
 
   '@alexbosworth/blockchain@3.2.0': {}
 
-  '@arkade-os/sdk@0.5.18':
-    dependencies:
-      '@bitcoinerlab/descriptors-scure': 3.1.7
-      '@marcbachmann/cel-js': 8.0.0
-      '@noble/curves': 2.4.0
-      '@noble/secp256k1': 3.0.0
-      '@scure/base': 2.4.0
-      '@scure/bip39': 2.4.0
-      '@scure/btc-signer': 2.4.1
-      bip68: 1.0.4
-      micro-packed: 0.11.1
-      ws-electrumx-client: 1.0.5
-    transitivePeerDependencies:
-      - '@ledgerhq/ledger-bitcoin'
-      - bip32
-      - bitcoinjs-lib
-      - bufferutil
-      - ecpair
-      - utf-8-validate
-
   '@arkade-os/sdk@0.5.20':
     dependencies:
       '@bitcoinerlab/descriptors-scure': 3.1.7
@@ -1773,9 +1729,9 @@ snapshots:
       '@noble/curves': 2.4.0
       '@noble/hashes': 2.4.0
 
-  '@arkade-os/swap@0.1.20(typescript@5.9.3)':
+  '@arkade-os/swap@0.1.22(typescript@5.9.3)':
     dependencies:
-      '@arkade-os/sdk': 0.5.18
+      '@arkade-os/sdk': 0.5.20
       '@arkade-os/solver-discovery': 0.4.0
       '@noble/ciphers': 2.1.1
       '@noble/curves': 2.4.0
