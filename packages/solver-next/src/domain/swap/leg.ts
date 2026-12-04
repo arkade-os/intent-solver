@@ -62,7 +62,13 @@ export type LegFacts = Partial<Record<FactKind, Reference>>
  */
 export type Observation =
   | { readonly state: 'unknown' }
-  | { readonly state: 'unusable'; readonly reason: string; readonly units?: bigint }
+  | {
+      readonly state: 'unusable'
+      readonly reason: string
+      readonly units?: bigint
+      /** The rail is certain that nothing of ours is out on this leg, whatever the swap has on record. */
+      readonly nothingWentOut?: boolean
+    }
   | {
       readonly state: 'pending' | 'locked'
       readonly units?: bigint
@@ -71,6 +77,10 @@ export type Observation =
       /** Seconds after funding until they can take it back with nobody's help. Absent when that is not asked for. */
       readonly refundAloneAfter?: number
       readonly reference?: Reference
+      /** With `pending`: the rail is certain a fill we started never left. */
+      readonly nothingWentOut?: boolean
+      /** With `pending`: the rail cannot say whether a fill we started left, and sending it again is safe. */
+      readonly mayResend?: boolean
     }
   | { readonly state: 'claimed'; readonly preimage?: Preimage; readonly reference?: Reference }
   | { readonly state: 'refunded'; readonly reference?: Reference }

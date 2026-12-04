@@ -82,12 +82,20 @@ export const next = (swap: Swap, seen: Seen, now: UnixSeconds, windows: FillWind
   const refunding = to.state === 'refunding' || (to.state === 'locked' && refundOpen)
   if (refunding && seen.to.state === 'locked') return { do: Act.Refund }
 
-  // A fill is never sent twice. One that was started and never showed up needs a person.
-  if (to.state === 'locking') return refundOpen ? { do: 'stick', reason: FILL_NEVER_SEEN } : WAIT
+  const payout = seen.to
+  const stops =
+    payout.state === 'pending' && payout.expiresAt !== undefined
+      ? whatStopsTheFill(swap, seen.from, { ...payout, expiresAt: payout.expiresAt }, now, windows)
+      : undefined
+  if (to.state === 'locking') {
+    // A fill is sent twice only where its rail says that is safe. It cannot be refused: the first may be out.
+    if (payout.state === 'pending' && payout.mayResend && stops !== undefined) {
+      return stops === null ? { do: Act.Fill } : { do: 'stick', reason: stops }
+    }
+    return refundOpen ? { do: 'stick', reason: FILL_NEVER_SEEN } : WAIT
+  }
   if (to.state === 'pending' && from.state === 'locked') {
-    const payout = seen.to
-    if (payout.state !== 'pending' || payout.expiresAt === undefined) return WAIT
-    const stops = whatStopsTheFill(swap, seen.from, { ...payout, expiresAt: payout.expiresAt }, now, windows)
+    if (stops === undefined) return WAIT
     return stops === null ? { do: Act.Fill } : { do: 'refuse', reason: stops }
   }
   if (from.state === 'pending' && swap.quote.expiredAt(now)) return { do: 'refuse', reason: FillRefusal.QuoteExpired }

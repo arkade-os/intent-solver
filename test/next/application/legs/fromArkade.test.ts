@@ -8,7 +8,7 @@ import {
 } from '@arkade-os/solver-next/application/legs/from_arkade.js'
 import { Quote } from '@arkade-os/solver-next/domain/swap/quote.js'
 import type { ClientLockupContract, ClientLockupOutput, ClientLockups } from '@arkade-os/solver-next/ports/arkade.js'
-import { btc, quoted, t } from '../../domain/support.js'
+import { btc, quoted, SECRET, t } from '../../domain/support.js'
 
 const NOW = 1_800_000_000
 const REFUND_OPENS_AT = t(NOW + 100_000)
@@ -137,8 +137,11 @@ describe('a client lockup: what it shows the swap', () => {
     })
   })
 
-  it('says nothing once the payment is started', async () => {
-    expect(await legOn([whole], taken).observe(funded.startFill(t(NOW)), t(NOW))).toEqual({ state: 'unknown' })
+  it('is still read while the payment is in flight, and says nothing once it is claimed', async () => {
+    const paying = funded.startFill(t(NOW))
+    expect((await legOn([whole], taken).observe(paying, t(NOW))).state).toBe('locked')
+    const paid = paying.record('to', { state: 'claimed', preimage: SECRET }, t(NOW))
+    expect(await legOn([whole], taken).observe(paid, t(NOW))).toEqual({ state: 'unknown' })
   })
 })
 

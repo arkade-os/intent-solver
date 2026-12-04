@@ -69,4 +69,6 @@ export interface PayingNode {
   getPayment(id: string): Promise<PaymentResult>
   /** Null when nothing is committed against the hash. A node that cannot say must throw, not answer null. */
   getSendHtlcState?(paymentHash: string): Promise<SendHtlcState | null>
+  /** The invoice on this hash when this node issued it, else null. A node that cannot say leaves the method out. */
+  getOwnInvoiceState?(paymentHash: string): Promise<HoldState | null>
 }

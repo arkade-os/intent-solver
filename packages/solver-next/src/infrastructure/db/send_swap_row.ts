@@ -70,7 +70,10 @@ const time = (seconds: number | null): UnixSeconds | null => (seconds === null ?
 
 export const swapFromSendRow = (row: SendSwapRecord): Swap => {
   const failed = isFailed(row.state)
-  const [from, to] = legsAt(row, isFailed(row.state) ? lastProven(row) : row.state)
+  // A `paid` row with a payment id is still waiting for the node to show the preimage. One found on such a
+  // row was put there by hand, and today's code polls on without it.
+  const polling = row.state === 'paid' && row.paymentId !== null
+  const [from, to] = legsAt(polling ? { ...row, preimage: null } : row, failed ? lastProven(row) : row.state)
   // The row keeps one timestamp for both legs; only the payment attempt has its own.
   const changed = UnixSeconds.of(row.updatedAt)
   const sentAt = to === 'locking' ? time(row.payAttemptedAt) : null

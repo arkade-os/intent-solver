@@ -40,7 +40,7 @@ describe('a send row read as a swap', () => {
     expect(read({ state: 'quoted' })).toEqual(['quoted', 'pending', 'pending'])
     expect(read({ state: 'funded', ...FUNDED })).toEqual(['funded', 'locked', 'pending'])
     expect(read({ state: 'paying', ...SENT })).toEqual(['filling', 'locked', 'locking'])
-    expect(read({ state: 'paid', ...PAID })).toEqual(['filled', 'locked', 'claimed'])
+    expect(read({ state: 'paid', ...PAID, paymentId: null })).toEqual(['filled', 'locked', 'claimed'])
     expect(read({ state: 'claiming', ...PAID })).toEqual(['settling', 'claiming', 'claimed'])
     expect(read({ state: 'claimed', ...PAID, claimArkTxid: 'claim' })).toEqual(['settled', 'claimed', 'claimed'])
   })
@@ -87,6 +87,11 @@ describe('a send row read as a swap', () => {
   it('takes an empty preimage as none, and never charges a negative fee', () => {
     expect(swapFromSendRow(row({ state: 'paid', ...SENT, preimage: '' })).preimage).toBeNull()
     expect(swapFromSendRow(row({ invoiceSats: 10_031 })).quote.pricing.fee.units).toBe(0n)
+  })
+
+  it('goes on waiting for the node on a paid row that has a payment id, whatever preimage the row holds', () => {
+    const swap = swapFromSendRow(row({ state: 'paid', ...PAID }))
+    expect([swap.state, swap.to.state, swap.preimage]).toEqual(['filling', 'locking', null])
   })
 
   it('ignores a preimage on a row whose state says the payment was never claimed', () => {

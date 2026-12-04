@@ -57,9 +57,9 @@ export class FromArkade implements LegReader {
     private readonly settings: ClientLockupSettings = { maxLockupOutputs: 1 },
   ) {}
 
-  /** Once the payment is started this leg is not read here yet. */
+  /** Once the payment is claimed this leg is not read here yet. */
   async observe(swap: Swap, now: UnixSeconds): Promise<Observation> {
-    if (swap.to.state !== 'pending') return { state: 'unknown' }
+    if (swap.to.state !== 'pending' && swap.to.state !== 'locking') return { state: 'unknown' }
     const contract = await this.contracts.contract(swap.id)
     if (swap.from.state === 'pending') return this.funding(swap, contract, now)
 
