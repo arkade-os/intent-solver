@@ -2,7 +2,7 @@ import type { ValueOf } from '../../domain/shared/brand.js'
 import { RuleViolated } from '../../domain/shared/error.js'
 import type { UnixSeconds } from '../../domain/shared/time.js'
 import { Preimage, type Hashlock } from '../../domain/swap/hashlock.js'
-import { Reference, type Observation } from '../../domain/swap/leg.js'
+import { FactKind, LegState, Reference, Shown, type Observation } from '../../domain/swap/leg.js'
 import {
   SECONDS_PER_BLOCK,
   SHORTEST_INVOICE_LIFE_LEFT,
@@ -89,8 +89,8 @@ export class ToLightning implements ToLeg {
   ) {}
 
   async observe(swap: Swap, now: UnixSeconds): Promise<Observation> {
-    if (swap.to.state === 'locking') return this.sent(swap, now)
-    if (swap.to.state !== 'pending') return { state: 'unknown' }
+    if (swap.to.state === LegState.Locking) return this.sent(swap, now)
+    if (swap.to.state !== LegState.Pending) return { state: Shown.Unknown }
     return this.unsent(swap, now)
   }
 
@@ -98,47 +98,47 @@ export class ToLightning implements ToLeg {
     const { validUntil } = swap.quote
     const lifeLeft = validUntil === null ? Infinity : validUntil - now
     if (lifeLeft > 0 && lifeLeft < SHORTEST_INVOICE_LIFE_LEFT) {
-      return { state: 'unusable', reason: SEND_INVOICE_EXPIRES_TOO_SOON }
+      return { state: Shown.Unusable, reason: SEND_INVOICE_EXPIRES_TOO_SOON }
     }
     // The shortest HTLC the invoice can be paid with, and the longest one a node that cannot cap the route may get.
     const { blocks } = await this.invoices.of(swap)
     const { finalHop, bestRouteHint, worstRouteHint, routeBudget, nodeCapsTheRoute } = blocks
     const hint = nodeCapsTheRoute ? bestRouteHint : worstRouteHint
     return {
-      state: 'pending',
+      state: Shown.Pending,
       expiresAt: (now + (finalHop + hint + 1) * SECONDS_PER_BLOCK) as UnixSeconds,
       refundAloneAfter: nodeCapsTheRoute ? undefined : (finalHop + hint + routeBudget) * SECONDS_PER_BLOCK,
     }
   }
 
   private async sent(swap: Swap, now: UnixSeconds): Promise<Observation> {
-    const byHashAlone = swap.to.fact('funding') === null
+    const byHashAlone = swap.to.fact(FactKind.Funding) === null
     const node = byHashAlone ? await this.nodeAnswering(swap) : null
     if (node?.other)
-      return { state: 'unusable', reason: `refused to re-submit: ${node.other} — reconcile before retry` }
+      return { state: Shown.Unusable, reason: `refused to re-submit: ${node.other} — reconcile before retry` }
     const { status, preimage, noRecord } = await this.read(swap)
-    if (status === PaymentStatus.Paid && preimage !== null) return { state: 'claimed', preimage }
+    if (status === PaymentStatus.Paid && preimage !== null) return { state: Shown.Claimed, preimage }
     if (node?.unconfirmed) {
       throw new RuleViolated(`swap ${swap.id}: not re-submitting: cannot read which Lightning node is answering`)
     }
     const justSent = tooSoonToBelieveNoRecord(swap.to.since, now)
     if (status === PaymentStatus.NotSent)
-      return justSent ? { state: 'unknown' } : { state: 'pending', nothingWentOut: true }
+      return justSent ? { state: Shown.Unknown } : { state: Shown.Pending, nothingWentOut: true }
     // A node that cannot be asked by the hash is sent the payment again: the key makes that the same payment.
     if (byHashAlone && !this.node.getSendHtlcState) {
       const again = await this.unsent(swap, now)
-      return again.state === 'pending' ? { ...again, mayResend: true } : again
+      return again.state === Shown.Pending ? { ...again, mayResend: true } : again
     }
-    if (status !== PaymentStatus.Failed) return { state: 'unknown' }
-    if (noRecord && justSent) return { state: 'unknown' }
+    if (status !== PaymentStatus.Failed) return { state: Shown.Unknown }
+    if (noRecord && justSent) return { state: Shown.Unknown }
     return this.failed(swap)
   }
 
   // The invoice may be our own: then the payer is another client of ours, and our node could still collect on
   // this hash after the payment to it failed. Nothing is certain until our node says the invoice was never paid.
   private async failed(swap: Swap): Promise<Observation> {
-    const stuck = (reason: string): Observation => ({ state: 'unusable', reason })
-    const neverLeft = (reason: string): Observation => ({ state: 'unusable', reason, nothingWentOut: true })
+    const stuck = (reason: string): Observation => ({ state: Shown.Unusable, reason })
+    const neverLeft = (reason: string): Observation => ({ state: Shown.Unusable, reason, nothingWentOut: true })
     let own
     try {
       if (!this.node.getOwnInvoiceState) return stuck(SEND_OWN_INVOICE_NOT_ASKED)
@@ -151,7 +151,7 @@ export class ToLightning implements ToLeg {
       return unpaid ? neverLeft(SEND_OWN_INVOICE_NEVER_PAID) : stuck(SEND_OWN_NODE_MAY_COLLECT)
     }
     // Learned by the hash alone, production parks it for a person even with the client refunded.
-    return swap.to.fact('funding') === null ? stuck(SEND_PAYMENT_RETURNED) : neverLeft(SEND_PAYMENT_FAILED)
+    return swap.to.fact(FactKind.Funding) === null ? stuck(SEND_PAYMENT_RETURNED) : neverLeft(SEND_PAYMENT_FAILED)
   }
 
   // A payment committed on another node is invisible to this one, so asking by the hash proves nothing and
@@ -172,7 +172,7 @@ export class ToLightning implements ToLeg {
 
   async read(swap: Swap): Promise<Payment> {
     const hash = hashOf(swap)
-    const id = swap.to.fact('funding')
+    const id = swap.to.fact(FactKind.Funding)
     if (id !== null) return this.judged(swap, await this.node.getPayment(id))
     // A crash between paying and recording the id leaves only the hash to ask by.
     if (!this.node.getSendHtlcState) return payment(PaymentStatus.Unknown)

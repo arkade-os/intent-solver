@@ -1,7 +1,7 @@
 import { RuleViolated } from '../../domain/shared/error.js'
 import { UnixSeconds } from '../../domain/shared/time.js'
 import type { Hashlock } from '../../domain/swap/hashlock.js'
-import type { Observation } from '../../domain/swap/leg.js'
+import { LegState, Shown, type Observation } from '../../domain/swap/leg.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import { HoldStatus, type HoldInvoiceNode } from '../../ports/lightning.js'
 import type { FromLeg } from './leg.js'
@@ -31,16 +31,16 @@ export class FromLightning implements FromLeg {
   // Only an armed hold says anything a swap acts on, and only until the fill starts: after that the hold
   // ends by our own settle, which the settle call confirms.
   async observe(swap: Swap): Promise<Observation> {
-    if (swap.to.state !== 'pending') return { state: 'unknown' }
+    if (swap.to.state !== LegState.Pending) return { state: Shown.Unknown }
     const { status, htlcExpiresAt } = await this.read(swap)
-    if (status !== HoldStatus.Armed) return { state: 'unknown' }
-    return { state: 'locked', units: swap.from.amount.units, expiresAt: htlcExpiresAt ?? undefined }
+    if (status !== HoldStatus.Armed) return { state: Shown.Unknown }
+    return { state: Shown.Locked, units: swap.from.amount.units, expiresAt: htlcExpiresAt ?? undefined }
   }
 
   /** Only `armed` may be filled against. */
   async read(swap: Swap): Promise<Hold> {
     const hash = hashOf(swap)
-    const fillStarted = swap.to.state !== 'pending'
+    const fillStarted = swap.to.state !== LegState.Pending
     let seen
     try {
       seen = await this.node.getHoldState(hash)
@@ -74,7 +74,7 @@ export class FromLightning implements FromLeg {
   // Tidying up, never a money step: it must not be able to stop the swap from ending, so a failure is dropped.
   async closeIfNotPaid(swap: Swap): Promise<void> {
     const hash = hashOf(swap)
-    if (swap.to.state !== 'pending' || !this.node.cancelHold) return
+    if (swap.to.state !== LegState.Pending || !this.node.cancelHold) return
     try {
       if ((await this.node.getHoldState(hash)).status === HoldStatus.Pending) await this.node.cancelHold(hash)
     } catch {

@@ -89,7 +89,7 @@ import { UniqueConstraintError } from '@arkade-os/solver-core/core/driver.js'
 import type { CovenantScriptRow } from '@arkade-os/solver-arkade/arkade/covenantRow.js'
 import { adoptedOnly, outpointKey, unadopted } from '../legs/arkadeLockup.js'
 import { claimClientLockup } from '../legs/clientLockupClaim.js'
-import { recordingReads, type SendReadsSeen, type SendStepSeen } from './readsSeen.js'
+import { recordingReads, THREW, type SendReadsSeen, type SendStepSeen } from './readsSeen.js'
 export type { CovenantScriptRow }
 
 import type { ArkadeOps } from '@arkade-os/solver-arkade/arkade/arkadeOps.js'
@@ -1658,7 +1658,7 @@ export class SendSwapService {
       own = (await ln.getOwnInvoiceState(row.paymentHash)) ?? null
       this.noteStepRead(row, { ownInvoice: own })
     } catch {
-      this.noteStepRead(row, { ownInvoice: 'threw' })
+      this.noteStepRead(row, { ownInvoice: THREW })
       // The probe itself failed: nothing was learned about the payee side, so
       // the ordinary terminal-failure rule applies on its own evidence — but
       // the row stays flagged, because "not asked" is not "not ours".
