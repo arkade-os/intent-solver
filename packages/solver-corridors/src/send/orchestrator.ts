@@ -89,7 +89,7 @@ import { UniqueConstraintError } from '@arkade-os/solver-core/core/driver.js'
 import type { CovenantScriptRow } from '@arkade-os/solver-arkade/arkade/covenantRow.js'
 import { adoptedOnly, outpointKey, unadopted } from '../legs/arkadeLockup.js'
 import { claimClientLockup } from '../legs/clientLockupClaim.js'
-import { recordingReads, type SendReadsSeen } from './readsSeen.js'
+import { recordingReads, type SendReadsSeen, type SendStepSeen } from './readsSeen.js'
 export type { CovenantScriptRow }
 
 import type { ArkadeOps } from '@arkade-os/solver-arkade/arkade/arkadeOps.js'
@@ -317,6 +317,11 @@ export interface SendServiceDeps {
    * after `ON_PLANNED_DEADLINE_MS`.
    */
   onPlanned?: (row: SendSwapRow, next: SendAction, seen: SendReadsSeen) => Promise<void>
+  /**
+   * Told what one step did to a row whose payment is started, and what the node answered during it. These
+   * states decide and send in one step, so there is no plan to hand over first. Given up on after the same deadline.
+   */
+  onStepped?: (before: SendSwapRow, after: SendSwapRow, seen: SendStepSeen) => Promise<void>
   now?: () => number
 }
 
@@ -430,6 +435,14 @@ export class SendSwapService {
   private readonly quoteLimiter: RateLimiter
   /** Swaps a tick is currently driving, so overlapping loops skip rather than race. */
   private readonly inFlight = new Set<string>()
+
+  /** What the node answered during the step now running on a row, while someone is listening. */
+  private readonly stepReads = new Map<string, SendStepSeen>()
+
+  private noteStepRead(row: SendSwapRow, read: Partial<SendStepSeen>): void {
+    const seen = this.stepReads.get(row.id)
+    if (seen) Object.assign(seen, read)
+  }
 
   private readonly sweepConcurrency: number
 
@@ -1028,9 +1041,9 @@ export class SendSwapService {
       case 'funded':
         return this.whenFunded(row)
       case 'paying':
-        return this.whenPaying(row)
+        return this.stepped(row, () => this.whenPaying(row))
       case 'paid':
-        return this.settleFromBackend(row, 'paid')
+        return this.stepped(row, () => this.settleFromBackend(row, 'paid'))
       case 'claiming':
         return this.whenClaiming(row)
       default:
@@ -1086,6 +1099,30 @@ export class SendSwapService {
       approved: async () => Boolean(await askApproval(this.deps.approvalGate, row.id, row.amountSats)),
     }
     return reads
+  }
+
+  private async stepped(row: SendSwapRow, run: () => Promise<boolean>): Promise<boolean> {
+    const { onStepped, store } = this.deps
+    if (!onStepped) return run()
+    const seen: SendStepSeen = { canAskByHash: this.deps.ln.getSendHtlcState !== undefined }
+    this.stepReads.set(row.id, seen)
+    let again: boolean
+    try {
+      again = await run()
+    } finally {
+      this.stepReads.delete(row.id)
+    }
+    // A step that threw decided nothing, so there is nothing to tell.
+    let deadline: ReturnType<typeof setTimeout> | undefined
+    await Promise.race([
+      store
+        .get(row.id)
+        .then((after) => onStepped(row, after, seen))
+        .catch(() => undefined),
+      new Promise<void>((resolve) => (deadline = setTimeout(resolve, ON_PLANNED_DEADLINE_MS))),
+    ])
+    clearTimeout(deadline)
+    return again
   }
 
   private async plan(row: SendSwapRow, reads: TickReads): Promise<SendAction> {
@@ -1232,6 +1269,7 @@ export class SendSwapService {
     // classes and the method reads its own instance state.
     const { ln } = this.deps
     const committed = await ln.getSendHtlcState?.(row.paymentHash)
+    this.noteStepRead(row, { htlc: committed ?? null })
     // A settled answer proves itself with its preimage; anything else needs to know which node answered.
     // Thrown, not parked, for the reason `believeFailureOnlyFromPayingNode` gives.
     if (unconfirmed && committed?.status !== 'settled') {
@@ -1703,6 +1741,7 @@ export class SendSwapService {
       return row.preimage ? this.claimWithPreimage(row.id, row.paymentHash, row.preimage) : false
     }
     const polled = await ln.getPayment(row.paymentId)
+    this.noteStepRead(row, { payment: polled })
     // Before anything of this answer is recorded. A success needs no such check: its preimage proves it.
     if (polled.status === 'failed') await this.believeFailureOnlyFromPayingNode(row)
     // Record what the backend knew before acting on it, so a fill that has

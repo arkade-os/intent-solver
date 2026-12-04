@@ -1093,6 +1093,18 @@ export const createServices = async (
    */
   const chainTip = esploraChainTip(createEsploraClient(resolveOnchainEsploraUrl(config, config.chainTipEsploraUrl)))
 
+  const sendShadow =
+    config.sendShadow && enabled('arkade:BTC->lightning:BTC')
+      ? createSendShadow({
+          providerPubkey: () => arkadeOps.providerPubkey,
+          ln: rail!.ln,
+          hintDenylist: config.sendHintScidDenylist,
+          lockupTimeout: config.lockupTimeoutSeconds,
+          maxLockupOutputs: MAX_LOCKUP_SPEND_INPUTS,
+          now: nowSeconds,
+          log,
+        })
+      : undefined
   const service = enabled('arkade:BTC->lightning:BTC')
     ? new SendSwapService({
         quoteLimiter,
@@ -1112,17 +1124,8 @@ export const createServices = async (
         sendHintScidDenylist: config.sendHintScidDenylist,
         network: config.network,
         approvalGate: gateFor('arkade:BTC->lightning:BTC'),
-        onPlanned: config.sendShadow
-          ? createSendShadow({
-              providerPubkey: () => arkadeOps.providerPubkey,
-              ln: rail!.ln,
-              hintDenylist: config.sendHintScidDenylist,
-              lockupTimeout: config.lockupTimeoutSeconds,
-              maxLockupOutputs: MAX_LOCKUP_SPEND_INPUTS,
-              now: nowSeconds,
-              log,
-            }).compare
-          : undefined,
+        onPlanned: sendShadow?.compare,
+        onStepped: sendShadow?.compareStep,
         // Every other corridor's store, so a hash that is live anywhere is
         // spoken for here too.
         //
