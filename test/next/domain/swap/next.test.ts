@@ -118,6 +118,18 @@ describe('the next step of a swap, whatever its rails', () => {
     expect(step(late, REFUND_OPENS_AT + 20)).toEqual({ do: 'settle' })
   })
 
+  it('sends a fill again only where its rail says that is safe, and never refuses it', () => {
+    const filling = funded().startFill(t(1_200))
+    expect(step(filling, 1_300)).toEqual({ do: 'wait' })
+    const again = { to: { ...ourRefund(), mayResend: true } }
+    expect(step(filling, 1_300, again)).toEqual({ do: 'fill' })
+    // The first one may be out, so a fill that no longer fits is left to a person.
+    expect(step(funded(REFUND_OPENS_AT + 99).startFill(t(1_200)), 1_300, again)).toEqual({
+      do: 'stick',
+      reason: 'refund_opens_too_late',
+    })
+  })
+
   it('sticks a stored swap whose payout is claimed with no preimage on record', () => {
     const claimed = filled().record('to', { state: 'claimed', preimage: SECRET }, t(1_400))
     const blind = Swap.restore({ ...claimed.snapshot, preimage: null }, 1)

@@ -1,17 +1,32 @@
+import type { ValueOf } from '../../domain/shared/brand.js'
+import { Rail } from '../../domain/shared/endpoint.js'
 import { Amount } from '../../domain/shared/amount.js'
 import { Asset } from '../../domain/shared/asset.js'
 import { RfqId, SwapId } from '../../domain/shared/ids.js'
 import { UnixSeconds } from '../../domain/shared/time.js'
 import { Hashlock, Preimage } from '../../domain/swap/hashlock.js'
-import { Leg, Reference, type LegState } from '../../domain/swap/leg.js'
+import { ContractKind, Leg, LegState, Reference, Side } from '../../domain/swap/leg.js'
 import { Quote } from '../../domain/swap/quote.js'
 import { Swap } from '../../domain/swap/swap.js'
 import { SwapOutcome } from '../../domain/swap/swap_state.js'
 
 const BTC = Asset.of('BTC')
 
-type Failed = 'refused' | 'stuck'
-type Lived = 'quoted' | 'armed' | 'funded' | 'claimed' | 'refunding' | 'settled' | 'refunded'
+/** The states of the legacy table, as its rows spell them. */
+export const ReceiveRowState = {
+  Quoted: 'quoted',
+  Armed: 'armed',
+  Funded: 'funded',
+  Claimed: 'claimed',
+  Refunding: 'refunding',
+  Settled: 'settled',
+  Refunded: 'refunded',
+  Refused: 'refused',
+  Stuck: 'stuck',
+} as const
+
+type Failed = typeof ReceiveRowState.Refused | typeof ReceiveRowState.Stuck
+type Lived = Exclude<ValueOf<typeof ReceiveRowState>, Failed>
 
 /** The columns of `receive_swap` a swap is read from. The table has more; they describe the contract. */
 export interface ReceiveSwapRecord {
@@ -35,33 +50,34 @@ export interface ReceiveSwapRecord {
 
 const legsAt = (row: ReceiveSwapRecord, state: Lived): readonly [from: LegState, to: LegState] => {
   switch (state) {
-    case 'quoted':
-      return ['pending', 'pending']
-    case 'armed':
+    case ReceiveRowState.Quoted:
+      return [LegState.Pending, LegState.Pending]
+    case ReceiveRowState.Armed:
       // The fund lease is the row's only trace of a fill that may be in flight.
-      return ['locked', row.fundStartedAt === null ? 'pending' : 'locking']
-    case 'funded':
-      return ['locked', 'locked']
-    case 'claimed':
-      return [row.settleAttemptedAt === null ? 'locked' : 'claiming', 'claimed']
-    case 'refunding':
-      return ['locked', 'refunding']
-    case 'settled':
-      return ['claimed', 'claimed']
-    case 'refunded':
+      return [LegState.Locked, row.fundStartedAt === null ? LegState.Pending : LegState.Locking]
+    case ReceiveRowState.Funded:
+      return [LegState.Locked, LegState.Locked]
+    case ReceiveRowState.Claimed:
+      return [row.settleAttemptedAt === null ? LegState.Locked : LegState.Claiming, LegState.Claimed]
+    case ReceiveRowState.Refunding:
+      return [LegState.Locked, LegState.Refunding]
+    case ReceiveRowState.Settled:
+      return [LegState.Claimed, LegState.Claimed]
+    case ReceiveRowState.Refunded:
       // The hold is left to expire and that is never recorded, so the row only proves it was armed.
-      return ['locked', 'refunded']
+      return [LegState.Locked, LegState.Refunded]
   }
 }
 
 // A failed row forgets the state it failed from. This is the furthest one its columns still prove.
 const lastProven = (row: ReceiveSwapRecord): Lived => {
-  if (row.preimage) return 'claimed'
-  if (row.arkadeLockupTxid !== null) return 'funded'
-  return row.htlcExpiresAt !== null || row.fundStartedAt !== null ? 'armed' : 'quoted'
+  if (row.preimage) return ReceiveRowState.Claimed
+  if (row.arkadeLockupTxid !== null) return ReceiveRowState.Funded
+  return row.htlcExpiresAt !== null || row.fundStartedAt !== null ? ReceiveRowState.Armed : ReceiveRowState.Quoted
 }
 
-const isFailed = (state: Lived | Failed): state is Failed => state === 'refused' || state === 'stuck'
+const isFailed = (state: Lived | Failed): state is Failed =>
+  state === ReceiveRowState.Refused || state === ReceiveRowState.Stuck
 
 // A lockup recorded without its output index stays a bare txid: nothing here guesses which output is ours.
 const lockupOf = (row: ReceiveSwapRecord): Reference[] => {
@@ -77,7 +93,7 @@ export const swapFromReceiveRow = (row: ReceiveSwapRecord): Swap => {
   const [from, to] = legsAt(row, isFailed(row.state) ? lastProven(row) : row.state)
   // The row keeps one timestamp for both legs; only the fund lease has its own.
   const changed = UnixSeconds.of(row.updatedAt)
-  const fillStarted = to === 'locking' ? time(row.fundStartedAt) : null
+  const fillStarted = to === LegState.Locking ? time(row.fundStartedAt) : null
   const amount = Amount.of(BTC, BigInt(row.amountSats))
   const payout = Amount.of(BTC, BigInt(row.payoutSats))
   const fee = Amount.of(BTC, BigInt(Math.max(0, row.amountSats - row.payoutSats)))
@@ -90,23 +106,23 @@ export const swapFromReceiveRow = (row: ReceiveSwapRecord): Swap => {
       hashlock: Hashlock.of(row.paymentHash),
       // An empty string is how a row without one has been seen to say so. A row edited by hand can hold one
       // in a state that never had it; today's planner goes by the state, and so does the swap.
-      preimage: to === 'claimed' && row.preimage ? Preimage.of(row.preimage) : null,
+      preimage: to === LegState.Claimed && row.preimage ? Preimage.of(row.preimage) : null,
       from: Leg.restore(
-        'from',
-        { rail: 'lightning', amount, contract: 'lightning', version: null },
+        Side.From,
+        { rail: Rail.Lightning, amount, contract: ContractKind.Lightning, version: null },
         from,
         { funding: [], claim: [], refund: [] },
         changed,
         time(row.htlcExpiresAt),
       ),
       to: Leg.restore(
-        'to',
-        { rail: 'arkade', amount: payout, contract: 'vhtlc', version: null },
+        Side.To,
+        { rail: Rail.Arkade, amount: payout, contract: ContractKind.Vhtlc, version: null },
         to,
         { funding: lockupOf(row), claim: [], refund },
         fillStarted ?? changed,
       ),
-      outcome: failed ? (row.state === 'refused' ? SwapOutcome.Refused : SwapOutcome.Stuck) : null,
+      outcome: failed ? (row.state === ReceiveRowState.Refused ? SwapOutcome.Refused : SwapOutcome.Stuck) : null,
       outcomeReason: failed ? row.failureReason : null,
     },
     // The row has no revision column. Every write moves `updated_at` forward, so it serves as one.

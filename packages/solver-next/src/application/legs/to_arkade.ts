@@ -3,7 +3,7 @@ import type { ValueOf } from '../../domain/shared/brand.js'
 import { RuleViolated } from '../../domain/shared/error.js'
 import { UnixSeconds } from '../../domain/shared/time.js'
 import { Preimage } from '../../domain/swap/hashlock.js'
-import { Reference, type Observation } from '../../domain/swap/leg.js'
+import { FactKind, LegState, Reference, Shown, type Observation } from '../../domain/swap/leg.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import type {
   ArkadeLockups,
@@ -77,30 +77,34 @@ export class ToArkade implements ToLeg {
 
   async observe(swap: Swap, now: UnixSeconds): Promise<Observation> {
     const { from, to } = swap
-    const fillOnRecord = to.state !== 'pending' && to.state !== 'locking'
+    const fillOnRecord = to.state !== LegState.Pending && to.state !== LegState.Locking
     if (fillOnRecord && !this.hasOutpointOnRecord(swap)) {
-      const state = to.state === 'refunding' ? 'refunding' : 'funded'
-      return { state: 'unusable', reason: `${state} state with no funded outpoint recorded` }
+      const state = to.state === LegState.Refunding ? 'refunding' : 'funded'
+      return { state: Shown.Unusable, reason: `${state} state with no funded outpoint recorded` }
     }
     const lockup = await this.read(swap)
     if (lockup.outpoint === null) {
       const { refundOpensAt, secondsToRefundAlone } = await this.refundTimes(swap)
       const refundAloneAfter = this.settings.acceptsNoRefundAlone ? undefined : secondsToRefundAlone
-      return { state: 'pending', expiresAt: refundOpensAt, refundAloneAfter }
+      return { state: Shown.Pending, expiresAt: refundOpensAt, refundAloneAfter }
     }
     // A fill found before it was recorded is taken on first. What became of it is read on the next pass.
-    if (!fillOnRecord) return { state: 'locked', reference: lockup.outpoint }
-    if (lockup.preimage !== null) return { state: 'claimed', preimage: lockup.preimage }
+    if (!fillOnRecord) return { state: Shown.Locked, reference: lockup.outpoint }
+    if (lockup.preimage !== null) return { state: Shown.Claimed, preimage: lockup.preimage }
     // A refund is believed only once we started one.
-    if (to.state !== 'refunding' || lockup.status === LockupStatus.Funded || lockup.status === LockupStatus.Unrolled) {
-      return { state: 'locked', expiresAt: await this.refundOpensFor(swap, now) }
+    if (
+      to.state !== LegState.Refunding ||
+      lockup.status === LockupStatus.Funded ||
+      lockup.status === LockupStatus.Unrolled
+    ) {
+      return { state: Shown.Locked, expiresAt: await this.refundOpensFor(swap, now) }
     }
-    if (lockup.status === LockupStatus.Refunded) return { state: 'refunded', reference: lockup.refundTx! }
+    if (lockup.status === LockupStatus.Refunded) return { state: Shown.Refunded, reference: lockup.refundTx! }
     // Giving up stops the read that could still recover the swap, so it waits while the hold can still be settled.
     const holdStillOpen = from.expiresAt !== null && now < from.expiresAt
     return now - to.since < EMPTY_LOCKUP_GRACE || holdStillOpen
-      ? { state: 'unknown' }
-      : { state: 'unusable', reason: RECEIVE_LOCKUP_GONE }
+      ? { state: Shown.Unknown }
+      : { state: Shown.Unusable, reason: RECEIVE_LOCKUP_GONE }
   }
 
   // The contract may count blocks, so the time is an estimate: whether the refund is open is asked of the server.
@@ -122,12 +126,12 @@ export class ToArkade implements ToLeg {
   async read(swap: Swap): Promise<Lockup> {
     const { arkade } = this
     const contract = await this.contracts.contract(swap.id)
-    const fundTxid = swap.to.fact('funding')
+    const fundTxid = swap.to.fact(FactKind.Funding)
     const recorded = this.recordedOutpoint(swap)
 
     // One read while the fill waits for the client. Once our refund is open, a claim is looked for first.
     let spendable: readonly FundedOutput[] | null = null
-    if (swap.to.state === 'locked' && recorded !== null) {
+    if (swap.to.state === LegState.Locked && recorded !== null) {
       spendable = await arkade.spendable(contract)
       // When that cannot be learned, the refund is taken as open: the full read below is the careful one.
       const refundOpen = await arkade.refundOpen(contract).catch(() => true)
@@ -160,9 +164,10 @@ export class ToArkade implements ToLeg {
     }
 
     // A refund transaction on record proves nothing alone: it may have swept only dust. Our output must be spent.
-    const refundTx = swap.to.fact('refund')
+    const refundTx = swap.to.fact(FactKind.Refund)
     if (refundTx !== null && seen?.spent === true) return lockupAt(LockupStatus.Refunded, ours, { refundTx })
-    const lost = swap.to.state === 'refunding' ? ((await arkade.finalizePendingRefund?.(contract)) ?? null) : null
+    const lost =
+      swap.to.state === LegState.Refunding ? ((await arkade.finalizePendingRefund?.(contract)) ?? null) : null
     return lost === null
       ? lockupAt(LockupStatus.Gone, ours)
       : lockupAt(LockupStatus.Refunded, ours, { refundTx: Reference.of(lost) })
@@ -187,12 +192,12 @@ export class ToArkade implements ToLeg {
   }
 
   private hasOutpointOnRecord(swap: Swap): boolean {
-    return OUTPOINT.test(swap.to.fact('funding') ?? '')
+    return OUTPOINT.test(swap.to.fact(FactKind.Funding) ?? '')
   }
 
   private recordedOutpoint(swap: Swap): Outpoint | null {
-    const recorded = outpointOf(swap.to.fact('funding'))
-    const mustBeRecorded = swap.to.state !== 'pending' && swap.to.state !== 'locking'
+    const recorded = outpointOf(swap.to.fact(FactKind.Funding))
+    const mustBeRecorded = swap.to.state !== LegState.Pending && swap.to.state !== LegState.Locking
     if (recorded === null && mustBeRecorded) {
       throw new RuleViolated(`swap ${swap.id}: to leg is ${swap.to.state} with no funded outpoint recorded`)
     }

@@ -7,6 +7,7 @@ import { RuleViolated } from '@arkade-os/solver-next/domain/shared/error.js'
 import { Hashlock } from '@arkade-os/solver-next/domain/swap/hashlock.js'
 import type { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
 import type {
+  HoldState,
   PayInvoiceParams,
   PayingNode,
   PaymentResult,
@@ -86,7 +87,7 @@ describe('a payment from our Lightning node', () => {
     const swap = filling(Hashlock.of(paymentHash))
     const sent = swap.record('to', { state: 'pending', reference: await leg.fill(swap, t(1_002)) }, t(1_002))
     expect(await leg.read(sent)).toEqual({ status: 'failed', ...NOTHING })
-    expect(await leg.observe(sent, t(1_003))).toEqual({ state: 'unknown' })
+    expect(await leg.observe(sent, t(1_003))).toMatchObject({ state: 'unusable', nothingWentOut: true })
   })
 })
 
@@ -222,12 +223,136 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
   })
 
   it('says nothing about a started payment until it is paid and its preimage is here', async () => {
-    expect(await legWith().observe(filling(), t(1_500))).toEqual({ state: 'unknown' })
-    for (const payment of [{ status: 'pending' }, { status: 'succeeded' }, { status: 'failed' }] as const) {
+    for (const payment of [{ status: 'pending' }, { status: 'succeeded' }] as const) {
       expect(await nodeSaying({ payment }).leg.observe(sent(), t(1_500)), payment.status).toEqual({ state: 'unknown' })
     }
     const paid = nodeSaying({ payment: { status: 'succeeded', preimage: SECRET } })
     expect(await paid.leg.observe(sent(), t(1_500))).toEqual({ state: 'claimed', preimage: SECRET })
+  })
+
+  it('may be sent again when the node cannot be asked about it by its hash', async () => {
+    expect(await legWith().observe(filling(), t(1_500))).toEqual({
+      state: 'pending',
+      expiresAt: 1_500 + (40 + 18 + 1) * 600,
+      refundAloneAfter: undefined,
+      mayResend: true,
+    })
+  })
+
+  it('never left, once the node says it holds nothing on the hash and a minute has passed', async () => {
+    const { leg } = nodeSaying({ htlc: null })
+    expect(await leg.observe(filling(), t(1_002 + 59))).toEqual({ state: 'unknown' })
+    expect(await leg.observe(filling(), t(1_002 + 60))).toEqual({ state: 'pending', nothingWentOut: true })
+  })
+
+  describe('a payment started on a node that kept its name', () => {
+    const startedOn = { backend: 'node-a', wallet: 'wallet-a' }
+    const legOn = (
+      backendName: string | undefined,
+      wallet: string | Error | undefined,
+      htlc: SendHtlcState | null = null,
+    ) => {
+      const node: PayingNode = {
+        payInvoice: async () => Promise.reject(DOWN),
+        getPayment: async () => Promise.reject(DOWN),
+        getSendHtlcState: async () => htlc,
+        ...(wallet === undefined
+          ? {}
+          : { walletFingerprint: async () => (wallet instanceof Error ? Promise.reject(wallet) : wallet) }),
+      }
+      const invoice = { invoice: 'lnbcrt1invoice', blocks: BLOCKS, quotedRoutingFeeSats: null, startedOn }
+      return new ToLightning(node, { of: async () => invoice }, backendName)
+    }
+
+    it('is left to a person when another backend or another wallet is answering now', async () => {
+      expect(await legOn('node-b', 'wallet-a').observe(filling(), t(1_500))).toEqual({
+        state: 'unusable',
+        reason:
+          'refused to re-submit: payment attempted on node-a/wallet-a, now on node-b/wallet-a; ' +
+          'a payment there is invisible here — reconcile before retry',
+      })
+      expect((await legOn('node-a', 'wallet-b').observe(filling(), t(1_500))).state).toBe('unusable')
+    })
+
+    it('is read as usual on the same node, and where the side answering kept no name to compare', async () => {
+      const neverLeft = { state: 'pending', nothingWentOut: true }
+      expect(await legOn('node-a', 'wallet-a').observe(filling(), t(1_500))).toEqual(neverLeft)
+      expect(await legOn(undefined, 'wallet-a').observe(filling(), t(1_500))).toEqual(neverLeft)
+    })
+
+    it('is not judged while the wallet answering cannot be read, unless the payment shows its preimage', async () => {
+      await expect(legOn('node-a', DOWN).observe(filling(), t(1_500))).rejects.toThrow(RuleViolated)
+      await expect(legOn('node-a', undefined).observe(filling(), t(1_500))).rejects.toThrow(RuleViolated)
+      const paid: SendHtlcState = { status: 'settled', preimage: SECRET }
+      expect(await legOn('node-a', DOWN, paid).observe(filling(), t(1_500))).toEqual({
+        state: 'claimed',
+        preimage: SECRET,
+      })
+    })
+  })
+
+  it('does not believe that a payment sent under a minute ago was never heard of', async () => {
+    const { leg } = nodeSaying({ payment: { status: 'failed', evidence: 'no_record' } })
+    expect(await leg.observe(sent(), t(1_002 + 59))).toEqual({ state: 'unknown' })
+    expect((await leg.observe(sent(), t(1_002 + 60))).state).toBe('unusable')
+  })
+
+  describe('a payment that failed', () => {
+    const failed = (ownInvoice?: (() => Promise<HoldState | null>) | undefined) => {
+      const node: PayingNode = {
+        payInvoice: async () => Promise.reject(DOWN),
+        getPayment: async () => ({ id: 'pay-1', status: 'failed' }),
+        getSendHtlcState: async () => ({ status: 'returned' }),
+        ...(ownInvoice ? { getOwnInvoiceState: ownInvoice } : {}),
+      }
+      return new ToLightning(node, toPay())
+    }
+    const own = (status: HoldState['status']) => async () => ({ status, expiresAt: null })
+
+    it('never left, once our node says the invoice is not ours', async () => {
+      expect(await failed(async () => null).observe(sent(), t(1_500))).toEqual({
+        state: 'unusable',
+        reason: 'lightning payment failed terminally',
+        nothingWentOut: true,
+      })
+    })
+
+    it.each(['pending', 'cancelled'] as const)('never left, when the invoice is ours and still %s', async (status) => {
+      expect(await failed(own(status)).observe(sent(), t(1_500))).toEqual({
+        state: 'unusable',
+        reason: 'self-payment failed terminally; our own node says it was never paid',
+        nothingWentOut: true,
+      })
+    })
+
+    it.each(['armed', 'settled'] as const)(
+      'may still be collected by our own node while its invoice is %s',
+      async (status) => {
+        const seen = await failed(own(status)).observe(sent(), t(1_500))
+        expect(seen).toEqual({
+          state: 'unusable',
+          reason:
+            'lightning payment failed terminally; refund withheld — our own node may still collect against this hash',
+        })
+      },
+    )
+
+    it('is left to a person when our node cannot be asked about the invoice', async () => {
+      const asked = [failed(), failed(async () => Promise.reject(DOWN))]
+      for (const leg of asked) {
+        expect(await leg.observe(sent(), t(1_500))).toEqual({
+          state: 'unusable',
+          reason: 'lightning payment failed terminally; the self-payment probe could not be asked',
+        })
+      }
+    })
+
+    it('is left to a person when it is known by its hash alone, as production leaves it', async () => {
+      expect(await failed(async () => null).observe(filling(), t(1_500))).toEqual({
+        state: 'unusable',
+        reason: 'lightning payment returned by the backend',
+      })
+    })
   })
 
   it.each(['22'.repeat(32), 'not a preimage'])('throws on a paid answer whose preimage is %s', async (preimage) => {

@@ -2,13 +2,15 @@ import type { SendAction } from '@arkade-os/solver-core/core/sendPlan.js'
 import { rawDelaySeconds } from '@arkade-os/solver-core/core/timelocks.js'
 import { decodeInvoice } from '@arkade-os/solver-core/invoice/decode.js'
 import type { SendSwapRow } from '@arkade-os/solver-corridors/db/swaps.js'
-import type { SendReadsSeen, SendStepSeen } from '@arkade-os/solver-corridors/send/readsSeen.js'
+import { THREW, type SendReadsSeen, type SendStepSeen } from '@arkade-os/solver-corridors/send/readsSeen.js'
 import { FromArkade } from '@arkade-os/solver-next/application/legs/from_arkade.js'
 import { ToLightning } from '@arkade-os/solver-next/application/legs/to_lightning.js'
 import { look } from '@arkade-os/solver-next/application/look.js'
 import { SEND_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
 import { UnixSeconds } from '@arkade-os/solver-next/domain/shared/time.js'
-import { swapFromSendRow } from '@arkade-os/solver-next/infrastructure/db/send_swap_row.js'
+import { Do } from '@arkade-os/solver-next/domain/swap/next.js'
+import { ReceiveRowState } from '@arkade-os/solver-next/infrastructure/db/receive_swap_row.js'
+import { SendRowState, swapFromSendRow } from '@arkade-os/solver-next/infrastructure/db/send_swap_row.js'
 import { sendStep, type SendStep } from '@arkade-os/solver-next/infrastructure/db/send_swap_step.js'
 import type { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
 import type { ClientLockupContract } from '@arkade-os/solver-next/ports/arkade.js'
@@ -18,6 +20,7 @@ import { shadowReport } from './shadowReport.js'
 export interface SendShadowDeps {
   readonly providerPubkey: () => string
   readonly ln: { readonly routeCltvBudgetBlocks: number; readonly enforcesRouteCltv: boolean }
+  readonly backendName?: string
   readonly hintDenylist: ReadonlySet<string>
   readonly lockupTimeout: number
   readonly maxLockupOutputs: number
@@ -48,15 +51,33 @@ const contractOf = (row: SendSwapRow): ClientLockupContract => ({
 // A payment between two of our own clients, and everything after the payment is started, is not compared yet.
 const NOT_COMPARED: readonly SendAction['do'][] = ['collect', 'refuse_coupled', 'hand_over']
 
-const IN_FLIGHT = 'in_flight'
+/** Where a step leaves a row whose payment is started, in words both sides can be put in. */
+const After = {
+  InFlight: 'in_flight',
+  Resent: 'resent',
+  Claiming: SendRowState.Claiming,
+  Stuck: SendRowState.Stuck,
+  Refused: SendRowState.Refused,
+} as const
+const REFUND_DID_NOT_LAND = 'the refund did not land'
 // The table tells a payment the node has not failed (`paid`) from one not yet asked about (`paying`); a swap does not.
-const afterPayment = (state: string): string =>
-  state === 'paying' || state === 'paid' ? IN_FLIGHT : state === 'claimed' ? 'claiming' : state
+const afterPayment = ({ state, failureReason }: SendSwapRow, seen: SendStepSeen): string => {
+  // Where a resent payment left the row is the node's answer to the send, not a decision.
+  if (seen.resent) return After.Resent
+  if (state === SendRowState.Paying || state === SendRowState.Paid) return After.InFlight
+  if (state === SendRowState.Claimed) return After.Claiming
+  // The step chose to refuse and give the lockup back; the row is parked only because that send did not land.
+  const refusedButNotRefunded =
+    state === SendRowState.Stuck && seen.ownInvoice === null && failureReason?.includes(REFUND_DID_NOT_LAND)
+  return refusedButNotRefunded ? After.Refused : state
+}
 
 const notCompared = (row: SendSwapRow, old: SendAction, seen: SendReadsSeen): boolean => {
   if (NOT_COMPARED.includes(old.do) || seen.coupledReceive) return true
   const failed = seen.failedReceive
-  return Boolean(failed && failed.state === 'refused' && failed.invoice.toLowerCase() === row.invoice.toLowerCase())
+  return Boolean(
+    failed && failed.state === ReceiveRowState.Refused && failed.invoice.toLowerCase() === row.invoice.toLowerCase(),
+  )
 }
 
 /**
@@ -75,6 +96,7 @@ export const createSendShadow = (deps: SendShadowDeps) => {
         of: async () => ({
           invoice: row.invoice,
           quotedRoutingFeeSats: row.quotedRoutingFeeSats,
+          startedOn: { backend: row.paymentBackend, wallet: row.paymentWallet },
           blocks: {
             finalHop: invoice.minFinalCltvBlocks,
             worstRouteHint: invoice.worstRouteHintCltvBlocks,
@@ -118,18 +140,29 @@ export const createSendShadow = (deps: SendShadowDeps) => {
       ...(seen.canAskByHash
         ? { getSendHtlcState: async () => (seen.htlc === undefined ? notRead('the payment by its hash')() : seen.htlc) }
         : {}),
+      ...(typeof seen.wallet === 'string' ? { walletFingerprint: async () => seen.wallet as string } : {}),
+      ...(seen.canAskOwnInvoice
+        ? {
+            getOwnInvoiceState: async () => {
+              if (seen.ownInvoice === THREW) throw new Error('the node could not be asked about its own invoice')
+              return seen.ownInvoice === undefined ? notRead('our own invoice')() : seen.ownInvoice
+            },
+          }
+        : {}),
     }
-    const legs = { from: lockup(row, {}), to: new ToLightning(node, toPay) }
+    const legs = { from: lockup(row, seen), to: new ToLightning(node, toPay, deps.backendName) }
     let swap: Swap = before
     for (let pass = 0; pass < 3; pass++) {
       const looked = await look(swap, legs, UnixSeconds.of(deps.now()), SEND_WINDOWS)
       if (looked.swap.outcome !== null) return looked.swap.outcome
-      if (looked.step.do === 'settle') return 'claiming'
-      if (looked.step.do === 'stick') return 'stuck'
+      if (looked.step.do === Do.Settle) return After.Claiming
+      if (looked.step.do === Do.Fill) return After.Resent
+      if (looked.step.do === Do.Stick) return After.Stuck
+      if (looked.step.do === Do.Refuse) return After.Refused
       if (looked.swap === swap) break
       swap = looked.swap
     }
-    return IN_FLIGHT
+    return After.InFlight
   }
 
   return {
@@ -156,8 +189,10 @@ export const createSendShadow = (deps: SendShadowDeps) => {
     /** The same for one step of a row whose payment is started: where the step left the row, against where the model would. */
     async compareStep(before: SendSwapRow, after: SendSwapRow, seen: SendStepSeen): Promise<void> {
       try {
+        // No writer leaves a `paying` row without its key; only a hand edit does, and a swap has no such state.
+        if (before.state === SendRowState.Paying && before.idempotencyKey === null) return report.skipped()
         const next = await stateAfter(before, seen)
-        report.compared(before, { do: afterPayment(after.state) }, { do: next }, after.failureReason)
+        report.compared(before, { do: afterPayment(after, seen) }, { do: next }, after.failureReason)
       } catch (error) {
         report.failed(before, error)
       }

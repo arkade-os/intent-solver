@@ -89,7 +89,7 @@ import { UniqueConstraintError } from '@arkade-os/solver-core/core/driver.js'
 import type { CovenantScriptRow } from '@arkade-os/solver-arkade/arkade/covenantRow.js'
 import { adoptedOnly, outpointKey, unadopted } from '../legs/arkadeLockup.js'
 import { claimClientLockup } from '../legs/clientLockupClaim.js'
-import { recordingReads, type SendReadsSeen, type SendStepSeen } from './readsSeen.js'
+import { recordingReads, THREW, type SendReadsSeen, type SendStepSeen } from './readsSeen.js'
 export type { CovenantScriptRow }
 
 import type { ArkadeOps } from '@arkade-os/solver-arkade/arkade/arkadeOps.js'
@@ -1094,6 +1094,7 @@ export class SendSwapService {
       },
       payDeadline: async (refundDeadline) => {
         reads.available = await this.availableLockups(row)
+        this.noteStepRead(row, { available: reads.available, refundDeadline })
         return this.payDeadline(row, refundDeadline, reads.available)
       },
       approved: async () => Boolean(await askApproval(this.deps.approvalGate, row.id, row.amountSats)),
@@ -1104,15 +1105,20 @@ export class SendSwapService {
   private async stepped(row: SendSwapRow, run: () => Promise<boolean>): Promise<boolean> {
     const { onStepped, store } = this.deps
     if (!onStepped) return run()
-    const seen: SendStepSeen = { canAskByHash: this.deps.ln.getSendHtlcState !== undefined }
+    const { ln } = this.deps
+    const seen: SendStepSeen = {
+      canAskByHash: ln.getSendHtlcState !== undefined,
+      canAskOwnInvoice: ln.getOwnInvoiceState !== undefined,
+      claimsOutlastTheBatch: this.claimsOutlastTheBatch(row),
+    }
     this.stepReads.set(row.id, seen)
     let again: boolean
+    // A step that throws decided nothing: the throw leaves from here, and the listener is not told.
     try {
       again = await run()
     } finally {
       this.stepReads.delete(row.id)
     }
-    // A step that threw decided nothing, so there is nothing to tell.
     let deadline: ReturnType<typeof setTimeout> | undefined
     await Promise.race([
       store
@@ -1125,16 +1131,18 @@ export class SendSwapService {
     return again
   }
 
+  private claimsOutlastTheBatch(row: SendSwapRow): boolean {
+    return this.deps.network === 'regtest' || (this.batchClaimReady(row) && row.lockupOutpoints !== null)
+  }
+
   private async plan(row: SendSwapRow, reads: TickReads): Promise<SendAction> {
     const { onPlanned } = this.deps
     if (!onPlanned) return planSend(row, reads)
     const recording = recordingReads(reads)
     const next = await planSend(row, recording.reads)
-    const claimsOutlastTheBatch =
-      this.deps.network === 'regtest' || (this.batchClaimReady(row) && row.lockupOutpoints !== null)
     const seen = {
       ...recording.seen,
-      claimsOutlastTheBatch,
+      claimsOutlastTheBatch: this.claimsOutlastTheBatch(row),
       ...(reads.available ? { available: reads.available } : {}),
     }
     let deadline: ReturnType<typeof setTimeout> | undefined
@@ -1210,6 +1218,7 @@ export class SendSwapService {
   /** The live Lightning node compared with the one this row paid on. */
   private async payingNode(row: SendSwapRow): Promise<{ other: string | null; unconfirmed: boolean }> {
     const liveWallet = await this.deps.ln.walletFingerprint?.().catch(() => undefined)
+    this.noteStepRead(row, { wallet: liveWallet ?? null })
     // A side that recorded nothing cannot be compared, so it does not count as different.
     const foreignBackend = Boolean(
       row.paymentBackend && this.deps.backendName && row.paymentBackend !== this.deps.backendName,
@@ -1493,6 +1502,7 @@ export class SendSwapService {
       return false
     }
     let result
+    this.noteStepRead(row, { resent: true })
     try {
       result = await ln.payInvoice({
         invoice: row.invoice,
@@ -1646,7 +1656,9 @@ export class SendSwapService {
     try {
       if (ln.getOwnInvoiceState === undefined) return 'unknown'
       own = (await ln.getOwnInvoiceState(row.paymentHash)) ?? null
+      this.noteStepRead(row, { ownInvoice: own })
     } catch {
+      this.noteStepRead(row, { ownInvoice: THREW })
       // The probe itself failed: nothing was learned about the payee side, so
       // the ordinary terminal-failure rule applies on its own evidence — but
       // the row stays flagged, because "not asked" is not "not ours".
