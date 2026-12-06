@@ -12,6 +12,9 @@ export type SendReadsSeen = { [K in Recorded]?: Awaited<ReturnType<SendReads[K]>
   claimsOutlastTheBatch: boolean
 }
 
+/** Stands for an answer the node failed to give. */
+export const THREW = 'threw'
+
 /** What the node answered during one step of a row whose payment is started. A question not asked is absent. */
 export interface SendStepSeen {
   /** Whether this node can be asked about a payment by its hash. */
@@ -20,6 +23,8 @@ export interface SendStepSeen {
   /** Null: the node holds nothing against the hash. */
   htlc?: SendHtlcState | null
   canAskOwnInvoice: boolean
+  /** Which wallet answered when the step asked. Null: it could not be read. */
+  wallet?: string | null
   claimsOutlastTheBatch: boolean
   /** The lockup as the step read it before sending the payment again. */
   available?: readonly FundedOutput[]
@@ -27,7 +32,7 @@ export interface SendStepSeen {
   /** The step sent the payment again; where it left the row then depends on the node's answer. */
   resent?: boolean
   /** Null: the invoice is not this node's. */
-  ownInvoice?: HoldState | null | 'threw'
+  ownInvoice?: HoldState | null | typeof THREW
 }
 
 /** The same reads, each keeping a copy of its answer. Nothing is read that the planner does not ask for. */

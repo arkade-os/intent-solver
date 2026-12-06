@@ -1,16 +1,19 @@
 import type { ValueOf } from '../shared/brand.js'
 import type { UnixSeconds } from '../shared/time.js'
-import type { Observation } from './leg.js'
+import { LegState, Shown, type Observation } from './leg.js'
 import type { Swap } from './swap.js'
 import { SwapState } from './swap_state.js'
 
-export const Act = {
+export const Do = {
+  Wait: 'wait',
   Fill: 'fill',
   Settle: 'settle',
   Refund: 'refund',
+  Refuse: 'refuse',
+  Stick: 'stick',
 } as const
 
-export type Act = ValueOf<typeof Act>
+export type Do = ValueOf<typeof Do>
 
 export const FillRefusal = {
   QuoteExpired: 'quote_expired',
@@ -26,7 +29,8 @@ export const FILL_NEVER_SEEN = 'the fill was started and never seen on its rail'
 export const CLAIMED_WITHOUT_PREIMAGE = 'the payout is claimed and no preimage is known'
 
 export type Step =
-  { readonly do: 'wait' } | { readonly do: Act } | { readonly do: 'refuse' | 'stick'; readonly reason: string }
+  | { readonly do: typeof Do.Wait | typeof Do.Fill | typeof Do.Settle | typeof Do.Refund }
+  | { readonly do: typeof Do.Refuse | typeof Do.Stick; readonly reason: string }
 
 /** What the rails showed on this pass. A fill goes by this, never by what an earlier pass recorded. */
 export interface Seen {
@@ -41,7 +45,7 @@ export interface FillWindows {
   readonly spareAfterRefundAlone: number
 }
 
-const WAIT: Step = { do: 'wait' }
+const WAIT: Step = { do: Do.Wait }
 
 /**
  * Why the `to` leg must not be filled right now. Once filled, the client can claim it until our refund opens,
@@ -55,7 +59,7 @@ export const whatStopsTheFill = (
   windows: FillWindows,
 ): FillRefusal | null => {
   if (swap.quote.expiredAt(now)) return FillRefusal.QuoteExpired
-  const locked = deposit.state === 'locked' && (deposit.units ?? 0n) >= swap.from.amount.units
+  const locked = deposit.state === Shown.Locked && (deposit.units ?? 0n) >= swap.from.amount.units
   if (!locked || deposit.expiresAt === undefined) return FillRefusal.DepositNotLocked
   const { expiresAt } = deposit
   const { refundAloneAfter } = payout
@@ -74,30 +78,32 @@ export const next = (swap: Swap, seen: Seen, now: UnixSeconds, windows: FillWind
   const refundOpen = to.expiresAt !== null && now >= to.expiresAt
 
   // Getting paid comes first, then taking ours back, and that only while the rail shows it there to take.
-  if (swap.preimage !== null && (from.state === 'locked' || from.state === 'claiming')) return { do: Act.Settle }
+  if (swap.preimage !== null && (from.state === LegState.Locked || from.state === LegState.Claiming))
+    return { do: Do.Settle }
   // Only a stored swap can say this, and nothing here can ever collect for it.
-  if (to.state === 'claimed' && swap.preimage === null && !swap.isOffer) {
-    return { do: 'stick', reason: CLAIMED_WITHOUT_PREIMAGE }
+  if (to.state === LegState.Claimed && swap.preimage === null && !swap.isOffer) {
+    return { do: Do.Stick, reason: CLAIMED_WITHOUT_PREIMAGE }
   }
-  const refunding = to.state === 'refunding' || (to.state === 'locked' && refundOpen)
-  if (refunding && seen.to.state === 'locked') return { do: Act.Refund }
+  const refunding = to.state === LegState.Refunding || (to.state === LegState.Locked && refundOpen)
+  if (refunding && seen.to.state === Shown.Locked) return { do: Do.Refund }
 
   const payout = seen.to
   const stops =
-    payout.state === 'pending' && payout.expiresAt !== undefined
+    payout.state === Shown.Pending && payout.expiresAt !== undefined
       ? whatStopsTheFill(swap, seen.from, { ...payout, expiresAt: payout.expiresAt }, now, windows)
       : undefined
-  if (to.state === 'locking') {
+  if (to.state === LegState.Locking) {
     // A fill is sent twice only where its rail says that is safe. It cannot be refused: the first may be out.
-    if (payout.state === 'pending' && payout.mayResend && stops !== undefined) {
-      return stops === null ? { do: Act.Fill } : { do: 'stick', reason: stops }
+    if (payout.state === Shown.Pending && payout.mayResend && stops !== undefined) {
+      return stops === null ? { do: Do.Fill } : { do: Do.Stick, reason: stops }
     }
-    return refundOpen ? { do: 'stick', reason: FILL_NEVER_SEEN } : WAIT
+    return refundOpen ? { do: Do.Stick, reason: FILL_NEVER_SEEN } : WAIT
   }
-  if (to.state === 'pending' && from.state === 'locked') {
+  if (to.state === LegState.Pending && from.state === LegState.Locked) {
     if (stops === undefined) return WAIT
-    return stops === null ? { do: Act.Fill } : { do: 'refuse', reason: stops }
+    return stops === null ? { do: Do.Fill } : { do: Do.Refuse, reason: stops }
   }
-  if (from.state === 'pending' && swap.quote.expiredAt(now)) return { do: 'refuse', reason: FillRefusal.QuoteExpired }
+  if (from.state === LegState.Pending && swap.quote.expiredAt(now))
+    return { do: Do.Refuse, reason: FillRefusal.QuoteExpired }
   return WAIT
 }

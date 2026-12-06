@@ -24,18 +24,40 @@ export const ContractKind = {
 
 export type ContractKind = ValueOf<typeof ContractKind>
 
-export const LEG_MOVES = {
-  pending: ['locking', 'locked', 'claiming', 'claimed'],
-  locking: ['pending', 'locked', 'claiming', 'claimed', 'refunding'],
-  locked: ['claiming', 'claimed', 'refunding', 'refunded'],
-  // `-> refunded`: our claim lost the race to the other side's refund. Without it a loss could not be recorded.
-  claiming: ['claimed', 'refunded'],
-  refunding: ['claiming', 'claimed', 'refunded'],
-  claimed: [],
-  refunded: [],
-} as const satisfies Record<string, readonly string[]>
+export const LegState = {
+  Pending: 'pending',
+  Locking: 'locking',
+  Locked: 'locked',
+  Claiming: 'claiming',
+  Claimed: 'claimed',
+  Refunding: 'refunding',
+  Refunded: 'refunded',
+} as const
 
-export type LegState = keyof typeof LEG_MOVES
+export type LegState = ValueOf<typeof LegState>
+
+const { Pending, Locking, Locked, Claiming, Claimed, Refunding, Refunded } = LegState
+
+export const LEG_MOVES: Readonly<Record<LegState, readonly LegState[]>> = {
+  [Pending]: [Locking, Locked, Claiming, Claimed],
+  [Locking]: [Pending, Locked, Claiming, Claimed, Refunding],
+  [Locked]: [Claiming, Claimed, Refunding, Refunded],
+  // `-> refunded`: our claim lost the race to the other side's refund. Without it a loss could not be recorded.
+  [Claiming]: [Claimed, Refunded],
+  [Refunding]: [Claiming, Claimed, Refunded],
+  [Claimed]: [],
+  [Refunded]: [],
+}
+
+/** The states a rail can show a leg in. The last four are leg states; the first two are not. */
+export const Shown = {
+  Unknown: 'unknown',
+  Unusable: 'unusable',
+  Pending,
+  Locked,
+  Claimed,
+  Refunded,
+} as const
 
 export const FactKind = {
   Funding: 'funding',
@@ -61,16 +83,16 @@ export type LegFacts = Partial<Record<FactKind, Reference>>
  * the rail's own words; `units` is what sits there for its owner to take back.
  */
 export type Observation =
-  | { readonly state: 'unknown' }
+  | { readonly state: typeof Shown.Unknown }
   | {
-      readonly state: 'unusable'
+      readonly state: typeof Shown.Unusable
       readonly reason: string
       readonly units?: bigint
       /** The rail is certain that nothing of ours is out on this leg, whatever the swap has on record. */
       readonly nothingWentOut?: boolean
     }
   | {
-      readonly state: 'pending' | 'locked'
+      readonly state: typeof Shown.Pending | typeof Shown.Locked
       readonly units?: bigint
       /** When whoever put the value up can take it back. */
       readonly expiresAt?: UnixSeconds
@@ -82,8 +104,8 @@ export type Observation =
       /** With `pending`: the rail cannot say whether a fill we started left, and sending it again is safe. */
       readonly mayResend?: boolean
     }
-  | { readonly state: 'claimed'; readonly preimage?: Preimage; readonly reference?: Reference }
-  | { readonly state: 'refunded'; readonly reference?: Reference }
+  | { readonly state: typeof Shown.Claimed; readonly preimage?: Preimage; readonly reference?: Reference }
+  | { readonly state: typeof Shown.Refunded; readonly reference?: Reference }
 
 export interface LegTerms {
   readonly rail: Rail
@@ -94,9 +116,9 @@ export interface LegTerms {
 
 // A payment we send is `locking` while in flight: it never waits locked, and never refunds.
 const STATES_NEVER_ENTERED: Partial<Record<ContractKind, Partial<Record<Side, readonly LegState[]>>>> = {
-  lightning: { to: ['locked', 'refunding', 'refunded'] },
-  offer: { from: ['refunding', 'refunded'], to: ['refunding', 'refunded'] },
-  payment: { to: ['locked', 'refunding', 'refunded'] },
+  lightning: { to: [Locked, Refunding, Refunded] },
+  offer: { from: [Refunding, Refunded], to: [Refunding, Refunded] },
+  payment: { to: [Locked, Refunding, Refunded] },
 }
 
 const NO_FACTS: FactHistory = { funding: [], claim: [], refund: [] }
@@ -122,7 +144,7 @@ export class Leg {
 
   static open(side: Side, terms: LegTerms, at: UnixSeconds): Leg {
     if (terms.amount.isZero) throw new InvalidValue(`${side} leg amount must be positive`)
-    return new Leg(side, terms, 'pending', NO_FACTS, at, null)
+    return new Leg(side, terms, Pending, NO_FACTS, at, null)
   }
 
   static restore(
