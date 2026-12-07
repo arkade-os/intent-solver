@@ -3,7 +3,7 @@ import { parseAssetPair, resolveAssetQuote } from '@arkade-os/solver-core/core/a
 import { giveSatsFor, payoutSatsFor, isCorridor } from '@arkade-os/solver-core/core/corridorPolicy.js'
 import { convertAmount, convertQuoteToBase, type Price } from '@arkade-os/solver-core/core/priceFeed.js'
 import type { OpenRfq, OpenRfqPrice } from '@arkade-os/solver-core/core/openRfq.js'
-import { v1LegFor } from '@arkade-os/solver-core/core/rfqPairs.js'
+import { shortLegFor } from '@arkade-os/solver-core/core/rfqPairs.js'
 import type { SolverCard } from '@arkade-os/solver-core/core/registryCard.js'
 import { createPriceFeed } from '@arkade-os/solver-core/price/feed.js'
 import {
@@ -37,8 +37,8 @@ export const openRfqPreview = (
   return async (open: OpenRfq): Promise<OpenRfqPrice | undefined> => {
     const scope = { network: source.config.network, evmChainId: source.config.evmChain?.chainId }
     const [fromId, toId] = open.pair.split('->')
-    const from = fromId ? v1LegFor(fromId, scope) : undefined
-    const to = toId ? v1LegFor(toId, scope) : undefined
+    const from = fromId ? shortLegFor(fromId, scope) : undefined
+    const to = toId ? shortLegFor(toId, scope) : undefined
     if (!from || !to) return undefined
     const pair = `${from}->${to}`
     // `createCorridorSet` gates the QUOTE path only, so a disabled corridor is still in the set and would

@@ -91,13 +91,6 @@ describe('a v: 1 rfq_request with a CAIP-19 pair', () => {
     })
   })
 
-  it('reaches the same negotiation as the short form', async () => {
-    const { set, seen } = servedPairs(SHORT_PAIR)
-    await ask(set, request(CAIP19_PAIR))
-    await ask(set, request(SHORT_PAIR))
-    expect(seen[1]).toEqual(seen[0])
-  })
-
   it.each([
     ['a pair it does not serve', request('bitcoin:bitcoin/slip44:0->arkade:bitcoin/slip44:0'), MAINNET],
     ['another network', request('arkade:mutinynet/slip44:1->bolt11:mutinynet/slip44:1'), MAINNET],

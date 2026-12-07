@@ -42,7 +42,7 @@ out of scope for this spec — the Lightning legs use RFQ permanently.
 - **Versions.** The envelope's `v` names the protocol version. The reference
   implementation uses `v: 1` for directed negotiation and open price discovery
   (§ 4.6). A directed `v: 1` pair may use CAIP-19 identifiers instead of the
-  short form (§ 2.2), so moving to them needs no new version. The reserved
+  short form (§ 2.2), so clients move to them without a new version. The reserved
   directed `v: 2` draft makes one breaking change: amounts are strings only
   (§ 2.1). Open discovery already requires canonical atomic strings and
   directional CAIP-19 pairs under its `v: 1` envelope. Card schema versions
@@ -62,8 +62,7 @@ out of scope for this spec — the Lightning legs use RFQ permanently.
 
 This section describes the short form of directed `v: 1` identifiers. A
 directed request may name its pair with CAIP-19 identifiers instead (§ 2.2).
-Open discovery
-uses the directional CAIP-19 pair defined in § 4.6.
+Open discovery uses the directional CAIP-19 pair defined in § 4.6.
 
 A **leg** is `<corridor>:<asset>`. A **pair** is directional:
 `<from-leg>-><to-leg>`. Direction matters — `arkade:BTC->lightning:BTC` and
@@ -224,9 +223,9 @@ it does not derive a registry market key.
 
 ### 2.2 CAIP-19 identifiers in directed `v: 1`
 
-A directed `v: 1` pair has one of two spellings: the short form (§ 2), or two
-CAIP-19 asset ids, the ids that solver-registry cards already use. One id
-names the rail, the network and the asset.
+A directed `v: 1` request spells its pair in one of two ways: in the short
+form (§ 2), or as two CAIP-19 asset ids, the ids that solver-registry cards
+already use. One id names the rail, the network and the asset.
 
 Open discovery uses the same leg spellings with its own directional `->` pair
 and topic (§ 4.6); it does not use the reserved topic key below.
@@ -261,15 +260,15 @@ arkade:bitcoin/slip44:0->bolt11:bitcoin/slip44:0
   allows (two Arkade-issued asset legs on `mutinynet`).
 - A solver refuses a pair for a network it does not serve, with
   `unsupported_pair`.
-- A pair uses one spelling. A pair that mixes a CAIP-19 leg with a short-form
-  leg gets `unsupported_pair`.
+- Both legs use the same spelling. A pair that mixes a CAIP-19 leg with a
+  short-form leg gets `unsupported_pair`.
 - A solver answers with the pair as the request spelled it, because a `v: 1`
   client compares the quoted pair byte for byte with the pair it sent.
 
 **Reserved topic key.** This section reserves a topic key: the two canonical
-legs joined with `~`. Nothing reads it yet, because directed traffic is
-addressed to the recipient's key (§ 3.1). The key has no direction, so the leg
-order is fixed; it is not the open-discovery tag (§ 4.6):
+legs joined with `~`. Nothing reads it yet, because each directed message
+goes to its recipient's key (§ 3.1). The key is not the open-discovery tag
+(§ 4.6). It has no direction, so these rules fix the leg order:
 
 - When exactly one leg is on `arkade`, the `arkade` leg comes first.
 - Otherwise the legs sort in byte order.
@@ -290,7 +289,8 @@ request used, so a client that sends the short form sees no difference.
 1. Solvers accept CAIP-19 pairs and keep serving the short form unchanged.
    The reference solver does (`packages/solver-core/src/core/rfqPairs.ts`).
 2. Clients send CAIP-19 pairs. A solver that predates step 1 refuses them
-   with `unsupported_pair`, so a client moves once the solvers it uses have.
+   with `unsupported_pair`, so a client switches only after the solvers it
+   uses accept them.
 3. Solvers drop the short form once no client sends it.
 
 ## 3. Transport
