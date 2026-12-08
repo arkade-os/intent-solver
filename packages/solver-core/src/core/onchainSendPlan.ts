@@ -69,7 +69,11 @@ export interface OnchainSendReads {
   /** Outputs at this swap's own HTLC address. */
   payoutOutputs(): Promise<readonly { txid: string; vout: number; valueSats: number }[]>
   /** The spend of our HTLC output, or null while it is unspent. */
-  spend(): Promise<{ preimage: Uint8Array | null } | null>
+  /** `covenantRefund`: a spend through a refund covenant, which anyone may broadcast and which pays the solver. */
+  spend(): Promise<{
+    preimage: Uint8Array | null
+    covenantRefund?: { txid: string; confirmed: boolean }
+  } | null>
   fundingOutcome(): Promise<OnchainTxOutcome>
   /** The best outcome among our own earlier refund attempts. */
   refundOutcome(): Promise<{ outcome: OnchainTxOutcome; txid: string | null }>
@@ -191,7 +195,7 @@ const whenAwaitingClaim = async (row: OnchainSendPlanRow, reads: OnchainSendRead
 
   // A spend that is not a matching claim is most likely our own refund. Either way a human looks.
   const preimage = matchingPreimage(row, spend)
-  if (preimage === null) return fail(ONCHAIN_FOREIGN_SPEND)
+  if (preimage === null) return spend.covenantRefund ? { do: 'start_refund' } : fail(ONCHAIN_FOREIGN_SPEND)
   // TLA+ F7: after downtime the claim may be on chain with the deadline nearly spent. Claiming anyway is
   // the only recourse and collects in full if it lands, so the row moves on; someone is told of the squeeze.
   const timeLeft = arkadeClaimTimeLeft(row.refundLocktime, reads.now())
@@ -239,7 +243,11 @@ const whenRefundingOnchain = async (row: OnchainSendPlanRow, reads: OnchainSendR
   const spend = await reads.spend()
   if (spend === null) return { do: 'push_refund' }
   const preimage = matchingPreimage(row, spend)
-  return preimage === null ? fail(ONCHAIN_FOREIGN_SPEND) : { do: 'record_claim', preimage }
+  if (preimage !== null) return { do: 'record_claim', preimage }
+  const { covenantRefund } = spend
+  if (!covenantRefund) return fail(ONCHAIN_FOREIGN_SPEND)
+  // Unconfirmed, a claim can still replace it.
+  return covenantRefund.confirmed ? { do: 'record_refund', txid: covenantRefund.txid } : WAIT
 }
 
 /** What to do when this tick's refund could not be built or would not relay. */

@@ -1,9 +1,7 @@
 import { UnifiedHTLC } from '@arkade-os/sdk'
-import { hex } from '@scure/base'
 import { scriptHashFromPaymentHash } from '@arkade-os/solver-core/core/preimage.js'
 import {
   encodeControlBlock,
-  keyPathPkScript,
   type OnchainHtlc,
   type OnchainNetworkProfile,
 } from '@arkade-os/solver-rails/onchain/htlc.js'
@@ -41,6 +39,10 @@ const p2trProgram = (pkScript: Uint8Array, field: string): Uint8Array => {
 
 /** The § 7.1.3.1 Bitcoin lockup; its refund is the solver's solo CSV leaf, which needs no co-signer. */
 export const buildUnifiedOnchainHtlc = (params: UnifiedOnchainHtlcParams): UnifiedOnchainHtlc => {
+  const csvUnits = params.refundDelay / 512
+  if (!Number.isInteger(csvUnits) || csvUnits <= 0 || csvUnits > 0xffff) {
+    throw new Error(`refund delay ${params.refundDelay} is not a BIP68 count of 512-second units`)
+  }
   const refundDelay = { type: 'seconds' as const, value: BigInt(params.refundDelay) }
   const script = UnifiedHTLC.script({
     rail: 'bitcoin',
@@ -67,15 +69,6 @@ export const buildUnifiedOnchainHtlc = (params: UnifiedOnchainHtlcParams): Unifi
     refundScript: refund.leafScript,
     refundControlBlock: encodeControlBlock(refund.tapLeafScript[0]),
     refundLocktime: 0,
-    refundSequence: BIP68_SECONDS_FLAG | (params.refundDelay / 512),
+    refundSequence: BIP68_SECONDS_FLAG | csvUnits,
   }
-}
-
-/**
- * `paySender`'s destination. The solver refunds through the solo leaf to its wallet, whatever its
- * address type, so a wallet that is not P2TR pins the HTLC key's own output for the covenant path.
- */
-export const unifiedHtlcRefundPkScript = (destination: Uint8Array, htlcPubkey: string): string => {
-  const wallet = hex.encode(destination)
-  return /^5120[0-9a-f]{64}$/.test(wallet) ? wallet : hex.encode(keyPathPkScript(hex.decode(htlcPubkey)))
 }

@@ -92,7 +92,6 @@ const refundLeafScript = (refundLocktime: number, refundPubkey: Uint8Array): Uin
   Script.encode([refundLocktime, 'CHECKLOCKTIMEVERIFY', 'DROP', refundPubkey, 'CHECKSIG'])
 
 /** The key-path-only P2TR output of an x-only key. */
-export const keyPathPkScript = (pubkey: Uint8Array): Uint8Array => p2tr(pubkey).script
 
 export const encodeControlBlock = (block: Parameters<typeof TaprootControlBlock.encode>[0]): Uint8Array =>
   TaprootControlBlock.encode(block)

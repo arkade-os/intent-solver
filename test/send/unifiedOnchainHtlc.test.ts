@@ -8,10 +8,7 @@ import {
   estimateRefundTxVsize,
   signOnchainRefundTx,
 } from '@arkade-os/solver-rails/onchain/refund.js'
-import {
-  buildUnifiedOnchainHtlc,
-  unifiedHtlcRefundPkScript,
-} from '@arkade-os/solver-corridors/send/unifiedOnchainHtlc.js'
+import { buildUnifiedOnchainHtlc } from '@arkade-os/solver-corridors/send/unifiedOnchainHtlc.js'
 import { evaluateOnchainSendAcceptance, htlcRefundOpensAt } from '@arkade-os/solver-core/core/onchainSend.js'
 import {
   ONCHAIN_CLAIM_MARGIN_SECONDS,
@@ -23,7 +20,7 @@ const secret = (n: number) => new Uint8Array(32).fill(n)
 const pub = (n: number) => schnorr.getPublicKey(secret(n))
 const p2tr = (n: number) => Uint8Array.from([0x51, 0x20, ...pub(n)])
 
-const htlc = buildUnifiedOnchainHtlc({
+const terms = {
   network: ONCHAIN_NETWORKS.regtest,
   paymentHash: hex.encode(secret(7)),
   claimPubkey: pub(2),
@@ -36,7 +33,8 @@ const htlc = buildUnifiedOnchainHtlc({
   refundPkScript: p2tr(6),
   amountSats: 50_000,
   maxNetworkFeeSats: 300,
-})
+}
+const htlc = buildUnifiedOnchainHtlc(terms)
 
 describe('unified-htlc-v1 Bitcoin lockup', () => {
   // Derived with @arkade-os/swap's covenantOnchainHtlc from the same terms.
@@ -69,13 +67,10 @@ describe('unified-htlc-v1 Bitcoin lockup', () => {
     expect(signed.vsize).toBeLessThanOrEqual(estimateRefundTxVsize(params))
   })
 
-  it('pins a P2TR covenant refund output for a wallet that is not Taproot', () => {
-    const htlcPubkey = hex.encode(pub(3))
-    expect(unifiedHtlcRefundPkScript(p2tr(6), htlcPubkey)).toBe(hex.encode(p2tr(6)))
-    const wpkh = Uint8Array.from([0x00, 0x14, ...new Uint8Array(20).fill(1)])
-    const pinned = unifiedHtlcRefundPkScript(wpkh, htlcPubkey)
-    expect(pinned).toMatch(/^5120[0-9a-f]{64}$/)
-    expect(pinned).not.toBe(`5120${htlcPubkey}`)
+  it('refuses a refund delay BIP68 cannot encode', () => {
+    for (const refundDelay of [17_409, 0, 512 * 0x10000]) {
+      expect(() => buildUnifiedOnchainHtlc({ ...terms, refundDelay, claimDelay: refundDelay + 512 })).toThrow(/BIP68/)
+    }
   })
 
   it("quotes delays the client's window checks accept", () => {

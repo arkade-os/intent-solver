@@ -44,7 +44,7 @@ import { unilateralExitRecourse } from '@arkade-os/solver-arkade/arkade/unilater
 import { advanceUnrolledClaims, awaitLeftover, lockupLeftover, settleUnrolledClaims } from '../unrolledSpendStep.js'
 import { MAX_LOCKUP_SPEND_INPUTS, refundRecord } from '@arkade-os/solver-arkade/arkade/wallet.js'
 import { buildOnchainHtlc, ONCHAIN_NETWORKS } from '@arkade-os/solver-rails/onchain/htlc.js'
-import { buildUnifiedOnchainHtlc, unifiedHtlcRefundPkScript } from './unifiedOnchainHtlc.js'
+import { buildUnifiedOnchainHtlc } from './unifiedOnchainHtlc.js'
 import {
   buildOnchainRefundTx,
   estimateRefundTxVsize,
@@ -53,7 +53,7 @@ import {
 } from '@arkade-os/solver-rails/onchain/refund.js'
 import { refundSpendVsize } from '@arkade-os/solver-rails/onchain/sizing.js'
 import { affordableFee, bumpDue, outcomeOfAny, urgencyFeeRate } from '@arkade-os/solver-rails/onchain/feeBump.js'
-import type { OnchainSendBackend, ReceiveSettlement } from '@arkade-os/solver-core/ports/onchain.js'
+import type { OnchainSendBackend, OnchainSpend, ReceiveSettlement } from '@arkade-os/solver-core/ports/onchain.js'
 import type { OnchainSendSwapRow, OnchainSendSwapStore } from '../db/onchainSwaps.js'
 import type { SwapNetwork } from '@arkade-os/solver-core/core/networks.js'
 import type { ArkadeOps, CovenantScriptRow } from './orchestrator.js'
@@ -190,6 +190,12 @@ const preimageFromClaimWitness = (witness: Uint8Array[], row: OnchainSendSwapRow
   row.unifiedHtlc
     ? (witness.find((item) => item.length === 32 && paymentHashFromPreimage(item) === row.paymentHash) ?? null)
     : (witness[1] ?? null)
+
+/** `paySender` holds every covenant refund to paying the solver's pinned script the HTLC's full value. */
+const paysCovenantRefund = (row: OnchainSendSwapRow, spend: OnchainSpend): boolean =>
+  spend.outputs.some(
+    (output) => hex.encode(output.pkScript) === row.unifiedHtlc?.refundPkScript && output.valueSats >= row.payoutSats,
+  )
 
 /** The one output of a recorded funding that pays this swap's HTLC exactly. */
 const fundingOutputOf = (tx: string, row: OnchainSendSwapRow): { txid: string; vout: number } => {
@@ -358,7 +364,12 @@ export class OnchainSendSwapService {
   async quote(request: OnchainQuoteRequest): Promise<QuoteOutcome> {
     const unifiedHtlc = request.contractVersion === RFQ_UNIFIED_HTLC_V1 ? request.unifiedHtlc : undefined
     const unifiedLockup = unifiedHtlc !== undefined
-    if (request.contractVersion === RFQ_UNIFIED_HTLC_V1 && !unifiedHtlc) {
+    // `paySender` pins a v1 program, so a wallet whose refund address is not Taproot cannot serve it.
+    const solverRefundPkScript = hex.encode(this.deps.refundDestinationScript)
+    if (
+      request.contractVersion === RFQ_UNIFIED_HTLC_V1 &&
+      (!unifiedHtlc || !/^5120[0-9a-f]{64}$/.test(solverRefundPkScript))
+    ) {
       return { accepted: false, reason: 'contract_version_unsupported' }
     }
     if (!unifiedLockup && request.contractVersion !== undefined && request.contractVersion !== RFQ_ONCHAIN_SEND_V2) {
@@ -407,10 +418,10 @@ export class OnchainSendSwapService {
       return { accepted: false, reason: 'payout_below_dust' }
     }
     const unifiedTerms =
-      unifiedHtlc && acceptance.htlcRefundDelay && acceptance.htlcClaimDelay
+      unifiedHtlc && acceptance.htlcRefundDelay !== undefined && acceptance.htlcClaimDelay !== undefined
         ? {
             ...unifiedHtlc,
-            refundPkScript: unifiedHtlcRefundPkScript(this.deps.refundDestinationScript, arkade.providerPubkey),
+            refundPkScript: solverRefundPkScript,
             refundDelay: acceptance.htlcRefundDelay,
             claimDelay: acceptance.htlcClaimDelay,
           }
@@ -961,12 +972,16 @@ export class OnchainSendSwapService {
         if (!row.fundingTxid || row.fundingVout === null) {
           throw new Error(`swap ${row.id}: no funding outpoint recorded to look for a spend of`)
         }
-        const witness = await onchain.findSpendWitness({
+        const spend = await onchain.findSpend({
           txid: row.fundingTxid,
           vout: row.fundingVout,
           outputScript: hex.decode(row.onchainPkScript),
         })
-        return witness ? { preimage: preimageFromClaimWitness(witness, row) } : null
+        if (!spend) return null
+        const preimage = preimageFromClaimWitness(spend.witness, row)
+        if (preimage || !paysCovenantRefund(row, spend)) return { preimage }
+        const confirmed = (await onchain.transactionOutcome(spend.txid)) === 'confirmed'
+        return { preimage, covenantRefund: { txid: spend.txid, confirmed } }
       },
       fundingOutcome: async () => {
         if (!row.fundingTxid) throw new Error(`swap ${row.id}: no funding txid recorded to ask the outcome of`)

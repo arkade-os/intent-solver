@@ -1402,16 +1402,18 @@ The reference solver sets `htlc_refund_delay` to the time from the quote to
 `htlc_locktime + htlc_refund_delay`, the latest it can open for a fill that
 confirmed by `htlc_locktime`, and derives `refund_locktime` and the lockup's
 solo refund from that time instead of from `htlc_locktime`. It refuses to
-fund inside the claim window before `htlc_locktime`; a fill that is broadcast
-in time and still confirms after `htlc_locktime` is reported to the operator,
-as on the two-leaf HTLC, and is not resolved automatically.
+fund inside the claim window before `htlc_locktime`. A fill that is broadcast
+in time and still unconfirmed is reported to the operator, as on the two-leaf
+HTLC, who bumps it or pays for it with a child before `refund_locktime`: that
+is how this solver resolves a late fill. A confirmed spend through a refund
+covenant, which any party may broadcast, is recorded as the refund.
 
 Before serving this version, the solver MUST bound when the L1 fill can
 confirm. Both the Arkade-side absolute refund and its earliest solo refund
 must give the solver time to confirm its L1 solo refund after that bound,
 with reorg headroom. The Arkade lockup must remain claimable over that window.
-If a fill runs late, the solver must resolve the outstanding funding
-transaction before relying on that bound. A solver unable to meet these
+If a fill runs late, the solver or its operator must resolve the outstanding
+funding transaction before relying on that bound. A solver unable to meet these
 requirements does not serve this version.
 
 The solver still reads `P` off the client's L1 claim and claims the Arkade

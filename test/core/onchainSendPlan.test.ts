@@ -340,6 +340,13 @@ describe('planOnchainSend: refunding_onchain', () => {
     )
   })
 
+  it('reads a covenant refund as a refund, once it confirms', async () => {
+    const spend = (confirmed: boolean) => ({ spend: { preimage: null, covenantRefund: { txid: 'cr', confirmed } } })
+    expect((await run(row('awaiting_claim'), spend(false))).next).toEqual({ do: 'start_refund' })
+    expect((await run(row('refunding_onchain'), spend(false))).next).toEqual({ do: 'wait' })
+    expect((await run(row('refunding_onchain'), spend(true))).next).toEqual({ do: 'record_refund', txid: 'cr' })
+  })
+
   it('retries a refund that could not be sent until the refund locktime, then gives up', () => {
     const subject = row('refunding_onchain')
     const attempt = (retry: boolean) => ({ reason: 'too small', retry })
