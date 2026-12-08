@@ -9,10 +9,11 @@ other two leaves people unable to find or evaluate what was published.
 
 1. **Bump the version** in the root manifest and every package, in lockstep. A
    package left behind fails the release workflow's own tag-match guard.
-2. **Tag `vX.Y.Z`** on the merged commit. `release.yml` triggers on `tags: ['v*']`.
+2. **Tag `vX.Y.Z`** on the merged commit. The tag alone publishes nothing.
 3. **Create the GitHub release, with a changelog.** `gh release create vX.Y.Z
 --notes-file <file>`. Not optional and not generated from commit subjects —
-   see below for what a useful one contains.
+   see below for what a useful one contains. Publishing the release runs
+   `release.yml`, which builds and pushes the image.
 
 ### The tag has a `v`; the image does not
 
@@ -28,27 +29,15 @@ ghcr.io/arkade-os/intent-solver:latest
 Anything pinning `:v0.2.0` gets `manifest unknown`. arkade-regtest pinned exactly
 that and would have failed on first pull.
 
-### `main` publishes too, never `latest`
-
-Every commit on `main` that passes CI also publishes, from `main-image.yml`:
-
-```
-ghcr.io/arkade-os/intent-solver:main
-ghcr.io/arkade-os/intent-solver:sha-<first 7 hex of the commit>
-```
-
-These passed CI on that commit, not E2E. `latest` and the version tags still
-need a release tag, so a deployment that tracks `latest` moves only on a release.
-
 ### Dry-run first when the workflow has changed
 
 `release.yml` takes a `workflow_dispatch` with `dry_run` defaulting **on**: it
-builds and packs, publishing nothing. Run it before a tag if anything in the
+builds and packs, publishing nothing. Run it before the release if anything in the
 release path moved. It reports one expected failure — the tag-match guard sees
 `GITHUB_REF_NAME` as `main` rather than `vX.Y.Z` — and that failure does not
 gate the image job, which is the one worth watching.
 
-`publish_packages` defaults **off even on a tag**: the npm names are not claimed
+`publish_packages` defaults **off even on a release**: the npm names are not claimed
 and a first publish is not undoable. The image ships without them.
 
 ### What a changelog is for
