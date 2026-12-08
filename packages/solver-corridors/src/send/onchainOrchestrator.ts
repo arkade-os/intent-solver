@@ -304,7 +304,7 @@ export const covenantRowFor = (row: OnchainSendSwapRow): CovenantScriptRow => ({
   refundLocktime: row.refundLocktime,
   claimDelay: row.claimDelay,
   emulatorPubkey: row.emulatorPubkey,
-  // The lockup's template, not the negotiated version: v3 funds the same tree as a unified Lightning send.
+  // Selects the lockup's template: the same tree as a unified Lightning send.
   contractVersion: row.unifiedHtlc ? RFQ_UNIFIED_HTLC_V1 : undefined,
   amountSats: row.amountSats,
   refundPkScript: row.refundPkScript,

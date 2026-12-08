@@ -215,13 +215,16 @@ const waitForClaim = async (row: OnchainSendPlanRow, reads: OnchainSendReads): P
   const fundingLooksStuck = fundStartedAt !== null && reads.now() - fundStartedAt >= FUNDING_STUCK_ALERT_SECONDS
   if (fundStartedAt === null || !fundingLooksStuck) return WAIT
   if ((await reads.fundingOutcome()) === 'confirmed') return WAIT
-  // A confirm past refund_locktime pays both sides, and only a human can bump or CPFP it.
+  // A confirm past refund_locktime pays both sides, and only a human can bump or CPFP it. A CSV refund
+  // opens `htlcRefundDelay` after the confirm, so that fill has to land that much sooner.
+  const confirmBy = row.refundLocktime - (row.htlcRefundDelay ?? 0)
   return {
     do: 'wait',
     alert:
       `funding ${row.fundingTxid} unconfirmed ${reads.now() - fundStartedAt}s after broadcast — ` +
-      `bump or CPFP before refund_locktime ${row.refundLocktime} (the client reclaims the Arkade lockup ` +
-      `after it, so a later confirm pays both sides); htlc_locktime ${row.htlcLocktime}`,
+      `bump or CPFP before ${confirmBy} (the client reclaims the Arkade lockup at refund_locktime ` +
+      `${row.refundLocktime}, so a confirm our refund cannot follow in time pays both sides); ` +
+      `htlc_locktime ${row.htlcLocktime}`,
   }
 }
 
