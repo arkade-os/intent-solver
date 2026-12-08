@@ -28,6 +28,18 @@ ghcr.io/arkade-os/intent-solver:latest
 Anything pinning `:v0.2.0` gets `manifest unknown`. arkade-regtest pinned exactly
 that and would have failed on first pull.
 
+### `main` publishes too, never `latest`
+
+Every commit on `main` that passes CI also publishes, from `main-image.yml`:
+
+```
+ghcr.io/arkade-os/intent-solver:main
+ghcr.io/arkade-os/intent-solver:sha-<first 7 hex of the commit>
+```
+
+These passed CI on that commit, not E2E. `latest` and the version tags still
+need a release tag, so a deployment that tracks `latest` moves only on a release.
+
 ### Dry-run first when the workflow has changed
 
 `release.yml` takes a `workflow_dispatch` with `dry_run` defaulting **on**: it
