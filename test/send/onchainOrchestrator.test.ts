@@ -236,6 +236,42 @@ describe('OnchainSendSwapService', () => {
     expect(await deps.store.committedSats()).toBe(0)
   })
 
+  it('quotes unified-htlc-v1 on UnifiedHTLC for both legs', async () => {
+    const request = { paymentHash, amountSats: 50_000, payoutPubkey, refundAddress: REFUND_ADDRESS, clientRefundPubkey }
+    const unifiedHtlc = { payoutPkScript: `5120${payoutPubkey}`, maxNetworkFeeSats: 300 }
+    expect(await service.quote({ ...request, contractVersion: RFQ_UNIFIED_HTLC_V1 })).toEqual({
+      accepted: false,
+      reason: 'contract_version_unsupported',
+    })
+    const greedy = { ...unifiedHtlc, maxNetworkFeeSats: 50_000 }
+    expect(await service.quote({ ...request, contractVersion: RFQ_UNIFIED_HTLC_V1, unifiedHtlc: greedy })).toEqual({
+      accepted: false,
+      reason: 'payout_below_dust',
+    })
+
+    const outcome = await service.quote({ ...request, contractVersion: RFQ_UNIFIED_HTLC_V1, unifiedHtlc })
+    if (!outcome.accepted) throw new Error(`quote refused: ${outcome.reason}`)
+    const row = await deps.store.get(outcome.swap.id)
+    expect(row).toMatchObject({ contractVersion: RFQ_UNIFIED_HTLC_V1, emulatorPubkey: null, unifiedHtlc })
+    expect(hex.encode(covenantScriptFromRow(covenantRowFor(row)).pkScript)).toBe(row.pkScript)
+    const { refundDelay, claimDelay } = row.unifiedHtlc!
+    expect(row.htlcRefundDelay).toBe(refundDelay)
+    expect(row.refundLocktime).toBeGreaterThan(row.htlcLocktime + refundDelay)
+    expect(row.refundWithoutReceiverDelay).toBeGreaterThanOrEqual(row.refundLocktime - now)
+    expect(onchainRfqQuotePayload(row, outcome.lockupDeadline, 'rfq-1').profile).toMatchObject({
+      amount: '50000',
+      max_network_fee: '300',
+      htlc_refund_delay: refundDelay,
+      htlc_claim_delay: claimDelay,
+      htlc_refund_pk_script: hex.encode(refundDestinationScript),
+    })
+
+    await deps.store.transition(row.id, 'quoted', 'refused', { failure_reason: 'test' })
+    const baseline = await service.quote(request)
+    if (!baseline.accepted) throw new Error(`baseline refused: ${baseline.reason}`)
+    expect(baseline.swap.onchainAddress).not.toBe(row.onchainAddress)
+  })
+
   it("keeps the client's solo refund shut until the last Arkade claim, however short the base ladder", async () => {
     const swap = await quoteSwap()
     expect(swap.refundWithoutReceiverDelay).toBeGreaterThanOrEqual(arkadeClaimDeadline(swap.htlcLocktime) - now)

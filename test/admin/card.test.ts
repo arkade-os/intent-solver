@@ -763,20 +763,18 @@ describe('deploymentCard', () => {
     ])
   })
 
-  it('advertises both unified-only Lightning directions on public and inline cards', async () => {
+  it('advertises every unified-only direction on public and inline cards', async () => {
     const source = sourceOf(makeDeps({ rfqContractVersions: [RFQ_UNIFIED_HTLC_V1] }))
     const arkade = 'arkade:mutinynet/slip44:1'
     const lightning = 'bolt11:mutinynet/slip44:1'
-    const pairs = [`${arkade}->${lightning}`, `${lightning}->${arkade}`]
+    const pairs = [`${arkade}->${lightning}`, `${lightning}->${arkade}`, `${arkade}->bitcoin:mutinynet/slip44:1`]
     for (const options of [{}, { includeEvm: true }]) {
       const card = await deploymentCard(source, undefined, options)
       expect(verifyCardSig(card)).toBe(true)
       expect(validateCard(card).ok).toBe(true)
       expect(openRfqPairs(card)).toEqual(pairs)
     }
-    expect(cardOmissions(source)).toEqual([
-      'arkade:BTC->onchain:BTC is enabled but omitted: no supported version in rfq.contractVersions (onchain-send-v2)',
-    ])
+    expect(cardOmissions(source)).toEqual([])
   })
 
   it('reports omitted asset RFQ markets only when there are some to omit', () => {

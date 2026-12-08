@@ -35,7 +35,7 @@
 import { randomBytes } from 'node:crypto'
 import { AdmissionControl } from '@arkade-os/solver-core/core/admission.js'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { ArkAddress } from '@arkade-os/sdk'
+import { ArkAddress, UnifiedHTLC, arkade as arkadeScript, networkFromOperatorInfo } from '@arkade-os/sdk'
 import { schnorr } from '@noble/curves/secp256k1.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { hex } from '@scure/base'
@@ -49,8 +49,9 @@ import type { OnchainSendBackend } from '@arkade-os/solver-core/ports/onchain.js
 import type { OnchainSigner } from '@arkade-os/solver-rails/onchain/refund.js'
 import { arkadeOpsFromContext } from '@arkade-os/solver-corridors/send/arkadeOps.js'
 import { OnchainSendSwapService } from '@arkade-os/solver-corridors/send/onchainOrchestrator.js'
+import { RFQ_UNIFIED_HTLC_V1 } from '@arkade-os/solver-core/core/rfqContract.js'
 import { poll } from '@arkade-os/solver-core/util/poll.js'
-import { requireStack } from './support/preflight.js'
+import { esploraUrl, requireStack } from './support/preflight.js'
 import {
   assertArkadeSpendable,
   openArkade,
@@ -68,6 +69,7 @@ let arkade: E2eArkade
 let store: OnchainSendSwapStore
 let onchain: OnchainSendBackend & { close?(): Promise<void> }
 let service: OnchainSendSwapService
+let unifiedService: OnchainSendSwapService
 
 /** A raw ephemeral key standing in for the client's own wallet — mirrors `test/onchain/refund.test.ts`'s signer. */
 const rawSigner = (privateKey: Uint8Array): OnchainSigner => ({
@@ -89,18 +91,25 @@ describe('e2e arkade:BTC->onchain:BTC (send)', () => {
     // Where the solver's own reclaimed HTLC sats land, resolved once — exactly
     // as `cli.ts`'s createServices resolves it.
     const refundAddress = await onchain.newReceiveAddress()
-    service = new OnchainSendSwapService({
-      store,
-      onchain,
-      arkade: await arkadeOpsFromContext(arkade.ctx, arkade.emulator),
-      limits: arkade.limits,
-      network: arkade.network,
-      maxExposedSats: arkade.maxExposedSats,
-      totalCommitted: () => store.committedSats(),
-      admission: new AdmissionControl(),
-      signer: { sign: (tx, indexes) => arkade.ctx.identity.sign(tx, indexes) },
-      refundDestinationScript: OutScript.encode(Address(ONCHAIN_NETWORKS[arkade.network]).decode(refundAddress)),
-    })
+    const ops = await arkadeOpsFromContext(arkade.ctx, arkade.emulator)
+    const serviceRefundingTo = (refundDestinationScript: Uint8Array) =>
+      new OnchainSendSwapService({
+        store,
+        onchain,
+        arkade: ops,
+        limits: arkade.limits,
+        network: arkade.network,
+        maxExposedSats: arkade.maxExposedSats,
+        totalCommitted: () => store.committedSats(),
+        admission: new AdmissionControl(),
+        signer: { sign: (tx, indexes) => arkade.ctx.identity.sign(tx, indexes) },
+        refundDestinationScript,
+      })
+    service = serviceRefundingTo(OutScript.encode(Address(ONCHAIN_NETWORKS[arkade.network]).decode(refundAddress)))
+    // paySender pins a v1 program, whatever address type the backend hands out.
+    unifiedService = serviceRefundingTo(
+      p2tr(hex.decode(ops.providerPubkey), undefined, ONCHAIN_NETWORKS[arkade.network]).script,
+    )
   }, SETUP_TIMEOUT_MS)
 
   afterAll(async () => {
@@ -209,15 +218,118 @@ describe('e2e arkade:BTC->onchain:BTC (send)', () => {
     },
     SWAP_TIMEOUT_MS,
   )
+
+  it(
+    'serves unified-htlc-v1: the client claims the L1 UnifiedHTLC through arkd and the solver reads P back out',
+    async () => {
+      await assertArkadeSpendable(arkade, AMOUNT_SATS)
+
+      const claimPub = schnorr.getPublicKey(schnorr.utils.randomSecretKey())
+      const clientRefundPub = schnorr.getPublicKey(schnorr.utils.randomSecretKey())
+      const preimage = randomBytes(32)
+      const paymentHash = hex.encode(sha256(preimage))
+      const refundAddress = await arkade.ctx.wallet.getAddress()
+      const payoutPkScript = p2tr(claimPub, undefined, ONCHAIN_NETWORKS[arkade.network]).script
+      const maxNetworkFeeSats = 2_000
+
+      const outcome = await unifiedService.quote({
+        paymentHash,
+        amountSats: AMOUNT_SATS,
+        payoutPubkey: hex.encode(claimPub),
+        refundAddress,
+        clientRefundPubkey: hex.encode(clientRefundPub),
+        contractVersion: RFQ_UNIFIED_HTLC_V1,
+        unifiedHtlc: { payoutPkScript: hex.encode(payoutPkScript), maxNetworkFeeSats },
+      })
+      if (!outcome.accepted) throw new Error(`solver refused the quote: ${outcome.reason}`)
+      const swap = outcome.swap
+      const terms = swap.unifiedHtlc!
+
+      const serverKey = arkade.ctx.wallet.arkServerPublicKey
+      const localArkade = new CovenantSwapScript({
+        receiver: hex.decode(swap.providerPubkey),
+        server: serverKey,
+        preimageHash: scriptHashFromPaymentHash(paymentHash),
+        refundLocktime: swap.refundLocktime,
+        claimDelay: arkade.ctx.unilateralDelays.unilateralClaimDelay,
+        client: clientRefundPub,
+        clientRefundDelay: swap.refundWithoutReceiverDelay,
+        refundWithoutServerDelay: arkade.ctx.unilateralDelays.unilateralRefundDelay,
+        unifiedHtlc: {
+          amountSats: AMOUNT_SATS,
+          receiverPkScript: hex.decode(swap.receiverPkScript),
+          senderPkScript: ArkAddress.decode(refundAddress).pkScript,
+        },
+      })
+      expect(localArkade.address(arkade.ctx.hrp, serverKey).encode()).toBe(swap.lockupAddress)
+
+      const seconds = (value: number) => ({ type: 'seconds' as const, value: BigInt(value) })
+      const covenant = {
+        rail: 'bitcoin' as const,
+        sender: hex.decode(swap.htlcPubkey),
+        receiver: claimPub,
+        operatorKey: serverKey.subarray(-32),
+        preimageHash: scriptHashFromPaymentHash(paymentHash),
+        refundLocktime: BigInt(swap.htlcLocktime),
+        jointRefundDelay: seconds(terms.refundDelay),
+        soloRefundDelay: seconds(terms.refundDelay),
+        claimDelay: seconds(terms.claimDelay),
+        receiverScript: payoutPkScript.subarray(2),
+        senderScript: hex.decode(terms.refundPkScript).subarray(2),
+        minClaimSat: BigInt(swap.payoutSats - maxNetworkFeeSats),
+        claimFeeCapSat: BigInt(maxNetworkFeeSats),
+        minExitDelay: seconds(terms.refundDelay),
+      }
+      expect(UnifiedHTLC.script(covenant).onchainAddress(ONCHAIN_NETWORKS[arkade.network])).toBe(swap.onchainAddress)
+
+      await arkade.ctx.wallet.send({ address: swap.lockupAddress, amount: AMOUNT_SATS })
+
+      const funded = await driveUntil(swap.id, new Set(['awaiting_claim', ...TERMINAL]), unifiedService)
+      expect(funded.state).toBe('awaiting_claim')
+
+      const info = await arkade.ctx.wallet.getOperatorInfo()
+      const fundingHex = await (await fetch(`${esploraUrl()}/tx/${funded.fundingTxid}/hex`)).text()
+      const runtime = await arkadeScript.Arkade.connect({
+        arkade: { getInfo: async () => info },
+        network: networkFromOperatorInfo(info),
+        onchain: {
+          getRawTransaction: async () => hex.decode(fundingHex.trim()),
+          broadcastTransaction: async () => {
+            throw new Error('the claim is broadcast by arkd')
+          },
+        },
+      })
+      const contract = new arkadeScript.ArkadeContract(runtime, UnifiedHTLC.program, UnifiedHTLC.args(covenant), {
+        operatorKey: covenant.operatorKey,
+      })
+      const claim = await contract.functions.nonInteractiveClaim!({ tapscript: [preimage] })
+        .from({ txid: funded.fundingTxid!, vout: funded.fundingVout!, value: swap.payoutSats })
+        .to(payoutPkScript, BigInt(swap.payoutSats - maxNetworkFeeSats))
+        .onchainFee(BigInt(maxNetworkFeeSats))
+        .buildOnchain()
+      // No client signature: the covenant pays `payout_pk_script`, and arkd's is the only one the leaf asks for.
+      expect(await arkade.ctx.wallet.cosignOnchainTx(claim)).toBeTruthy()
+
+      const claimed = await driveUntil(swap.id, TERMINAL, unifiedService)
+      expect(claimed.state).toBe('claimed')
+      expect(claimed.preimage).toBe(hex.encode(preimage))
+      expect(claimed.claimArkTxid).toBeTruthy()
+    },
+    SWAP_TIMEOUT_MS,
+  )
 })
 
 const TERMINAL = new Set(['claimed', 'refused', 'stuck'])
 
 /** Tick one onchain swap until it reaches any state in `until`. Same `tick` the watch loop calls. */
-const driveUntil = (id: string, until: ReadonlySet<string>): Promise<OnchainSendSwapRow> =>
+const driveUntil = (
+  id: string,
+  until: ReadonlySet<string>,
+  through: OnchainSendSwapService = service,
+): Promise<OnchainSendSwapRow> =>
   poll(
     async () => {
-      const row = await service.tick(id)
+      const row = await through.tick(id)
       return until.has(row.state) ? row : null
     },
     {

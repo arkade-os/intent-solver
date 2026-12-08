@@ -35,7 +35,7 @@ import type { Limits } from '@arkade-os/solver-core/core/limits.js'
 import { FREE, type Fee } from '@arkade-os/solver-core/core/corridorPolicy.js'
 import { fixedFeePricing, type PricingStrategy } from '@arkade-os/solver-core/core/pricing.js'
 import { paymentHashFromPreimage } from '@arkade-os/solver-core/core/preimage.js'
-import { RFQ_ONCHAIN_SEND_V2 } from '@arkade-os/solver-core/core/rfqContract.js'
+import { RFQ_ONCHAIN_SEND_V2, RFQ_UNIFIED_HTLC_V1 } from '@arkade-os/solver-core/core/rfqContract.js'
 import { arkadeAddressPkScript, clientFundedLockupScript } from '@arkade-os/solver-arkade/arkade/quoteLockup.js'
 import { COLLATERAL_ALREADY_ASSIGNED, type ClaimCollateral } from '@arkade-os/solver-core/core/sendCollateral.js'
 import { claimOutputs, satsOutputs, type FundedOutput } from '@arkade-os/solver-arkade/arkade/wallet.js'
@@ -44,6 +44,7 @@ import { unilateralExitRecourse } from '@arkade-os/solver-arkade/arkade/unilater
 import { advanceUnrolledClaims, awaitLeftover, lockupLeftover, settleUnrolledClaims } from '../unrolledSpendStep.js'
 import { MAX_LOCKUP_SPEND_INPUTS, refundRecord } from '@arkade-os/solver-arkade/arkade/wallet.js'
 import { buildOnchainHtlc, ONCHAIN_NETWORKS } from '@arkade-os/solver-rails/onchain/htlc.js'
+import { buildUnifiedOnchainHtlc, unifiedHtlcRefundPkScript } from './unifiedOnchainHtlc.js'
 import {
   buildOnchainRefundTx,
   estimateRefundTxVsize,
@@ -178,11 +179,17 @@ export interface OnchainQuoteRequest {
   /** The co-signer key the client derived with, x-only. Absent: the default. */
   emulatorPubkey?: string
   contractVersion?: string
+  /** The client's half of the `unified-htlc-v1` Bitcoin lockup terms. */
+  unifiedHtlc?: { payoutPkScript: string; maxNetworkFeeSats: number }
   rfqId?: string
 }
 
 /** Extract the preimage from a claim witness: `[signature, preimage, claimScript, controlBlock]`. */
-const preimageFromClaimWitness = (witness: Uint8Array[]): Uint8Array | null => witness[1] ?? null
+// A unified claim's layout varies by leaf, so its preimage is found by hash rather than by position.
+const preimageFromClaimWitness = (witness: Uint8Array[], row: OnchainSendSwapRow): Uint8Array | null =>
+  row.unifiedHtlc
+    ? (witness.find((item) => item.length === 32 && paymentHashFromPreimage(item) === row.paymentHash) ?? null)
+    : (witness[1] ?? null)
 
 /** The one output of a recorded funding that pays this swap's HTLC exactly. */
 const fundingOutputOf = (tx: string, row: OnchainSendSwapRow): { txid: string; vout: number } => {
@@ -256,6 +263,33 @@ export { HTLC_REFUND_MTP_MARGIN }
  * would derive a different script the moment either drifted, and a contract
  * row is keyed by exactly that script.
  */
+const onchainHtlcFor = (
+  network: SwapNetwork,
+  row: Pick<
+    OnchainSendSwapRow,
+    'paymentHash' | 'payoutPubkey' | 'htlcPubkey' | 'htlcLocktime' | 'serverPubkey' | 'payoutSats' | 'unifiedHtlc'
+  >,
+) => {
+  const terms = {
+    network: ONCHAIN_NETWORKS[network],
+    paymentHash: row.paymentHash,
+    claimPubkey: hex.decode(row.payoutPubkey),
+    refundPubkey: hex.decode(row.htlcPubkey),
+    refundLocktime: row.htlcLocktime,
+  }
+  if (!row.unifiedHtlc) return buildOnchainHtlc(terms)
+  return buildUnifiedOnchainHtlc({
+    ...terms,
+    operatorPubkey: hex.decode(row.serverPubkey).subarray(-32),
+    refundDelay: row.unifiedHtlc.refundDelay,
+    claimDelay: row.unifiedHtlc.claimDelay,
+    payoutPkScript: hex.decode(row.unifiedHtlc.payoutPkScript),
+    refundPkScript: hex.decode(row.unifiedHtlc.refundPkScript),
+    amountSats: row.payoutSats,
+    maxNetworkFeeSats: row.unifiedHtlc.maxNetworkFeeSats,
+  })
+}
+
 export const covenantRowFor = (row: OnchainSendSwapRow): CovenantScriptRow => ({
   id: row.id,
   receiverPubkey: row.providerPubkey,
@@ -264,6 +298,9 @@ export const covenantRowFor = (row: OnchainSendSwapRow): CovenantScriptRow => ({
   refundLocktime: row.refundLocktime,
   claimDelay: row.claimDelay,
   emulatorPubkey: row.emulatorPubkey,
+  // The lockup's template, not the negotiated version: v3 funds the same tree as a unified Lightning send.
+  contractVersion: row.unifiedHtlc ? RFQ_UNIFIED_HTLC_V1 : undefined,
+  amountSats: row.amountSats,
   refundPkScript: row.refundPkScript,
   pkScript: row.pkScript,
   clientRefundPubkey: row.clientRefundPubkey,
@@ -319,7 +356,12 @@ export class OnchainSendSwapService {
   shouldSkipTick?: (id: string) => boolean
 
   async quote(request: OnchainQuoteRequest): Promise<QuoteOutcome> {
-    if (request.contractVersion !== undefined && request.contractVersion !== RFQ_ONCHAIN_SEND_V2) {
+    const unifiedHtlc = request.contractVersion === RFQ_UNIFIED_HTLC_V1 ? request.unifiedHtlc : undefined
+    const unifiedLockup = unifiedHtlc !== undefined
+    if (request.contractVersion === RFQ_UNIFIED_HTLC_V1 && !unifiedHtlc) {
+      return { accepted: false, reason: 'contract_version_unsupported' }
+    }
+    if (!unifiedLockup && request.contractVersion !== undefined && request.contractVersion !== RFQ_ONCHAIN_SEND_V2) {
       return { accepted: false, reason: 'contract_version_unsupported' }
     }
     const { store, arkade, limits, network } = this.deps
@@ -342,6 +384,7 @@ export class OnchainSendSwapService {
       limits,
       unilateralClaimDelay: arkade.delays.unilateralClaimDelay,
       now: this.now(),
+      unifiedHtlc: unifiedHtlc !== undefined,
     })
     if (!acceptance.accept) return { accepted: false, reason: acceptance.reason }
 
@@ -363,6 +406,21 @@ export class OnchainSendSwapService {
     if (payoutSats < this.refundablePayoutFloor()) {
       return { accepted: false, reason: 'payout_below_dust' }
     }
+    const unifiedTerms =
+      unifiedHtlc && acceptance.htlcRefundDelay && acceptance.htlcClaimDelay
+        ? {
+            ...unifiedHtlc,
+            refundPkScript: unifiedHtlcRefundPkScript(this.deps.refundDestinationScript, arkade.providerPubkey),
+            refundDelay: acceptance.htlcRefundDelay,
+            claimDelay: acceptance.htlcClaimDelay,
+          }
+        : null
+    if (
+      unifiedTerms &&
+      (unifiedTerms.maxNetworkFeeSats <= 0 || payoutSats - unifiedTerms.maxNetworkFeeSats < ONCHAIN_DUST_SATS)
+    ) {
+      return { accepted: false, reason: 'payout_below_dust' }
+    }
 
     const spokenFor = await Promise.all([
       store.findLiveByPaymentHash(request.paymentHash),
@@ -372,8 +430,11 @@ export class OnchainSendSwapService {
     if (request.requesterKey !== undefined && !this.quoteLimiter.take(request.requesterKey)) {
       return { accepted: false, reason: 'rate_limited' }
     }
-    const emulatorPubkey = await quoteCosignerKey(arkade, request.emulatorPubkey)
-    if (emulatorPubkey === null) return { accepted: false, reason: 'unsupported_emulator_pubkey' }
+    if (unifiedLockup && request.emulatorPubkey !== undefined) {
+      return { accepted: false, reason: 'unsupported_emulator_pubkey' }
+    }
+    const emulatorPubkey = unifiedLockup ? null : await quoteCosignerKey(arkade, request.emulatorPubkey)
+    if (!unifiedLockup && emulatorPubkey === null) return { accepted: false, reason: 'unsupported_emulator_pubkey' }
     // RESERVED, not merely observed: the row below is what makes this swap
     // visible to `totalCommitted()`, and until it lands a concurrent quote
     // would read the same headroom and take it too. Held until the
@@ -390,7 +451,11 @@ export class OnchainSendSwapService {
     }
     try {
       // The client's solo refund leaf has no CLTV: opening before our last claim, they could unroll, refund, then claim the HTLC.
-      const ladder = unilateralLadderFor(arkade.delays, arkadeClaimDeadline(acceptance.htlcLocktime), this.now())
+      const ladder = unilateralLadderFor(
+        arkade.delays,
+        unifiedLockup ? acceptance.refundLocktime : arkadeClaimDeadline(acceptance.htlcLocktime),
+        this.now(),
+      )
       const serverKey = hex.decode(arkade.serverPubkey)
       const arkadeScript = clientFundedLockupScript(
         { ...arkade, emulatorPubkey },
@@ -401,6 +466,7 @@ export class OnchainSendSwapService {
           clientRefundPubkey: request.clientRefundPubkey,
           refundPkScript,
         },
+        unifiedLockup ? giveSats : undefined,
       )
 
       // acceptance.htlcLocktime is ALREADY an absolute unix-seconds CLTV
@@ -416,12 +482,14 @@ export class OnchainSendSwapService {
       // a requirement — a deployment that wants key separation between the two
       // roles can swap this for a dedicated onchain key without protocol impact.
       const htlcPubkey = arkade.providerPubkey
-      const onchainHtlc = buildOnchainHtlc({
-        network: ONCHAIN_NETWORKS[network],
+      const onchainHtlc = onchainHtlcFor(network, {
         paymentHash: request.paymentHash,
-        claimPubkey: hex.decode(request.payoutPubkey),
-        refundPubkey: hex.decode(htlcPubkey),
-        refundLocktime: acceptance.htlcLocktime,
+        payoutPubkey: request.payoutPubkey,
+        htlcPubkey,
+        htlcLocktime: acceptance.htlcLocktime,
+        serverPubkey: arkade.serverPubkey,
+        payoutSats,
+        unifiedHtlc: unifiedTerms,
       })
 
       try {
@@ -443,9 +511,11 @@ export class OnchainSendSwapService {
           lockupAddress: arkadeScript.address(arkade.hrp, serverKey).encode(),
           refundPkScript: hex.encode(refundPkScript),
           emulatorPubkey,
+          contractVersion: unifiedLockup ? request.contractVersion : undefined,
+          unifiedHtlc: unifiedTerms,
           clientRefundPubkey: request.clientRefundPubkey,
           receiverPkScript: arkade.receiverPkScript,
-          nonInteractiveParameters: true,
+          nonInteractiveParameters: !unifiedLockup,
           payoutPubkey: request.payoutPubkey,
           htlcPubkey,
           htlcLocktime: acceptance.htlcLocktime,
@@ -629,7 +699,7 @@ export class OnchainSendSwapService {
       outputScript: hex.decode(row.onchainPkScript),
     })
     if (!witness) return false
-    const preimage = preimageFromClaimWitness(witness)
+    const preimage = preimageFromClaimWitness(witness, row)
     if (preimage && paymentHashFromPreimage(preimage) === row.paymentHash) {
       throw new Error(
         `swap ${row.id}: the onchain HTLC this row refunded now reads as claimed, preimage ${hex.encode(preimage)} — ` +
@@ -733,7 +803,7 @@ export class OnchainSendSwapService {
       vout: row.fundingVout,
       outputScript: hex.decode(row.onchainPkScript),
     })
-    const preimage = witness ? preimageFromClaimWitness(witness) : null
+    const preimage = witness ? preimageFromClaimWitness(witness, row) : null
     return preimage && paymentHashFromPreimage(preimage) === row.paymentHash ? preimage : null
   }
 
@@ -796,7 +866,7 @@ export class OnchainSendSwapService {
       vout: row.fundingVout,
       outputScript: hex.decode(row.onchainPkScript),
     })
-    const preimage = witness ? preimageFromClaimWitness(witness) : null
+    const preimage = witness ? preimageFromClaimWitness(witness, row) : null
     if (preimage && paymentHashFromPreimage(preimage) === row.paymentHash) {
       throw new Error(
         `swap ${id}'s onchain HTLC was already claimed by the client, preimage ${hex.encode(preimage)} — ` +
@@ -896,7 +966,7 @@ export class OnchainSendSwapService {
           vout: row.fundingVout,
           outputScript: hex.decode(row.onchainPkScript),
         })
-        return witness ? { preimage: preimageFromClaimWitness(witness) } : null
+        return witness ? { preimage: preimageFromClaimWitness(witness, row) } : null
       },
       fundingOutcome: async () => {
         if (!row.fundingTxid) throw new Error(`swap ${row.id}: no funding txid recorded to ask the outcome of`)
@@ -1188,13 +1258,7 @@ export class OnchainSendSwapService {
   ): Promise<OnchainHtlcRefundAttempt> {
     const { onchain, signer, refundDestinationScript, network } = this.deps
 
-    const htlc = buildOnchainHtlc({
-      network: ONCHAIN_NETWORKS[network],
-      paymentHash: row.paymentHash,
-      claimPubkey: hex.decode(row.payoutPubkey),
-      refundPubkey: hex.decode(row.htlcPubkey),
-      refundLocktime: row.htlcLocktime,
-    })
+    const htlc = onchainHtlcFor(network, row)
     if (hex.encode(htlc.pkScript) !== row.onchainPkScript) {
       // Unreachable by construction — same defensive check `arkadeOps.ts`'s
       // `assertScriptMatchesRow` makes for the Arkade side. Refusing to sign

@@ -252,6 +252,13 @@ describe('planOnchainSend: awaiting_claim', () => {
     expect((await run(row('awaiting_claim'), { spend: null }, { now: REFUND_AT })).next).toEqual({ do: 'start_refund' })
   })
 
+  it('waits out the solo refund CSV of a unified HTLC before refunding', async () => {
+    const unified = row('awaiting_claim', { htlcRefundDelay: 17_408 })
+    const early = await run(unified, { spend: null, fundingOutcome: 'confirmed' }, { now: REFUND_AT + 17_407 })
+    expect(early.next).toEqual(WAIT)
+    expect((await run(unified, { spend: null }, { now: REFUND_AT + 17_408 })).next).toEqual({ do: 'start_refund' })
+  })
+
   it('tells a human about a funding still unconfirmed after the alert time', async () => {
     const late = { now: NOW + FUNDING_STUCK_ALERT_SECONDS }
     const { reads, next } = await run(row('awaiting_claim'), { spend: null, fundingOutcome: 'mempool' }, late)
