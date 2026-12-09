@@ -89,7 +89,11 @@ export const deadlineSecondsForBlock = (args: {
   // and at any real cadence 2^53 blocks is longer than the universe has run —
   // so this is safe by the domain, not by a check. Stated because the
   // conversion looks unguarded otherwise.
-  return args.nowSeconds + Number(remaining) * args.cadence.fastestSecondsPerBlock
+  //
+  // Floored because a sub-second cadence gives fractional seconds, and the
+  // Arkade refund locktime derived from this must be a whole number. An
+  // earlier second is the safe side of someone else's deadline.
+  return Math.floor(args.nowSeconds + Number(remaining) * args.cadence.fastestSecondsPerBlock)
 }
 
 /**
