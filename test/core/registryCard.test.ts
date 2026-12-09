@@ -652,6 +652,22 @@ describe('a bound with nothing to inherit', () => {
     expect(asset.solver_fee).toEqual({ base: { bps: 10 }, quote: { bps: 900 } })
   })
 
+  it('names the asset of a BTC market by its symbol, and neither leg of a two-asset market', () => {
+    const markets = assetCardMarkets(
+      [view({ symbol: 'DEPIX' }), view({ base: OTHER_ASSET, baseDecimals: 6, symbol: 'PAIR' })],
+      { min: 1n, max: 10n },
+    )
+    const [single, pair] = buildSolverCard(inputs({ assetMarkets: markets })).markets.slice(1)
+    expect(single!.quote_asset).toEqual({
+      id: `arkade:mutinynet/asset:${ASSET}`,
+      name: 'DEPIX',
+      ticker: 'DEPIX',
+      decimals: 6,
+    })
+    expect(pair!.base_asset).toMatchObject({ name: 'Arkade asset 4d4d4d4d', ticker: '4d4d4d4d' })
+    expect(pair!.quote_asset).toMatchObject({ name: 'Arkade asset 9c9c9c9c', ticker: '9c9c9c9c' })
+  })
+
   it('does not inherit a zeroed deployment-wide pair', () => {
     const [resolved] = assetCardMarkets([view()], { min: 0n, max: 0n })
     expect(resolved!.sellBase).toBeUndefined()
