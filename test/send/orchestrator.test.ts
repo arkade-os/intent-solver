@@ -9,6 +9,7 @@ import {
   SendSwapService,
   type ArkadeOps,
   type CoupledReceiveRow,
+  type SendServiceDeps,
 } from '@arkade-os/solver-corridors/send/orchestrator.js'
 import { CovenantSwapScript } from '@arkade-os/solver-arkade/arkade/covenant.js'
 import { scriptHashFromPaymentHash } from '@arkade-os/solver-core/core/preimage.js'
@@ -16,6 +17,8 @@ import { decodeInvoice } from '@arkade-os/solver-core/invoice/decode.js'
 import { maxRoutingFeeSats } from '@arkade-os/solver-core/core/limits.js'
 import { forgeInvoice, forgeInvoiceWithPreimage } from '@arkade-os/solver-rails-fake/ln/fake/bolt11.js'
 import { SwapStore } from '@arkade-os/solver-corridors/db/swaps.js'
+import { betterSqliteDriver } from '@arkade-os/solver-corridors/db/driver.js'
+import { COLLATERAL_ALREADY_ASSIGNED, openSendCollateral } from '@arkade-os/solver-core/core/sendCollateral.js'
 import {
   DEFAULT_LOCKUP_TIMEOUT,
   MIN_CLAIM_WINDOW,
@@ -46,11 +49,12 @@ import {
   NO_RECORD_GRACE_SECONDS,
   ORPHANED_REGISTRATION_SECONDS,
 } from '@arkade-os/solver-corridors/send/orchestrator.js'
-import { rfqStateFromRow, rfqStatusPayload } from '@arkade-os/solver-corridors/wire/payloads.js'
+import { RFQ_PAIR_SEND, rfqStateFromRow, rfqStatusPayload } from '@arkade-os/solver-corridors/wire/payloads.js'
+import { respondToLightningRfqRequest } from '@arkade-os/solver-corridors/corridors/rfq.js'
 import { covenantScriptFromRow } from '@arkade-os/solver-corridors/send/arkadeOps.js'
 import { rawDelaySeconds, relativeDelayFrom, secondsForBlockRung } from '@arkade-os/solver-core/core/timelocks.js'
 import { giveSatsFor } from '@arkade-os/solver-core/core/corridorPolicy.js'
-import { RFQ_CONTRACT_VERSIONS } from '@arkade-os/solver-core/core/rfqContract.js'
+import { RFQ_CONTRACT_VERSIONS, RFQ_UNIFIED_HTLC_V1 } from '@arkade-os/solver-core/core/rfqContract.js'
 import { openRfqPreview } from '@arkade-os/solver-app/ops/openRfq.js'
 import type { Services } from '@arkade-os/solver-app/ops/services.js'
 
@@ -265,12 +269,8 @@ let ln: FakeLn
 let arkade: FakeArkade
 let service: SendSwapService
 
-beforeEach(async () => {
-  clock = INVOICE_TIMESTAMP + 100
-  store = await SwapStore.open(':memory:', () => clock)
-  ln = new FakeLn()
-  arkade = fakeArkade()
-  service = new SendSwapService({
+const makeService = (over: Partial<SendServiceDeps> = {}) =>
+  new SendSwapService({
     store,
     ln,
     arkade,
@@ -280,13 +280,24 @@ beforeEach(async () => {
     totalCommitted: () => store.committedSats(),
     admission: new AdmissionControl(),
     now: () => clock,
+    ...over,
   })
+
+beforeEach(async () => {
+  clock = INVOICE_TIMESTAMP + 100
+  store = await SwapStore.open(':memory:', () => clock)
+  ln = new FakeLn()
+  arkade = fakeArkade()
+  service = makeService()
 })
 afterEach(() => store.close())
 
 /** Quote the fixture invoice, asserting acceptance. */
-const quoted = async () => {
-  const outcome = await service.quote(INVOICE, REFUND_ADDRESS, { clientRefundPubkey: CLIENT_REFUND_PUBKEY })
+const quoted = async (contractVersion?: string) => {
+  const outcome = await service.quote(INVOICE, REFUND_ADDRESS, {
+    clientRefundPubkey: CLIENT_REFUND_PUBKEY,
+    contractVersion,
+  })
   if (!outcome.accepted) throw new Error(`fixture quote refused: ${outcome.reason}`)
   return outcome
 }
@@ -630,6 +641,36 @@ describe('an open-RFQ bid', () => {
 })
 
 describe('quote', () => {
+  it('withdraws the row when the unified quote fails its schema, freeing the payment hash', async () => {
+    const quote = service.quote.bind(service)
+    const spy = vi.spyOn(service, 'quote').mockImplementation(async (...args) => {
+      const outcome = await quote(...args)
+      return outcome.accepted ? { ...outcome, lockupDeadline: 0 } : outcome
+    })
+    const rfqId = 'ab'.repeat(32)
+
+    await expect(
+      respondToLightningRfqRequest(
+        service,
+        store,
+        {
+          v: 1,
+          type: 'rfq_request',
+          rfq_id: rfqId,
+          pair: RFQ_PAIR_SEND,
+          amount_side: 'to',
+          profile: { invoice: INVOICE, refund_address: REFUND_ADDRESS, client_refund_pubkey: CLIENT_REFUND_PUBKEY },
+        },
+        { contractVersion: RFQ_UNIFIED_HTLC_V1 },
+      ),
+    ).rejects.toThrow(/quote schema: .*valid_until/)
+
+    expect((await store.findByRfqId(rfqId))?.state).toBe('refused')
+    expect(await store.committedSats()).toBe(0)
+    spy.mockRestore()
+    await quoted(RFQ_UNIFIED_HTLC_V1)
+  })
+
   it('refuses before creating a swap when Lightning float cannot cover the payment and routing fee', async () => {
     ln.feeEstimate = { feeSats: 278 }
     ln.balance = { availableSats: AMOUNT + 277, incomingSats: 1_000_000 }
@@ -1425,6 +1466,27 @@ describe('tick: refusals before money moves', () => {
       expect(arkade.claimCalls).toHaveLength(0)
     })
 
+    it('claims a swept unified-htlc-v1 lockup in a batch', async () => {
+      const batch = batchClaimFake()
+      const outcome = await service.quote(FORGED.invoice, REFUND_ADDRESS, {
+        clientRefundPubkey: CLIENT_REFUND_PUBKEY,
+        contractVersion: RFQ_UNIFIED_HTLC_V1,
+      })
+      if (!outcome.accepted) throw new Error(`quote refused: ${outcome.reason}`)
+      const output = { txid: first.txid, vout: 0, value: outcome.swap.amountSats }
+      arkade.lockups = [{ ...output, expiresAt: clock + 60 }]
+      ln.payments.set('pay-1', { id: 'pay-1', status: 'pending' })
+      expect((await service.tick(outcome.swap.id)).state).toBe('paid')
+
+      arkade.lockups = []
+      arkade.sweptLockups = [output]
+      ln.payments.set('pay-1', { id: 'pay-1', status: 'succeeded', preimage: FORGED_PREIMAGE })
+      const row = await service.tick(outcome.swap.id)
+
+      expect(row.state).toBe('claimed')
+      expect(batch.calls).toMatchObject([{ outputs: [output], expectedSats: output.value }])
+    })
+
     it('recovers a finalized batch after a crash without registering another claim', async () => {
       const batch = batchClaimFake()
       const row = await claimingAdopted([first])
@@ -2082,6 +2144,48 @@ describe('tick: refusals before money moves', () => {
 })
 
 describe('tick: failure and recovery', () => {
+  it.each([false, true])(
+    'records a terminal failure despite a refund ownership failure (store error %s)',
+    async (unavailable) => {
+      const claimError = new Error('allocation store unavailable')
+      service = makeService({
+        claimCollateral: async () => {
+          if (ln.payCalls.length === 0) return true
+          if (unavailable) throw claimError
+          return false
+        },
+      })
+      const reported = vi.fn()
+      service.onTickError = reported
+      const { swap } = await quoted()
+      arkade.lockups = [{ txid: 'f1', vout: 0, value: AMOUNT }]
+      ln.payResult = { id: 'pay-1', status: 'failed' }
+
+      expect(await service.tick(swap.id)).toMatchObject({
+        state: 'stuck',
+        refundOutcome: null,
+        refundAttempt: unavailable ? null : 'collateral-assigned-elsewhere',
+      })
+      expect(arkade.refundCalls).toHaveLength(0)
+      if (unavailable) expect(reported).toHaveBeenCalledWith(swap.id, claimError)
+      else expect(reported).not.toHaveBeenCalled()
+    },
+  )
+
+  it('keeps an unpaid self-payment refused and reports that its refund was held', async () => {
+    service = makeService({ claimCollateral: async () => ln.payCalls.length === 0 })
+    const reported = vi.fn()
+    service.onTickError = reported
+    const { swap } = await quoted()
+    arkade.lockups = [{ txid: 'f1', vout: 0, value: AMOUNT }]
+    ln.payResult = { id: 'pay-1', status: 'failed' }
+    ln.ownInvoiceState = { status: 'pending', expiresAt: null, amountSats: AMOUNT }
+
+    expect(await service.tick(swap.id)).toMatchObject({ state: 'refused', refundOutcome: null })
+    expect(arkade.refundCalls).toHaveLength(0)
+    expect(reported).toHaveBeenCalledExactlyOnceWith(swap.id, new Error(COLLATERAL_ALREADY_ASSIGNED))
+  })
+
   it('CLOSES a terminally failed payment once the client has been refunded', async () => {
     const { swap } = await quoted()
     arkade.lockups = [{ txid: 'f1', vout: 0, value: AMOUNT }]
@@ -3317,6 +3421,25 @@ describe('tick: failure and recovery', () => {
 })
 
 describe('refundSweep', () => {
+  it.each([false, true])(
+    'reports a non-owner without refunding or booking external spend (spent %s)',
+    async (spent) => {
+      service = makeService({ claimCollateral: async () => false })
+      const reported = vi.fn()
+      service.onTickError = reported
+      const { swap } = await quoted()
+      await store.transition(swap.id, 'quoted', 'funded', { lockup_value: AMOUNT })
+      await store.fail(swap.id, 'funded', 'refund required')
+      arkade.lockups = spent ? [] : [{ txid: 'f1', vout: 0, value: AMOUNT }]
+      arkade.lockupsSpent = spent
+
+      expect(await service.refundSweep()).toEqual([])
+      expect((await store.get(swap.id)).refundOutcome).toBeNull()
+      expect(arkade.refundCalls).toHaveLength(0)
+      expect(reported).toHaveBeenCalledExactlyOnceWith(swap.id, new Error(COLLATERAL_ALREADY_ASSIGNED))
+    },
+  )
+
   /** Drive a quoted fixture swap into `refused` with money still at the script. */
   const refusedWithLockup = async () => {
     const { swap } = await quoted()
@@ -4428,6 +4551,51 @@ describe('a payment refused before submission', () => {
 
     expect(retry).toMatchObject({ accepted: false, reason: 'duplicate_swap' })
   })
+
+  it.each([undefined, RFQ_UNIFIED_HTLC_V1])(
+    'pays a same-clock %s retry after refunding the earlier quote',
+    async (version) => {
+      const collateral = betterSqliteDriver(':memory:')
+      try {
+        const reserve = await openSendCollateral(collateral, async () => [])
+        service = new SendSwapService({
+          store,
+          ln,
+          arkade,
+          limits: { minSats: 500, maxSats: 10_000 },
+          invoicePrefix: 'bc',
+          maxExposedSats: 5_000,
+          totalCommitted: () => store.committedSats(),
+          admission: new AdmissionControl(),
+          claimCollateral: (row) => reserve(row.pkScript, row.id),
+          now: () => clock,
+        })
+
+        ln.feeEstimate = { feeSats: 42 }
+        const first = (await quoted(version)).swap
+        expect(first.amountSats).toBe(AMOUNT + 42)
+        arkade.lockups = [{ txid: 'f1', vout: 0, value: first.amountSats }]
+        ln.payThrows = new PaymentNotStarted('route unavailable before submission')
+        expect(await service.tick(first.id)).toMatchObject({ state: 'refused', refundOutcome: 'pushed' })
+
+        const retry = (await quoted(version)).swap
+        expect(retry).toMatchObject({ contractVersion: version ?? null, amountSats: first.amountSats })
+        expect(retry.pkScript).not.toBe(first.pkScript)
+        expect(hex.encode(covenantScriptFromRow(retry).pkScript)).toBe(retry.pkScript)
+        expect(retry.refundLocktime).toBe(first.refundLocktime + 1)
+        expect(retry.quotedRefundDeadline).toBe(retry.refundLocktime)
+
+        arkade.lockups = [{ txid: 'f2', vout: 0, value: retry.amountSats }]
+        ln.payThrows = null
+        ln.payments.set('pay-1', ln.payResult)
+        expect((await service.tick(retry.id)).state).toBe('paid')
+        expect(ln.payCalls).toHaveLength(2)
+        expect(arkade.refundCalls.map((call) => call.rowId)).toEqual([first.id])
+      } finally {
+        await collateral.close()
+      }
+    },
+  )
 })
 
 /**
@@ -4756,6 +4924,20 @@ describe('SendSwapService — block-typed timelocks', () => {
     })
 
   const staticTip = { height: async () => TIP }
+
+  it('assigns a fresh height and matching wall-clock deadline to a retry', async () => {
+    const service = blockService(staticTip)
+    const options = { clientRefundPubkey: CLIENT_REFUND_PUBKEY }
+    const first = await service.quote(FORGED.invoice, REFUND_ADDRESS, options)
+    if (!first.accepted) throw new Error(`refused: ${first.reason}`)
+    await store.fail(first.swap.id, 'quoted', 'lockup timeout')
+
+    const retry = await service.quote(FORGED.invoice, REFUND_ADDRESS, options)
+    if (!retry.accepted) throw new Error(`refused: ${retry.reason}`)
+    expect(retry.swap.pkScript).not.toBe(first.swap.pkScript)
+    expect(retry.swap.refundLocktime).toBe(first.swap.refundLocktime + 1)
+    expect(retry.swap.quotedRefundDeadline! - first.swap.quotedRefundDeadline!).toBe(NOMINAL)
+  })
 
   it('writes the refund deadline as a HEIGHT that still carries the unilateral bound', async () => {
     const outcome = await blockService(staticTip).quote(FORGED.invoice, REFUND_ADDRESS, {

@@ -21,6 +21,8 @@ const SEND_ONCHAIN_SWAP_COLUMNS = `
   client_refund_pubkey          TEXT NOT NULL,
   receiver_pk_script            TEXT NOT NULL,
   non_interactive_parameters TEXT,
+  contract_version               TEXT,
+  unified_htlc                   TEXT,
   payout_pubkey                 TEXT NOT NULL,
   htlc_pubkey                   TEXT NOT NULL,
   htlc_locktime                 INTEGER NOT NULL,
@@ -78,6 +80,8 @@ export const ADDED_COLUMNS: readonly (readonly [column: string, type: string])[]
   ['payout_sats', 'INTEGER'],
   ['fund_started_at', 'INTEGER'],
   ['non_interactive_parameters', 'TEXT'],
+  ['contract_version', 'TEXT'],
+  ['unified_htlc', 'TEXT'],
   ['onchain_refund_fee_rate', 'REAL'],
   ['onchain_refund_broadcast_at', 'INTEGER'],
   ['onchain_refund_prior_txids', 'TEXT'],
@@ -126,8 +130,8 @@ export const insertQuote = `INSERT INTO send_onchain_swap (
         pk_script, lockup_address, refund_pk_script, emulator_pubkey, client_refund_pubkey, receiver_pk_script,
         non_interactive_parameters,
         payout_pubkey, htlc_pubkey, htlc_locktime, min_confirmations,
-        onchain_address, onchain_pk_script, rfq_id
-      ) VALUES (?, 'quoted', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        onchain_address, onchain_pk_script, rfq_id, contract_version, unified_htlc
+      ) VALUES (?, 'quoted', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
 export const refundable = `SELECT * FROM send_onchain_swap
        WHERE state = 'refused'

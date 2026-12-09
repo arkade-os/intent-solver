@@ -12,6 +12,7 @@ export const FULL_DOCUMENT = {
       unilateralExitDelay: 260096,
       poolAutoMint: false,
       contractRetentionDays: 30,
+      rebalanceRecovery: { adminUrl: 'http://localhost:7071', readMacaroon: 'a0b1' },
     },
     lightning: {
       backend: 'lnd',

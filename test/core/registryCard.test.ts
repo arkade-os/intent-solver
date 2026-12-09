@@ -496,7 +496,7 @@ describe('asset markets on the card', () => {
     const refused: Array<[Partial<AssetCardMarket>, RegExp]> = [
       [{ quote: 'NOTHEX' }, /asset id/],
       [{ quote: null }, /must differ/],
-      [{ base: ASSET, quote: OTHER_ASSET }, /neither leg is BTC/],
+      [{ base: ASSET, quote: ASSET }, /must differ/],
       [{ baseDecimals: 6 }, /BTC leg/],
       [{ quoteDecimals: 24 }, /in 0\.\.18/],
       [{ pricePath: '' }, /price_path/],
@@ -650,6 +650,22 @@ describe('a bound with nothing to inherit', () => {
     const asset = buildSolverCard(inputs({ assetMarkets: markets })).markets[1]!
     expect(asset.fee_bps).toBe(900)
     expect(asset.solver_fee).toEqual({ base: { bps: 10 }, quote: { bps: 900 } })
+  })
+
+  it('names the asset of a BTC market by its symbol, and neither leg of a two-asset market', () => {
+    const markets = assetCardMarkets(
+      [view({ symbol: 'DEPIX' }), view({ base: OTHER_ASSET, baseDecimals: 6, symbol: 'PAIR' })],
+      { min: 1n, max: 10n },
+    )
+    const [single, pair] = buildSolverCard(inputs({ assetMarkets: markets })).markets.slice(1)
+    expect(single!.quote_asset).toEqual({
+      id: `arkade:mutinynet/asset:${ASSET}`,
+      name: 'DEPIX',
+      ticker: 'DEPIX',
+      decimals: 6,
+    })
+    expect(pair!.base_asset).toMatchObject({ name: 'Arkade asset 4d4d4d4d', ticker: '4d4d4d4d' })
+    expect(pair!.quote_asset).toMatchObject({ name: 'Arkade asset 9c9c9c9c', ticker: '9c9c9c9c' })
   })
 
   it('does not inherit a zeroed deployment-wide pair', () => {

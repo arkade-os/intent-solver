@@ -39,7 +39,7 @@ const refundDestinationBinding = (): string => {
 
 describe('createServices — the reclaimed-onchain-funds destination', () => {
   it('resolves it from the same onchain backend that funded the HTLC', () => {
-    expect(refundDestinationBinding()).toContain('onchain.newReceiveAddress()')
+    expect(refundDestinationBinding()).toContain('onchain.newReceiveAddress(')
   })
 
   it('never routes it through an Arkade boarding address — that money never came from Arkade', () => {

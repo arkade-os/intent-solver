@@ -1,6 +1,6 @@
 import type { Services } from './services.js'
 import { hex } from '@scure/base'
-import { LOCKUP_CONTRACT_TYPE, registeredLockupDeadlines } from '@arkade-os/solver-arkade/arkade/vtxoLifecycle.js'
+import { LOCKUP_CONTRACT_TYPES, registeredLockupDeadlines } from '@arkade-os/solver-arkade/arkade/vtxoLifecycle.js'
 import { json, messageOf, nowSeconds } from '@arkade-os/solver-core/util/poll.js'
 import { startCadence } from './cadence.js'
 import { createJoin, STALE_READ_MS, within } from './guardedRead.js'
@@ -359,6 +359,13 @@ const minimum = (...values: bigint[]): bigint => values.reduce((a, b) => (a < b 
 const positive = (value: bigint): bigint => (value > 0n ? value : 0n)
 const pendingRebalance = (row: RebalanceTransfer): boolean =>
   row.state === 'submitting' || row.state === 'pending' || row.state === 'needs_reconciliation'
+const resolvedWithoutDebit = (row: RebalanceTransfer): boolean => {
+  const kind = row.failedSendResolution?.kind
+  return (
+    row.state === 'failed' &&
+    (kind === 'arkade-round-failed-before-commitment' || kind === 'arkade-wallet-stopped-before-forfeits')
+  )
+}
 const completionAllowance = (row: RebalanceTransfer, sourceDebit: bigint): bigint => {
   if (row.state !== 'completed' || row.creditedSats === undefined) return 0n
   return minimum(BigInt(sats(row.feeSats)), positive(sourceDebit - BigInt(sats(row.creditedSats))))
@@ -384,7 +391,7 @@ const accountRebalances = (
   let sourceDecrease = previous?.arkade ? positive(BigInt(previous.arkade.totalSats) - BigInt(arkadeSats)) : 0n
   const sourceDecreaseBeforeAttribution = sourceDecrease
   for (const row of transfers) {
-    if (row.chargedAt === undefined) continue
+    if (row.chargedAt === undefined || resolvedWithoutDebit(row)) continue
     sats(row.chargedAt)
     sats(row.debitSats)
     if (seen.has(row.id) || pending.some((item) => item.id === row.id)) continue
@@ -406,7 +413,7 @@ const accountRebalances = (
   }
   for (const held of pending) {
     const row = byId.get(held.id)!
-    if (!held.debitObserved && sourceDecrease > 0n) {
+    if (!resolvedWithoutDebit(row) && !held.debitObserved && sourceDecrease > 0n) {
       const debit = minimum(sourceDecrease, BigInt(sats(row.debitSats)))
       const explained = minimum(decrease, debit)
       held.remainingSats = String(explained)
@@ -426,7 +433,10 @@ const accountRebalances = (
   const legacyUnprovenReturn =
     previous?.rebalance?.accountingVersion !== 2 &&
     pending.some(
-      (row) => row.debitObserved && BigInt(row.remainingSats) < BigInt(row.observedDebitSats) && byId.has(row.id),
+      (row) =>
+        row.debitObserved &&
+        BigInt(row.remainingSats) < BigInt(row.observedDebitSats) &&
+        !resolvedWithoutDebit(byId.get(row.id)!),
     )
   const ambiguousRise =
     (remaining.length > 0 && (delta > 0n || sourceDecreaseBeforeAttribution > positive(-delta))) || legacyUnprovenReturn
@@ -555,7 +565,7 @@ const newRebalanceSourceDebits = (
   const seen = new Set(previous?.rebalance?.seenIds ?? [])
   const pending = new Map((previous?.rebalance?.pending ?? []).map((row) => [row.id, row]))
   return transfers.filter((row) => {
-    if (row.chargedAt === undefined) return false
+    if (row.chargedAt === undefined || resolvedWithoutDebit(row)) return false
     const prior = pending.get(row.id)
     return prior ? !prior.debitObserved : !seen.has(row.id)
   })
@@ -648,6 +658,13 @@ const accountOperatorWithdrawals = (
   const currentRebalances = new Map((rebalance?.pending ?? []).map((row) => [row.id, row]))
   const allowanceBasis = new Map((prior?.rebalanceAllowanceBasis ?? []).map(({ id, debitSats }) => [id, debitSats]))
   for (const id of rebalanceIds) {
+    const row = byRebalanceId.get(id)
+    if (row && resolvedWithoutDebit(row)) {
+      rebalanceIds.delete(id)
+      reservedSats = positive(reservedSats - BigInt(sats(row.debitSats)))
+      allowanceBasis.delete(id)
+      continue
+    }
     const held = currentRebalances.get(id) ?? priorRebalances.get(id)
     if (held) allowanceBasis.set(id, held.observedDebitSats)
   }
@@ -809,7 +826,7 @@ export const recordBalanceCheckpoint = async (services: CheckpointServices): Pro
       // landing between the two reads skews one sample, and the one-checkpoint alert hold absorbs it.
       const lockups = await (
         await services.arkade.wallet.getContractManager()
-      ).getContractsWithVtxos({ type: [LOCKUP_CONTRACT_TYPE] }, undefined, {
+      ).getContractsWithVtxos({ type: LOCKUP_CONTRACT_TYPES }, undefined, {
         maxSyncAgeMs: Number.MAX_SAFE_INTEGER,
         unspentOnly: true,
       })

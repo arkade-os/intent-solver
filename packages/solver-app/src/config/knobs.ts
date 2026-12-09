@@ -49,6 +49,8 @@ export const PATHS: readonly Row[] = [
   ['rails.arkade.unilateralExitDelay', 'ARKADE_UNILATERAL_EXIT_DELAY'],
   ['rails.arkade.poolAutoMint', 'POOL_AUTO_MINT'],
   ['rails.arkade.contractRetentionDays', 'CONTRACT_RETENTION_DAYS'],
+  ['rails.arkade.rebalanceRecovery.adminUrl', 'ARKADE_REBALANCE_ADMIN_URL'],
+  ['rails.arkade.rebalanceRecovery.readMacaroon', 'ARKADE_REBALANCE_READ_MACAROON'],
   ['rails.lightning.backend', 'LN_BACKEND'],
   ['rails.lightning.lnd.socket', 'LND_SOCKET'],
   ['rails.lightning.lnd.cert', 'LND_CERT'],
@@ -287,6 +289,7 @@ export const documentToKnobs = (doc: SolverDocument): Flattened => {
 /** Settings whose value is a credential: an error naming one never repeats what was written. */
 export const SECRET_KNOBS: ReadonlySet<string> = new Set([
   'WALLET_MNEMONIC',
+  'ARKADE_REBALANCE_READ_MACAROON',
   'LND_CERT',
   'LND_MACAROON',
   'EVM_PRIVATE_KEY',

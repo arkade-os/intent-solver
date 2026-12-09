@@ -35,6 +35,7 @@ import { RestEmulatorProvider } from '@arkade-os/sdk'
 import { hex } from '@scure/base'
 import { Address, OutScript } from '@scure/btc-signer'
 import { corridorSetFromDeps, readerSetFromDeps, servedContractVersions } from './corridorSet.js'
+import { MIN_COVENANT_SIGNER_ARKD, withheldContractVersions } from '@arkade-os/solver-core/core/rfqContract.js'
 import { resolveOnchainEsploraUrl, type Config } from '../config.js'
 import type { PricingStrategy } from '@arkade-os/solver-core/core/pricing.js'
 import { onchainCorridorPricing, onchainFeeRateSampler } from './onchainPricing.js'
@@ -99,6 +100,8 @@ import { createSwapSummaryReader } from './swapSummary.js'
 import { fundSources, type FundSource } from './fundSources.js'
 import { assetSource, describeAssetId } from '../admin/assets.js'
 import { approvalGateFor } from './approvals.js'
+import { sendCollateralFor } from './sendCollateral.js'
+import type { ClaimCollateral } from '@arkade-os/solver-core/core/sendCollateral.js'
 import { formatSats, type CorridorStates, type TransitionHook } from '@arkade-os/solver-core/core/businessEvent.js'
 import { LN_SEND } from '@arkade-os/solver-corridors/corridors/lnSend.js'
 import { LN_RECEIVE } from '@arkade-os/solver-corridors/corridors/lnReceive.js'
@@ -149,6 +152,7 @@ import { directFillRecoveryFor } from './directFillRecovery.js'
 
 export interface Services {
   directFillRecovery?: Awaited<ReturnType<typeof directFillRecoveryFor>>
+  claimLightningCollateral?: ClaimCollateral
   /**
    * The ENVIRONMENT's configuration, exactly as `loadConfig()` read it.
    *
@@ -173,6 +177,8 @@ export interface Services {
   /** What {@link Services.bootPolicy} was resolved from, so `pendingRestartKeys` can
    * tell an override already in force from one still waiting. */
   bootOverrides: Record<string, string>
+  /** Contract versions this arkd is too old to co-sign; absent where no server was asked. */
+  withheldContractVersions?: ReadonlySet<string>
   /**
    * The Arkade asset markets this process trades, from the console's stored rows.
    * {@link Services.replaceMarkets} refreshes it without a restart; EMPTY when none are configured.
@@ -521,8 +527,10 @@ export const createServices = async (
     throw new Error(undrainedOnchainReceiveMessage(undrained))
   }
   const store = await SwapStore.open(swapFile)
-  const onchainStore = await OnchainSendSwapStore.open(shared ?? layout.onchainSend)
-  const receiveStore = await ReceiveSwapStore.open(shared ?? layout.receive)
+  const onchainFile = shared ?? betterSqliteDriver(layout.onchainSend)
+  const receiveFile = shared ?? betterSqliteDriver(layout.receive)
+  const onchainStore = await OnchainSendSwapStore.open(onchainFile)
+  const receiveStore = await ReceiveSwapStore.open(receiveFile)
   // NOT opened unconditionally, unlike the three above. A deployment serving no
   // token would otherwise get EVM tables it never asked for, which is a visible
   // change for a solver that has never heard of an ERC20. One store per
@@ -530,6 +538,8 @@ export const createServices = async (
   const servesEvm = config.evmCorridors.length > 0
   const evmSendStore = servesEvm ? await EvmSendSwapStore.open(swapFile) : null
   const evmReceiveStore = servesEvm ? await EvmReceiveSwapStore.open(swapFile) : null
+  const claimCollateral = await sendCollateralFor(swapFile, onchainFile, receiveFile)
+  const evmSendPeers = evmSendStore ? [evmSendStore] : []
   // Opened unconditionally, even when the console is off: the audit log is
   // written by operator actions the CLI can run too, and a store that exists
   // only sometimes is a branch every caller would have to think about.
@@ -831,6 +841,13 @@ export const createServices = async (
       )
     : true
   const arkade = await createArkadeContext(config.arkade)
+  const withheld = withheldContractVersions(arkade.arkdVersion)
+  if (withheld.size > 0) {
+    console.warn(
+      `[${new Date().toISOString()}] WARNING arkade — arkd reports version '${arkade.arkdVersion}', below ${MIN_COVENANT_SIGNER_ARKD}: ` +
+        `not quoting ${[...withheld].join(', ')}. Upgrade arkd and restart to serve them`,
+    )
+  }
   // The emulator key is read at startup and snapshotted per swap; a rotation
   // only affects new quotes, never the reconstruction of funded scripts.
   const emulatorInfo = await new RestEmulatorProvider(config.emulatorUrl).getInfo()
@@ -979,15 +996,15 @@ export const createServices = async (
     dustSats: arkade.dustSats,
     minOutputSats: arkade.dustSats > arkade.vtxoMinSats ? arkade.dustSats : arkade.vtxoMinSats,
     deriveOffer: offerScriptFrom(assetRfqDerivation),
-    // Fills still go through the emulator (the SDK's fillOffer), which cannot co-sign arkd's key, so
-    // only the default is accepted here until fills can be submitted to arkd.
+    // Nonce and directed fills still go through the emulator, which cannot co-sign arkd's key, so only the
+    // default is accepted here. v2 never asks: its leaves name no co-signer key, and arkd co-signs its fills.
     cosignerKey: async (requested) => {
       const key = await quoteCosignerKey({ emulatorPubkey: arkadeOps.emulatorPubkey }, requested)
       // x-only, as the offer carries it; the hash-lock corridors store the compressed form instead.
       return key === null ? null : hex.encode(xOnlyPubkey(hex.decode(key)))
     },
-    depositAt: async (offerPkScript, depositLeg) =>
-      largestOfferOutpoint(await liveOfferOutpoints(arkade, offerPkScript), depositLeg),
+    depositAt: async (offerPkScript, depositLeg, acceptDeposit) =>
+      largestOfferOutpoint(await liveOfferOutpoints(arkade, offerPkScript), depositLeg, acceptDeposit),
     // AVAILABLE, never total, and read fresh per decision. @see offerInventory.ts
     balance: async () => offerInventoryFrom(await arkade.wallet.getBalance()),
     fetchPrice: createPriceFeed(),
@@ -1105,6 +1122,7 @@ export const createServices = async (
     ? new SendSwapService({
         quoteLimiter,
         store,
+        claimCollateral: claimCollateral('lightning'),
         chainTip,
         ln: rail!.ln,
         arkade: arkadeOps,
@@ -1130,7 +1148,9 @@ export const createServices = async (
         // at once, the loop would re-refuse every coupling. In neither, the
         // duplicate check against that store would silently disappear, so with
         // coupling off it stays here, exactly as it always was.
-        peerStores: selfPaymentCoupling ? [onchainStore] : [onchainStore, receiveStore],
+        peerStores: selfPaymentCoupling
+          ? [onchainStore, ...evmSendPeers]
+          : [onchainStore, receiveStore, ...evmSendPeers],
         // Recognise-and-collect, wired as one unit: the store that spots a
         // coupling, plus the two indexer reads that later recover `P` from the
         // client's claim on our payout. Half of this would mean accepting
@@ -1177,13 +1197,14 @@ export const createServices = async (
   let onchainRefundAddress: string | undefined
   const buildOnchainSend = async (): Promise<void> => {
     if (!enabled('arkade:BTC->onchain:BTC') || onchainService) return
-    onchainRefundAddress ??= await rail!.onchain.newReceiveAddress()
+    onchainRefundAddress ??= await rail!.onchain.newReceiveAddress({ taproot: true })
     const onchainRefundDestinationScript = OutScript.encode(
       Address(ONCHAIN_NETWORKS[config.network]).decode(onchainRefundAddress),
     )
     onchainService = new OnchainSendSwapService({
       quoteLimiter,
       store: onchainStore,
+      claimCollateral: claimCollateral('onchain'),
       onchain: rail!.onchain,
       arkade: arkadeOps,
       limits: policy.corridorLimits['arkade:BTC->onchain:BTC'],
@@ -1206,7 +1227,7 @@ export const createServices = async (
       signer: { sign: (tx, inputIndexes) => arkade.identity.sign(tx, inputIndexes) },
       refundDestinationScript: onchainRefundDestinationScript,
       approvalGate: gateFor('arkade:BTC->onchain:BTC'),
-      peerStores: [store, receiveStore],
+      peerStores: [store, receiveStore, ...evmSendPeers],
       feeRate: onchainFeeRate ?? undefined,
       float: onchainFloat && {
         read: () => onchainFloat.read(),
@@ -1267,6 +1288,7 @@ export const createServices = async (
         // Gated on the SAME value the send corridor's `coupling` is, so the
         // pay half can never be wired without the collect half.
         coupledSendStore: selfPaymentCoupling ? store : undefined,
+        claimCoupledCollateral: selfPaymentCoupling ? claimCollateral('lightning') : undefined,
       })
     : undefined
   if (receiveService) wireTickErrors(receiveService, 'receive tick')
@@ -1422,6 +1444,7 @@ export const createServices = async (
     evmSendService = new EvmSendSwapService({
       quoteLimiter,
       store: evmSendStore,
+      claimCollateral: claimCollateral('evm'),
       evm,
       broadcast,
       payoutFunding: payoutFundingRegistration?.adapter,
@@ -1521,7 +1544,7 @@ export const createServices = async (
       evmCorridors: livePolicy.evmCorridors,
       assetRfqService,
       assetRfqStore,
-      rfqContractVersions: servedContractVersions(livePolicy.rfqContractVersions, extraCorridors),
+      rfqContractVersions: servedContractVersions(livePolicy.rfqContractVersions, extraCorridors, withheld),
       railUp: rail?.probe ? () => railWatch?.up() ?? false : undefined,
     }
     return {
@@ -1651,6 +1674,8 @@ export const createServices = async (
     bootPolicy: policy,
     directFillRecovery,
     bootOverrides,
+    withheldContractVersions: withheld,
+    claimLightningCollateral: claimCollateral('lightning'),
     assetMarkets: assetMarkets.pricing,
     store,
     onchainStore,

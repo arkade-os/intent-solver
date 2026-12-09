@@ -58,8 +58,8 @@ beforeAll(async () => {
     broadcast: (() => {
       throw new Error('a quote must not broadcast')
     }) as never,
-    arkadeLockupFunded: async () => false,
-    claimArkade: async () => {
+    eligibleArkadeCollateral: async () => [],
+    submitArkadeClaim: async () => {
       throw new Error('a quote must not claim')
     },
     lockFor: (() => {

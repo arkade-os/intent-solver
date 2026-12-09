@@ -181,6 +181,8 @@ export const loadConfig = (opts: LoadOptions = {}): Config => {
   const parsed = parseDocument(raw, lightningRailNames())
   const profile = opts.profile ?? registeredProfile
   const doc = profile ? parseDocument(profile(parsed), lightningRailNames()) : parsed
+  if (doc.rails?.arkade?.rebalanceRecovery !== undefined)
+    console.warn('rails.arkade.rebalanceRecovery is obsolete and ignored. Remove this block from the solver config.')
   const { knobs, pathOf, railBlock } = documentToKnobs(doc)
   const documentMarkets = marketsOf(doc.markets ?? [])
   try {

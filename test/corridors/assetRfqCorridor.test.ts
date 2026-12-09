@@ -11,6 +11,11 @@
 
 import { describe, it, expect } from 'vitest'
 import { createCorridorSet } from '@arkade-os/solver-core/core/corridor.js'
+import {
+  RFQ_ASSET_SWAP_DIRECTED,
+  RFQ_ASSET_SWAP_DIRECTED_NONCE,
+  RFQ_ASSET_SWAP_DIRECTED_NONCE_V2,
+} from '@arkade-os/solver-core/core/rfqContract.js'
 import { AssetRfqSwapStore } from '@arkade-os/solver-corridors/db/assetRfqSwaps.js'
 import { AssetRfqSwapService } from '@arkade-os/solver-corridors/asset/assetRfqOrchestrator.js'
 import {
@@ -83,6 +88,18 @@ const rfqRequest = (over: Record<string, unknown> = {}) => ({
 })
 
 describe('the descriptor', () => {
+  it('offers only the nonce versions for two assets', () => {
+    const market = { ...MARKET, base: `${'ab'.repeat(32)}0100` }
+    const nonceVersions = [RFQ_ASSET_SWAP_DIRECTED_NONCE, RFQ_ASSET_SWAP_DIRECTED_NONCE_V2]
+    expect(assetRfqDescriptor(market, 'sell_base').contractVersions).toEqual(nonceVersions)
+    expect(assetRfqDescriptor(market, 'buy_base').contractVersions).toEqual(nonceVersions)
+    expect(BUY.contractVersions).toEqual([
+      RFQ_ASSET_SWAP_DIRECTED_NONCE,
+      RFQ_ASSET_SWAP_DIRECTED,
+      RFQ_ASSET_SWAP_DIRECTED_NONCE_V2,
+    ])
+  })
+
   it('names the directional pair each way round', () => {
     expect(BUY.pair).toBe(`arkade:BTC->arkade:${ASSET_A}`)
     expect(SELL.pair).toBe(`arkade:${ASSET_A}->arkade:BTC`)
