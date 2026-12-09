@@ -41,9 +41,10 @@ out of scope for this spec — the Lightning legs use RFQ permanently.
   so solvers can extend responses without a version bump.
 - **Versions.** The envelope's `v` names the protocol version. The reference
   implementation uses `v: 1` for directed negotiation and open price discovery
-  (§ 4.6). The reserved directed `v: 2` draft makes two breaking changes:
-  amounts are strings only (§ 2.1), and pairs and topics use CAIP-19 identifiers
-  (§ 2.2). Open discovery already requires canonical atomic strings and
+  (§ 4.6). A directed `v: 1` pair may use CAIP-19 identifiers instead of the
+  short form (§ 2.2), so clients move to them without a new version. The reserved
+  directed `v: 2` draft makes one breaking change: amounts are strings only
+  (§ 2.1). Open discovery already requires canonical atomic strings and
   directional CAIP-19 pairs under its `v: 1` envelope. Card schema versions
   are independent of RFQ envelope versions.
 - **Contract versions** are a separate axis: which settlement contract a pair's
@@ -59,9 +60,9 @@ out of scope for this spec — the Lightning legs use RFQ permanently.
 
 ## 2. Corridors, assets, pairs
 
-This section describes directed `v: 1` identifiers. The reserved directed
-`v: 2` draft replaces them with CAIP-19 identifiers (§ 2.2). Open discovery
-uses the directional CAIP-19 pair defined in § 4.6.
+This section describes the short form of directed `v: 1` identifiers. A
+directed request may name its pair with CAIP-19 identifiers instead (§ 2.2).
+Open discovery uses the directional CAIP-19 pair defined in § 4.6.
 
 A **leg** is `<corridor>:<asset>`. A **pair** is directional:
 `<from-leg>-><to-leg>`. Direction matters — `arkade:BTC->lightning:BTC` and
@@ -220,14 +221,14 @@ network-scoped. These registry market keys remain unchanged. Open discovery
 uses the exact directional CAIP-19 pair as its subscription tag (§ 4.6);
 it does not derive a registry market key.
 
-### 2.2 Identifiers in directed `v: 2` _(reserved draft)_
+### 2.2 CAIP-19 identifiers in directed `v: 1`
 
-`v: 2` legs are the CAIP-19 asset ids that solver-registry cards already use.
-One id holds the corridor, the network and the asset.
+A directed `v: 1` request spells its pair in one of two ways: in the short
+form (§ 2), or as two CAIP-19 asset ids, the ids that solver-registry cards
+already use. One id names the rail, the network and the asset.
 
-This section describes a future directed-negotiation version. Open discovery
-reuses these canonical leg spellings with its own directional `->` pair and
-topic (§ 4.6); it does not use the draft aliases or sorted topic below.
+Open discovery uses the same leg spellings with its own directional `->` pair
+and topic (§ 4.6); it does not use the reserved topic key below.
 
 **Legs.** A leg is `<corridor>:<network>/<asset-namespace>:<asset-reference>`:
 
@@ -249,7 +250,7 @@ topic (§ 4.6); it does not use the draft aliases or sorted topic below.
 - Every character is lowercase, including hex and ERC-20 addresses. Receivers
   compare ids byte for byte.
 
-**Pairs.** A pair is `<from-leg>-><to-leg>`, directional as in `v: 1`:
+**Pairs.** A pair is `<from-leg>-><to-leg>`, directional as in the short form:
 
 ```text
 arkade:bitcoin/slip44:0->bolt11:bitcoin/slip44:0
@@ -259,26 +260,15 @@ arkade:bitcoin/slip44:0->bolt11:bitcoin/slip44:0
   allows (two Arkade-issued asset legs on `mutinynet`).
 - A solver refuses a pair for a network it does not serve, with
   `unsupported_pair`.
-- A client SHOULD send canonical pairs. Every pair a solver sends is
-  canonical, whatever spelling the request used.
+- Both legs use the same spelling. A pair that mixes a CAIP-19 leg with a
+  short-form leg gets `unsupported_pair`.
+- A solver answers with the pair as the request spelled it, because a `v: 1`
+  client compares the quoted pair byte for byte with the pair it sent.
 
-**Aliases.** A directed `v: 2` solver accepts these directed `v: 1` spellings
-in `rfq_request`. It resolves each one on its own network:
-
-| alias               | canonical leg                          |
-| ------------------- | -------------------------------------- |
-| `arkade:BTC`        | `arkade:<network>/slip44:<coin-type>`  |
-| `lightning:BTC`     | `bolt11:<network>/slip44:<coin-type>`  |
-| `onchain:BTC`       | `bitcoin:<network>/slip44:<coin-type>` |
-| `arkade:<asset-id>` | `arkade:<network>/asset:<asset-id>`    |
-
-- Any other non-canonical spelling gets `unsupported_pair`.
-- A client compares the quoted pair with the canonical form of the pair it
-  sent.
-
-**Reserved topic key.** This directed `v: 2` draft defines a topic key from
-the two canonical legs joined with `~`. This draft key has no direction, so
-the leg order is fixed; it is not the open-discovery tag (§ 4.6):
+**Reserved topic key.** This section reserves a topic key: the two canonical
+legs joined with `~`. Nothing reads it yet, because each directed message
+goes to its recipient's key (§ 3.1). The key is not the open-discovery tag
+(§ 4.6). It has no direction, so these rules fix the leg order:
 
 - When exactly one leg is on `arkade`, the `arkade` leg comes first.
 - Otherwise the legs sort in byte order.
@@ -293,12 +283,15 @@ legs. A client derives the topic key from the pair, never from a registry
 card: the registry's market key joins the card's ids with `/`, in the card's
 own order.
 
-**Migration.** `v: 1` clients compare the quoted pair byte for byte with the
-pair they sent, so a solver answers each request in the request's own version.
+**Migration.** No version changes. A solver answers in the spelling the
+request used, so a client that sends the short form sees no difference.
 
-1. Solvers add `v: 2` and keep serving `v: 1` unchanged.
-2. Clients move to `v: 2`.
-3. Solvers drop `v: 1` once no client sends it.
+1. Solvers accept CAIP-19 pairs and keep serving the short form unchanged.
+   The reference solver does (`packages/solver-core/src/core/rfqPairs.ts`).
+2. Clients send CAIP-19 pairs. A solver that predates step 1 refuses them
+   with `unsupported_pair`, so a client switches only after the solvers it
+   uses accept them.
+3. Solvers drop the short form once no client sends it.
 
 ## 3. Transport
 
@@ -684,8 +677,8 @@ Relays redeliver, clients retry, and networks duplicate. The rules:
   re-quoted only after every prior swap on it is `refused`/`expired` without
   exposure (a hash whose preimage the solver may already know is burned
   forever).
-- In `v: 2` these comparisons use canonical pairs (§ 2.2). A retry that
-  spells the same pair with an alias is the same request.
+- These comparisons use the short-form pair that a CAIP-19 pair resolves to
+  (§ 2.2). A retry that spells the same pair the other way is the same request.
 
 ### 4.6 Open RFQ — public price discovery
 
@@ -702,7 +695,7 @@ and recovery retain their existing version and fields.
 contains plaintext JSON, with no recipient or `p` tag. Its `t` tag MUST equal
 the payload's directional `pair`: canonical CAIP-19 legs joined with `->`, in
 client-gives then client-receives order. Leg spellings are defined in § 2.2;
-no aliases, sorting or registry market-key conversion applies to this flow.
+no short form, sorting or registry market-key conversion applies to this flow.
 The arrow is the directed pairs' separator (§ 2.2). `~` stays reserved for the
 undirected topic key there, so a `~`-joined open pair is malformed.
 
@@ -2236,8 +2229,8 @@ have a tested reference in this repo.
   registry, never derived from chain metadata (§ 2.1). Until that exists a
   solver serving a cross-corridor same-asset pair is trusting its own config,
   and a wrong-issuer id is a swap into a worthless lookalike rather than a
-  refusal. `v: 2` (§ 2.2) removes the shared ticker: each leg names its own
-  native id. Whether two native ids are one asset is still configuration.
+  refusal. A CAIP-19 pair (§ 2.2) removes the shared ticker: each leg names its
+  own native id. Whether two native ids are one asset is still configuration.
 - **Routing.** § 2 says new corridors and assets extend the registries without
   changing the protocol. That holds for EDGES and not for ROUTES. Every
   message here names exactly one `pair`, so a trade that transits an
