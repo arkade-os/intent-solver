@@ -236,6 +236,59 @@ describe('OnchainSendSwapService', () => {
     expect(await deps.store.committedSats()).toBe(0)
   })
 
+  it('quotes unified-htlc-v1 on UnifiedHTLC for both legs', async () => {
+    const request = { paymentHash, amountSats: 50_000, payoutPubkey, refundAddress: REFUND_ADDRESS, clientRefundPubkey }
+    const unifiedHtlc = { payoutPkScript: `5120${payoutPubkey}`, maxNetworkFeeSats: 300 }
+    expect(await service.quote({ ...request, contractVersion: RFQ_UNIFIED_HTLC_V1 })).toEqual({
+      accepted: false,
+      reason: 'contract_version_unsupported',
+    })
+    const segwitWallet = new OnchainSendSwapService({
+      store: deps.store,
+      onchain: deps.onchain,
+      arkade: deps.arkade,
+      limits: { minSats: 1_000, maxSats: 1_000_000 },
+      maxExposedSats: 1_000_000,
+      totalCommitted: () => deps.store.committedSats(),
+      admission: new AdmissionControl(),
+      network: 'regtest',
+      signer,
+      refundDestinationScript: Uint8Array.from([0x00, 0x14, ...new Uint8Array(20).fill(1)]),
+      now: clock,
+    })
+    expect(await segwitWallet.quote({ ...request, contractVersion: RFQ_UNIFIED_HTLC_V1, unifiedHtlc })).toEqual({
+      accepted: false,
+      reason: 'contract_version_unsupported',
+    })
+    const greedy = { ...unifiedHtlc, maxNetworkFeeSats: 50_000 }
+    expect(await service.quote({ ...request, contractVersion: RFQ_UNIFIED_HTLC_V1, unifiedHtlc: greedy })).toEqual({
+      accepted: false,
+      reason: 'payout_below_dust',
+    })
+
+    const outcome = await service.quote({ ...request, contractVersion: RFQ_UNIFIED_HTLC_V1, unifiedHtlc })
+    if (!outcome.accepted) throw new Error(`quote refused: ${outcome.reason}`)
+    const row = await deps.store.get(outcome.swap.id)
+    expect(row).toMatchObject({ contractVersion: RFQ_UNIFIED_HTLC_V1, emulatorPubkey: null, unifiedHtlc })
+    expect(hex.encode(covenantScriptFromRow(covenantRowFor(row)).pkScript)).toBe(row.pkScript)
+    const { refundDelay, claimDelay } = row.unifiedHtlc!
+    expect(row.htlcRefundDelay).toBe(refundDelay)
+    expect(row.refundLocktime).toBeGreaterThan(row.htlcLocktime + refundDelay)
+    expect(row.refundWithoutReceiverDelay).toBeGreaterThanOrEqual(row.refundLocktime - now)
+    expect(onchainRfqQuotePayload(row, outcome.lockupDeadline, 'rfq-1').profile).toMatchObject({
+      amount: '50000',
+      max_network_fee: '300',
+      htlc_refund_delay: refundDelay,
+      htlc_claim_delay: claimDelay,
+      htlc_refund_pk_script: hex.encode(refundDestinationScript),
+    })
+
+    await deps.store.transition(row.id, 'quoted', 'refused', { failure_reason: 'test' })
+    const baseline = await service.quote(request)
+    if (!baseline.accepted) throw new Error(`baseline refused: ${baseline.reason}`)
+    expect(baseline.swap.onchainAddress).not.toBe(row.onchainAddress)
+  })
+
   it("keeps the client's solo refund shut until the last Arkade claim, however short the base ladder", async () => {
     const swap = await quoteSwap()
     expect(swap.refundWithoutReceiverDelay).toBeGreaterThanOrEqual(arkadeClaimDeadline(swap.htlcLocktime) - now)
@@ -2108,6 +2161,75 @@ describe('OnchainSendSwapService', () => {
 
     deps.onchain.mineBlocks(1)
     expect((await service.tick(outcome.swap.id)).state).toBe('refunded')
+  })
+
+  const unifiedAwaitingClaim = async () => {
+    const outcome = await service.quote({
+      paymentHash,
+      amountSats: 50_000,
+      payoutPubkey,
+      refundAddress: REFUND_ADDRESS,
+      clientRefundPubkey,
+      contractVersion: RFQ_UNIFIED_HTLC_V1,
+      unifiedHtlc: { payoutPkScript: `5120${payoutPubkey}`, maxNetworkFeeSats: 300 },
+    })
+    if (!outcome.accepted) throw new Error(`quote refused: ${outcome.reason}`)
+    deps.outputs.set(outcome.swap.pkScript, [{ txid: 'lockup-tx', vout: 0, value: 50_000 }])
+    const row = await service.tick(outcome.swap.id)
+    expect(row.state).toBe('awaiting_claim')
+    return row
+  }
+
+  it('refunds a unified HTLC through its solo CSV leaf, signed by the solver alone', async () => {
+    let row = await unifiedAwaitingClaim()
+    const broadcast = vi.spyOn(deps.onchain, 'broadcastRaw')
+    const refundDelay = row.htlcRefundDelay!
+
+    now = row.htlcLocktime + refundDelay + HTLC_REFUND_MTP_MARGIN - 1
+    expect((await service.tick(row.id)).state).toBe('awaiting_claim')
+    now += 1
+    row = await service.tick(row.id)
+    expect(row.state).toBe('refunding_onchain')
+
+    const refund = Transaction.fromRaw(hex.decode(broadcast.mock.calls[0]![0]), { allowUnknownOutputs: true })
+    expect(refund.id).toBe(row.onchainRefundTxid)
+    expect(refund.lockTime).toBe(0)
+    expect(refund.getInput(0).sequence).toBe((1 << 22) | (refundDelay / 512))
+    expect(refund.getInput(0).finalScriptWitness?.[0]).toHaveLength(64)
+    expect(refund.getInput(0).finalScriptWitness).toHaveLength(3)
+    expect(refund.getOutput(0).script).toEqual(refundDestinationScript)
+
+    deps.onchain.mineBlocks(1)
+    expect((await service.tick(row.id)).state).toBe('refunded')
+  })
+
+  it('records a covenant refund someone else broadcast as a refund once it confirms', async () => {
+    let row = await unifiedAwaitingClaim()
+    const covenantWitness = [new Uint8Array(64), new Uint8Array(40), new Uint8Array(65)]
+    deps.onchain.spendClaim(row.fundingTxid!, row.fundingVout!, covenantWitness, [
+      { pkScript: refundDestinationScript, valueSats: row.payoutSats },
+    ])
+
+    row = await service.tick(row.id)
+    expect(row.state).toBe('refunding_onchain')
+    expect(row.onchainRefundTxid).toBeNull()
+    deps.onchain.mineBlocks(1)
+    row = await service.tick(row.id)
+    expect(row.state).toBe('refunded')
+    expect(row.onchainRefundTxid).toBeTruthy()
+  })
+
+  it('still needs a human for a preimage-less spend that short-pays the solver', async () => {
+    let row = await unifiedAwaitingClaim()
+    deps.onchain.spendClaim(
+      row.fundingTxid!,
+      row.fundingVout!,
+      [new Uint8Array(64)],
+      [{ pkScript: refundDestinationScript, valueSats: row.payoutSats - 1 }],
+    )
+    row = await service.tick(row.id)
+    expect(row.state).toBe('stuck')
+    expect(row.failureReason).toMatch(/something other than a matching claim/)
   })
 
   it('does not arm the refund at the bare htlcLocktime deadline — needs the MTP margin too', async () => {

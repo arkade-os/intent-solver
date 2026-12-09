@@ -55,6 +55,9 @@ export const OnchainRfqRequest = z
         refund_address: z.string().min(1).max(200),
         client_refund_pubkey: XONLY_HEX,
         emulator_pubkey: EMULATOR_PUBKEY,
+        // `unified-htlc-v1` only; its contract schema holds their exact shape.
+        payout_pk_script: z.string().max(200).optional(),
+        max_network_fee: z.string().max(20).optional(),
       })
       .strict(),
   })
@@ -78,6 +81,15 @@ export const onchainRfqQuotePayload = (
   valid_until: validUntil,
   refund_locktime: row.refundLocktime,
   profile: {
+    ...(row.unifiedHtlc
+      ? {
+          amount: String(row.amountSats),
+          htlc_refund_pk_script: row.unifiedHtlc.refundPkScript,
+          htlc_refund_delay: row.unifiedHtlc.refundDelay,
+          htlc_claim_delay: row.unifiedHtlc.claimDelay,
+          max_network_fee: String(row.unifiedHtlc.maxNetworkFeeSats),
+        }
+      : {}),
     payment_hash: row.paymentHash,
     htlc_pubkey: row.htlcPubkey,
     htlc_locktime: row.htlcLocktime,

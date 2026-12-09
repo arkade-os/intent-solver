@@ -1186,7 +1186,7 @@ export const createServices = async (
   let onchainRefundAddress: string | undefined
   const buildOnchainSend = async (): Promise<void> => {
     if (!enabled('arkade:BTC->onchain:BTC') || onchainService) return
-    onchainRefundAddress ??= await rail!.onchain.newReceiveAddress()
+    onchainRefundAddress ??= await rail!.onchain.newReceiveAddress({ taproot: true })
     const onchainRefundDestinationScript = OutScript.encode(
       Address(ONCHAIN_NETWORKS[config.network]).decode(onchainRefundAddress),
     )

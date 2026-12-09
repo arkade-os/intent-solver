@@ -175,7 +175,7 @@ it('requires the L1 fields for onchain send and rejects them on Lightning', () =
   const { profile, ...envelope } = request(l1)
   const { contract_versions: _legacyVersions, ...legacyEnvelope } = envelope
   expect(OnchainRfqRequest.safeParse({ ...legacyEnvelope, profile: onchainRequest }).success).toBe(true)
-  expect(OnchainRfqRequest.safeParse({ ...legacyEnvelope, profile }).success).toBe(false)
+  expect(OnchainRfqRequest.safeParse({ ...legacyEnvelope, profile }).success).toBe(true)
   expectValidity(
     l1,
     'request',

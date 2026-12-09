@@ -246,7 +246,7 @@ describe('POST /v1/swap with rfq_request', () => {
     expect(await store.findByRfqId(RFQ_ID)).toBeNull()
   })
 
-  it('refuses onchain UnifiedHTLC and still quotes the baseline', async () => {
+  it('quotes onchain UnifiedHTLC and still quotes the baseline', async () => {
     const profile = {
       payment_hash: 'dd'.repeat(32),
       payout_pubkey: CLIENT_REFUND_PUBKEY,
@@ -259,17 +259,31 @@ describe('POST /v1/swap with rfq_request', () => {
       amount: '2100',
       profile,
     })
-    const unserved = await post({
+    const l1 = { payout_pk_script: `5120${CLIENT_REFUND_PUBKEY}`, max_network_fee: '300' }
+    const unversioned = await post({ ...request, profile: { ...profile, ...l1 } })
+    expect(unversioned.status).toBe(400)
+    const unified = await post({
       ...request,
       contract_versions: [RFQ_UNIFIED_HTLC_V1],
-      profile: { ...profile, payout_pk_script: `5120${CLIENT_REFUND_PUBKEY}`, max_network_fee: '300' },
+      profile: { ...profile, ...l1 },
     })
-    expect(await unserved.json()).toMatchObject({
-      reason: 'unsupported_payload',
-      error_code: 'contract_version_unsupported',
+    const served = (await unified.json()) as { profile: { htlc_refund_delay: number; htlc_claim_delay: number } }
+    expect(served).not.toHaveProperty('reason')
+    expect(served).toMatchObject({
+      contract_version: RFQ_UNIFIED_HTLC_V1,
+      profile: { amount: '2100', max_network_fee: '300', htlc_refund_pk_script: expect.stringMatching(/^5120/) },
     })
-    expect(await onchainStore.findByRfqId(RFQ_ID)).toBeNull()
-    const response = await post({ ...request, rfq_id: OTHER_RFQ_ID })
+    expect(served.profile.htlc_claim_delay).toBeGreaterThan(served.profile.htlc_refund_delay)
+    expect(served.profile.htlc_refund_delay % 512).toBe(0)
+    expect(await onchainStore.findByRfqId(RFQ_ID)).toMatchObject({
+      emulatorPubkey: null,
+      htlcRefundDelay: served.profile.htlc_refund_delay,
+    })
+    const response = await post({
+      ...request,
+      rfq_id: OTHER_RFQ_ID,
+      profile: { ...profile, payment_hash: 'de'.repeat(32) },
+    })
     expect(response.status).toBe(201)
     const quote = await response.json()
     expect(quote).toMatchObject({

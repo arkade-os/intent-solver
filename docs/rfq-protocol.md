@@ -499,7 +499,7 @@ one.
   receives; an asset pair refuses it as `unsupported_pair` instead (§ 7.2.1).
   A solver predating the field refuses it as an unknown field. A client may
   retry without it if it supports the baseline contract for new swaps.
-- **Version-specific fields** _(specified; NOT yet implemented, § 7.1)_. Some
+- **Version-specific fields.** Some
   contract versions take request fields the baseline does not:
   `unified-htlc-v1` takes `profile.payout_pk_script` and
   `profile.max_network_fee` on `arkade:BTC->onchain:BTC` (§ 7.1.3.1).
@@ -953,9 +953,9 @@ baseline quote. A deployment with
 an explicit `rfq.contractVersions` allowlist needs to include
 `unified-htlc-v1` to serve the new clients. Unified settlement needs an arkd
 that runs Arkade Script in its signer. The Bitcoin schema specifies both leg
-derivations. The solver declines unified Bitcoin quotes until it can bound
-late funding, account for confirmation-relative CSV, and reconcile refunds
-against the unified tree.
+derivations, and the solver serves both (§ 7.1.3.1). It refunds the Bitcoin
+lockup through the solo CSV leaf, which needs no co-signer, so it never asks
+arkd to co-sign an L1 spend.
 
 #### 7.1.1 `arkade:BTC->lightning:BTC` — implemented today
 
@@ -1321,15 +1321,14 @@ Arkade lockup.
   HTLC with `to_amount` — the amount minus this corridor's fee, fixed at
   quote time. A quote whose payout would be below the onchain dust floor is
   refused (`pricing_unavailable`), never funded.
-- **Under `unified-htlc-v1`** _(specified; NOT yet implemented, § 7.1)_ the
+- **Under `unified-htlc-v1`** the
   Arkade lockup is the `UnifiedHTLC` tree of § 7.1.1.2 in § 7.1.1's roles,
   with `minClaimSat = from_amount`. The Bitcoin lockup uses the same tree
   with the terms below.
 
 ##### 7.1.3.1 The `unified-htlc-v1` Bitcoin lockup
 
-_The reference solver does not yet serve this profile (§ 7.1)._ The solver funds
-`UnifiedHTLC` on L1. The solver is `sender` and the client is `receiver`. The
+The solver funds `UnifiedHTLC` on L1. The solver is `sender` and the client is `receiver`. The
 leaves are those in § 7.1.1.2, and arkd co-signs through `CosignOnchainTx`.
 Both-party and receiver-authorized refunds can return the coin before the
 absolute timeout with the receiver's consent. The solo refund opens before
@@ -1382,9 +1381,9 @@ signers choose it.
 both delays, builds them into its derivation, and refuses a quote that omits
 either or breaks any of these:
 
-- `htlc_refund_delay`, the solver's solo refund, is at least the
-  `boardingExitDelay` from the client's own `/v1/info`. arkd co-signs no spend
-  of a coin with a shorter CSV.
+- `htlc_refund_delay`, the solver's solo refund, is long enough that it cannot
+  open within the claim margin of `htlc_locktime`. It is not floored by the
+  operator's `boardingExitDelay`.
 - `htlc_claim_delay`, the client's solo claim, is greater than
   `htlc_refund_delay`, in the same unit. With arkd withholding every signature
   the solver's solo refund then opens first; in the other order the client
@@ -1397,12 +1396,24 @@ since arkd co-signs nothing once the coin's smallest CSV is within its margin
 of maturing. A solver MUST allow for the oldest fill it could fund and the
 operator's configured safety margin.
 
+The reference solver sets `htlc_refund_delay` to the time from the quote to
+`htlc_locktime` plus the claim margin, rounded up to 512 seconds, and
+`htlc_claim_delay` two hours above it. It treats its solo refund as open at
+`htlc_locktime + htlc_refund_delay`, the latest it can open for a fill that
+confirmed by `htlc_locktime`, and derives `refund_locktime` and the lockup's
+solo refund from that time instead of from `htlc_locktime`. It refuses to
+fund inside the claim window before `htlc_locktime`. A fill that is broadcast
+in time and still unconfirmed is reported to the operator, as on the two-leaf
+HTLC, who bumps it or pays for it with a child before `refund_locktime`: that
+is how this solver resolves a late fill. A confirmed spend through a refund
+covenant, which any party may broadcast, is recorded as the refund.
+
 Before serving this version, the solver MUST bound when the L1 fill can
 confirm. Both the Arkade-side absolute refund and its earliest solo refund
 must give the solver time to confirm its L1 solo refund after that bound,
 with reorg headroom. The Arkade lockup must remain claimable over that window.
-If a fill runs late, the solver must resolve the outstanding funding
-transaction before relying on that bound. A solver unable to meet these
+If a fill runs late, the solver or its operator must resolve the outstanding
+funding transaction before relying on that bound. A solver unable to meet these
 requirements does not serve this version.
 
 The solver still reads `P` off the client's L1 claim and claims the Arkade
@@ -1996,11 +2007,9 @@ Additionally:
   `<CORRIDOR>_FEE_BPS`/`_FEE_FLAT_SATS`, and `<CORRIDOR>_ENABLED` to darken a
   corridor entirely — an unserved corridor refuses `unsupported_pair`); the
   fee lives in the quote's two amounts per § 4.2 and is fixed at quote time.
-- **`unified-htlc-v1` onchain sends** _(specified; NOT yet implemented,
-  § 7.1.3.1)_. Up to `max_network_fee` of the L1 payout may go to miners or
+- **`unified-htlc-v1` onchain sends** (§ 7.1.3.1). Up to `max_network_fee` of the L1 payout may go to miners or
   to whoever builds the claim; the refund covenant takes nothing from the coin,
-  and its pusher adds the fee. The L1 ladder holds: `htlc_refund_delay` is at
-  least the client's own `boardingExitDelay`, `htlc_claim_delay` is greater
+  and its pusher adds the fee. The L1 ladder holds: `htlc_claim_delay` is greater
   than `htlc_refund_delay`, and `htlc_locktime` falls inside arkd's co-sign
   window. The normative timelock-ordering invariant (§ 7.1.4) is unchanged
   and still governs the Arkade lockup.

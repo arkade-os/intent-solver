@@ -366,8 +366,10 @@ describe('public price previews', () => {
     expect(previewAmounts).toHaveBeenNthCalledWith(2, 9850, 'to')
     expect(await preview(open(`${btc}->bitcoin:bitcoin/slip44:0`, '9007199254740992'))).toBeUndefined()
     services.policy.rfqContractVersions = [RFQ_UNIFIED_HTLC_V1]
+    expect(await preview(open(`${btc}->bitcoin:bitcoin/slip44:0`, '10000'))).toEqual(priced)
+    services.policy.rfqContractVersions = ['lightning-send-v2']
     expect(await preview(open(`${btc}->bitcoin:bitcoin/slip44:0`, '10000'))).toBeUndefined()
-    expect(previewAmounts).toHaveBeenCalledTimes(2)
+    expect(previewAmounts).toHaveBeenCalledTimes(3)
     expect(services.corridors.get).toHaveBeenCalledWith('arkade:BTC->onchain:BTC')
   })
 

@@ -163,6 +163,7 @@ describe('scheduled, inline (no queue binding)', () => {
       signFunding: unreachable,
       findOutputs: async () => [],
       findSpendWitness: async () => null,
+      findSpend: async () => null,
       transactionOutcome: unreachable,
       broadcastRaw: unreachable,
       estimateFeeRate: unreachable,
