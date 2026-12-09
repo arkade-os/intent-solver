@@ -197,6 +197,16 @@ const paysCovenantRefund = (row: OnchainSendSwapRow, spend: OnchainSpend): boole
     (output) => hex.encode(output.pkScript) === row.unifiedHtlc?.refundPkScript && output.valueSats >= row.payoutSats,
   )
 
+/** A covenant refund leaf in the witness that paid nothing on L1: § 7.1.1.2's batch registration path. */
+const revealsCovenantRefund = (network: SwapNetwork, row: OnchainSendSwapRow, spend: OnchainSpend): boolean => {
+  if (!row.unifiedHtlc) return false
+  const leaves = buildUnifiedOnchainHtlcFor(network, {
+    ...row,
+    unifiedHtlc: row.unifiedHtlc,
+  }).covenantRefundScripts.map((leaf) => hex.encode(leaf))
+  return spend.witness.some((item) => leaves.includes(hex.encode(item)))
+}
+
 /** The one output of a recorded funding that pays this swap's HTLC exactly. */
 const fundingOutputOf = (tx: string, row: OnchainSendSwapRow): { txid: string; vout: number } => {
   const parsed = Transaction.fromRaw(hex.decode(tx), { allowUnknownInputs: true, allowUnknownOutputs: true })
@@ -260,6 +270,39 @@ const MIN_RELAY_FEE_RATE = 1
  */
 export { HTLC_REFUND_MTP_MARGIN }
 
+type HtlcTermsRow = Pick<
+  OnchainSendSwapRow,
+  'paymentHash' | 'payoutPubkey' | 'htlcPubkey' | 'htlcLocktime' | 'serverPubkey' | 'payoutSats' | 'unifiedHtlc'
+>
+
+const htlcTermsOf = (network: SwapNetwork, row: HtlcTermsRow) => ({
+  network: ONCHAIN_NETWORKS[network],
+  paymentHash: row.paymentHash,
+  claimPubkey: hex.decode(row.payoutPubkey),
+  refundPubkey: hex.decode(row.htlcPubkey),
+  refundLocktime: row.htlcLocktime,
+})
+
+const buildUnifiedOnchainHtlcFor = (
+  network: SwapNetwork,
+  row: HtlcTermsRow & { unifiedHtlc: NonNullable<OnchainSendSwapRow['unifiedHtlc']> },
+) =>
+  buildUnifiedOnchainHtlc({
+    ...htlcTermsOf(network, row),
+    operatorPubkey: hex.decode(row.serverPubkey).subarray(-32),
+    refundDelay: row.unifiedHtlc.refundDelay,
+    claimDelay: row.unifiedHtlc.claimDelay,
+    payoutPkScript: hex.decode(row.unifiedHtlc.payoutPkScript),
+    refundPkScript: hex.decode(row.unifiedHtlc.refundPkScript),
+    amountSats: row.payoutSats,
+    maxNetworkFeeSats: row.unifiedHtlc.maxNetworkFeeSats,
+  })
+
+const onchainHtlcFor = (network: SwapNetwork, row: HtlcTermsRow) =>
+  row.unifiedHtlc
+    ? buildUnifiedOnchainHtlcFor(network, { ...row, unifiedHtlc: row.unifiedHtlc })
+    : buildOnchainHtlc(htlcTermsOf(network, row))
+
 /**
  * Maps the onchain row's fields onto the shape `covenantScriptFromRow` needs — see `CovenantScriptRow`'s doc comment.
  *
@@ -269,33 +312,6 @@ export { HTLC_REFUND_MTP_MARGIN }
  * would derive a different script the moment either drifted, and a contract
  * row is keyed by exactly that script.
  */
-const onchainHtlcFor = (
-  network: SwapNetwork,
-  row: Pick<
-    OnchainSendSwapRow,
-    'paymentHash' | 'payoutPubkey' | 'htlcPubkey' | 'htlcLocktime' | 'serverPubkey' | 'payoutSats' | 'unifiedHtlc'
-  >,
-) => {
-  const terms = {
-    network: ONCHAIN_NETWORKS[network],
-    paymentHash: row.paymentHash,
-    claimPubkey: hex.decode(row.payoutPubkey),
-    refundPubkey: hex.decode(row.htlcPubkey),
-    refundLocktime: row.htlcLocktime,
-  }
-  if (!row.unifiedHtlc) return buildOnchainHtlc(terms)
-  return buildUnifiedOnchainHtlc({
-    ...terms,
-    operatorPubkey: hex.decode(row.serverPubkey).subarray(-32),
-    refundDelay: row.unifiedHtlc.refundDelay,
-    claimDelay: row.unifiedHtlc.claimDelay,
-    payoutPkScript: hex.decode(row.unifiedHtlc.payoutPkScript),
-    refundPkScript: hex.decode(row.unifiedHtlc.refundPkScript),
-    amountSats: row.payoutSats,
-    maxNetworkFeeSats: row.unifiedHtlc.maxNetworkFeeSats,
-  })
-}
-
 export const covenantRowFor = (row: OnchainSendSwapRow): CovenantScriptRow => ({
   id: row.id,
   receiverPubkey: row.providerPubkey,
@@ -979,15 +995,21 @@ export class OnchainSendSwapService {
         })
         if (!spend) return null
         const preimage = preimageFromClaimWitness(spend.witness, row)
-        if (preimage || !paysCovenantRefund(row, spend)) return { preimage }
-        const confirmed = (await onchain.transactionOutcome(spend.txid)) === 'confirmed'
-        return { preimage, covenantRefund: { txid: spend.txid, confirmed } }
+        if (preimage || !row.unifiedHtlc) return { preimage }
+        if (paysCovenantRefund(row, spend)) {
+          const confirmed = (await onchain.transactionOutcome(spend.txid)) === 'confirmed'
+          return { preimage, covenantRefund: { txid: spend.txid, confirmed } }
+        }
+        return revealsCovenantRefund(this.deps.network, row, spend)
+          ? { preimage, registeredRefund: { pkScript: row.unifiedHtlc.refundPkScript } }
+          : { preimage }
       },
       fundingOutcome: async () => {
         if (!row.fundingTxid) throw new Error(`swap ${row.id}: no funding txid recorded to ask the outcome of`)
         return onchain.transactionOutcome(row.fundingTxid)
       },
       refundOutcome: () => outcomeOfAny(onchain, trackedRefundTxids(row)),
+      lockupExpiresAt: () => this.lockupExpiresAt(row),
     }
     return reads
   }
@@ -1165,6 +1187,7 @@ export class OnchainSendSwapService {
       this.onTickError?.(row.id, new Error(next.alert))
     }
     if (next.do === 'fail') return this.failAs(row, next)
+    if (next.do === 'record_fill_confirmed') return this.recordFillConfirmed(row, next.at)
     if (next.do === 'start_refund') return store.transition(row.id, 'awaiting_claim', 'refunding_onchain', {})
     if (next.do === 'record_claim') {
       return store.transition(row.id, 'awaiting_claim', 'claiming', { preimage: next.preimage })
@@ -1203,7 +1226,11 @@ export class OnchainSendSwapService {
   private async whenRefundingOnchain(row: OnchainSendSwapRow): Promise<boolean> {
     const { store, onchain } = this.deps
     const next = await planOnchainSend(row, this.readsFor(row))
+    if ((next.do === 'wait' || next.do === 'replace_covenant_refund') && next.alert !== undefined) {
+      this.onTickError?.(row.id, new Error(next.alert))
+    }
     if (next.do === 'fail') return this.failAs(row, next)
+    if (next.do === 'record_fill_confirmed') return this.recordFillConfirmed(row, next.at)
     if (next.do === 'record_refund') {
       return store.transition(row.id, 'refunding_onchain', 'refunded', { onchain_refund_txid: next.txid })
     }
@@ -1215,9 +1242,14 @@ export class OnchainSendSwapService {
       await this.replaceOnchainHtlcRefund(row, row.fundingTxid, row.fundingVout)
       return false
     }
-    if (next.do !== 'push_refund') return false
+    if (next.do !== 'push_refund' && next.do !== 'replace_covenant_refund') return false
 
-    const attempt = await this.pushOnchainHtlcRefund(row, row.fundingTxid, row.fundingVout, {
+    // Tracked like one of ours, so whichever of the two confirms is recorded as the refund.
+    const tracking =
+      next.do === 'replace_covenant_refund' && !trackedRefundTxids(row).includes(next.txid)
+        ? { ...row, onchainRefundPriorTxids: [...row.onchainRefundPriorTxids, next.txid] }
+        : row
+    const attempt = await this.pushOnchainHtlcRefund(tracking, row.fundingTxid, row.fundingVout, {
       estimate: await onchain.estimateFeeRate(),
       previousFeeRate: null,
     })
@@ -1227,6 +1259,11 @@ export class OnchainSendSwapService {
     if (after.do === 'throw') throw new Error(after.message)
     if (after.do === 'fail') return this.failAs(row, after)
     return false
+  }
+
+  private async recordFillConfirmed(row: OnchainSendSwapRow, at: number): Promise<boolean> {
+    await this.deps.store.patch(row.id, { funding_confirmed_at: at })
+    return true
   }
 
   /** A rejected replacement throws safely: the version it would have replaced stays tracked. */

@@ -26,7 +26,11 @@ export interface UnifiedOnchainHtlcParams {
 export type UnifiedOnchainHtlc = Pick<
   OnchainHtlc,
   'address' | 'pkScript' | 'refundScript' | 'refundControlBlock' | 'refundLocktime'
-> & { refundSequence: number }
+> & {
+  refundSequence: number
+  /** The leaves through which anyone may refund the coin to `senderScript`, on L1 or in a batch registration. */
+  covenantRefundScripts: Uint8Array[]
+}
 
 const BIP68_SECONDS_FLAG = 1 << 22
 
@@ -61,8 +65,12 @@ export const buildUnifiedOnchainHtlc = (params: UnifiedOnchainHtlcParams): Unifi
     // Validation input only, not a script argument.
     minExitDelay: refundDelay,
   })
-  const refund = script.functionByName('unilateralRefundWithoutReceiver')
-  if (!refund) throw new Error('missing UnifiedHTLC leaf unilateralRefundWithoutReceiver')
+  const leaf = (name: string) => {
+    const fn = script.functionByName(name)
+    if (!fn) throw new Error(`missing UnifiedHTLC leaf ${name}`)
+    return fn
+  }
+  const refund = leaf('unilateralRefundWithoutReceiver')
   return {
     address: script.onchainAddress(params.network),
     pkScript: script.pkScript,
@@ -70,5 +78,8 @@ export const buildUnifiedOnchainHtlc = (params: UnifiedOnchainHtlcParams): Unifi
     refundControlBlock: encodeControlBlock(refund.tapLeafScript[0]),
     refundLocktime: 0,
     refundSequence: BIP68_SECONDS_FLAG | csvUnits,
+    covenantRefundScripts: ['nonInteractiveRefund', 'nonInteractiveRefundWithoutReceiver'].map(
+      (name) => leaf(name).leafScript,
+    ),
   }
 }
