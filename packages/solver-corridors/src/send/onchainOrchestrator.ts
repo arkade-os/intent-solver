@@ -204,7 +204,8 @@ const revealsCovenantRefund = (network: SwapNetwork, row: OnchainSendSwapRow, sp
     ...row,
     unifiedHtlc: row.unifiedHtlc,
   }).covenantRefundScripts.map((leaf) => hex.encode(leaf))
-  return spend.witness.some((item) => leaves.includes(hex.encode(item)))
+  const leafScript = spend.witness.at(-2)
+  return leafScript !== undefined && leaves.includes(hex.encode(leafScript))
 }
 
 /** The one output of a recorded funding that pays this swap's HTLC exactly. */
