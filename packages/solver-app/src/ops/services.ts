@@ -1063,7 +1063,10 @@ export const createServices = async (
     tickErrorLogger('direct fill recovery'),
     tickErrors,
   )
-  if (opts?.directFills === 'active') await directFillRecovery.sweep()
+  // The LOCAL repair only. Ingress opens on the far side of this call, so a row that provably sent
+  // nothing must have handed its parent's latch back first; the network backlog belongs to the
+  // watch loop's cadence, which holds every pin while it runs.
+  if (opts?.directFills === 'active') await directFillRecovery.sweep({ localOnly: true })
 
   // ONE reading, whole house: a narrower one lends out headroom another corridor
   // holds. EVM and asset read direct — their readers narrow per token and pair.

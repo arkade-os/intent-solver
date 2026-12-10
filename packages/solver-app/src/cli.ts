@@ -260,10 +260,16 @@ const watchSwaps = async (services: Services, startEvmSendSweep: () => void, sig
     }
     return ticked
   }
-  // ON ITS OWN CADENCE, never in the loop below: a sweep asks arkd about every unresolved fill, and
-  // no corridor tick may queue behind that. Started HERE, because its first pass runs on creation
-  // and the corridors recover against what that pass leaves — a journal row that provably sent
-  // nothing gives its parent's latch back there, and `recoverFilling` parks it stuck otherwise.
+  // AWAITED, and local: a journal row that provably sent nothing gives its parent's latch back
+  // here, which is what stops the corridors below parking it stuck. The arkd backlog goes on the
+  // cadence beside them, because no corridor tick may queue behind a per-attempt network deadline.
+  // Caught: a failed repair must not take the loop down, and `unsentDirectFill` keeps the
+  // corridors from parking what it did not reach.
+  await services.directFillRecovery
+    ?.sweep({ localOnly: true })
+    .catch((error: unknown) =>
+      log('direct fill recovery failed:', error instanceof Error ? error.message : String(error)),
+    )
   const directFillRecovery = startCadence({
     intervalMs: FULL_SWEEP_MS,
     signal,
@@ -272,7 +278,6 @@ const watchSwaps = async (services: Services, startEvmSendSweep: () => void, sig
     },
     onError: (error) => log('direct fill recovery failed:', error instanceof Error ? error.message : String(error)),
   })
-  await directFillRecovery.first
   const recovered = await tickEveryCorridor('recovery')
   startEvmSendSweep()
   log(`recovered ${recovered} swap(s) across ${services.corridors.size} corridor(s); watching`)

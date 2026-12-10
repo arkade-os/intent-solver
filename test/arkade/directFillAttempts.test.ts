@@ -776,6 +776,45 @@ describe('durable direct-fill attempts', () => {
     expect(pins.reserved().size).toBe(1)
   })
 
+  it('repairs what needs no network at boot, leaving a submitting row for the cadence', async () => {
+    const { db } = database()
+    const pins = createReservationLedger()
+    const store = await DirectFillAttempts.open(db, pins, 'wallet', script)
+    await submitting(store)
+    const stale = await store.prepare({
+      ...input,
+      parent: { kind: 'rfq' as const, id: 'latched' },
+      deposit: { ...deposit, vout: 3 },
+    })
+    store.finishInvocation(stale.key)
+    const chain = {
+      getVtxos: vi.fn(() => Promise.reject(new Error('no network at boot'))),
+      getVirtualTxs: vi.fn(),
+    }
+    const onError = vi.fn()
+    const recovery = createDirectFillRecovery({
+      attempts: store,
+      parent: latchless,
+      chain,
+      graph: {
+        ark: { getPendingTxs: vi.fn(), submitTx: vi.fn(), finalizeTx: vi.fn() },
+        signer: solver,
+        serverKey,
+        solverKeys: [hex.encode(solverKey)],
+      },
+      coins: async () => [],
+      serverUnrollScript: unroll,
+      onError,
+    })
+    await recovery.sweep({ localOnly: true })
+    expect(chain.getVtxos).not.toHaveBeenCalled()
+    expect(onError).not.toHaveBeenCalled()
+    expect((await store.read('rfq:latched'))?.acknowledged).toBe(true)
+    // Still pinned, still unresolved: only the chain can say what became of it.
+    expect((await store.list()).map((attempt) => attempt.phase)).toEqual(['submitting'])
+    expect(pins.reserved().size).toBe(1)
+  })
+
   it('does not clean up a prepared attempt while its builder is active', async () => {
     const { db } = database()
     const pins = createReservationLedger()

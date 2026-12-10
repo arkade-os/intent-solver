@@ -70,6 +70,10 @@ export interface DirectFillRecoveryDeps {
   backoff?: { shouldSkip(key: string): boolean; clear(key: string): void }
 }
 
+/** The two phases whose outcome only the chain can settle; every other one resolves from the
+ * journal and the parent store alone. */
+const REMOTE_PHASES: readonly DirectFillAttempt['phase'][] = ['submitting', 'cancelling']
+
 export const DIRECT_FILL_CONFLICT_AFTER_SECONDS = 900
 export const DIRECT_FILL_UNFINALIZABLE_RECHECK_SECONDS = 60
 /**
@@ -241,7 +245,13 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
   }
 
   return {
-    sweep(): Promise<void> {
+    /**
+     * `localOnly` resolves every attempt that needs no network — the latch hand-backs and the
+     * outcomes already recorded — and leaves the rest pinned for a later pass. That subset is
+     * what corridor recovery and ingress depend on, and it is bounded by SQLite rather than by
+     * the attempt count times the arkd deadline. @see cli.ts
+     */
+    sweep(opts?: { localOnly?: boolean }): Promise<void> {
       if (running) return running
       running = (async () => {
         const attempts = await deps.attempts.list()
@@ -252,6 +262,7 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
           deps.onError?.(id, new Error(reason))
         }
         for (const attempt of attempts) {
+          if (opts?.localOnly && REMOTE_PHASES.includes(attempt.phase)) continue
           if (deps.backoff?.shouldSkip(attempt.key)) continue
           try {
             await recover(attempt)
