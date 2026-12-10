@@ -4,6 +4,7 @@ import { hex } from '@scure/base'
 import {
   FUNDING_STUCK_ALERT_SECONDS,
   ONCHAIN_FOREIGN_SPEND,
+  onchainRegisteredRefund,
   ONCHAIN_KEY_ROTATED,
   planOnchainSend,
   type OnchainSendAction,
@@ -13,8 +14,10 @@ import {
 } from '@arkade-os/solver-core/core/onchainSendPlan.js'
 import {
   ARKADE_CLAIM_WINDOW_SECONDS,
+  BIP68_ARM_MARGIN_SECONDS,
   DEFAULT_ONCHAIN_LOCKUP_TIMEOUT,
   HTLC_REFUND_MTP_MARGIN,
+  REFUND_CONFIRM_BUDGET_SECONDS,
 } from '@arkade-os/solver-core/core/onchainSend.js'
 
 const NOW = 1_800_000_000
@@ -55,7 +58,12 @@ interface World {
   approved?: boolean
   lockupHeld?: number
   payoutOutputs?: { txid: string; vout: number; valueSats: number }[]
-  spend?: { preimage: Uint8Array | null } | null
+  spend?: {
+    preimage: Uint8Array | null
+    covenantRefund?: { txid: string; confirmed: boolean }
+    registeredRefund?: { pkScript: string }
+  } | null
+  lockupExpiresAt?: number
   fundingOutcome?: 'unknown' | 'mempool' | 'confirmed'
   refundOutcome?: { outcome: 'unknown' | 'mempool' | 'confirmed'; txid: string | null }
 }
@@ -81,11 +89,14 @@ const run = async (subject: OnchainSendPlanRow, world: World, start: World = {})
     spend: async () => answer('spend'),
     fundingOutcome: async () => answer('fundingOutcome')!,
     refundOutcome: async () => answer('refundOutcome')!,
+    lockupExpiresAt: () => all.lockupExpiresAt,
   })
   return { reads, next }
 }
 
 const WAIT: OnchainSendAction = { do: 'wait' }
+/** A unified row's `htlc_refund_delay`: a whole number of 512-second units. */
+const DELAY = 34 * 512
 const fail = (reason: string): OnchainSendAction => ({ do: 'fail', reason })
 const lockups = (...values: number[]) => ({
   held: values.reduce((sum, value) => sum + value, 0),
@@ -198,6 +209,7 @@ describe('planOnchainSend: funded', () => {
       spend: async () => null,
       fundingOutcome: async () => 'unknown',
       refundOutcome: async () => ({ outcome: 'unknown', txid: null }),
+      lockupExpiresAt: () => undefined,
     })
     expect(next).toEqual({ do: 'enter_funding' })
   })
@@ -252,11 +264,27 @@ describe('planOnchainSend: awaiting_claim', () => {
     expect((await run(row('awaiting_claim'), { spend: null }, { now: REFUND_AT })).next).toEqual({ do: 'start_refund' })
   })
 
-  it('waits out the solo refund CSV of a unified HTLC before refunding', async () => {
-    const unified = row('awaiting_claim', { htlcRefundDelay: 17_408 })
-    const early = await run(unified, { spend: null, fundingOutcome: 'confirmed' }, { now: REFUND_AT + 17_407 })
-    expect(early.next).toEqual(WAIT)
-    expect((await run(unified, { spend: null }, { now: REFUND_AT + 17_408 })).next).toEqual({ do: 'start_refund' })
+  it('records when a unified fill is first seen confirmed, and arms nothing before that', async () => {
+    const unified = row('awaiting_claim', { htlcRefundDelay: DELAY })
+    expect(await run(unified, { spend: null, fundingOutcome: 'mempool' })).toEqual({
+      reads: ['spend', 'fundingOutcome'],
+      next: WAIT,
+    })
+    const long = { now: NOW + 72 * HOUR }
+    expect((await run(unified, { spend: null, fundingOutcome: 'mempool' }, long)).next).toMatchObject({ do: 'wait' })
+    expect((await run(unified, { spend: null, fundingOutcome: 'confirmed' }, { now: NOW + 600 })).next).toEqual({
+      do: 'record_fill_confirmed',
+      at: NOW + 600,
+    })
+  })
+
+  it('arms a unified refund from the fill confirmation, early or late, without the MTP margin', async () => {
+    for (const confirmedAt of [NOW + 600, NOW + 30 * HOUR]) {
+      const unified = row('awaiting_claim', { htlcRefundDelay: DELAY, fundingConfirmedAt: confirmedAt })
+      const armsAt = confirmedAt + DELAY + BIP68_ARM_MARGIN_SECONDS
+      expect(await run(unified, { spend: null }, { now: armsAt - 1 })).toEqual({ reads: ['spend'], next: WAIT })
+      expect((await run(unified, { spend: null }, { now: armsAt })).next).toEqual({ do: 'start_refund' })
+    }
   })
 
   it('tells a human about a funding still unconfirmed after the alert time', async () => {
@@ -264,11 +292,25 @@ describe('planOnchainSend: awaiting_claim', () => {
     const { reads, next } = await run(row('awaiting_claim'), { spend: null, fundingOutcome: 'mempool' }, late)
     expect(reads).toEqual(['spend', 'fundingOutcome'])
     expect(next).toMatchObject({ do: 'wait', alert: expect.stringContaining('funding fund unconfirmed 1200s') })
-    const unified = row('awaiting_claim', { htlcRefundDelay: 17_408 })
-    const csv = await run(unified, { spend: null, fundingOutcome: 'mempool' }, late)
-    expect(csv.next).toMatchObject({ alert: expect.stringContaining(`before ${unified.refundLocktime - 17_408} `) })
+    expect(next).toMatchObject({ alert: expect.stringContaining(`before ${row('awaiting_claim').refundLocktime} `) })
     expect((await run(row('awaiting_claim'), { spend: null, fundingOutcome: 'confirmed' }, late)).next).toEqual(WAIT)
     expect((await run(row('awaiting_claim'), { spend: null }, { now: late.now - 1 })).reads).toEqual(['spend'])
+  })
+
+  it('gives a unified fill the deadline its CSV refund needs to confirm, and its point of no return', async () => {
+    const unified = row('awaiting_claim', { htlcRefundDelay: DELAY })
+    const expiry = unified.refundLocktime - HOUR
+    const bumpBy = expiry - ARKADE_CLAIM_WINDOW_SECONDS - DELAY - REFUND_CONFIRM_BUDGET_SECONDS
+    const noReturn = unified.refundLocktime - DELAY
+    const world = { spend: null, fundingOutcome: 'mempool' as const, lockupExpiresAt: expiry }
+    const stuck = await run(unified, world, { now: NOW + FUNDING_STUCK_ALERT_SECONDS })
+    expect(stuck.next).toMatchObject({
+      alert: expect.stringContaining(`bump or CPFP before ${bumpBy}, `),
+    })
+    expect(stuck.next).toMatchObject({ alert: expect.stringContaining(`after ${noReturn} `) })
+    expect((await run(unified, world, { now: noReturn })).next).toMatchObject({
+      alert: expect.stringContaining(`past ${noReturn}: once it confirms`),
+    })
   })
 
   it('records a matching claim', async () => {
@@ -290,6 +332,13 @@ describe('planOnchainSend: awaiting_claim', () => {
   it('needs a human for a spend that is not a matching claim', async () => {
     for (const preimage of [null, new Uint8Array(32).fill(1), new Uint8Array(0)]) {
       expect((await run(row('awaiting_claim'), { spend: { preimage } })).next).toEqual(fail(ONCHAIN_FOREIGN_SPEND))
+    }
+  })
+
+  it('names a covenant refund paid offchain through a batch registration', async () => {
+    const spend = { preimage: null, registeredRefund: { pkScript: '5120ab' } }
+    for (const state of ['awaiting_claim', 'refunding_onchain']) {
+      expect((await run(row(state), { spend })).next).toEqual(fail(onchainRegisteredRefund('5120ab')))
     }
   })
 
@@ -345,9 +394,40 @@ describe('planOnchainSend: refunding_onchain', () => {
 
   it('reads a covenant refund as a refund, once it confirms', async () => {
     const spend = (confirmed: boolean) => ({ spend: { preimage: null, covenantRefund: { txid: 'cr', confirmed } } })
-    expect((await run(row('awaiting_claim'), spend(false))).next).toEqual({ do: 'start_refund' })
-    expect((await run(row('refunding_onchain'), spend(false))).next).toEqual({ do: 'wait' })
-    expect((await run(row('refunding_onchain'), spend(true))).next).toEqual({ do: 'record_refund', txid: 'cr' })
+    const confirmedAt = { htlcRefundDelay: DELAY, fundingConfirmedAt: NOW }
+    expect((await run(row('awaiting_claim', confirmedAt), spend(false))).next).toEqual({ do: 'start_refund' })
+    expect((await run(row('refunding_onchain', confirmedAt), spend(false))).next).toEqual(WAIT)
+    expect((await run(row('refunding_onchain', confirmedAt), spend(true))).next).toEqual({
+      do: 'record_refund',
+      txid: 'cr',
+    })
+  })
+
+  it('replaces a covenant refund still unconfirmed once our own refund is due', async () => {
+    const unified = row('refunding_onchain', { htlcRefundDelay: DELAY, fundingConfirmedAt: NOW })
+    const due = { now: NOW + DELAY + BIP68_ARM_MARGIN_SECONDS }
+    const world = { spend: { preimage: null, covenantRefund: { txid: 'cr', confirmed: false } } }
+    expect((await run(unified, world, due)).next).toEqual({
+      do: 'replace_covenant_refund',
+      txid: 'cr',
+      alert: expect.stringContaining('covenant refund cr still unconfirmed'),
+    })
+    expect((await run(unified, { spend: { preimage: P } }, due)).next).toEqual({
+      do: 'record_claim',
+      preimage: hex.encode(P),
+    })
+  })
+
+  it('waits out the CSV after a covenant refund that moved the row here is evicted', async () => {
+    const unified = row('refunding_onchain', { htlcRefundDelay: DELAY, fundingConfirmedAt: NOW })
+    const armsAt = NOW + DELAY + BIP68_ARM_MARGIN_SECONDS
+    expect((await run(unified, { spend: null }, { now: armsAt - 1 })).next).toEqual(WAIT)
+    expect((await run(unified, { spend: null }, { now: armsAt })).next).toEqual({ do: 'push_refund' })
+    const unseen = row('refunding_onchain', { htlcRefundDelay: DELAY })
+    expect((await run(unseen, { spend: null, fundingOutcome: 'confirmed' })).next).toEqual({
+      do: 'record_fill_confirmed',
+      at: NOW,
+    })
   })
 
   it('retries a refund that could not be sent until the refund locktime, then gives up', () => {
