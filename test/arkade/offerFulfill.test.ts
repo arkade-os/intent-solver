@@ -5,7 +5,7 @@
  * would assert that covenant code "works" on the strength of the mock.
  * `test/e2e/assetOffer.e2e.test.ts` settles a real offer instead.
  */
-import { afterEach, describe, it, expect, vi } from 'vitest'
+import { afterEach, describe, it, expect, onTestFinished, vi } from 'vitest'
 import { fillOffer, offerVtxoScript, type Offer } from '@arkade-os/swap/protocol'
 import { schnorr } from '@noble/curves/secp256k1.js'
 import { base64, hex } from '@scure/base'
@@ -20,6 +20,9 @@ import {
 import { createReservationLedger } from '@arkade-os/solver-arkade/arkade/reservations.js'
 import { DirectFillAttempts, type DirectFillAttempt } from '@arkade-os/solver-arkade/arkade/directFillAttempts.js'
 import { sqliteExecutor, type ArkadeContext } from '@arkade-os/solver-arkade/arkade/wallet.js'
+import { OfferFillStore } from '@arkade-os/solver-corridors/db/offerFills.js'
+import { betterSqliteDriver } from '@arkade-os/solver-corridors/db/driver.js'
+import { OFFER_CONTRACT_V1 } from '@arkade-os/solver-core/core/offerContract.js'
 
 vi.mock('@arkade-os/swap/protocol', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@arkade-os/swap/protocol')>()),
@@ -292,8 +295,34 @@ describe('a fill whose journal write fails around the send', () => {
     }
   }
 
-  const filling = async (failWhen: (next: DirectFillAttempt) => boolean) => {
+  /** Whether the injected journal failure loses the write or only its read-back. */
+  type Fault = 'uncommitted' | 'committed' | false
+  const PARENT_ID = 'offer-fill-1'
+
+  /** The parent an offer fill is journalled under, latched through its own store. */
+  const latchedParent = async () => {
+    const driver = betterSqliteDriver(':memory:')
+    onTestFinished(() => void driver.close())
+    const store = await OfferFillStore.open(driver)
+    onTestFinished(() => void store.close())
+    await store.insertIntent({
+      id: PARENT_ID,
+      offerTxid: deposit.txid,
+      offerVout: deposit.vout,
+      offerPkScript: hex.encode(honest),
+      contractVersion: OFFER_CONTRACT_V1,
+      wantAssetId: null,
+      wantAmount: terms.wantAmount,
+      offerAssetId: null,
+      offerAmount: BigInt(deposit.value),
+    })
+    await store.transition(PARENT_ID, 'fillable', 'filling', { fill_phase: 'selecting' })
+    return store
+  }
+
+  const filling = async (failWhen: (next: DirectFillAttempt) => Fault, parent?: OfferFillStore) => {
     const db = sqliteExecutor(':memory:')
+    onTestFinished(() => db.close())
     const directFills = await DirectFillAttempts.open(
       db,
       createReservationLedger(),
@@ -302,10 +331,10 @@ describe('a fill whose journal write fails around the send', () => {
     )
     const change = directFills.change.bind(directFills)
     vi.spyOn(directFills, 'change').mockImplementation(async (expected, next) => {
-      // Commits first where the phase is reached: a write whose reply is lost still landed.
-      if (failWhen(next) && next.phase === 'submitting') throw new Error('journal write failed')
+      const fault = failWhen(next)
+      if (fault === 'uncommitted') throw new Error('journal write failed')
       const committed = await change(expected, next)
-      if (failWhen(next)) throw new Error('journal read-back failed')
+      if (fault === 'committed') throw new Error('journal read-back failed')
       return committed
     })
     vi.mocked(fillOffer).mockImplementation(async (_wallet, _url, _binding, options) => {
@@ -337,7 +366,8 @@ describe('a fill whose journal write fails around the send', () => {
     )
     const error = await rejectionOf(
       fulfillOffer(spending, 'http://emulator.test', offerWith({ swapPkScript: honest }), deposit, {
-        markSubmitting: async () => true,
+        markSubmitting: parent ? () => parent.markSubmitting(PARENT_ID) : async () => true,
+        ...(parent ? { parent: { kind: 'offer' as const, id: PARENT_ID } } : {}),
       }),
     )
     return { error, directFills, db }
@@ -348,16 +378,39 @@ describe('a fill whose journal write fails around the send', () => {
     vi.restoreAllMocks()
   })
 
+  const whenSubmitting = (fault: Fault) => (next: DirectFillAttempt) => (next.phase === 'submitting' ? fault : false)
+
   it('types a write that never reached submitting as provably unsent', async () => {
-    const { error, directFills, db } = await filling((next) => next.phase === 'submitting')
-    expect(error).toBeInstanceOf(OfferNotSubmittedError)
+    const { error, directFills, db } = await filling(whenSubmitting('uncommitted'))
+    expect(error).toBeInstanceOf(OfferSubmitRejectedError)
+    expect((error as OfferSubmitRejectedError).depositSpent).toBe(false)
+    expect((error as OfferSubmitRejectedError).spentOutpoints).toEqual([])
     expect((await directFills.read(`standalone:${deposit.txid}:0`))?.phase).toBe('abandoned')
     expect(await directFills.list()).toEqual([])
     db.close()
   })
 
+  it('refuses the unsent write with the walk-back the latched parent can apply', async () => {
+    const parent = await latchedParent()
+    const { error } = await filling(whenSubmitting('uncommitted'), parent)
+    expect(error).toBeInstanceOf(OfferSubmitRejectedError)
+    // The latch landed, so `selecting`'s walk-back matches no row and only `submitting`'s does.
+    expect(await parent.findById(PARENT_ID)).toMatchObject({ state: 'filling', fillPhase: 'submitting' })
+    expect(await parent.revertUnsubmitted(PARENT_ID)).toBe(false)
+    expect(await parent.revertRejectedSubmit(PARENT_ID)).toBe(true)
+    expect(await parent.findById(PARENT_ID)).toMatchObject({ state: 'fillable', fillPhase: null })
+  })
+
+  it('sends a journal row whose write committed and only its read-back failed', async () => {
+    const parent = await latchedParent()
+    const { error, directFills } = await filling(whenSubmitting('committed'), parent)
+    // arkd's own refusal, naming our coin: proof that the committed row reached the dispatch.
+    expect((error as OfferSubmitRejectedError).spentOutpoints).toEqual([`${fundingCoin.txid}:0`])
+    expect((await directFills.read(`offer:${PARENT_ID}`))?.phase).toBe('rejected')
+  })
+
   it('keeps the typed rejection when its own journal write commits and then fails', async () => {
-    const { error, directFills, db } = await filling((next) => next.phase === 'rejected')
+    const { error, directFills, db } = await filling((next) => next.phase === 'rejected' && 'committed')
     expect(error).toBeInstanceOf(OfferSubmitRejectedError)
     expect((error as OfferSubmitRejectedError).depositSpent).toBe(false)
     expect((await directFills.read('standalone:' + `${deposit.txid}:0`))?.phase).toBe('rejected')

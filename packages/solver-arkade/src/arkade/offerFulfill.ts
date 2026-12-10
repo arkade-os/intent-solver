@@ -295,11 +295,18 @@ export const fulfillOffer = async (
     validateDirectFillGraph(graph, [prepared.deposit, ...prepared.funding])
     const submitting: DirectFillAttempt = { ...prepared, phase: 'submitting', graph }
     const committed = await ctx.directFills.change(prepared, submitting).catch(async (error: unknown) => {
-      // A row still exactly `prepared` proves the latch never landed, so `send` was never reached.
+      // A throw cannot say whether the UPDATE landed; only these read-backs of the exact row can.
+      // Already `submitting` means the write committed and only its read-back failed, so this may send.
+      if (await landed(ctx, submitting)) return true
       if (!(await landed(ctx, prepared))) throw error
-      throw new OfferNotSubmittedError(`the fill of ${outpoint} could not be journalled; nothing was submitted`, {
-        cause: error,
-      })
+      // Still `prepared`: nothing was sent, and the parent is latched by now — so it needs the
+      // walk-back that `submitting` has, not `selecting`'s, which would match no row.
+      throw new OfferSubmitRejectedError(
+        `the fill of ${outpoint} could not be journalled; nothing was submitted`,
+        [],
+        false,
+        { cause: error },
+      )
     })
     if (!committed) {
       throw new OfferSubmitRejectedError(
