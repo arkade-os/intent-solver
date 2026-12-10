@@ -249,6 +249,17 @@ describe('loadConfig — TAXI_URL', () => {
     process.env.TAXI_URL = url
     expect(() => configFromKnobs(process.env)).toThrow(new Error('TAXI_URL must not carry credentials'))
   })
+
+  it.each([
+    [
+      'https://admin:s3cret@operator example.com',
+      'TAXI_URL must be an absolute URL, like https://operator.example.com',
+    ],
+    ['admin:s3cret@operator.example.com', 'TAXI_URL must be http or https'],
+  ])('refuses the malformed %s without repeating any of it', (url, refusal) => {
+    process.env.TAXI_URL = url
+    expect(() => configFromKnobs(process.env)).toThrow(new Error(refusal))
+  })
 })
 
 describe('obsolete rebalance recovery settings', () => {

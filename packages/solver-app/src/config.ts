@@ -954,10 +954,10 @@ const operatorUrlFromEnv = (env: Knobs, name: string, isMainnet: boolean): strin
   try {
     url = new URL(raw)
   } catch {
-    throw new Error(`${name} must be an absolute URL, got "${raw}"`)
+    throw new Error(`${name} must be an absolute URL, like https://operator.example.com`)
   }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-    throw new Error(`${name} must be http or https, got "${url.protocol}"`)
+    throw new Error(`${name} must be http or https`)
   }
   if (url.username || url.password) throw new Error(`${name} must not carry credentials`)
   // On `raw`, not `url.search`/`url.hash`: those read empty for a bare `?` or `#`, which still swallows every path.
