@@ -51,12 +51,22 @@ const coin = (seed: number, over: Record<string, unknown> = {}) => ({
   ...over,
 })
 
-const reader = (coins: ReturnType<typeof coin>[], reserved: string[] = [], live: () => Uint8Array = () => serverKey) =>
+const reader = (
+  coins: ReturnType<typeof coin>[],
+  reserved: string[] = [],
+  live: () => Uint8Array = () => serverKey,
+  assetRules: unknown[] = [],
+) =>
   createTaxiReceiveCarrierReader({
     clientFor: () => ({
-      info: async () => ({ operatorKey: OPERATOR, assetRules: [] }) as never,
+      info: async () => ({ operatorKey: OPERATOR, assetRules }) as never,
       getReceiveQuote: async (quoteId: string) =>
-        ({ quoteId, state: 'quoted', inputExpiryFloor: { kind: 'height', value: '1500' } }) as never,
+        ({
+          quoteId,
+          state: 'quoted',
+          inputExpiryFloor: { kind: 'height', value: '1500' },
+          receiverFare: { currency: 'sats', units: '100' },
+        }) as never,
       submitFill: vi.fn(),
     }),
     trust: {
@@ -169,6 +179,24 @@ describe('the Taxi quote reader', () => {
     live = rotated
     await subject.resolve(request())
     expect(vi.mocked(verifyReceiveQuote).mock.lastCall?.[0].trustedServerKey).toEqual(rotated)
+  })
+
+  it('skips a proportional fare outside the verifier basis-point range, so a valid fare behind it wins', async () => {
+    const proportional = (bps: number) => ({
+      id: `prop${bps}`,
+      currency: 'sats',
+      pricing: { kind: 'proportional', bps, minUnits: '100', maxUnits: null },
+    })
+    const flat = { id: 'flat', currency: 'sats', pricing: { kind: 'flat', units: '100' } }
+    for (const bad of [proportional(-5), proportional(10_001)]) {
+      const rules = [{ assetId: '*', fares: [bad, flat] }]
+      await reader([], [], () => serverKey, rules).resolve(request({ receiverPaid: true }))
+      expect(vi.mocked(verifyReceiveQuote).mock.lastCall?.[0].expect.fareId).toBe('flat')
+    }
+    // The floor is what makes both price at 100: the range is the only thing that separates them.
+    const inRange = [{ assetId: '*', fares: [proportional(1), flat] }]
+    await reader([], [], () => serverKey, inRange).resolve(request({ receiverPaid: true }))
+    expect(vi.mocked(verifyReceiveQuote).mock.lastCall?.[0].expect.fareId).toBe('prop1')
   })
 
   it.each([
