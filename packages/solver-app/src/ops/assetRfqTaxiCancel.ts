@@ -276,8 +276,15 @@ export const createCarrierConflictCanceller =
     const conflict = storedConflictOf(attempt, pinned, label)
     if (await finalizedOnChain(deps.chain, conflict)) {
       const reason = `not filled: conflict ${conflict.txid} spent the inputs the fill needed`
-      if (await deps.store.refuseCancelledCarrierAttempt(row.id, attempt, reason)) {
+      const release = (): void => {
         for (const pin of deps.pins.heldFor(row.id)) pin.release()
+      }
+      // The refusal commits before its event row, so a throw can follow a cancellation that landed.
+      try {
+        if (await deps.store.refuseCancelledCarrierAttempt(row.id, attempt, reason)) release()
+      } catch (error) {
+        if ((await deps.store.readCarrierAttempt(row.id).catch(() => null))?.phase === 'cancelled') release()
+        throw error
       }
       return PENDING
     }

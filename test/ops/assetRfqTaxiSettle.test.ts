@@ -31,6 +31,7 @@ import {
 } from '@arkade-os/solver-core/core/rfqContract.js'
 import { AssetRfqSwapStore, type AssetRfqSwapRow } from '@arkade-os/solver-corridors/db/assetRfqSwaps.js'
 import { createCarrierPinLedger, restoreCarrierAttemptPins } from '@arkade-os/solver-app/ops/assetRfqTaxi.js'
+import { createCarrierConflictCanceller } from '@arkade-os/solver-app/ops/assetRfqTaxiCancel.js'
 import { createTaxiReceiveCarrierObserver } from '@arkade-os/solver-app/ops/assetRfqTaxiProof.js'
 import {
   carrierFillSigner,
@@ -374,6 +375,50 @@ describe('the carrier fill settle', () => {
     expect(submitFill).not.toHaveBeenCalled()
     expect((await store.readCarrierAttempt('row'))?.phase).toBe('not_submitted')
     expect((await store.get('row')).state).toBe('refused')
+    expect(pins.heldFor('row')).toHaveLength(0)
+    await store.close()
+  })
+
+  it('releases its pin when the cancellation lands but its event row does not', async () => {
+    const { store, pins, coin } = await submitted()
+    const conflicts: string[] = []
+    const cancel = createCarrierConflictCanceller({
+      store,
+      // Every queried outpoint is present and unspent, so the conflict is built and then seen finalized.
+      chain: {
+        getVtxos: async ({ outpoints }) => ({ vtxos: outpoints.map((point) => ({ ...point })) }),
+        getVirtualTxs: async () => ({ txs: [] }),
+      },
+      pins,
+      ark: () => ({
+        submitTx: async (arkTx: string, checkpoints: string[]) => {
+          const tx = Transaction.fromPSBT(base64.decode(arkTx))
+          conflicts.push(tx.id)
+          return { arkTxid: tx.id, signedCheckpointTxs: checkpoints } as never
+        },
+        finalizeTx: async () => {},
+        getPendingTxs: async () => [],
+      }),
+      serverUnrollScript: () =>
+        CSVMultisigTapscript.encode({ timelock: { type: 'blocks', value: 10n }, pubkeys: [SERVER_KEY] }),
+      signer: solver,
+      coins: async () => [coin],
+      solverKeys: [me],
+      serverKey: () => SERVER_KEY,
+      now: () => 100_000,
+    })
+    const submittingAttempt = (await store.readCarrierAttempt('row'))!
+    expect(await cancel(await store.get('row'), submittingAttempt)).toEqual({ status: 'pending' })
+    expect(conflicts).toHaveLength(1)
+    expect(pins.heldFor('row')).toHaveLength(1)
+
+    const cancelling = (await store.readCarrierAttempt('row'))!
+    expect(cancelling.phase).toBe('cancelling')
+    vi.spyOn(store as unknown as { recordEvent: () => Promise<void> }, 'recordEvent').mockRejectedValueOnce(
+      new Error('event insert failed'),
+    )
+    await expect(cancel(await store.get('row'), cancelling)).rejects.toThrow('event insert failed')
+    expect((await store.readCarrierAttempt('row'))?.phase).toBe('cancelled')
     expect(pins.heldFor('row')).toHaveLength(0)
     await store.close()
   })
