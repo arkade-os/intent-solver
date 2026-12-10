@@ -14,7 +14,7 @@
  *
  * THE PAYER IS NOW REAL, AND THAT IS THE POINT OF THIS FILE'S REWRITE. The
  * solver mints its hold invoice on its OWN node through the shipped
- * `LndLightningBackendAdapter` (boltz-lnd), and arkade-regtest's SECOND LND
+ * `LndLightningBackendAdapter` (lnd-peer), and arkade-regtest's SECOND LND
  * node (`lnd`, alias "arkade-counterparty") pays it for real. So the things
  * this corridor exists to guarantee are now observed rather than asserted
  * against a fake's own bookkeeping:

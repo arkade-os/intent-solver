@@ -1,6 +1,6 @@
 /**
  * E2E — `arkade:BTC->onchain:BTC` (send), against a live regtest stack with a
- * real LND onchain wallet (boltz-lnd).
+ * real LND onchain wallet (lnd-peer).
  *
  * The in-code equivalent of `packages/solver-app/src/cli.ts`'s `send-onchain` command and of
  * `scripts/e2e-onchain-send.sh`. Plays both roles in one process, and unlike
@@ -21,13 +21,13 @@
  * live chain.
  *
  * PREREQUISITES
- *   - arkade-regtest up WITH the boltz profile: arkd, emulator, boltz-lnd,
+ *   - arkade-regtest up WITH the lightning profile: arkd, emulator, lnd-peer,
  *     bitcoin + miner, esplora
  *   - `.env.regtest.lnd` (or E2E_ENV_FILE): WALLET_MNEMONIC, ARKADE_OPERATOR_URL,
  *     EMULATOR_URL, LND_SOCKET, LND_CERT_PATH, LND_MACAROON_PATH
  *     (extract the cert/macaroon per docs/runbook.md's LND section)
  *   - the Arkade wallet funded AND SETTLED (`scripts/regtest-fund.mjs`), and
- *     boltz-lnd holding confirmed onchain funds (the stack's own setup does this)
+ *     lnd-peer holding confirmed onchain funds (the stack's own setup does this)
  *
  * Run: `pnpm test:e2e`   (never runs in CI — `pnpm test` excludes `test/e2e`)
  */

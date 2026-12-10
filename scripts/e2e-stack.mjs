@@ -14,7 +14,7 @@
 // next to the regtest-fund/settle scripts they complement, and the runbook's
 // walkthrough can point at one command.
 //
-// WHAT IT DOES NOT DO. Nothing Arkade-side - arkd, the emulator, boltz-lnd,
+// WHAT IT DOES NOT DO. Nothing Arkade-side - arkd, the emulator, lnd-peer,
 // esplora and the miner all still come from arkade-regtest (docs/runbook.md),
 // and the wallet still wants settling before a run (scripts/regtest-settle.mjs).
 // This script is only the two extras the EVM corridors bolt onto that stack.
