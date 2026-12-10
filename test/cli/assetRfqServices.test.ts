@@ -365,6 +365,17 @@ describe('createServices — the Taxi receive carrier', () => {
     expect(source.match(/listUnresolvedCarrierAttempts\(\)/g)).toHaveLength(1)
   })
 
+  it('still reconciles an open attempt without TAXI_URL, on the same pins and with no Taxi seam', () => {
+    const source = body()
+    const at = source.indexOf('taxiReceiveCarrierObserverFor(')
+    expect(at).toBeGreaterThan(source.indexOf('if (config.taxiUrl) {'))
+    const call = source.slice(at, source.indexOf(')', at))
+    expect(call).toContain('pins: carrierPins')
+    expect(call).not.toMatch(/taxiUrl|unanswered|policy/)
+    expect(source).toMatch(/receiveCarrierObserver = receiveCarrierQuotes\s*\n?\s*\? undefined/)
+    expect(source).toContain('...(receiveCarrierObserver ? { receiveCarrierObserver } : {})')
+  })
+
   it('reads a height-typed carrier tip, uncached, from the chain-tip URL the deadlines use', () => {
     const source = body()
     const call = source.slice(source.indexOf('receiveCarrierQuotes = await taxiReceiveCarrierFor('))

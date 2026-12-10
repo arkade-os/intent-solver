@@ -143,6 +143,39 @@ export const completeTaxiReceiveCarrier = (
   }
 }
 
+/**
+ * Reconciliation alone, for a restart that left `TAXI_URL` unset over an open attempt.
+ * No `resubmit` and no `unanswered` refuses the replay: the observer needs both to POST.
+ */
+export const taxiReceiveCarrierObserverFor = async (args: {
+  ctx: ArkadeContext
+  store: CarrierProofStore & CarrierConflictStore
+  pins: CarrierPinLedger
+}): Promise<Pick<ReceiveCarrierQuotes, 'reconcile'>> => {
+  const { ctx } = args
+  const chain = ctx.wallet.indexerProvider
+  const solverKeys = [hex.encode(await ctx.identity.xOnlyPublicKey())]
+  const serverKey = () => ctx.wallet.arkServerPublicKey
+  const now = () => Math.floor(Date.now() / 1000)
+  return createTaxiReceiveCarrierObserver({
+    store: args.store,
+    chain,
+    pins: args.pins,
+    cancel: createCarrierConflictCanceller({
+      store: args.store,
+      chain,
+      pins: args.pins,
+      ark: () => ctx.wallet.arkProvider,
+      serverUnrollScript: () => ctx.wallet.serverUnrollScript,
+      signer: ctx.identity,
+      coins: () => carrierCoins(ctx.wallet),
+      solverKeys,
+      serverKey,
+      now,
+    }),
+  })
+}
+
 /** The whole Taxi receive carrier over one wallet context: the reader, the settle and the observation. */
 export const taxiReceiveCarrierFor = async (args: {
   ctx: ArkadeContext

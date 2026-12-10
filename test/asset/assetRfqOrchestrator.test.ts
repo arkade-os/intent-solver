@@ -1725,9 +1725,8 @@ describe('a carrier fill', () => {
     expect((await store.get('swap-1')).state).toBe('funded')
   })
 
-  it('refuses a carrier row at fill time when no adapter is configured', async () => {
-    const { service, store } = await funded(adapter())
-    const bare = new AssetRfqSwapService({
+  const withoutQuotes = (store: AssetRfqSwapStore, over: Partial<AssetRfqDeps> = {}) =>
+    new AssetRfqSwapService({
       store,
       markets: [MARKET],
       solverPubkey: 'e'.repeat(64),
@@ -1735,14 +1734,43 @@ describe('a carrier fill', () => {
       dustSats: 330n,
       now: () => 1_000,
       fetchPrice: async () => ({ mantissa: 100_000n, scale: 0 }),
-      deriveOffer: () => ({ pkScript: OFFER_SCRIPT, address: 'ark1qoffer' }),
+      deriveOffer: perClientOffer,
       depositAt: async () => deposit(),
       balance: async () => new Map(),
       settle: async () => 'fa'.repeat(32),
+      ...over,
     })
-    expect(service).toBeDefined()
-    await bare.tick('swap-1')
+
+  it('refuses a carrier row at fill time when no adapter is configured', async () => {
+    const { store } = await funded(adapter())
+    await withoutQuotes(store).tick('swap-1')
     expect(await store.get('swap-1')).toMatchObject({ state: 'refused' })
+  })
+
+  it('reconciles an open carrier fill through the observer alone, and quotes none', async () => {
+    const { service, store } = await funded(adapter())
+    await service.tick('swap-1')
+    expect((await store.get('swap-1')).state).toBe('filling')
+    const reconcile = vi.fn(async () => ({ status: 'settled' as const, txid: 'fc'.repeat(32) }))
+    const observed = withoutQuotes(store, { receiveCarrierObserver: { reconcile } })
+    expect(await observed.quote(receiverRequest({ rfqId: 'b'.repeat(64), makerPublicKey: 'c'.repeat(64) }))).toEqual({
+      accepted: false,
+      reason: 'price_unavailable',
+      detail: 'recycle_receiver requested but no receive-carrier adapter is configured',
+    })
+    await observed.tick('swap-1')
+    expect(await store.get('swap-1')).toMatchObject({ state: 'filled', fillTxid: 'fc'.repeat(32) })
+  })
+
+  it('never starts a funded carrier fill through the observer', async () => {
+    const { store } = await funded(adapter())
+    const reconcile = vi.fn(async () => ({ status: 'pending' as const }))
+    await withoutQuotes(store, { receiveCarrierObserver: { reconcile } }).tick('swap-1')
+    expect(await store.get('swap-1')).toMatchObject({
+      state: 'refused',
+      failureReason: 'not filled: receive-carrier adapter unavailable',
+    })
+    expect(reconcile).not.toHaveBeenCalled()
   })
 })
 

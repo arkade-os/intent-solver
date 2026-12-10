@@ -149,7 +149,7 @@ import { largestOfferOutpoint, liveOfferOutpoints } from '@arkade-os/solver-arka
 import { quotedOfferHexFor, quotedOfferSettleFor } from '@arkade-os/solver-arkade/arkade/quotedOfferSettle.js'
 import { directFillRecoveryFor, unsentDirectFillProof } from './directFillRecovery.js'
 import { carrierChainTip, createCarrierPinLedger, restoreCarrierAttemptPins } from './assetRfqTaxi.js'
-import { taxiReceiveCarrierFor } from './assetRfqTaxiAdapter.js'
+import { taxiReceiveCarrierFor, taxiReceiveCarrierObserverFor } from './assetRfqTaxiAdapter.js'
 
 export interface Services {
   directFillRecovery?: Awaited<ReturnType<typeof directFillRecoveryFor>>
@@ -1018,6 +1018,10 @@ export const createServices = async (
       unanswered: unresolvedAttempts.filter(({ attempt }) => attempt.phase === 'submitting').map(({ row }) => row.id),
     })
   }
+  // Same pins as the re-pin above: a second ledger would settle the row and leak its reservation.
+  const receiveCarrierObserver = receiveCarrierQuotes
+    ? undefined
+    : await taxiReceiveCarrierObserverFor({ ctx: arkade, store: assetRfqStore, pins: carrierPins })
   const assetRfqService = new AssetRfqSwapService({
     quoteLimiter,
     store: assetRfqStore,
@@ -1045,6 +1049,7 @@ export const createServices = async (
       derivation: assetRfqDerivation,
     }),
     ...(receiveCarrierQuotes ? { receiveCarrierQuotes } : {}),
+    ...(receiveCarrierObserver ? { receiveCarrierObserver } : {}),
     approvalGate: gateFor('arkade asset RFQ'),
     onError: (id, error) => log(`asset rfq ${id} failed:`, error instanceof Error ? error.message : String(error)),
     onDeferred: (id, error) => log(`asset rfq ${id} deferred:`, error instanceof Error ? error.message : String(error)),
