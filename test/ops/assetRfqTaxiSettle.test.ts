@@ -379,6 +379,36 @@ describe('the carrier fill settle', () => {
     await store.close()
   })
 
+  it('settles only once the maker output is indexed, not when arkd merely holds the graph', async () => {
+    const { store, pins } = await submitted()
+    const graph = (await store.readCarrierAttempt('row'))!.binding!.graph as { ark_tx: string; checkpoints: string[] }
+    const finalTx = Transaction.fromPSBT(base64.decode(graph.ark_tx))
+    const checkpoint = Transaction.fromPSBT(base64.decode(graph.checkpoints[0]!))
+    let delivered = false
+    const chain = {
+      getVtxos: async ({ outpoints }: { outpoints: { txid: string; vout: number }[] }) => ({
+        vtxos: outpoints.flatMap((point) =>
+          point.txid === '71'.repeat(32)
+            ? [{ ...point, spentBy: checkpoint.id }]
+            : delivered && point.txid === finalTx.id
+              ? [point]
+              : [],
+        ),
+      }),
+      getVirtualTxs: async () => ({ txs: [base64.encode(checkpoint.toPSBT()), base64.encode(finalTx.toPSBT())] }),
+    }
+    const cancel = vi.fn(async () => ({ status: 'pending' as const }))
+    const reconcile = createTaxiReceiveCarrierObserver({ store, chain, pins, cancel }).reconcile
+    expect(await reconcile(await store.get('row'))).toEqual({ status: 'pending' })
+    expect(cancel).toHaveBeenCalledOnce()
+    expect((await store.readCarrierAttempt('row'))?.phase).toBe('submitting')
+    expect(pins.heldFor('row')).toHaveLength(1)
+    delivered = true
+    expect(await reconcile(await store.get('row'))).toEqual({ status: 'settled', txid: finalTx.id })
+    expect(pins.heldFor('row')).toHaveLength(0)
+    await store.close()
+  })
+
   it('releases its pin when the cancellation lands but its event row does not', async () => {
     const { store, pins, coin } = await submitted()
     const conflicts: string[] = []

@@ -213,6 +213,10 @@ const proveCarrierFill = async (
     if (onChain === undefined) return null
     assertSameSpendCommitment(onChain, expected.get(id)!, `${label} transaction ${id}`)
   }
+  // Delivery is the maker's own output, indexed: a carrier that accepts the graph and stops before
+  // finalizing it satisfies every read above while the covenant output does not yet exist.
+  const { vtxos: paid } = await chain.getVtxos({ outpoints: [{ txid: built.txid, vout: 0 }] })
+  if (!paid.some((vtxo) => vtxo.txid === built.txid && vtxo.vout === 0)) return null
   return { txid: built.txid, depositCheckpointTxid }
 }
 
