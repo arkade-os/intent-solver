@@ -31,6 +31,9 @@ export interface CarrierSpentVtxo {
   spentBy?: string
   arkTxId?: string
   settledBy?: string
+  /** The wire contract permits either flag with no spender named at all. */
+  isSpent?: boolean
+  isSwept?: boolean
 }
 
 export interface CarrierChainReader {

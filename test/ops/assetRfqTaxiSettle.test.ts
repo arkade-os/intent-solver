@@ -497,6 +497,44 @@ describe('the carrier fill settle', () => {
     await store.close()
   })
 
+  it('builds no conflict for a pinned input the indexer calls spent without naming a spender', async () => {
+    const { store, pins, coin } = await submitted()
+    const conflicts: string[] = []
+    const canceller = (over: Record<string, unknown>) =>
+      createCarrierConflictCanceller({
+        store,
+        chain: {
+          getVtxos: async ({ outpoints }) => ({ vtxos: outpoints.map((point) => ({ ...point, ...over })) }),
+          getVirtualTxs: async () => ({ txs: [] }),
+        },
+        pins,
+        ark: () => ({
+          submitTx: async (arkTx: string, checkpoints: string[]) => {
+            const tx = Transaction.fromPSBT(base64.decode(arkTx))
+            conflicts.push(tx.id)
+            return { arkTxid: tx.id, signedCheckpointTxs: checkpoints } as never
+          },
+          finalizeTx: async () => {},
+          getPendingTxs: async () => [],
+        }),
+        serverUnrollScript: () =>
+          CSVMultisigTapscript.encode({ timelock: { type: 'blocks', value: 10n }, pubkeys: [SERVER_KEY] }),
+        signer: solver,
+        coins: async () => [coin],
+        solverKeys: [me],
+        serverKey: () => SERVER_KEY,
+        now: () => 100_000,
+      })
+    const attempt = (await store.readCarrierAttempt('row'))!
+    for (const over of [{ isSpent: true }, { isSwept: true }]) {
+      expect(await canceller(over)(await store.get('row'), attempt)).toEqual({ status: 'pending' })
+      expect(conflicts).toEqual([])
+      expect((await store.readCarrierAttempt('row'))?.phase).toBe('submitting')
+      expect(pins.heldFor('row')).toHaveLength(1)
+    }
+    await store.close()
+  })
+
   it('releases its pin when the cancellation lands but its event row does not', async () => {
     const { store, pins, coin } = await submitted()
     const conflicts: string[] = []
