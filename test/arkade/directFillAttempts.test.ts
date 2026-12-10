@@ -697,7 +697,45 @@ describe('durable direct-fill attempts', () => {
     expect(pins.reserved()).toEqual(new Set([`${funding[0]!.txid}:0`]))
   })
 
-  it('falls back to its conflict when a pending fill only the emulator can finalize outlives the bound', async () => {
+  it('builds no conflict for an accepted fill whose inputs the indexer already shows spent', async () => {
+    const { db } = database()
+    const pins = createReservationLedger()
+    const store = await DirectFillAttempts.open(db, pins, 'wallet', script, () => 1_000)
+    const ark = arkHolding(await pendingDirected(store))
+    const sent = (await store.list())[0]!
+    const id = (psbt: string) => Transaction.fromPSBT(base64.decode(psbt)).id
+    // What arkd's accepted projection writes before finalization: input markers, no indexed outputs.
+    const marked = [sent.deposit, ...sent.funding].map((point, index) => ({
+      ...point,
+      spentBy: id(sent.graph!.checkpoints[index]!),
+      arkTxId: id(sent.graph!.arkTx),
+    }))
+    const onError = vi.fn()
+    const recovery = createDirectFillRecovery({
+      attempts: store,
+      parent: () => null,
+      chain: {
+        getVtxos: async ({ outpoints }) => ({
+          vtxos: outpoints.flatMap((point) =>
+            marked.filter((coin) => coin.txid === point.txid && coin.vout === point.vout),
+          ),
+        }),
+        getVirtualTxs: async () => ({ txs: [] }),
+      },
+      graph: { ark, signer: solver, serverKey, solverKeys: [hex.encode(solverKey)] },
+      coins: async () =>
+        funding.map((coin) => ({ ...coin, forfeitTapLeafScript: tree.leaves[0]!, tapTree: tree.encode() })),
+      serverUnrollScript: unroll,
+      now: () => 2_000,
+      onError,
+    })
+    await recovery.sweep()
+    expect(ark.submitTx).not.toHaveBeenCalled()
+    expect((await store.list())[0]?.phase).toBe('submitting')
+    expect(pins.reserved().size).toBe(1)
+  })
+
+  it('falls back to its conflict when a pending fill the emulator alone can finalize outlives the bound, its inputs still unspent', async () => {
     const { db } = database()
     const pins = createReservationLedger()
     const store = await DirectFillAttempts.open(db, pins, 'wallet', script, () => 1_000)
