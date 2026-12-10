@@ -384,7 +384,7 @@ describe('the carrier fill settle', () => {
     await store.close()
   })
 
-  it('releases its pin when the refusal lands but its event row does not', async () => {
+  it('keeps the row refusable when its refusal event does not land, and finishes it next pass', async () => {
     const { store, submitFill, pins } = await submitted(undefined, undefined, (opened) => ({
       resolve: async () => {
         vi.spyOn(opened as unknown as { recordEvent: () => Promise<void> }, 'recordEvent').mockRejectedValueOnce(
@@ -394,8 +394,20 @@ describe('the carrier fill settle', () => {
       },
     }))
     expect(submitFill).not.toHaveBeenCalled()
+    expect((await store.readCarrierAttempt('row'))?.phase).toBe('quoted')
+    expect((await store.get('row')).state).toBe('filling')
+    expect(pins.heldFor('row')).toHaveLength(1)
+
+    const reconcile = createTaxiReceiveCarrierObserver({
+      store,
+      chain: { getVtxos: async () => ({ vtxos: [] }), getVirtualTxs: async () => ({ txs: [] }) },
+      pins,
+      cancel: async () => ({ status: 'pending' as const }),
+    }).reconcile
+    expect(await reconcile(await store.get('row'))).toEqual({ status: 'pending' })
     expect((await store.readCarrierAttempt('row'))?.phase).toBe('not_submitted')
     expect((await store.get('row')).state).toBe('refused')
+    expect((await store.history('row')).at(-1)).toMatchObject({ from: 'filling', to: 'refused' })
     expect(pins.heldFor('row')).toHaveLength(0)
     await store.close()
   })
@@ -503,7 +515,14 @@ describe('the carrier fill settle', () => {
       new Error('event insert failed'),
     )
     await expect(cancel(await store.get('row'), cancelling)).rejects.toThrow('event insert failed')
+    expect((await store.readCarrierAttempt('row'))?.phase).toBe('cancelling')
+    expect((await store.get('row')).state).toBe('filling')
+    expect(pins.heldFor('row')).toHaveLength(1)
+    // The conflict is already proven, so the retry records it without submitting a second one.
+    expect(await cancel(await store.get('row'), cancelling)).toEqual({ status: 'pending' })
+    expect(conflicts).toHaveLength(1)
     expect((await store.readCarrierAttempt('row'))?.phase).toBe('cancelled')
+    expect((await store.history('row')).at(-1)).toMatchObject({ from: 'filling', to: 'refused' })
     expect(pins.heldFor('row')).toHaveLength(0)
     await store.close()
   })
