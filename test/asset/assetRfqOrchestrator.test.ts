@@ -1448,12 +1448,47 @@ describe('a direct fill the journal proved after its reply was lost', () => {
 
     expect(await service.recoverDirectFill(proof, 'fb'.repeat(32))).toBe(true)
     expect(await service.recoverDirectFill(proof, 'fb'.repeat(32))).toBe(true)
+    await service.stop()
     expect(await store.get('swap-1')).toMatchObject({
       state: 'filled',
       fillTxid: 'fb'.repeat(32),
       fillPriceMantissa: 90_000n,
     })
     expect(reads).toBe(2)
+  })
+
+  it('returns the durable recovery without waiting for the mark, so a stalled feed cannot hold boot', async () => {
+    let release!: () => void
+    const held = new Promise<void>((resolve) => (release = resolve))
+    let reads = 0
+    const { service, store } = await harness({
+      depositAt: async () => deposit(),
+      fetchPrice: async () => {
+        reads += 1
+        if (reads > 1) await held
+        return { mantissa: reads === 1 ? 100_000n : 90_000n, scale: 0 }
+      },
+      settle: async () => {
+        throw new Error('accepted fill reply lost')
+      },
+    })
+    await service.quote(request())
+    await service.tick('swap-1')
+    await service.tick('swap-1')
+    const proof = { id: 'swap-1', depositTxid: deposit().txid, depositVout: 0, offerPkScript: OFFER_SCRIPT }
+
+    let answered = false
+    const recovered = service.recoverDirectFill(proof, 'fb'.repeat(32)).then((ok) => {
+      answered = true
+      return ok
+    })
+    await vi.waitFor(() => expect(answered).toBe(true))
+    expect(await recovered).toBe(true)
+    expect(await store.get('swap-1')).toMatchObject({ state: 'filled', fillPriceMantissa: null })
+    release()
+    // Drained on shutdown, not dropped: the mark is a store write the stores must outlive.
+    await service.stop()
+    expect((await store.get('swap-1')).fillPriceMantissa).toBe(90_000n)
   })
 })
 

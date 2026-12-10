@@ -908,10 +908,18 @@ export class AssetRfqSwapService {
     return this.serialise(async () => {
       const before = await this.deps.store.findById(proof.id)
       const recovered = await this.deps.store.recoverDirectFill(proof, fillTxid)
+      // DETACHED, because the boot sweep awaits this call before ingress opens and a stalled feed
+      // would hold the door shut once per recovered row. Drained by `stop`, so the write still
+      // lands before the stores close; a crash loses nothing but the mark, as the docblock allows.
       if (recovered && before?.state !== 'filled' && before?.fillPriceMantissa === null)
-        await this.recordFillMark(before)
+        this.track(this.recordFillMark(before))
       return recovered
     })
+  }
+
+  private track(work: Promise<void>): void {
+    this.ticking.add(work)
+    void work.finally(() => this.ticking.delete(work))
   }
 
   /** `priceTerm` is what the amounts net; `publishedSats` is the physical dust `carrier_sats` reports. */
