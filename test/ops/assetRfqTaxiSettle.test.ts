@@ -42,7 +42,10 @@ import {
   storedFillRequest,
   type TaxiCarrierSettleDeps,
 } from '@arkade-os/solver-app/ops/assetRfqTaxiSettle.js'
-import { completeTaxiReceiveCarrier } from '@arkade-os/solver-app/ops/assetRfqTaxiAdapter.js'
+import {
+  completeTaxiReceiveCarrier,
+  taxiReceiveCarrierObserverFor,
+} from '@arkade-os/solver-app/ops/assetRfqTaxiAdapter.js'
 import type { CarrierAttempt } from '@arkade-os/solver-corridors/db/carrierAttempt.js'
 
 const seed = (n: number) => new Uint8Array(32).fill(n)
@@ -324,6 +327,22 @@ describe('the carrier fill settle', () => {
     await store.close()
   })
 
+  it('posts nothing when it reconciles with no replay, and keeps the pin for the conflict', async () => {
+    const { store, submitFill, pins } = await submitted()
+    const cancel = vi.fn(async () => ({ status: 'pending' as const }))
+    const reconcile = createTaxiReceiveCarrierObserver({
+      store,
+      chain: { getVtxos: async () => ({ vtxos: [] }), getVirtualTxs: async () => ({ txs: [] }) },
+      pins,
+      cancel,
+    }).reconcile
+    expect(await reconcile(await store.get('row'))).toEqual({ status: 'pending' })
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(submitFill).toHaveBeenCalledOnce()
+    expect(pins.heldFor('row')).toHaveLength(1)
+    await store.close()
+  })
+
   it('re-pins an unresolved attempt at boot, from what the store holds', async () => {
     const { store, coin } = await submitted()
     const reserve = vi.fn(() => () => {})
@@ -492,6 +511,31 @@ describe('the carrier fill settle', () => {
     expect((await store.readCarrierAttempt('row'))?.phase).toBe('submitting')
     expect(pins.heldFor('row')).toHaveLength(1)
     delivered = true
+    expect(await reconcile(await store.get('row'))).toEqual({ status: 'settled', txid: finalTx.id })
+    expect(pins.heldFor('row')).toHaveLength(0)
+    await store.close()
+  })
+
+  it('proves the same fill through the reconcile-only carrier a Taxi-less boot builds', async () => {
+    const { store, pins } = await submitted()
+    const graph = (await store.readCarrierAttempt('row'))!.binding!.graph as { ark_tx: string; checkpoints: string[] }
+    const finalTx = Transaction.fromPSBT(base64.decode(graph.ark_tx))
+    const checkpoint = Transaction.fromPSBT(base64.decode(graph.checkpoints[0]!))
+    const ctx = {
+      wallet: {
+        arkServerPublicKey: SERVER_KEY,
+        indexerProvider: {
+          getVtxos: async ({ outpoints }: { outpoints: { txid: string; vout: number }[] }) => ({
+            vtxos: outpoints.flatMap((point) =>
+              point.txid === '71'.repeat(32) ? [{ ...point, spentBy: checkpoint.id }] : [point],
+            ),
+          }),
+          getVirtualTxs: async () => ({ txs: [base64.encode(checkpoint.toPSBT()), base64.encode(finalTx.toPSBT())] }),
+        },
+      },
+      identity: solver,
+    }
+    const { reconcile } = await taxiReceiveCarrierObserverFor({ ctx: ctx as never, store, pins })
     expect(await reconcile(await store.get('row'))).toEqual({ status: 'settled', txid: finalTx.id })
     expect(pins.heldFor('row')).toHaveLength(0)
     await store.close()

@@ -140,6 +140,39 @@ describe('createSwapOutcomeReporter', () => {
     )
   })
 
+  it('does not page a stuck row whose outcome is proven resolved', async () => {
+    const resolved = vi.fn(async () => true)
+    const { report, posted } = reporter({ resolved })
+    report({ id: 'swap-1', from: 'paying', to: 'stuck' })
+    // Drained past the proof BEFORE the empty assertion, which would otherwise pass on a short drain.
+    await vi.waitFor(() => expect(resolved).toHaveBeenCalledWith('swap-1'))
+    await settle()
+    expect(posted).toEqual([])
+  })
+
+  it.each([
+    ['the proof says the outcome is still unknown', async () => false],
+    [
+      'the proof cannot be read',
+      async () => {
+        throw new Error('swap file locked')
+      },
+    ],
+  ])('still pages a stuck row when %s', async (_label, resolved) => {
+    const { report, posted } = reporter({ resolved })
+    report({ id: 'swap-1', from: 'paying', to: 'stuck' })
+    await vi.waitFor(() => expect(posted).toHaveLength(1))
+    expect(posted[0]).toContain('Swap STUCK')
+  })
+
+  it('asks for no proof on a fulfilled transition', async () => {
+    const resolved = vi.fn(async () => true)
+    const { report, posted } = reporter({ resolved })
+    report({ id: 'swap-1', from: 'claiming', to: 'claimed' })
+    await vi.waitFor(() => expect(posted).toHaveLength(1))
+    expect(resolved).not.toHaveBeenCalled()
+  })
+
   it('names the Lightning rail, and the send leg omits a payout it does not record', async () => {
     const { report, posted } = reporter({ terms: async () => terms(btcSwapSize(71_945, null)) })
     report({ id: 'swap-1', from: 'claiming', to: 'claimed' })
@@ -436,6 +469,15 @@ describe('the balance sampler is DRIVEN on the shipped daemon', () => {
     expect(servicesSource).toMatch(
       /sampleBalances: notifySinks\.length > 0 \? \(\) => balances\.sample\(\) : undefined/,
     )
+  })
+
+  it('only the offer store claims a proven cancellation as resolved', () => {
+    expect(servicesSource.match(/CANCELLED_BY_CONFLICT/g)).toHaveLength(2)
+    const announce = servicesSource.slice(servicesSource.indexOf('announceOutcomes(\n      offerStore,'))
+    expect(announce.slice(0, announce.indexOf('\n  }'))).toMatch(
+      /row\.fillTxid === null && \(row\.failureReason\?\.startsWith\(CANCELLED_BY_CONFLICT\)/,
+    )
+    expect(servicesSource).toContain('...(resolved ? { resolved } : {})')
   })
 
   it('the watch loop calls it on its own cadence', () => {

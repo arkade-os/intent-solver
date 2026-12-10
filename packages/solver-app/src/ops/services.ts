@@ -123,7 +123,11 @@ import { watchRail, type RailWatch } from './railWatch.js'
 import { createSerialiser } from '@arkade-os/solver-core/util/serialise.js'
 import { QUOTE_RATE_LIMIT, QUOTE_RATE_WINDOW_SECONDS, RateLimiter } from '@arkade-os/solver-core/core/rateLimit.js'
 import { committedAcrossCorridors } from './pool.js'
-import { OfferFillStore, NON_TERMINAL as OFFER_FILL_NON_TERMINAL } from '@arkade-os/solver-corridors/db/offerFills.js'
+import {
+  CANCELLED_BY_CONFLICT,
+  OfferFillStore,
+  NON_TERMINAL as OFFER_FILL_NON_TERMINAL,
+} from '@arkade-os/solver-corridors/db/offerFills.js'
 import { AssetOfferService, type AssetMarket } from './assetOffers.js'
 import { offerOutputsAt } from '@arkade-os/solver-arkade/arkade/offerOutputs.js'
 import { offerSettleFor } from '@arkade-os/solver-arkade/arkade/offerSettle.js'
@@ -149,7 +153,7 @@ import { largestOfferOutpoint, liveOfferOutpoints } from '@arkade-os/solver-arka
 import { quotedOfferHexFor, quotedOfferSettleFor } from '@arkade-os/solver-arkade/arkade/quotedOfferSettle.js'
 import { directFillRecoveryFor, unsentDirectFillProof } from './directFillRecovery.js'
 import { carrierChainTip, createCarrierPinLedger, restoreCarrierAttemptPins } from './assetRfqTaxi.js'
-import { taxiReceiveCarrierFor } from './assetRfqTaxiAdapter.js'
+import { taxiReceiveCarrierFor, taxiReceiveCarrierObserverFor } from './assetRfqTaxiAdapter.js'
 
 export interface Services {
   directFillRecovery?: Awaited<ReturnType<typeof directFillRecoveryFor>>
@@ -496,7 +500,6 @@ export const openReportReaders = async (
  *
  * `opts.rebalance: 'active'` makes this process the one that drives wallet rebalancing; omitted, it only
  * reads that state. The daemon commands pass it, and so must an embedding host that wants rebalancing.
- *
  * `opts.directFills: 'active'` likewise makes this the process that recovers journalled direct fills at
  * boot. A one-shot must not: its sweep would abandon the daemon's fill between journal and submission.
  */
@@ -599,6 +602,7 @@ export const createServices = async (
     corridor: string,
     states: CorridorStates,
     terms: (id: string) => Promise<string>,
+    resolved?: (id: string) => Promise<boolean>,
   ) => {
     target.onTransition = createSwapOutcomeReporter({
       corridor,
@@ -606,6 +610,7 @@ export const createServices = async (
       balances,
       lightning: config.lnBackend !== null,
       terms,
+      ...(resolved ? { resolved } : {}),
       post: (text) => notifier.post(text),
       now: nowSeconds,
       onError: (error) => log('business event failed:', error instanceof Error ? error.message : String(error)),
@@ -875,7 +880,6 @@ export const createServices = async (
   // either reaches `assetOffers?.replaceMarkets` on a NULL service and no-ops.
   const servesOffers = policy.offerMarkets.length > 0 || marketRows.some((row) => row.enabled && row.servesOffer)
   const liveOfferMarkets = offerMarketsFrom(assetMarkets.pricing)
-  // Also opened to resolve a journalled offer fill when offers are no longer served.
   const recoverOffers = (await arkade.directFills.list()).some((attempt) => attempt.parent.kind === 'offer')
   const offerStore = servesOffers || recoverOffers ? await OfferFillStore.open(swapFile) : null
   const leg = (assetId: string | null, amount: bigint) =>
@@ -895,6 +899,12 @@ export const createServices = async (
         const row = await offerStore.findById(id)
         if (!row) throw new Error(`offer fill ${id} not found`)
         return `receive ${leg(row.offerAssetId, row.offerAmount)} -> pay ${leg(row.wantAssetId, row.wantAmount)}`
+      },
+      // As the RFQ store already reports it, which lands a proven cancellation in `refused`.
+      async (id) => {
+        const row = await offerStore.findById(id)
+        if (!row) throw new Error(`offer fill ${id} not found`)
+        return row.fillTxid === null && (row.failureReason?.startsWith(CANCELLED_BY_CONFLICT) ?? false)
       },
     )
   }
@@ -990,7 +1000,6 @@ export const createServices = async (
   }
   // On ROWS, not on TAXI_URL: unsetting the knob over an open attempt must not free the coins it may spend.
   const carrierPins = createCarrierPinLedger()
-  // Shared: the re-pin and the replay list below ask the same rows, and nothing between them writes.
   const unresolvedAttempts = await assetRfqStore.listUnresolvedCarrierAttempts()
   const repinned = await restoreCarrierAttemptPins({
     attempts: async () => unresolvedAttempts,
@@ -1018,6 +1027,9 @@ export const createServices = async (
       unanswered: unresolvedAttempts.filter(({ attempt }) => attempt.phase === 'submitting').map(({ row }) => row.id),
     })
   }
+  const receiveCarrierObserver = receiveCarrierQuotes
+    ? undefined
+    : await taxiReceiveCarrierObserverFor({ ctx: arkade, store: assetRfqStore, pins: carrierPins })
   const assetRfqService = new AssetRfqSwapService({
     quoteLimiter,
     store: assetRfqStore,
@@ -1045,6 +1057,7 @@ export const createServices = async (
       derivation: assetRfqDerivation,
     }),
     ...(receiveCarrierQuotes ? { receiveCarrierQuotes } : {}),
+    ...(receiveCarrierObserver ? { receiveCarrierObserver } : {}),
     approvalGate: gateFor('arkade asset RFQ'),
     onError: (id, error) => log(`asset rfq ${id} failed:`, error instanceof Error ? error.message : String(error)),
     onDeferred: (id, error) => log(`asset rfq ${id} deferred:`, error instanceof Error ? error.message : String(error)),

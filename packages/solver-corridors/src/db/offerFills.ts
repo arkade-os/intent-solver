@@ -56,6 +56,9 @@ export type OfferFillState = (typeof OFFER_FILL_STATES)[number]
 
 export const NON_TERMINAL: readonly OfferFillState[] = ['fillable', 'filling']
 
+/** `stuck` under this prefix is a PROVEN no-fill, not an unknown outcome: the conflict spent the inputs. */
+export const CANCELLED_BY_CONFLICT = 'direct fill cancelled by confirmed conflict '
+
 const LEGAL_EDGES: Record<OfferFillState, readonly OfferFillState[]> = {
   // `lost` from `fillable` too: an offer can be filled by another solver or
   // cancelled by its funder between the decision and the submission.
@@ -406,13 +409,13 @@ export class OfferFillStore {
         row.offerPkScript !== proof.offerPkScript
       )
         return false
-      const reason = `direct fill cancelled by confirmed conflict ${txid}`
+      const reason = `${CANCELLED_BY_CONFLICT}${txid}`
       const recovered = `direct fill recovered as ${txid}`
       if (cancelled && row.state === 'stuck' && row.fillTxid === null && row.failureReason === reason) return true
       if (!cancelled && row.fillTxid === txid && (row.state === 'filled' || row.failureReason?.startsWith(recovered)))
         return true
       if (row.state !== 'filling' && row.state !== 'stuck') return false
-      if (row.failureReason?.startsWith('direct fill cancelled by confirmed conflict ')) return false
+      if (row.failureReason?.startsWith(CANCELLED_BY_CONFLICT)) return false
       if (row.fillTxid !== null && (cancelled || row.fillTxid !== txid)) return false
       // A stuck row gave up its outpoint and a later row may hold it now: record the fill, never displace that row.
       const holder =

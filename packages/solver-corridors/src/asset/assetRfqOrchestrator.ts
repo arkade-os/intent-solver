@@ -252,6 +252,8 @@ export interface AssetRfqDeps {
   settle: (row: AssetRfqSwapRow, options?: FulfillOptions) => Promise<string>
   /** The Taxi adapter, reached only for an explicit recycle. Absent is a REFUSAL, never a default. */
   receiveCarrierQuotes?: ReceiveCarrierQuotes
+  /** Reconciles an attempt already open when the adapter above is absent. Reaching no Taxi, it can neither quote nor fill. */
+  receiveCarrierObserver?: Pick<ReceiveCarrierQuotes, 'reconcile'>
   /** The large-swap approval gate. Absent means no gate. @see ops/approvals.ts */
   approvalGate?: ApprovalCheck
   /** Durable proof that this row's attempt reached nothing remote. @see unsentDirectFillProof */
@@ -1084,7 +1086,7 @@ export class AssetRfqSwapService {
 
   /** A carrier row in `filling` is never resubmitted here: it is observed until proven or parked. */
   private async reconcileCarrier(row: AssetRfqSwapRow): Promise<void> {
-    const adapter = this.deps.receiveCarrierQuotes
+    const adapter = this.deps.receiveCarrierQuotes ?? this.deps.receiveCarrierObserver
     if (!adapter) {
       this.deps.onError?.(row.id, new Error('receive-carrier adapter unavailable while a fill outcome is unknown'))
       return
