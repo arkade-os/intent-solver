@@ -13,9 +13,9 @@ vi.mock('@arkade-os/swap', async (load) => ({
   }),
 }))
 
-const tree = new VtxoScript([
-  MultisigTapscript.encode({ pubkeys: [schnorr.getPublicKey(new Uint8Array(32).fill(2))] }).script,
-])
+const leaf = (seed: number) =>
+  MultisigTapscript.encode({ pubkeys: [schnorr.getPublicKey(new Uint8Array(32).fill(seed))] }).script
+const tree = new VtxoScript([leaf(2), leaf(3)])
 const txid = 'ab'.repeat(32)
 const request = (spendLeaf: string): CarrierFillRebuildRequest =>
   ({
@@ -44,12 +44,13 @@ describe('Taxi funding spend-leaf admission', () => {
     expect(buildOfferFillPlan).not.toHaveBeenCalled()
   })
 
-  it('passes the actual matching tapleaf to the planner', async () => {
+  it('passes the requested tapleaf to the planner, not the first one', async () => {
     const rebuild = createCarrierFillRebuilder({ wallet: {} as never, operatorUrl: 'http://unused' })
-    await expect(rebuild(request(hex.encode(tree.scripts[0]!)))).rejects.toThrow('planner reached')
+    const second = hex.encode(tree.scripts[1]!)
+    await expect(rebuild(request(second))).rejects.toThrow('planner reached')
     expect(buildOfferFillPlan).toHaveBeenCalledOnce()
     expect(vi.mocked(buildOfferFillPlan).mock.calls[0]![3]?.sponsor?.fund[0]?.tapLeafScript).toEqual(
-      tree.findLeaf(hex.encode(tree.scripts[0]!)),
+      tree.findLeaf(second),
     )
   })
 })
