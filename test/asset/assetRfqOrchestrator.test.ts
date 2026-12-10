@@ -1542,6 +1542,31 @@ describe('carrier admission', () => {
       reason: 'price_unavailable',
     })
   })
+
+  it('sizes a recycle quote from the price it struck, not from after the Taxi inventory read', async () => {
+    let at: (seconds: number) => void = () => {}
+    const built = await harness({
+      fetchPrice: async () => {
+        at(1_010)
+        return { mantissa: 100_000n, scale: 0 }
+      },
+      receiveCarrierQuotes: {
+        settle: vi.fn(),
+        reconcile: vi.fn(),
+        resolve: async () => quoteFor({ loanSats: 329n, receiptSats: 1n }),
+        available: async () => {
+          at(1_020)
+          return new Map([[ASSET_A, 10n ** 18n]])
+        },
+      },
+    })
+    at = built.tick
+    const outcome = await built.service.quote(
+      request({ carrier: { mode: 'recycle', quoteId: 'q-1' }, contractVersion: RFQ_ASSET_SWAP_DIRECTED_NONCE_V2 }),
+    )
+    if (!outcome.accepted) throw new Error(`expected a quote, got ${outcome.reason}: ${outcome.detail}`)
+    expect(outcome.swap.validUntil).toBe(1_040)
+  })
 })
 
 describe('a carrier fill', () => {
@@ -1620,7 +1645,7 @@ describe('a carrier fill', () => {
       }),
     })
     const { service, store } = await funded(carrier)
-    expect(await service.tickAll()).toEqual([])
+    expect(await service.tickAll()).toEqual(['swap-1'])
     await vi.waitFor(() => expect(carrier.settle).toHaveBeenCalledOnce())
     expect(await service.quote(request({ rfqId: 'f'.repeat(64), makerPublicKey: 'c'.repeat(64) }))).toMatchObject({
       accepted: true,

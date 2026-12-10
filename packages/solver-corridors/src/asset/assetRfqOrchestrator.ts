@@ -513,7 +513,7 @@ export class AssetRfqSwapService {
       terms === undefined
         ? undefined
         : Math.min(
-            this.now() + this.deps.quoteValiditySeconds,
+            pricedAt + this.deps.quoteValiditySeconds,
             terms.expiresAt - (carrierSettled(terms) ? CARRIER_FILL_MARGIN_SECONDS : 0),
           )
     if (carrierUntil !== undefined && carrierUntil <= this.now()) {
@@ -646,6 +646,7 @@ export class AssetRfqSwapService {
       for (const row of await this.deps.store.listNonTerminal()) {
         if (payeeNamed(row)) {
           this.driveNamed(row.id).catch((error: unknown) => this.deps.onError?.(row.id, error))
+          driven.push(row.id)
           continue
         }
         try {
