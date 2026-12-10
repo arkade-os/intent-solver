@@ -40,6 +40,17 @@ export interface DirectFillAttempt {
   acknowledged: boolean
 }
 
+/**
+ * The journal's wallet identity, over a CANONICAL endpoint: an operator respelling the same
+ * arkd — a default port, a trailing slash, a capitalised host — would otherwise orphan the rows
+ * the startup scan has to find, and the wallet never reaches recovery.
+ */
+export const directFillWalletIdentity = (operatorUrl: string, serverKey: Uint8Array, walletKey: Uint8Array): string => {
+  const url = new URL(operatorUrl.trim())
+  const endpoint = `${url.protocol}//${url.host}${url.pathname.replace(/\/+$/, '')}${url.search}`
+  return `${endpoint}:${hex.encode(serverKey)}:${hex.encode(walletKey)}`
+}
+
 const keyOf = (parent: DirectFillParent): string => `${parent.kind}:${parent.id}`
 // Key order matters and holds: each side is a stored body's JSON.parse, or the object that body was stringified from.
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b)

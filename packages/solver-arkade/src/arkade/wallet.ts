@@ -59,7 +59,7 @@ import { virtualTxPages, vtxoPages } from './indexerPaging.js'
 import { SharedSyncIndexerProvider, TimedArkadeProvider, TimedIndexerProvider } from './latencyProviders.js'
 import { OffboardObservedArkadeProvider } from './offboardSubmission.js'
 import { createReservationLedger, type ReservationLedger } from './reservations.js'
-import { DirectFillAttempts } from './directFillAttempts.js'
+import { DirectFillAttempts, directFillWalletIdentity } from './directFillAttempts.js'
 
 /** What {@link claimSwapScript} spends; CovenantSwapScript satisfies it. */
 export interface ClaimableScript {
@@ -392,7 +392,7 @@ export const createArkadeContext = async (config: ArkadeWalletConfig): Promise<A
     const directFills = await DirectFillAttempts.open(
       executor,
       reservations,
-      `${config.operatorUrl}:${hex.encode(wallet.arkServerPublicKey)}:${hex.encode(await identity.xOnlyPublicKey())}`,
+      directFillWalletIdentity(config.operatorUrl, wallet.arkServerPublicKey, await identity.xOnlyPublicKey()),
       hex.encode(ArkAddress.decode(await wallet.getAddress()).pkScript),
     )
     return {

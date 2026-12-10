@@ -13,7 +13,11 @@ import {
 } from '@arkade-os/sdk'
 import type { SQLExecutor } from '@arkade-os/sdk/repositories/sqlite'
 import { sqliteExecutor } from '@arkade-os/solver-arkade/arkade/wallet.js'
-import { DirectFillAttempts, type DirectFillAttempt } from '@arkade-os/solver-arkade/arkade/directFillAttempts.js'
+import {
+  DirectFillAttempts,
+  directFillWalletIdentity,
+  type DirectFillAttempt,
+} from '@arkade-os/solver-arkade/arkade/directFillAttempts.js'
 import { createReservationLedger } from '@arkade-os/solver-arkade/arkade/reservations.js'
 import { createDirectFillRecovery } from '@arkade-os/solver-app/ops/directFillRecovery.js'
 import { TickErrorTracker } from '@arkade-os/solver-app/ops/tickErrors.js'
@@ -183,6 +187,21 @@ describe('durable direct-fill attempts', () => {
     await DirectFillAttempts.open(reopened, pins, 'wallet', script)
     expect(pins.reserved()).toEqual(new Set([`${funding[0]!.txid}:0`]))
     expect(pins.reserved().has('unrelated:0')).toBe(false)
+  })
+
+  it('finds its rows again when the operator respells the same arkd endpoint', async () => {
+    const { db, path } = database()
+    const identity = (url: string) => directFillWalletIdentity(url, serverKey, solverKey)
+    const store = await DirectFillAttempts.open(db, createReservationLedger(), identity('http://ARKD.test:80/'), script)
+    await submitting(store)
+    const reopened = sqliteExecutor(path)
+    executors.push(reopened)
+    const pins = createReservationLedger()
+    await DirectFillAttempts.open(reopened, pins, identity('http://arkd.test'), script)
+    expect(pins.reserved()).toEqual(new Set([`${funding[0]!.txid}:0`]))
+    await expect(
+      DirectFillAttempts.open(reopened, createReservationLedger(), identity('http://arkd.test/other'), script),
+    ).rejects.toThrow('invalid direct fill journal row')
   })
 
   it('excludes an alternate parent and the same parent from reusing an unresolved deposit', async () => {
