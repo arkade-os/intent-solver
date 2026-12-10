@@ -58,6 +58,9 @@ export interface TaxiReceiveCarrierDeps {
   maxServiceFareSats: bigint
   coins: () => Promise<readonly CarrierCoin[]>
   reserved: () => ReadonlySet<string>
+  solverKeys: readonly string[]
+  /** Read live, as the fill's selection reads it: arkd's key can rotate in-process. */
+  serverKey: () => Uint8Array
   quoteValiditySeconds: number
   /** Required on a height-typed deployment: the clock cannot anchor a height. */
   tipHeight?: () => Promise<number>
@@ -311,11 +314,13 @@ export const createTaxiReceiveCarrierReader = (deps: TaxiReceiveCarrierDeps): Ta
       const coins = await deps.coins()
       // AFTER every await above: a pin taken during one is still a pin.
       const reserved = deps.reserved()
+      const serverKey = deps.serverKey()
       const dust = Number(deps.trust.dustSats)
       const inventory = new Map<AssetLeg, bigint>([[null, 0n]])
       for (const coin of coins) {
         if (reserved.has(outpointKey(coin.txid, coin.vout))) continue
         if (!clearsFloor(coin, floor)) continue
+        if (carrierTaprootEvidence(coin, deps.solverKeys, serverKey) === undefined) continue
         const sats = usableSatsOf(coin, dust)
         if (sats > 0) inventory.set(null, (inventory.get(null) ?? 0n) + BigInt(sats))
         for (const held of coin.assets ?? []) {
@@ -399,6 +404,8 @@ export interface TaxiCarrierComposition {
   maxServiceFareSats: bigint
   coins: () => Promise<readonly CarrierCoin[]>
   reserved: () => ReadonlySet<string>
+  solverKeys: readonly string[]
+  serverKey: () => Uint8Array
   quoteValiditySeconds: number
   tipHeight?: () => Promise<number>
   /** SSRF policy for request-named URLs; configured URLs are trusted separately. */
@@ -479,6 +486,8 @@ export const taxiReceiveCarrier = async (deps: TaxiCarrierComposition): Promise<
     maxServiceFareSats: deps.maxServiceFareSats,
     coins: deps.coins,
     reserved: deps.reserved,
+    solverKeys: deps.solverKeys,
+    serverKey: deps.serverKey,
     quoteValiditySeconds: deps.quoteValiditySeconds,
     tipHeight: deps.tipHeight,
   })

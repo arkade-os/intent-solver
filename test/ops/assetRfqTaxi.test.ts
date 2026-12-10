@@ -41,6 +41,7 @@ const coin = (seed: number, over: Record<string, unknown> = {}) => ({
   expiresAtHeight: 2_000,
   tapTree: tree.encode(),
   forfeitTapLeafScript: tree.leaves[0]!,
+  script: hex.encode(tree.pkScript),
   ...over,
 })
 
@@ -63,6 +64,8 @@ const reader = (coins: ReturnType<typeof coin>[], reserved: string[] = []) =>
     maxServiceFareSats: 1_000n,
     coins: async () => coins,
     reserved: () => new Set(reserved),
+    solverKeys: [hex.encode(solverKey)],
+    serverKey: () => serverKey,
     quoteValiditySeconds: 30,
     tipHeight: async () => 1_000,
   })
@@ -107,6 +110,19 @@ describe('the Taxi quote reader', () => {
     expect(inventory.get(ASSET)).toBe(7n)
     // One coin left once the reservation, the low expiry and the wrong locktime domain are out.
     expect(inventory.get(null)).toBe(5_000n - 330n)
+  })
+
+  it('counts no coin the fill cannot sign, such as one under a rotated-out signer', async () => {
+    const old = new VtxoScript([MultisigTapscript.encode({ pubkeys: [solverKey, hex.decode('33'.repeat(32))] }).script])
+    const stale = coin(5, {
+      assets: [{ assetId: ASSET, amount: 9n }],
+      tapTree: old.encode(),
+      forfeitTapLeafScript: old.leaves[0]!,
+      script: hex.encode(old.pkScript),
+    })
+    const inventory = await reader([coin(1), stale]).available(request())
+    expect(inventory.get(ASSET)).toBeUndefined()
+    expect(inventory.get(null)).toBe(5_000n)
   })
 
   it('answers the quote from the verified covenant, carrying its floor', async () => {

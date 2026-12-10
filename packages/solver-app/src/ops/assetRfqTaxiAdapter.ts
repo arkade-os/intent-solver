@@ -154,6 +154,8 @@ export const taxiReceiveCarrierFor = async (args: {
   const { ctx } = args
   const coins = () => carrierCoins(ctx.wallet)
   const reserved = () => ctx.reservations.reserved()
+  const solverKeys = [hex.encode(await ctx.identity.xOnlyPublicKey())]
+  const serverKey = () => ctx.wallet.arkServerPublicKey
   const reader = await taxiReceiveCarrier({
     taxiUrl: args.taxiUrl,
     policy: args.policy,
@@ -169,6 +171,8 @@ export const taxiReceiveCarrierFor = async (args: {
     maxServiceFareSats: ctx.dustSats,
     coins,
     reserved,
+    solverKeys,
+    serverKey,
     quoteValiditySeconds: args.quoteValiditySeconds,
     tipHeight: args.tipHeight,
   })
@@ -187,8 +191,8 @@ export const taxiReceiveCarrierFor = async (args: {
     dustSats: ctx.dustSats,
     offerHex: args.offerHex,
     proceedsAddress: await ctx.wallet.getAddress(),
-    solverKeys: [hex.encode(await ctx.identity.xOnlyPublicKey())],
-    serverKey: () => ctx.wallet.arkServerPublicKey,
+    solverKeys,
+    serverKey,
     now: () => Math.floor(Date.now() / 1000),
     unanswered: args.unanswered,
   })
