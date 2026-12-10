@@ -17,7 +17,7 @@
 import { createServer, type Server } from 'node:http'
 import { randomBytes, randomInt } from 'node:crypto'
 import { join } from 'node:path'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest'
 import { WebSocketServer } from 'ws'
 import { schnorr } from '@noble/curves/secp256k1.js'
 import { ArkAddress, asset, Transaction } from '@arkade-os/sdk'
@@ -850,70 +850,68 @@ describe('Alice, Bob and the solver over the regtest Nostr relay', () => {
       })
       if (!relay.ok) throw new Error(`regtest Nostr relay is unavailable: HTTP ${relay.status}`)
       const { ingress, store, tickAll } = await harness({}, undefined, 'nostr')
-      const alice = await party()
-      const bob = await party()
-      try {
-        const bobAddress = await bob.wallet.getAddress()
-        expect(await assetUnits(bob.wallet)).toBe(0n)
-        const aliceFundingTxid = await arkade.ctx.wallet.send({
-          address: await alice.wallet.getAddress(),
-          amount: 40_000,
-        })
-        await poll(
-          async () =>
-            (await alice.wallet.getSpendableVtxos({ withRecoverable: false })).some(
-              (coin) => coin.txid === aliceFundingTxid,
-            )
-              ? true
-              : null,
-          { attempts: 30, intervalMs: 1_000, whenExhausted: 'Alice never received her BTC float' },
-        )
-        const transport = nostrTransport()
-        const amount = depositSats(20_000)
-        const rfqId = randomBytes(32).toString('hex')
-        const swap = await requestSwap(alice.wallet, transport, {
-          amount,
-          rfqId,
-          wantAsset: asset.AssetId.fromString(assetId),
-          receiveAddress: bobAddress,
-        })
-        await transport.close()
-        expect(swap.fundAmount).toBe(amount)
-        const fundingTxid = await alice.wallet.send({
-          address: swap.address,
-          amount: Number(swap.fundAmount),
-          extensions: [swap.extension],
-        })
-
-        const id = (await store.findByRfqId(rfqId))!.id
-        expect((await driveTo(tickAll, store, id, 'funded')).depositTxid).toBe(fundingTxid)
-        const filled = await driveTo(tickAll, store, id, 'filled')
-        expect(filled.contractVersion).toBe(RFQ_ASSET_SWAP_DIRECTED_NONCE)
-        const { txs } = await arkade.ctx.wallet.indexerProvider.getVirtualTxs([filled.fillTxid!])
-        const fill = Transaction.fromPSBT(base64.decode(txs[0]!))
-        expect(hex.encode(fill.getOutput(0)!.script!)).toBe(hex.encode(ArkAddress.decode(bobAddress).pkScript))
-        expect(fill.getOutput(0)!.amount).toBe(ASSET_CARRIER_SATS)
-        await poll(async () => ((await assetUnits(bob.wallet)) === filled.toAmount ? true : null), {
-          attempts: 30,
-          intervalMs: 1_000,
-          whenExhausted: 'Bob never received the swapped asset',
-        })
-        expect(await assetUnits(alice.wallet)).toBe(0n)
-        // The journal closed the fill: nothing it recorded is still held.
-        await poll(
-          async () => {
-            // The sweep is what closes it, so each poll drives one.
-            await tickAll()
-            return (await arkade.ctx.directFills.list()).some((attempt) => attempt.parent.id === id) ? null : true
-          },
-          { attempts: 15, intervalMs: 1_000, whenExhausted: `the journal never released ${id}` },
-        )
-      } finally {
-        await alice.close()
-        await bob.close()
+      onTestFinished(async () => {
         await store.close()
         await ingress.stop()
-      }
+      })
+      const alice = await party()
+      onTestFinished(() => alice.close())
+      const bob = await party()
+      onTestFinished(() => bob.close())
+      const bobAddress = await bob.wallet.getAddress()
+      expect(await assetUnits(bob.wallet)).toBe(0n)
+      const aliceFundingTxid = await arkade.ctx.wallet.send({
+        address: await alice.wallet.getAddress(),
+        amount: 40_000,
+      })
+      await poll(
+        async () =>
+          (await alice.wallet.getSpendableVtxos({ withRecoverable: false })).some(
+            (coin) => coin.txid === aliceFundingTxid,
+          )
+            ? true
+            : null,
+        { attempts: 30, intervalMs: 1_000, whenExhausted: 'Alice never received her BTC float' },
+      )
+      const transport = nostrTransport()
+      const amount = depositSats(20_000)
+      const rfqId = randomBytes(32).toString('hex')
+      const swap = await requestSwap(alice.wallet, transport, {
+        amount,
+        rfqId,
+        wantAsset: asset.AssetId.fromString(assetId),
+        receiveAddress: bobAddress,
+      }).finally(() => transport.close())
+      expect(swap.fundAmount).toBe(amount)
+      const fundingTxid = await alice.wallet.send({
+        address: swap.address,
+        amount: Number(swap.fundAmount),
+        extensions: [swap.extension],
+      })
+
+      const id = (await store.findByRfqId(rfqId))!.id
+      expect((await driveTo(tickAll, store, id, 'funded')).depositTxid).toBe(fundingTxid)
+      const filled = await driveTo(tickAll, store, id, 'filled')
+      expect(filled.contractVersion).toBe(RFQ_ASSET_SWAP_DIRECTED_NONCE)
+      const { txs } = await arkade.ctx.wallet.indexerProvider.getVirtualTxs([filled.fillTxid!])
+      const fill = Transaction.fromPSBT(base64.decode(txs[0]!))
+      expect(hex.encode(fill.getOutput(0)!.script!)).toBe(hex.encode(ArkAddress.decode(bobAddress).pkScript))
+      expect(fill.getOutput(0)!.amount).toBe(ASSET_CARRIER_SATS)
+      await poll(async () => ((await assetUnits(bob.wallet)) === filled.toAmount ? true : null), {
+        attempts: 30,
+        intervalMs: 1_000,
+        whenExhausted: 'Bob never received the swapped asset',
+      })
+      expect(await assetUnits(alice.wallet)).toBe(0n)
+      // The journal closed the fill: nothing it recorded is still held.
+      await poll(
+        async () => {
+          // The sweep is what closes it, so each poll drives one.
+          await tickAll()
+          return (await arkade.ctx.directFills.list()).some((attempt) => attempt.parent.id === id) ? null : true
+        },
+        { attempts: 15, intervalMs: 1_000, whenExhausted: `the journal never released ${id}` },
+      )
     },
     SWAP_TIMEOUT_MS,
   )
