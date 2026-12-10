@@ -502,6 +502,8 @@ export class AssetOfferService {
         await this.deps.store.fail(row.id, 'fillable', `price_out_of_tolerance; ${amountsOf(terms)}`)
         continue
       }
+      // A WAIT, not a retry: `prepare` refuses while the journal owes this row its latch. Unreadable falls through.
+      if (await this.deps.unsentDirectFill?.(directFillProofOf(row)).catch(() => false)) continue
       // AFTER the price decision, BEFORE the CAS. The solver pays the WANT leg.
       // A hold needs no deadline here: the row stays `fillable` and nothing is spent.
       if (!(await askApprovalFor(this.deps.approvalGate, row.id, { assetId: row.wantAssetId, amount: row.wantAmount })))

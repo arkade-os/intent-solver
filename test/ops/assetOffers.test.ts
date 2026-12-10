@@ -761,6 +761,16 @@ describe('tickAll defers a fill the float cannot fund yet', () => {
     expect(errors).toHaveLength(1)
   })
 
+  it('waits out an unacknowledged journal attempt without spending the budget', async () => {
+    const unsentDirectFill = vi.fn(async () => true)
+    const { store, service, settle, errors, deferred } = await pinned({ unsentDirectFill })
+    for (let sweep = 0; sweep <= MAX_FILL_DEFERRALS; sweep += 1) expect(await service.tickAll()).toBe(0)
+    expect(settle).not.toHaveBeenCalled()
+    expect(await store.findById('fill-1')).toMatchObject({ state: 'fillable', fillPhase: null })
+    expect(errors).toEqual([])
+    expect(deferred).toEqual([])
+  })
+
   it('budgets each row on its own, so one exhausting does not spend another`s', async () => {
     const { store, service } = await pinned()
     for (let sweep = 0; sweep < MAX_FILL_DEFERRALS; sweep += 1) await service.tickAll()
