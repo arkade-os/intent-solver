@@ -232,15 +232,14 @@ jobs:
                    ARKD_PUBLIC_UNILATERAL_EXIT_DELAY=512 ARKD_BOARDING_EXIT_DELAY=2048 \
                    ARKD_CHECKPOINT_EXIT_DELAY=1536
           fi
-          # The Taxi refuses coins inside its expiry headroom, and the conservation checks want no fees.
+          # .env.taxi pins arkd v0.9.27, whose signer co-signs v2 fills, with the expiry headroom the
+          # Taxi needs and no fees, which the conservation checks want.
+          regtest_env=()
           if [ "$GROUP_NAME" = "taxi" ]; then
-            export ARKD_SESSION_DURATION=10 ARKD_VTXO_TREE_EXPIRY=172800 ARKD_UNILATERAL_EXIT_DELAY=86400 \
-                   ARKD_PUBLIC_UNILATERAL_EXIT_DELAY=86400 ARKD_BOARDING_EXIT_DELAY=7776000 \
-                   ARKD_CHECKPOINT_EXIT_DELAY=86400 AUTOMINE_INTERVAL=0 \
-                   ARK_OFFCHAIN_INPUT_FEE=0.0 ARK_ONCHAIN_INPUT_FEE=0.0 \
-                   ARK_OFFCHAIN_OUTPUT_FEE=0.0 ARK_ONCHAIN_OUTPUT_FEE=0.0
+            export ARKD_SESSION_DURATION=10
+            regtest_env=(--env .env.taxi)
           fi
-          node regtest.mjs start --profile "$E2E_PROFILES"
+          node regtest.mjs start "${regtest_env[@]}" --profile "$E2E_PROFILES"
 
       # Nothing here zeroes arkd's intent fees outside the taxi lane, and nothing may: what
       # `vtxoLifecycle` asserts is the ABSENCE of INTENT_INSUFFICIENT_FEE from a
@@ -389,7 +388,7 @@ jobs:
         run: |
           docker ps -a --format 'table {{.Names}}\t{{.Status}}' || true
           for c in bitcoin bitcoin-miner fulcrum mempool_api mempool_web nbxplorer \
-                   arkd-wallet arkd emulator taxi boltz boltz-lnd boltz-fulmine \
+                   arkd-wallet arkd-signer arkd emulator taxi boltz boltz-lnd boltz-fulmine \
                    lnd pricefeed lsw-anvil; do
             echo "===== logs: $c ====="
             docker logs --tail 80 "$c" 2>&1 || true

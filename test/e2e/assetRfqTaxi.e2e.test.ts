@@ -10,7 +10,7 @@ import { wordlist } from '@scure/bip39/wordlists/english.js'
 import { ArkAddress, asset, RestIndexerProvider, Transaction } from '@arkade-os/sdk'
 import { TaxiClient } from '@arkade-taxi/client'
 import { decodeOffer, offerVtxoScript, requestArkadeSwap } from '@arkade-os/swap/protocol'
-import { RFQ_ASSET_SWAP_DIRECTED, RFQ_ASSET_SWAP_DIRECTED_NONCE } from '@arkade-os/solver-core/core/rfqContract.js'
+import { RFQ_ASSET_SWAP_DIRECTED, RFQ_ASSET_SWAP_DIRECTED_NONCE_V2 } from '@arkade-os/solver-core/core/rfqContract.js'
 import { receiverPaidTransport } from './support/receiverPaidTransport.js'
 import { nostrRfqTransport } from '@arkade-os/swap/nostr'
 import { attesting } from '@arkade-os/swap/advanced'
@@ -467,6 +467,10 @@ describe('running solver to Taxi on regtest', () => {
     'answers a wallet RFQ, reconciles a Taxi fill after its reply is lost, and the receiver recycles the asset claim',
     async () => {
       const info = await taxi.info()
+      const advertised = await (await fetch(`${taxiUrl}/v1/info`, { signal: AbortSignal.timeout(5_000) })).json()
+      expect(advertised).toMatchObject({ protocolVersion: 2 })
+      expect(advertised).not.toHaveProperty('emulatorKey')
+      expect(advertised).not.toHaveProperty('emulatorUrl')
       const buyerAddress = await buyer.wallet.getAddress()
       const makerPublicKey = await buyer.identity.xOnlyPublicKey()
       const now = Math.floor(Date.now() / 1000)
@@ -505,11 +509,15 @@ describe('running solver to Taxi on regtest', () => {
       })
       await transport.close()
       expect(carrier.assertQuote(swap.quote).mode).toBe('recycle_receiver')
-      expect(swap.quote.contract_version).toBe(RFQ_ASSET_SWAP_DIRECTED_NONCE)
+      expect(swap.quote.contract_version).toBe(RFQ_ASSET_SWAP_DIRECTED_NONCE_V2)
       const { swapPkScript: recordedScript, ...freshTerms } = decodeOffer(hex.decode(swap.offerHex))
-      // The nonce variant, taker included, and not the plain directed covenant the same terms compile to.
+      // The v2 nonce variant, taker included, and not the plain directed covenant the same terms compile to.
       expect(freshTerms.taker).toEqual(hex.decode(solverPublicKey))
-      const compiled = offerVtxoScript(freshTerms, arkade.ctx.wallet.arkServerPublicKey, RFQ_ASSET_SWAP_DIRECTED_NONCE)
+      const compiled = offerVtxoScript(
+        freshTerms,
+        arkade.ctx.wallet.arkServerPublicKey,
+        RFQ_ASSET_SWAP_DIRECTED_NONCE_V2,
+      )
       const baseline = offerVtxoScript(
         { ...freshTerms, nonce: undefined },
         arkade.ctx.wallet.arkServerPublicKey,
