@@ -3,7 +3,7 @@
  * arkd gates, and the bytes it posts. The Taxi's server path is replayed offline through the
  * 2.0.0 client's own seal, sign and prepare; its app admission and arkd are not.
  */
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { schnorr } from '@noble/curves/secp256k1.js'
 import { base64, hex } from '@scure/base'
 import {
@@ -195,6 +195,8 @@ describe('the carrier fill settle', () => {
     over: (opened: AssetRfqSwapStore) => Partial<TaxiCarrierSettleDeps> = () => ({}),
   ) => {
     const store = await AssetRfqSwapStore.open(':memory:', () => 1_000)
+    // The native handle must go even when an assertion below never reaches its own close.
+    onTestFinished(() => store.close())
     const carrierTerms = {
       mode: 'recycle' as const,
       quoteId: 'q-1',
