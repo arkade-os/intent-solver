@@ -43,11 +43,13 @@
 
 import type { DirectFillParentProof, DirectFillRevert } from './offerFills.js'
 import {
+  CarrierAttemptPhaseError,
   decodeCarrierAttempt,
   decodeCarrierAttemptOrNull,
   detachJsonObject,
   encodeCarrierAttempt,
   type CarrierAttempt,
+  type JsonObject,
 } from './carrierAttempt.js'
 import { betterSqliteDriver, type SqlDriver } from './driver.js'
 import {
@@ -201,6 +203,18 @@ export interface AssetRfqQuoteRecord {
 export interface CarrierAttemptRecord {
   row: AssetRfqSwapRow
   attempt: CarrierAttempt
+}
+
+/** An attempt whose phase this build cannot read. Its pins are restorable; nothing else about it is. */
+export interface QuarantinedCarrierAttempt {
+  id: string
+  snapshot: JsonObject
+  reason: string
+}
+
+export interface UnresolvedCarrierAttempts {
+  records: CarrierAttemptRecord[]
+  quarantined: QuarantinedCarrierAttempt[]
 }
 
 const decimal = (value: unknown, field: string): bigint => {
@@ -842,16 +856,28 @@ export class AssetRfqSwapStore extends BaseSwapStore<AssetRfqSwapRow, AssetRfqSw
   }
 
   /** Not NON_TERMINAL: a stuck parent, or a settled attempt whose parent is not yet filled, is still ambiguous. */
-  async listUnresolvedCarrierAttempts(): Promise<CarrierAttemptRecord[]> {
+  async listUnresolvedCarrierAttempts(): Promise<UnresolvedCarrierAttempts> {
     const records: CarrierAttemptRecord[] = []
+    const quarantined: QuarantinedCarrierAttempt[] = []
     for (const raw of await this.driver.all<Raw>(sql.unresolvedCarrierAttempts)) {
-      const attempt = decodeCarrierAttempt(raw.carrier_attempt)
+      const id = String(raw.id)
+      let attempt: CarrierAttempt
+      try {
+        attempt = decodeCarrierAttempt(raw.carrier_attempt)
+      } catch (cause) {
+        // Only an unreadable phase leaves the pinned inputs knowable; anything else fails closed.
+        if (!(cause instanceof CarrierAttemptPhaseError)) {
+          throw new Error(`asset_rfq_swap row ${id} has an unreadable carrier attempt`, { cause })
+        }
+        quarantined.push({ id, snapshot: cause.snapshot, reason: cause.message })
+        continue
+      }
       if (attempt.phase === 'not_submitted' || attempt.phase === 'cancelled') continue
       const row = toRow(raw)
       if (attempt.phase === 'settled' && row.state === 'filled') continue
       records.push({ row, attempt })
     }
-    return records
+    return { records, quarantined }
   }
 
   private async casCarrierAttempt(id: string, expected: CarrierAttempt, next: CarrierAttempt): Promise<boolean> {

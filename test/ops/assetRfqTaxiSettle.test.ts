@@ -351,14 +351,35 @@ describe('the carrier fill settle', () => {
     const { store, coin } = await submitted()
     const reserve = vi.fn(() => () => {})
     const pins = createCarrierPinLedger()
+    const unresolved = await store.listUnresolvedCarrierAttempts()
+    const quarantinedInputs = [{ txid: '7f'.repeat(32), vout: 3 }]
     const restored = await restoreCarrierAttemptPins({
-      attempts: () => store.listUnresolvedCarrierAttempts(),
+      attempts: async () => unresolved.records,
+      quarantined: [{ id: 'unreadable', snapshot: { inputs: quarantinedInputs }, reason: 'phase unknown' }],
       reserve,
       pins,
     })
-    expect(restored).toEqual(['row'])
+    expect(restored).toEqual(['row', 'unreadable'])
     expect(reserve).toHaveBeenCalledWith([{ txid: coin.txid, vout: coin.vout }])
+    expect(reserve).toHaveBeenCalledWith(quarantinedInputs)
     expect(pins.heldFor('row')).toHaveLength(1)
+    expect(pins.heldFor('unreadable')).toHaveLength(1)
+    await store.close()
+  })
+
+  it('pins nothing at all when a quarantined row does not name its inputs either', async () => {
+    const { store } = await submitted()
+    const pins = createCarrierPinLedger()
+    const unresolved = await store.listUnresolvedCarrierAttempts()
+    await expect(
+      restoreCarrierAttemptPins({
+        attempts: async () => unresolved.records,
+        quarantined: [{ id: 'unreadable', snapshot: {}, reason: 'phase unknown' }],
+        reserve: () => () => {},
+        pins,
+      }),
+    ).rejects.toThrow('unreadable')
+    expect(pins.heldFor('row')).toHaveLength(0)
     await store.close()
   })
 

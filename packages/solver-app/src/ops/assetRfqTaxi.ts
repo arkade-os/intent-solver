@@ -13,7 +13,7 @@ import type { EsploraClient } from '@arkade-os/solver-rails-esplora/esplora.js'
 import { RateLimiter } from '@arkade-os/solver-core/core/rateLimit.js'
 import { nowSeconds } from '@arkade-os/solver-core/util/poll.js'
 import { createPinnedTaxiFetch, guardedTaxiFetch, normalizeTaxiUrl, type TaxiUrlPolicy } from './taxiUrlGuard.js'
-import type { CarrierAttemptRecord } from '@arkade-os/solver-corridors/db/assetRfqSwaps.js'
+import type { CarrierAttemptRecord, QuarantinedCarrierAttempt } from '@arkade-os/solver-corridors/db/assetRfqSwaps.js'
 import { outpointKey, usableSatsOf } from '@arkade-os/solver-arkade/arkade/lockupFunding.js'
 import type { ReleaseReservation } from '@arkade-os/solver-arkade/arkade/reservations.js'
 import type { JsonObject } from '@arkade-os/solver-corridors/db/carrierAttempt.js'
@@ -498,14 +498,18 @@ export const taxiReceiveCarrier = async (deps: TaxiCarrierComposition): Promise<
 /** Restore unresolved pins before any tick; liability survives process-local reservations. */
 export const restoreCarrierAttemptPins = async (deps: {
   attempts: () => Promise<readonly CarrierAttemptRecord[]>
+  /** Pinned like any other row, and left out of every replay: only the phase is unreadable. */
+  quarantined?: readonly QuarantinedCarrierAttempt[]
   reserve: (outpoints: readonly CarrierOutpoint[]) => ReleaseReservation
   pins: CarrierPinLedger
 }): Promise<readonly string[]> => {
   const records = await deps.attempts()
-  const pinned = records.map(({ row, attempt }) => ({
-    id: row.id,
-    inputs: decodeCarrierAttemptInputs(attempt.snapshot, row.id),
-  }))
+  const named = [
+    ...records.map(({ row, attempt }) => ({ id: row.id, snapshot: attempt.snapshot })),
+    ...(deps.quarantined ?? []),
+  ]
+  // Decoded in full before anything is pinned, so an undecodable row leaves spending disabled.
+  const pinned = named.map(({ id, snapshot }) => ({ id, inputs: decodeCarrierAttemptInputs(snapshot, id) }))
   for (const { id, inputs } of pinned) deps.pins.adopt(id, deps.reserve(inputs))
   return pinned.map(({ id }) => id)
 }

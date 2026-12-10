@@ -1002,11 +1002,15 @@ export const createServices = async (
   const carrierPins = createCarrierPinLedger()
   const unresolvedAttempts = await assetRfqStore.listUnresolvedCarrierAttempts()
   const repinned = await restoreCarrierAttemptPins({
-    attempts: async () => unresolvedAttempts,
+    attempts: async () => unresolvedAttempts.records,
+    quarantined: unresolvedAttempts.quarantined,
     reserve: (outpoints) => arkade.reservations.reserve(outpoints),
     pins: carrierPins,
   })
   if (repinned.length > 0) log(`receive carrier: re-pinned the inputs of ${repinned.length} unresolved attempt(s)`)
+  for (const { id, reason } of unresolvedAttempts.quarantined) {
+    log(`receive carrier: quarantined asset_rfq_swap row ${id}, pinned and never replayed: ${reason}`)
+  }
   let receiveCarrierQuotes: Awaited<ReturnType<typeof taxiReceiveCarrierFor>> | undefined
   if (config.taxiUrl) {
     const allowPrivate = process.env.TAXI_RECEIVER_ALLOW_PRIVATE === '1'
@@ -1024,7 +1028,9 @@ export const createServices = async (
       offerHex: quotedOfferHexFor(assetRfqDerivation),
       pins: carrierPins,
       // Replayed once after a restart, as a lost reply is: the Taxi answers a same-terms repeat idempotently.
-      unanswered: unresolvedAttempts.filter(({ attempt }) => attempt.phase === 'submitting').map(({ row }) => row.id),
+      unanswered: unresolvedAttempts.records
+        .filter(({ attempt }) => attempt.phase === 'submitting')
+        .map(({ row }) => row.id),
     })
   }
   const receiveCarrierObserver = receiveCarrierQuotes
