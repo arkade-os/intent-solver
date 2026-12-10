@@ -49,7 +49,9 @@ export const esploraChainTip = (
 
   return {
     async height(): Promise<number> {
-      if (cached && now() - cached.readAt < cacheMs) return cached.height
+      const age = cached ? now() - cached.readAt : Infinity
+      // A clock stepped back gives a negative age, which proves nothing about freshness.
+      if (cached && age >= 0 && age < cacheMs) return cached.height
       inFlight ??= (async () => {
         try {
           const raw = (await client.getText('/blocks/tip/height')).trim()
