@@ -50,6 +50,30 @@ describe('esploraChainTip', () => {
     expect(await tip.height()).toBe(900)
   })
 
+  it('re-reads after the clock steps back instead of serving the old reading', async () => {
+    let now = 60_000
+    let height = 812
+    const getText = vi.fn(async () => String(height))
+    const tip = esploraChainTip(client(getText), { now: () => now })
+    expect(await tip.height()).toBe(812)
+    height = 900
+    now = 1_000
+    expect(await tip.height()).toBe(900)
+  })
+
+  it('never serves a cached reading when caching is off, even after the clock steps back', async () => {
+    let now = 60_000
+    let height = 812
+    const tip = esploraChainTip(
+      client(async () => String(height)),
+      { cacheMs: 0, now: () => now },
+    )
+    expect(await tip.height()).toBe(812)
+    height = 900
+    now = 1_000
+    expect(await tip.height()).toBe(900)
+  })
+
   it.each(['', 'not-a-height', '0', '-1', '812.5'])('throws rather than returning %s as a height', async (raw) => {
     // A NaN height silently makes every `tipHeight >= locktime` comparison false,
     // so every refund would look permanently unripe and nothing would ever be
