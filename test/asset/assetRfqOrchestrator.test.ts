@@ -1643,7 +1643,7 @@ describe('a carrier fill', () => {
     reconcile: vi.fn(async () => ({ status: 'pending' as const })),
     ...over,
   })
-  const funded = async (carrier: ReceiveCarrierQuotes) => {
+  const funded = async (carrier: ReceiveCarrierQuotes, over: Partial<AssetRfqDeps> = {}) => {
     const settle = vi.fn(async () => 'fa'.repeat(32))
     const built = await harness({
       receiveCarrierQuotes: carrier,
@@ -1651,6 +1651,7 @@ describe('a carrier fill', () => {
       settle,
       newId: sequentialIds(),
       deriveOffer: perClientOffer,
+      ...over,
     })
     expect(await built.service.quote(receiverRequest())).toMatchObject({ accepted: true })
     await built.service.tick('swap-1')
@@ -1804,6 +1805,41 @@ describe('a carrier fill', () => {
       failureReason: 'not filled: receive-carrier adapter unavailable',
     })
     expect(reconcile).not.toHaveBeenCalled()
+  })
+
+  it('keeps the row retryable when the inventory read throws, and fills it once the read answers', async () => {
+    let unreadable = true
+    const errors: unknown[] = []
+    const carrier = adapter({
+      // Admission read only, so the quote lands and it is the FILL-time read that fails.
+      available: async (read) => {
+        if (unreadable && !read.admission) throw new Error('the Taxi rate budget refused the read')
+        return { inventory: new Map([[ASSET_A, 10n ** 18n]]), verified: quoteOf() }
+      },
+      settle: vi.fn(async () => ({ status: 'settled' as const, txid: 'fb'.repeat(32) })),
+    })
+    const { service, store } = await funded(carrier, { onError: (_id, error) => void errors.push(error) })
+    await service.tick('swap-1')
+    expect(await store.get('swap-1')).toMatchObject({ state: 'funded', failureReason: null })
+    expect(errors.map((error) => (error as Error).message)).toEqual(['the Taxi rate budget refused the read'])
+    unreadable = false
+    await service.tick('swap-1')
+    expect(await store.get('swap-1')).toMatchObject({ state: 'filled', fillTxid: 'fb'.repeat(32) })
+  })
+
+  it('refuses a row whose inventory never became readable once the quote has lapsed', async () => {
+    const carrier = adapter({
+      available: async (read) => {
+        if (!read.admission) throw new Error('the Taxi rate budget refused the read')
+        return { inventory: new Map([[ASSET_A, 10n ** 18n]]), verified: quoteOf() }
+      },
+    })
+    const { service, store, tick } = await funded(carrier, { onError: () => {} })
+    await service.tick('swap-1')
+    expect((await store.get('swap-1')).state).toBe('funded')
+    tick(1_031)
+    await service.tick('swap-1')
+    expect(await store.get('swap-1')).toMatchObject({ state: 'refused', failureReason: 'not filled: quote_expired' })
   })
 })
 

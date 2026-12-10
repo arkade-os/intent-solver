@@ -756,23 +756,22 @@ export class AssetRfqSwapService {
       this.findDeposit(row),
       carrier ? this.carrierFillInventory(row, carrier) : this.deps.balance(),
     ])
-    if (available === null) {
-      await this.deps.store.fail(row.id, 'funded', 'not filled: receive-carrier inventory unavailable')
-      return
-    }
     const decision = evaluateAssetFill({
       toAmount: row.toAmount,
       toAssetId: row.toAssetId,
       fromAmount: row.fromAmount,
       depositedAmount: deposit ? heldOf(deposit, row.fromAssetId) : 0n,
-      available,
+      // Fails CLOSED when the read threw. `inventory` is not nullable, so a `null` proves nothing.
+      available: available ?? new Map(),
       now: this.now(),
       validUntil: row.validUntil,
     })
     if (!decision.fill) {
       // Nothing has been submitted, so every refusal here is clean: the row
       // ends `refused` and the client's deposit — which was never ours —
-      // remains its own to reclaim with `cancel`.
+      // remains its own to reclaim with `cancel`. Except a shortage nothing proved: the read's
+      // own failure is no answer about this row, and `validUntil` above bounds the re-asking.
+      if (available === null && decision.reason === 'insufficient_inventory') return
       await this.deps.store.fail(row.id, 'funded', `not filled: ${decision.reason}`)
       return
     }
