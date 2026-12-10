@@ -1,7 +1,7 @@
 /**
  * The directed carrier fill: the offer it rebuilds from, the taker's pre-signature on the deposit
- * the Taxi gates, and the bytes it posts. The Taxi's server path is replayed offline through the
- * 1.1.0 client's own seal, sign and prepare; its app admission, the emulator and arkd are not.
+ * arkd gates, and the bytes it posts. The Taxi's server path is replayed offline through the
+ * 2.0.0 client's own seal, sign and prepare; its app admission and arkd are not.
  */
 import { describe, expect, it, vi } from 'vitest'
 import { schnorr } from '@noble/curves/secp256k1.js'
@@ -40,13 +40,12 @@ import type { CarrierAttempt } from '@arkade-os/solver-corridors/db/carrierAttem
 
 const seed = (n: number) => new Uint8Array(32).fill(n)
 const SERVER_KEY = schnorr.getPublicKey(seed(0x59))
-const EMULATOR_KEY = schnorr.getPublicKey(seed(0x5a))
 const solver = SingleKey.fromPrivateKey(seed(0x53))
 const taxi = SingleKey.fromPrivateKey(seed(0x54))
 const solverKey = schnorr.getPublicKey(seed(0x53))
 const taxiKey = schnorr.getPublicKey(seed(0x54))
 const GATE_SCRIPT = new Uint8Array([0x51])
-const gateKey = arkade.computeArkadeScriptPublicKey(EMULATOR_KEY, GATE_SCRIPT)
+const gateKey = arkade.computeArkadeScriptPublicKey(SERVER_KEY, GATE_SCRIPT)
 const CHECKPOINT = CSVMultisigTapscript.encode({
   timelock: { type: 'blocks', value: 10n },
   pubkeys: [SERVER_KEY],
@@ -76,9 +75,9 @@ const spendEdge = (leaf: Uint8Array, n: number) => {
   return { checkpoint, input }
 }
 
-/** offer-fill/1: the directed deposit the Taxi gates, the solver's funding and the Taxi's carrier. */
+/** offer-fill/1: the v2 deposit arkd gates, [taker, OP⊕fulfill], the solver's funding and the Taxi's carrier. */
 /** `paid` pays the maker its dust and asset, and the solver its proceeds, as a real fill does. */
-const directedFill = (depositKeys = [solverKey, SERVER_KEY, gateKey], paid = false): JointGraph => {
+const directedFill = (depositKeys = [solverKey, gateKey], paid = false): JointGraph => {
   const edges = [
     spendEdge(MultisigTapscript.encode({ pubkeys: depositKeys }).script, 0x71),
     spendEdge(MultisigTapscript.encode({ pubkeys: [solverKey, SERVER_KEY] }).script, 0x72),
@@ -124,7 +123,7 @@ describe('the offer a Taxi fill rebuilds from', () => {
     exitDelay: offerExitDelay(605_184),
     taker: solverKey,
   }
-  it.each([RFQ_ASSET_SWAP_DIRECTED, RFQ_ASSET_SWAP_DIRECTED_NONCE])(
+  it.each([RFQ_ASSET_SWAP_DIRECTED, RFQ_ASSET_SWAP_DIRECTED_NONCE, RFQ_ASSET_SWAP_DIRECTED_NONCE_V2])(
     'is the %s offer the row was quoted on, taker included',
     (contractVersion) => {
       const terms = {
@@ -155,7 +154,7 @@ describe('the offer a Taxi fill rebuilds from', () => {
         ),
       ).toBe(row.offerPkScript)
       expect(offer.taker).toEqual(solverKey)
-      expect(offer.nonce !== undefined).toBe(contractVersion === RFQ_ASSET_SWAP_DIRECTED_NONCE)
+      expect(offer.nonce !== undefined).toBe(contractVersion !== RFQ_ASSET_SWAP_DIRECTED)
       expect(() => quotedOfferHexFor(derivation)({ ...row, toAmount: 1n })).toThrow('derive')
     },
   )
@@ -178,7 +177,7 @@ describe('the carrier fill signer', () => {
   })
 
   it('refuses a deposit whose fulfill leaf does not name this solver', async () => {
-    await expect(carrierFillSigner(solver)(directedFill([taxiKey, SERVER_KEY, gateKey]))).rejects.toThrow('taker')
+    await expect(carrierFillSigner(solver)(directedFill([taxiKey, gateKey]))).rejects.toThrow('taker')
   })
 })
 

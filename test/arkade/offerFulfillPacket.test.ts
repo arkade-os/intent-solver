@@ -855,23 +855,22 @@ describe('a directed deposit', () => {
     await fulfillOffer(ctx([fundingCoin(80_000)]), 'http://emulator.test', directed(takerKey), deposit())
 
     expect(vi.mocked(fillOffer).mock.calls[0]![2]).toMatchObject({ version: RFQ_ASSET_SWAP_DIRECTED, taker: takerKey })
-    // The leaf the Taxi carrier signer pre-signs as taker: one fulfill leaf, [taker, server, emulator].
-    const leaf = Transaction.fromPSBT(base64.decode(state.arkTx!)).getInput(0).tapLeafScript!
-    expect(leaf).toHaveLength(1)
-    const keys = MultisigTapscript.decode(scriptFromTapLeafScript(leaf[0]!)).params.pubkeys.map((key) =>
-      hex.encode(key),
-    )
-    expect(keys).toHaveLength(3)
-    expect(keys.slice(0, 2)).toEqual([hex.encode(takerKey), hex.encode(SERVER_KEY)])
   })
 
-  it('submits a single-key nonce fill to arkd, never to the emulator', async () => {
+  it('submits a v2 fill to arkd through [taker, OP⊕fulfill], the leaf the Taxi carrier signer pre-signs', async () => {
     await expect(
       fulfillOffer(ctx([fundingCoin(80_000)]), 'http://emulator.test', v2Offer(), deposit()),
     ).rejects.toThrow('stub arkd refuses')
 
-    expect(state.arkdTx).toBeDefined()
     expect(state.emulatorSubmits).toBe(0)
+    const arkTx = Transaction.fromPSBT(base64.decode(state.arkdTx!))
+    const leaf = arkTx.getInput(0).tapLeafScript!
+    expect(leaf).toHaveLength(1)
+    const [fulfill] = Extension.fromTx(arkTx).getEmulatorPacket()!.entries
+    expect(MultisigTapscript.decode(scriptFromTapLeafScript(leaf[0]!)).params.pubkeys.map(hex.encode)).toEqual([
+      hex.encode(takerKey),
+      hex.encode(arkade.computeArkadeScriptPublicKey(SERVER_KEY, fulfill!.script)),
+    ])
   })
 
   it('refuses a deposit quoted for another taker above the latch, sending nothing', async () => {
