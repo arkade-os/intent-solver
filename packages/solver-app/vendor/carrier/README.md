@@ -22,7 +22,7 @@ Check an archive:
 
 ```sh
 sha256sum packages/solver-app/vendor/carrier/*.tgz
-openssl dgst -sha512 -binary <archive> | base64   # prefix sha512-, compare with pnpm-lock.yaml
+for f in packages/solver-app/vendor/carrier/*.tgz; do echo "$f sha512-$(openssl dgst -sha512 -binary "$f" | openssl base64 -A)"; done   # compare with pnpm-lock.yaml
 ```
 
 Rebuild them from the Taxi commit:

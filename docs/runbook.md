@@ -1799,6 +1799,16 @@ internally anyway.
 pnpm test:e2e
 ```
 
+`assetRfqTaxi.e2e.test.ts` needs a funded Taxi, so on a stack without one pass
+the other files by name (`pnpm test:e2e <file>...`). To run it, stand up the
+`taxi` group of `.github/e2e-groups.json` as `.github/workflows/e2e.yml` does:
+build `arkade-taxi:regtest` from its `taxiRef`; start arkade-regtest at its
+`regtestRef` with `--env .env.taxi`, `ARKD_SESSION_DURATION=10` and profiles
+`emulator,nostr,taxi`; mint with `scripts/regtest-mint-asset.mjs 1000000 ARFQ`,
+then `scripts/regtest-settle.mjs`; and `pnpm build`, since the test spawns
+`packages/solver-app/dist/cli.js`. Then run `pnpm test:e2e assetRfqTaxi`.
+`TAXI_URL` and `TAXI_ADMIN_URL` default to `http://localhost:8080` and `:8081`.
+
 `pnpm test` is `vitest run --exclude test/e2e`, so the unit suite is unaffected
 by anything here. `.github/workflows/e2e.yml` stands its own arkade-regtest stack
 up, provisions a throwaway Arkade wallet and runs every file — on every PR, on

@@ -2,12 +2,12 @@
  * E2E — cancel-by-conflict against a real arkd: a `submitting` attempt past both deadlines
  * spends its pinned coins back to the solver, and its pin is freed only once the conflict's `txid:0` is
  * indexed. No Taxi runs here, so the attempt is seeded from real wallet coins; the clock is injected.
- * Needs arkd, the emulator, spendable sats and a minted asset. Run: `pnpm test:e2e`.
+ * Needs arkd, the emulator, spendable sats and a minted asset. Run: `pnpm test:e2e assetRfqCarrierConflict`.
  */
 
 import { randomBytes, randomInt } from 'node:crypto'
 import { join } from 'node:path'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest'
 import { base64, hex } from '@scure/base'
 import { schnorr } from '@noble/curves/secp256k1.js'
 import { ArkAddress, buildOffchainTx, DefaultVtxo, matchServerCheckpoints } from '@arkade-os/sdk'
@@ -135,6 +135,11 @@ const fillOver = (coin: CarrierCoin) => {
 const seed = async (coin: CarrierCoin) => {
   const store = await AssetRfqSwapStore.open(join(dir, `conflict-${randomBytes(6).toString('hex')}.sqlite`))
   const id = `conflict-${randomBytes(6).toString('hex')}`
+  const pins = createCarrierPinLedger()
+  onTestFinished(async () => {
+    for (const pin of pins.heldFor(id)) pin.release()
+    await store.close()
+  })
   const deadline = nowSeconds()
   const dust = arkade.ctx.dustSats
   const fill = fillOver(coin)
@@ -191,7 +196,6 @@ const seed = async (coin: CarrierCoin) => {
   ).toBe(true)
   expect(await store.markCarrierAttemptSubmitting(id, (await store.readCarrierAttempt(id))!)).toBe(true)
 
-  const pins = createCarrierPinLedger()
   pins.adopt(id, arkade.ctx.reservations.reserve(pinned))
   return { store, id, pins, due: deadline + CARRIER_CONFLICT_AFTER_SECONDS }
 }
@@ -262,7 +266,6 @@ const cancelByConflict = async (coin: CarrierCoin) => {
   const spent = vtxos.find((vtxo) => vtxo.txid === coin.txid && vtxo.vout === coin.vout)
   expect(spent?.arkTxId).toBe(conflict.txid)
   expect(conflict.checkpoint_txids).toContain(spent?.spentBy)
-  await store.close()
   return landed
 }
 

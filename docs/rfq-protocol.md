@@ -587,6 +587,13 @@ requires a new version identifier.
   `quote_id` on a recycle), with `expires_at` never later than `valid_until`.
   A recycle quote's `valid_until` also stops 30 seconds short of the Taxi
   quote's expiry, the time a fill needs after the deposit lands.
+- On `recycle_receiver`, `to_amount` is what the solver delivers into the
+  payee's Taxi receive covenant. The receiver fare in the payee's Taxi quote is
+  the payee's to pay its Taxi at claim and is not netted into this quote: an
+  asset fare comes out of the delivery, so the payee nets `to_amount` less that
+  fare. A client wanting an exact net payout requests exact-out with `amount`
+  raised by that fare. An asset fare not below `to_amount` is refused as
+  `pricing_unavailable`.
 - The Arkade asset corridor serves `amount_side: "to"` as well as `"from"`.
   Exact-out resolves `from_amount` to the LEAST input whose exact-in payout
   reaches the requested `to_amount`, so the two sides share one rounding

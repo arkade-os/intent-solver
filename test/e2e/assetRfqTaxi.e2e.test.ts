@@ -444,7 +444,7 @@ afterAll(async () => {
   try {
     if (originalTaxiRules) await patchTaxiRules(originalTaxiRules)
   } finally {
-    if (daemon && daemon.exitCode === null) {
+    if (daemon && daemon.exitCode === null && daemon.signalCode === null) {
       daemon.kill('SIGTERM')
       await new Promise<void>((resolve) => daemon.once('exit', () => resolve()))
     }
@@ -563,11 +563,6 @@ describe('running solver to Taxi on regtest', () => {
           { cause: error },
         )
       })
-      // A lost reply may be replayed once, never re-signed: every POST carried the same bytes.
-      expect(new Set(fillBodies).size).toBe(1)
-      expect(fillBodies.length).toBeLessThanOrEqual(2)
-      expect(acceptedFills).toBe(fillBodies.length)
-      expect(droppedFillReplies).toBe(fillBodies.length)
       const status = await taxi.status(claim.transferId)
       const transfer = await taxi.verifyIncomingClaim(
         claim,
@@ -725,6 +720,10 @@ describe('running solver to Taxi on regtest', () => {
         )
         expect(status).toMatchObject({ type: 'rfq_status', state: 'settled' })
         expect(status?.profile['fill_txid']).toMatch(/^[0-9a-f]{64}$/)
+        expect(new Set(fillBodies).size).toBe(1)
+        expect(fillBodies.length).toBeLessThanOrEqual(2)
+        expect(acceptedFills).toBe(fillBodies.length)
+        expect(droppedFillReplies).toBe(fillBodies.length)
         // The Taxi gates the deposit but cannot sign as its taker: the posted graph carried this solver's signature.
         expect(await depositSigners(rfqId)).toEqual({ ark: [solverPublicKey], checkpoint: [solverPublicKey] })
         console.log(
