@@ -1005,7 +1005,6 @@ export const createServices = async (
     pins: carrierPins,
   })
   if (repinned.length > 0) log(`receive carrier: re-pinned the inputs of ${repinned.length} unresolved attempt(s)`)
-  // OFF unless TAXI_URL is set: without it recycle carriers are refused before quoting; purchase needs no Taxi.
   let receiveCarrierQuotes: Awaited<ReturnType<typeof taxiReceiveCarrierFor>> | undefined
   if (config.taxiUrl) {
     const allowPrivate = process.env.TAXI_RECEIVER_ALLOW_PRIVATE === '1'
@@ -1018,9 +1017,8 @@ export const createServices = async (
       policy: { isMainnet: config.arkade.isMainnet, allowPrivate },
       quoteValiditySeconds: policy.assetQuoteValiditySeconds,
       // Uncached, unlike the shared tip: a new block can move the input expiry floor.
-      tipHeight: config.chainTipEsploraUrl
-        ? carrierChainTip(createEsploraClient(config.chainTipEsploraUrl)).height
-        : undefined,
+      tipHeight: carrierChainTip(createEsploraClient(resolveOnchainEsploraUrl(config, config.chainTipEsploraUrl)))
+        .height,
       offerHex: quotedOfferHexFor(assetRfqDerivation),
       pins: carrierPins,
       // Replayed once after a restart, as a lost reply is: the Taxi answers a same-terms repeat idempotently.
@@ -1047,7 +1045,6 @@ export const createServices = async (
     },
     depositAt: async (offerPkScript, depositLeg, acceptDeposit) =>
       largestOfferOutpoint(await liveOfferOutpoints(arkade, offerPkScript), depositLeg, acceptDeposit),
-    // The coins a fill could select, read fresh per decision: a journal-pinned coin is not inventory.
     balance: () => offerInventoryFor(arkade),
     fetchPrice: createPriceFeed(),
     settle: quotedOfferSettleFor({
@@ -1793,6 +1790,7 @@ export const createServices = async (
             await runtimeRebalance?.close()
           },
         ],
+        ['assetRfqService', () => assetRfqService.stop()],
         // An in-flight rebalance can post its final notice while closing.
         ['notifier', () => notifier.flush()],
         ['railWatch', () => railWatch?.stop()],
@@ -1801,7 +1799,6 @@ export const createServices = async (
         ['onchainStore', () => onchainStore.close()],
         ['receiveStore', () => receiveStore.close()],
         ['offerStore', () => offerStore?.close()],
-        ['assetRfqService', () => assetRfqService.stop()],
         ['assetRfqStore', () => assetRfqStore.close()],
         ['adminStore', () => adminStore.close()],
         ['arkade', () => arkade.close()],

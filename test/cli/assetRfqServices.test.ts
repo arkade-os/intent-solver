@@ -10,6 +10,8 @@
  * configured markets really do become registered corridors — is, at the bottom.
  */
 import { describe, it, expect } from 'vitest'
+import { ESPLORA_URL } from '@arkade-os/sdk'
+import { resolveOnchainEsploraUrl } from '@arkade-os/solver-app/config.js'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
@@ -361,5 +363,33 @@ describe('createServices — the Taxi receive carrier', () => {
     expect(source).toMatch(
       /unanswered: \(await assetRfqStore\.listUnresolvedCarrierAttempts\(\)\)\s*\.filter\(\(\{ attempt \}\) => attempt\.phase === 'submitting'\)/,
     )
+  })
+
+  it('reads a height-typed carrier tip, uncached, from the chain-tip URL the deadlines use', () => {
+    const source = body()
+    const call = source.slice(source.indexOf('receiveCarrierQuotes = await taxiReceiveCarrierFor('))
+    const tip = call.slice(call.indexOf('tipHeight:') + 'tipHeight:'.length, call.indexOf('offerHex:')).trim()
+    for (const [chainTipEsploraUrl, url] of [
+      [undefined, ESPLORA_URL.regtest],
+      ['http://tip.example/api', 'http://tip.example/api'],
+    ]) {
+      const read: string[] = []
+      const height = runInNewContext(`(${tip.replace(/,$/, '')})`, {
+        config: { network: 'regtest', lnd: null, chainTipEsploraUrl },
+        resolveOnchainEsploraUrl,
+        createEsploraClient: (at: string) => read.push(at),
+        carrierChainTip: () => ({ height: 'uncached' }),
+      })
+      expect(height).toBe('uncached')
+      expect(read).toEqual([url])
+    }
+  })
+
+  it('drains carrier work before the notifier flushes and the shared swap file closes', () => {
+    const source = body()
+    const drain = source.indexOf("['assetRfqService', () => assetRfqService.stop()]")
+    expect(drain).toBeGreaterThan(0)
+    expect(drain).toBeLessThan(source.indexOf("['notifier', () => notifier.flush()]"))
+    expect(drain).toBeLessThan(source.indexOf("['store', () => store.close()]"))
   })
 })
