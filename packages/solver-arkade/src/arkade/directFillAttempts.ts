@@ -61,9 +61,18 @@ const TXID = /^[0-9a-f]{64}$/
 const outpointValid = (coin: DirectFillOutpoint): boolean =>
   typeof coin?.txid === 'string' && TXID.test(coin.txid) && Number.isSafeInteger(coin.vout) && coin.vout >= 0
 
+interface AttemptRow {
+  id: string
+  wallet_identity: string
+  deposit: string
+  acknowledged: number
+  body: string
+}
+
 export class DirectFillAttempts {
   private readonly pins = new Map<string, ReleaseReservation>()
   private readonly active = new Set<string>()
+  private readonly damaged = new Map<string, string>()
 
   private constructor(
     private readonly db: SQLExecutor,
@@ -93,13 +102,7 @@ export class DirectFillAttempts {
     return store
   }
 
-  private parse(row: {
-    id: string
-    wallet_identity: string
-    deposit: string
-    acknowledged: number
-    body: string
-  }): DirectFillAttempt {
+  private parse(row: AttemptRow): DirectFillAttempt {
     const attempt = JSON.parse(row.body) as DirectFillAttempt
     if (
       row.wallet_identity !== this.walletIdentity ||
@@ -185,13 +188,7 @@ export class DirectFillAttempts {
   }
 
   async read(key: string): Promise<DirectFillAttempt | undefined> {
-    const row = await this.db.get<{
-      id: string
-      wallet_identity: string
-      deposit: string
-      acknowledged: number
-      body: string
-    }>('SELECT * FROM direct_fill_attempt WHERE id = ?', [key])
+    const row = await this.db.get<AttemptRow>('SELECT * FROM direct_fill_attempt WHERE id = ?', [key])
     if (!row) return undefined
     // Pinned wherever it is read: a prepare that lost its read-back left a durable row unpinned.
     const attempt = this.parse(row)
@@ -201,23 +198,51 @@ export class DirectFillAttempts {
 
   async list(): Promise<DirectFillAttempt[]> {
     for (const [key, release] of this.pins) {
-      const stored = await this.read(key)
-      if (!stored) throw new Error(`direct fill ${key} pinned journal row vanished`)
-      if (stored.acknowledged) {
+      // The RAW row: only `acknowledged` decides a release, and a damaged row must keep its pin
+      // rather than throw here, where that would hold back every healthy attempt as well.
+      const row = await this.db.get<AttemptRow>('SELECT * FROM direct_fill_attempt WHERE id = ?', [key])
+      if (!row) throw new Error(`direct fill ${key} pinned journal row vanished`)
+      if (row.acknowledged === 1) {
         release()
         this.pins.delete(key)
+        this.damaged.delete(key)
       }
     }
-    const rows = await this.db.all<{
-      id: string
-      wallet_identity: string
-      deposit: string
-      acknowledged: number
-      body: string
-    }>('SELECT * FROM direct_fill_attempt WHERE acknowledged = 0 ORDER BY id')
-    const attempts = rows.map((row) => this.parse(row))
+    const rows = await this.db.all<AttemptRow>('SELECT * FROM direct_fill_attempt WHERE acknowledged = 0 ORDER BY id')
+    const attempts: DirectFillAttempt[] = []
+    for (const row of rows) {
+      try {
+        const attempt = this.parse(row)
+        this.damaged.delete(row.id)
+        attempts.push(attempt)
+      } catch (error) {
+        // ISOLATED, not fatal: one row the validation refuses would otherwise stop every other
+        // attempt from recovering, and stop the wallet from opening at all.
+        this.damaged.set(row.id, error instanceof Error ? error.message : String(error))
+        this.pinDamaged(row)
+      }
+    }
     for (const attempt of attempts) this.pin(attempt)
     return attempts
+  }
+
+  /** What the validation refused, by row id. Their inputs stay reserved: a row nothing can read
+   * is not a row that proves its coins are free. */
+  invalid(): ReadonlyMap<string, string> {
+    return this.damaged
+  }
+
+  /**
+   * Hold a damaged row's inputs anyway. Fails CLOSED when the body cannot even name them: the
+   * alternative is a wallet spending coins an unreadable attempt may have committed.
+   */
+  private pinDamaged(row: AttemptRow): void {
+    if (this.pins.has(row.id)) return
+    const funding = (JSON.parse(row.body) as DirectFillAttempt | null)?.funding
+    if (!Array.isArray(funding) || funding.length === 0 || !funding.every(outpointValid)) {
+      throw new Error(`direct fill ${row.id} is damaged beyond naming the inputs it holds`)
+    }
+    this.pins.set(row.id, this.reservations.reserve(funding))
   }
 
   private pin(attempt: DirectFillAttempt): void {

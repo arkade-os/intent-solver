@@ -213,9 +213,13 @@ describe('durable direct-fill attempts', () => {
     const pins = createReservationLedger()
     await DirectFillAttempts.open(reopened, pins, identity('http://arkd.test'), script)
     expect(pins.reserved()).toEqual(new Set([`${funding[0]!.txid}:0`]))
-    await expect(
-      DirectFillAttempts.open(reopened, createReservationLedger(), identity('http://arkd.test/other'), script),
-    ).rejects.toThrow('invalid direct fill journal row')
+    const other = await DirectFillAttempts.open(
+      reopened,
+      createReservationLedger(),
+      identity('http://arkd.test/other'),
+      script,
+    )
+    expect([...other.invalid().values()]).toEqual(['invalid direct fill journal row offer:row'])
   })
 
   it('excludes an alternate parent and the same parent from reusing an unresolved deposit', async () => {
@@ -414,16 +418,51 @@ describe('durable direct-fill attempts', () => {
           JSON.stringify({ ...sent, phase: 'settled', outcomeTxid: 'ff'.repeat(32) }),
         ])
       }
-      await expect(
-        DirectFillAttempts.open(
-          db,
-          createReservationLedger(),
-          field === 'wallet identity' ? 'different' : 'wallet',
-          script,
-        ),
-      ).rejects.toThrow()
+      const pins = createReservationLedger()
+      const reopened = await DirectFillAttempts.open(
+        db,
+        pins,
+        field === 'wallet identity' ? 'different' : 'wallet',
+        script,
+      )
+      // Isolated rather than fatal, and never swept: nothing reads this row, nothing acts on it,
+      // and its inputs stay reserved because an unreadable row cannot prove its coins are free.
+      expect(await reopened.list()).toEqual([])
+      expect([...reopened.invalid().keys()]).toEqual(['offer:row'])
+      expect(pins.reserved().size).toBe(1)
+      await expect(reopened.read('offer:row')).rejects.toThrow()
     },
   )
+
+  it('refuses to open over a row that cannot even name the inputs it holds', async () => {
+    const { db } = database()
+    const store = await DirectFillAttempts.open(db, createReservationLedger(), 'wallet', script)
+    await submitting(store)
+    await db.run('UPDATE direct_fill_attempt SET body = ?', ['{"funding":[]}'])
+    await expect(DirectFillAttempts.open(db, createReservationLedger(), 'wallet', script)).rejects.toThrow(
+      'damaged beyond naming the inputs it holds',
+    )
+  })
+
+  it('sweeps the healthy attempts beside a row the validation refuses, and reports it', async () => {
+    const { db } = database()
+    const store = await DirectFillAttempts.open(db, createReservationLedger(), 'wallet', script)
+    await store.prepare(input)
+    await db.run('UPDATE direct_fill_attempt SET wallet_identity = ?', ['stale'])
+    const second = { ...input, parent: { kind: 'rfq' as const, id: 'healthy' } }
+    const pins = createReservationLedger()
+    const reopened = await DirectFillAttempts.open(db, pins, 'wallet', script)
+    await reopened.prepare({ ...second, deposit: { ...deposit, vout: 7 } })
+    reopened.finishInvocation('rfq:healthy')
+    const onError = vi.fn()
+    await recoveryFor(reopened, undefined, onError).sweep()
+    expect((await reopened.read('rfq:healthy'))?.phase).toBe('abandoned')
+    expect(onError).toHaveBeenCalledWith('offer:row', new Error(`invalid direct fill journal row offer:row`))
+    expect((await recoveryFor(reopened, undefined, onError).diagnostics()).invalid).toEqual([
+      { id: 'offer:row', error: 'invalid direct fill journal row offer:row' },
+    ])
+    expect(pins.reserved().size).toBe(1)
+  })
 
   it('does not acknowledge or release an unresolved attempt', async () => {
     const { db } = database()
@@ -708,6 +747,35 @@ describe('durable direct-fill attempts', () => {
     expect(ark.getPendingTxs).toHaveBeenCalledTimes(2)
   })
 
+  it('gives up an indexer read that never answers, so the sweep reaches the next row', async () => {
+    const { db } = database()
+    const pins = createReservationLedger()
+    const store = await DirectFillAttempts.open(db, pins, 'wallet', script)
+    await submitting(store)
+    store.finishInvocation('offer:row')
+    const onError = vi.fn()
+    const recovery = createDirectFillRecovery({
+      attempts: store,
+      parent: () => null,
+      // The FIRST read of a pass, before any arkd call: a stalled body here held `running` forever.
+      chain: { getVtxos: () => new Promise<never>(() => {}), getVirtualTxs: async () => ({ txs: [] }) },
+      graph: {
+        ark: { getPendingTxs: vi.fn(), submitTx: vi.fn(), finalizeTx: vi.fn() },
+        signer: solver,
+        serverKey,
+        solverKeys: [hex.encode(solverKey)],
+      },
+      coins: async () => [],
+      serverUnrollScript: unroll,
+      onError,
+      arkTimeoutMs: 20,
+    })
+    await recovery.sweep()
+    expect(onError).toHaveBeenCalledWith('offer:row', new Error('the indexer getVtxos did not answer within 20ms'))
+    expect((await store.list())[0]?.phase).toBe('submitting')
+    expect(pins.reserved().size).toBe(1)
+  })
+
   it('does not clean up a prepared attempt while its builder is active', async () => {
     const { db } = database()
     const pins = createReservationLedger()
@@ -759,6 +827,7 @@ describe('durable direct-fill attempts', () => {
           error: 'parent write lost',
         },
       ],
+      invalid: [],
     })
     await recovery.sweep()
     expect(parent.recoverDirectFill).toHaveBeenCalledTimes(2)
@@ -768,6 +837,6 @@ describe('durable direct-fill attempts', () => {
     )
     expect(pins.reserved().size).toBe(0)
     expect(await store.list()).toEqual([])
-    expect(await recovery.diagnostics()).toEqual({ unresolved: 0, attempts: [] })
+    expect(await recovery.diagnostics()).toEqual({ unresolved: 0, attempts: [], invalid: [] })
   })
 })

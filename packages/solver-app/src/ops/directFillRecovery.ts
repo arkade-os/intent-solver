@@ -10,6 +10,7 @@ import {
 import type { DirectFillRevert } from '@arkade-os/solver-corridors/db/offerFills.js'
 import {
   buildDirectFillConflict,
+  deadlined,
   directFillFinalized,
   DirectFillUnfinalizableError,
   recoverDirectFillGraph,
@@ -86,23 +87,20 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
   let running: Promise<void> | undefined
 
   const timeoutMs = deps.arkTimeoutMs ?? DIRECT_FILL_ARK_TIMEOUT_MS
-  const deadlined = <T>(call: string, work: Promise<T>): Promise<T> => {
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const deadline = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`arkd ${call} did not answer within ${timeoutMs}ms`)), timeoutMs)
-      timer.unref()
-    })
-    // The SDK exposes no cancellation handle, so the abandoned request still settles on its own.
-    void work.catch(() => {})
-    return Promise.race([work, deadline]).finally(() => clearTimeout(timer))
-  }
+  const bounded = <T>(call: string, work: Promise<T>): Promise<T> => deadlined(timeoutMs, call, work)
   const graphDeps: DirectFillGraphDeps = {
     ...deps.graph,
     ark: {
-      getPendingTxs: (intent) => deadlined('getPendingTxs', deps.graph.ark.getPendingTxs(intent)),
-      submitTx: (arkTx, checkpoints) => deadlined('submitTx', deps.graph.ark.submitTx(arkTx, checkpoints)),
-      finalizeTx: (arkTxid, final) => deadlined('finalizeTx', deps.graph.ark.finalizeTx(arkTxid, final)),
+      getPendingTxs: (intent) => bounded('arkd getPendingTxs', deps.graph.ark.getPendingTxs(intent)),
+      submitTx: (arkTx, checkpoints) => bounded('arkd submitTx', deps.graph.ark.submitTx(arkTx, checkpoints)),
+      finalizeTx: (arkTxid, final) => bounded('arkd finalizeTx', deps.graph.ark.finalizeTx(arkTxid, final)),
     },
+  }
+  // The indexer reads come FIRST in a pass, before any arkd call: unbounded, a stalled response
+  // body here held `running` forever, so no later sweep started and shutdown never drained.
+  const chain: DirectFillChain = {
+    getVtxos: (opts) => bounded('the indexer getVtxos', deps.chain.getVtxos(opts)),
+    getVirtualTxs: (txids) => bounded('the indexer getVirtualTxs', deps.chain.getVirtualTxs(txids)),
   }
 
   // A pending graph only another signer can finish is reported once, re-asked once a minute,
@@ -194,9 +192,9 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
     }
     const graph = attempt.graph!
     const expected = [attempt.deposit, ...attempt.funding]
-    const originalFinalized = await directFillFinalized(deps.chain, graph, expected)
+    const originalFinalized = await directFillFinalized(chain, graph, expected)
     const conflictFinalized =
-      attempt.conflict !== undefined && (await directFillFinalized(deps.chain, attempt.conflict, attempt.funding))
+      attempt.conflict !== undefined && (await directFillFinalized(chain, attempt.conflict, attempt.funding))
     if (originalFinalized && conflictFinalized) throw new Error(`direct fill ${attempt.key} has contradictory finality`)
     if (originalFinalized) return record(attempt, 'settled', validateDirectFillGraph(graph, expected).txid)
     if (conflictFinalized)
@@ -208,7 +206,7 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
     if (await finalizePending(attempt, expected)) return
     if (now() - attempt.createdAt < (deps.conflictAfterSeconds ?? DIRECT_FILL_CONFLICT_AFTER_SECONDS)) return
 
-    const { vtxos } = await deps.chain.getVtxos({ outpoints: attempt.funding })
+    const { vtxos } = await chain.getVtxos({ outpoints: attempt.funding })
     const unspent = attempt.funding.every((point) => {
       const found = vtxos.filter((coin) => coin.txid === point.txid && coin.vout === point.vout)
       return found.length === 1 && !found[0]!.spentBy && !found[0]!.arkTxId && !found[0]!.settledBy
@@ -246,7 +244,14 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
     sweep(): Promise<void> {
       if (running) return running
       running = (async () => {
-        for (const attempt of await deps.attempts.list()) {
+        const attempts = await deps.attempts.list()
+        // Reported every pass, not swept: a row the journal cannot read is one only a human can
+        // resolve, and its inputs stay reserved meanwhile.
+        for (const [id, reason] of deps.attempts.invalid()) {
+          errors.set(id, reason)
+          deps.onError?.(id, new Error(reason))
+        }
+        for (const attempt of attempts) {
           if (deps.backoff?.shouldSkip(attempt.key)) continue
           try {
             await recover(attempt)
@@ -264,8 +269,10 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
     },
     async diagnostics() {
       const attempts = await deps.attempts.list()
+      const invalid = [...deps.attempts.invalid()].map(([id, error]) => ({ id, error }))
       return {
-        unresolved: attempts.length,
+        // Counted in: a row nothing can read is the least resolved of all.
+        unresolved: attempts.length + invalid.length,
         attempts: attempts.map((attempt) => ({
           id: attempt.key,
           phase: attempt.phase,
@@ -273,6 +280,7 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
           heldInputs: attempt.funding.length,
           error: errors.get(attempt.key) ?? null,
         })),
+        invalid,
       }
     },
   }
