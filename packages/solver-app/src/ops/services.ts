@@ -496,7 +496,6 @@ export const openReportReaders = async (
  *
  * `opts.rebalance: 'active'` makes this process the one that drives wallet rebalancing; omitted, it only
  * reads that state. The daemon commands pass it, and so must an embedding host that wants rebalancing.
- *
  * `opts.directFills: 'active'` likewise makes this the process that recovers journalled direct fills at
  * boot. A one-shot must not: its sweep would abandon the daemon's fill between journal and submission.
  */
@@ -875,7 +874,6 @@ export const createServices = async (
   // either reaches `assetOffers?.replaceMarkets` on a NULL service and no-ops.
   const servesOffers = policy.offerMarkets.length > 0 || marketRows.some((row) => row.enabled && row.servesOffer)
   const liveOfferMarkets = offerMarketsFrom(assetMarkets.pricing)
-  // Also opened to resolve a journalled offer fill when offers are no longer served.
   const recoverOffers = (await arkade.directFills.list()).some((attempt) => attempt.parent.kind === 'offer')
   const offerStore = servesOffers || recoverOffers ? await OfferFillStore.open(swapFile) : null
   const leg = (assetId: string | null, amount: bigint) =>
@@ -990,7 +988,6 @@ export const createServices = async (
   }
   // On ROWS, not on TAXI_URL: unsetting the knob over an open attempt must not free the coins it may spend.
   const carrierPins = createCarrierPinLedger()
-  // Shared: the re-pin and the replay list below ask the same rows, and nothing between them writes.
   const unresolvedAttempts = await assetRfqStore.listUnresolvedCarrierAttempts()
   const repinned = await restoreCarrierAttemptPins({
     attempts: async () => unresolvedAttempts,
@@ -1018,7 +1015,6 @@ export const createServices = async (
       unanswered: unresolvedAttempts.filter(({ attempt }) => attempt.phase === 'submitting').map(({ row }) => row.id),
     })
   }
-  // Same pins as the re-pin above: a second ledger would settle the row and leak its reservation.
   const receiveCarrierObserver = receiveCarrierQuotes
     ? undefined
     : await taxiReceiveCarrierObserverFor({ ctx: arkade, store: assetRfqStore, pins: carrierPins })
