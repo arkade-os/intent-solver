@@ -519,23 +519,28 @@ describe('running solver to Taxi on regtest', () => {
       })
       expect(verified.descriptor.loanSats).toBe(arkade.ctx.dustSats)
       expect(verified.descriptor.serviceFareSats).toBe(0n)
-      const transport = nostrRfqTransport({ relays: [relayUrl], solverPubkey: solverPublicKey })
-      const carrier = receiverPaidTransport(
-        transport,
-        verified.descriptor,
-        { url: forwardedTaxiUrl, operatorKey: info.operatorKey },
-        asset.AssetId.fromString(assetId),
-        process.env.ARKADE_OPERATOR_URL!,
-      )
       const rfqId = randomBytes(32).toString('hex')
-      // The wrapper builds a new transport, so the responder the directed taker check needs is attested here.
-      const swap = await requestArkadeSwap(buyer.wallet, attesting(carrier.transport, solverPublicKey), {
-        rfqId,
-        amount: 10_000,
-        wantAsset: asset.AssetId.fromString(assetId),
-        receiveAddress: verified.descriptor.receiveAddress,
-      })
-      await transport.close()
+      const transport = nostrRfqTransport({ relays: [relayUrl], solverPubkey: solverPublicKey })
+      let carrier: ReturnType<typeof receiverPaidTransport>
+      let swap: Awaited<ReturnType<typeof requestArkadeSwap>>
+      try {
+        carrier = receiverPaidTransport(
+          transport,
+          verified.descriptor,
+          { url: forwardedTaxiUrl, operatorKey: info.operatorKey },
+          asset.AssetId.fromString(assetId),
+          process.env.ARKADE_OPERATOR_URL!,
+        )
+        // The wrapper builds a new transport, so the responder the directed taker check needs is attested here.
+        swap = await requestArkadeSwap(buyer.wallet, attesting(carrier.transport, solverPublicKey), {
+          rfqId,
+          amount: 10_000,
+          wantAsset: asset.AssetId.fromString(assetId),
+          receiveAddress: verified.descriptor.receiveAddress,
+        })
+      } finally {
+        await transport.close()
+      }
       expect(carrier.assertQuote(swap.quote).mode).toBe('recycle_receiver')
       expect(swap.quote.contract_version).toBe(RFQ_ASSET_SWAP_DIRECTED_NONCE_V2)
       const { swapPkScript: recordedScript, ...freshTerms } = decodeOffer(hex.decode(swap.offerHex))
