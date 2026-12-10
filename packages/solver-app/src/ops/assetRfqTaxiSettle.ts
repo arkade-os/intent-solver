@@ -281,6 +281,8 @@ export const createTaxiReceiveCarrierSettler = (deps: TaxiCarrierSettleDeps): Pi
     const prepared: CarrierAttempt = { phase: 'prepared', snapshot }
     let mayHaveWritten = false
     let liable = false
+    /** Latched but never posted, so there is no reply to wait for and nothing to replay. */
+    let expired = false
     try {
       mayHaveWritten = true
       if (!(await deps.store.prepareCarrierAttempt(row.id, snapshot))) {
@@ -348,10 +350,16 @@ export const createTaxiReceiveCarrierSettler = (deps: TaxiCarrierSettleDeps): Pi
       }
       liable = true
       const submission = storedFillRequest(row, await deps.store.readCarrierAttempt(row.id))
+      // Again, against the PERSISTED deadline: the latch and this read-back can outlast the check
+      // above, and the Taxi can only refuse a fill that has expired by the time it arrives.
+      if (deps.now() >= submission.validUntil) {
+        expired = true
+        throw new Error(`carrier fill ${row.id} expired before it was sent, at ${submission.validUntil}`)
+      }
       await taxi.fills.submitFill(submission)
     } catch (error) {
       if (mayHaveWritten && !liable) await releaseIfProvenNeverSubmitted(deps, pin, messageOf(error))
-      if (liable) deps.unanswered?.add(row.id)
+      if (liable && !expired) deps.unanswered?.add(row.id)
       throw error
     }
     return { status: 'submitted' }
@@ -386,7 +394,10 @@ const releaseIfProvenNeverSubmitted = async (
 }
 
 /** The fill request a bound attempt was posted with, rebuilt from what the store holds so a retry replays it. */
-export const storedFillRequest = (row: AssetRfqSwapRow, attempt: CarrierAttempt | null): FillRequest => {
+export const storedFillRequest = (
+  row: AssetRfqSwapRow,
+  attempt: CarrierAttempt | null,
+): FillRequest & { validUntil: number } => {
   const binding = attempt?.binding
   const graph = binding?.graph as { ark_tx?: unknown; checkpoints?: unknown; input_owners?: unknown } | undefined
   const checkpoints = graph?.checkpoints

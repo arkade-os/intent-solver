@@ -379,6 +379,26 @@ describe('the carrier fill settle', () => {
     await store.close()
   })
 
+  it('does not post a fill whose deadline passed while its durable writes were in flight', async () => {
+    let late = false
+    const { store, submitFill, pins, outcome, unanswered } = await submitted(undefined, undefined, (opened) => {
+      const mark = opened.markCarrierAttemptSubmitting.bind(opened)
+      vi.spyOn(opened, 'markCarrierAttemptSubmitting').mockImplementation(async (id, expected) => {
+        const marked = await mark(id, expected)
+        late = true
+        return marked
+      })
+      return { now: () => (late ? 9_000 : 1_000) }
+    })
+    expect(String(outcome)).toContain('expired')
+    expect(submitFill).not.toHaveBeenCalled()
+    expect(unanswered.size).toBe(0)
+    // Latched and never sent: the pins stay for the conflict, which is what proves the release.
+    expect((await store.readCarrierAttempt('row'))?.phase).toBe('submitting')
+    expect(pins.heldFor('row')).toHaveLength(1)
+    await store.close()
+  })
+
   it('settles only once the maker output is indexed, not when arkd merely holds the graph', async () => {
     const { store, pins } = await submitted()
     const graph = (await store.readCarrierAttempt('row'))!.binding!.graph as { ark_tx: string; checkpoints: string[] }
