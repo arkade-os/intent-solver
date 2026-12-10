@@ -11,6 +11,7 @@ import {
   type CSVMultisigTapscript,
   type Identity,
 } from '@arkade-os/sdk'
+import { deadlined } from '@arkade-os/solver-arkade/arkade/directFillGraph.js'
 import { outpointKey } from '@arkade-os/solver-arkade/arkade/lockupFunding.js'
 import { attachEmulatorPackets, refundAssetPacket } from '@arkade-os/solver-arkade/arkade/wallet.js'
 import { messageOf } from '@arkade-os/solver-core/util/poll.js'
@@ -30,6 +31,9 @@ import {
 import { carrierFillIds, stringField, type CarrierChainReader } from './assetRfqTaxiProof.js'
 
 export const CARRIER_CONFLICT_AFTER_SECONDS = 900
+
+/** The SDK sends submit, pending lookup and finalize as POSTs, which carry no deadline of their own. */
+export const CARRIER_CANCEL_ARK_TIMEOUT_MS = 120_000
 
 export interface CarrierConflictStore {
   cancelCarrierAttempt(id: string, expected: CarrierAttempt, next: CarrierAttempt): Promise<boolean>
@@ -207,7 +211,11 @@ const finalizeWith = async (
   const final = await Promise.all(
     matched.map(async ({ server }) => base64.encode((await deps.signer.sign(server, [0])).toPSBT())),
   )
-  await deps.ark().finalizeTx(conflict.txid, final)
+  await deadlined(
+    CARRIER_CANCEL_ARK_TIMEOUT_MS,
+    `${label}: the finalize of conflict ${conflict.txid}`,
+    deps.ark().finalizeTx(conflict.txid, final),
+  )
 }
 
 /** Accepted inputs are spent; recover server-signed checkpoints via getPendingTxs to resume finalize. */
@@ -220,7 +228,11 @@ const finalizePending = async (deps: CarrierConflictDeps, conflict: StoredConfli
     ),
     Array.from({ length: conflict.checkpoints.length + 1 }, (_, i) => i),
   )
-  const held = await deps.ark().getPendingTxs({ proof: base64.encode(proof.toPSBT()), message })
+  const held = await deadlined(
+    CARRIER_CANCEL_ARK_TIMEOUT_MS,
+    `${label}: the pending lookup for conflict ${conflict.txid}`,
+    deps.ark().getPendingTxs({ proof: base64.encode(proof.toPSBT()), message }),
+  )
   const pending = held.find((tx) => tx.arkTxid === conflict.txid)
   if (pending === undefined) {
     throw new Error(`${label}: arkd accepted ${conflict.txid} but holds no pending copy of it`)
@@ -233,7 +245,11 @@ const finalizePending = async (deps: CarrierConflictDeps, conflict: StoredConfli
 const submitStored = async (deps: CarrierConflictDeps, conflict: StoredConflict, label: string) => {
   let submitted: Awaited<ReturnType<CarrierConflictArk['submitTx']>>
   try {
-    submitted = await deps.ark().submitTx(conflict.arkTxPsbt, [...conflict.checkpointPsbts])
+    submitted = await deadlined(
+      CARRIER_CANCEL_ARK_TIMEOUT_MS,
+      `${label}: the submit of conflict ${conflict.txid}`,
+      deps.ark().submitTx(conflict.arkTxPsbt, [...conflict.checkpointPsbts]),
+    )
   } catch (error) {
     // Identical accepted submissions are rejected by id.
     const text = messageOf(error)

@@ -12,6 +12,8 @@ import {
   type CarrierCoin,
   type CarrierOutpoint,
   type CarrierPinLedger,
+  type TaxiBudget,
+  type TaxiCarrierClient,
   type TaxiReceiveCarrierReader,
 } from './assetRfqTaxi.js'
 import {
@@ -28,7 +30,7 @@ import {
 } from './assetRfqTaxiProof.js'
 import { createCarrierConflictCanceller, type CarrierConflictStore } from './assetRfqTaxiCancel.js'
 import { createCarrierFillRebuilder } from './assetRfqTaxiRebuild.js'
-import { normalizeTaxiUrl, type TaxiUrlPolicy } from './taxiUrlGuard.js'
+import { normalizeTaxiUrl, TaxiRateLimitedError, type TaxiUrlPolicy } from './taxiUrlGuard.js'
 
 export interface TaxiCarrierFillComposition {
   /** Only a row naming no Taxi of its own needs it. */
@@ -52,14 +54,23 @@ export interface TaxiCarrierFillComposition {
   serverKey: () => Uint8Array
   now: () => number
   unanswered?: Iterable<string>
+  clientFor?: (url?: string, budget?: TaxiBudget) => TaxiCarrierClient
+}
+
+/** Only the limiter cause proves nothing was sent; the code alone does not. */
+const refusedBeforeSending = (error: unknown): boolean => {
+  for (let at: unknown = error, depth = 0; at instanceof Error && depth < 4; at = at.cause, depth += 1) {
+    if (at instanceof TaxiRateLimitedError) return true
+  }
+  return false
 }
 
 /** Keyed on the row's MODE, never on URL equality: a named Taxi spelling `TAXI_URL` is still a payer's input. */
 export const carrierTaxiFor = (
-  deps: Pick<TaxiCarrierFillComposition, 'taxiUrl' | 'policy'>,
+  deps: Pick<TaxiCarrierFillComposition, 'taxiUrl' | 'policy' | 'clientFor'>,
 ): ((row: AssetRfqSwapRow) => CarrierTaxi) => {
   const configured = deps.taxiUrl?.trim() || undefined
-  const clientFor = taxiClientCache({ configuredUrl: configured, policy: deps.policy })
+  const clientFor = deps.clientFor ?? taxiClientCache({ configuredUrl: configured, policy: deps.policy })
   return (row) => {
     const terms = row.carrierTerms
     if (terms?.mode === 'recycle_receiver') {
@@ -125,7 +136,12 @@ export const completeTaxiReceiveCarrier = (
             `carrier fill ${row.id} is bound to ${String(attempt.snapshot.provider)}, not ${taxi.provider}`,
           )
         }
-        await taxi.fills.submitFill(request)
+        try {
+          await taxi.fills.submitFill(request)
+        } catch (error) {
+          if (!refusedBeforeSending(error)) throw error
+          throw new CarrierReplayUnsentError(`carrier fill ${row.id} was not replayed: ${messageOf(error)}`)
+        }
       },
       cancel: createCarrierConflictCanceller({
         store: deps.store,
@@ -193,9 +209,11 @@ export const taxiReceiveCarrierFor = async (args: {
   const reserved = () => ctx.reservations.reserved()
   const solverKeys = [hex.encode(await ctx.identity.xOnlyPublicKey())]
   const serverKey = () => ctx.wallet.arkServerPublicKey
+  const clientFor = taxiClientCache({ configuredUrl: args.taxiUrl.trim() || undefined, policy: args.policy })
   const reader = await taxiReceiveCarrier({
     taxiUrl: args.taxiUrl,
     policy: args.policy,
+    clientFor,
     trust: async () => ({
       dustSats: ctx.dustSats,
       vtxoMinAmount: ctx.vtxoMinSats,
@@ -215,6 +233,7 @@ export const taxiReceiveCarrierFor = async (args: {
   return completeTaxiReceiveCarrier(reader, {
     taxiUrl: args.taxiUrl,
     policy: args.policy,
+    clientFor,
     store: args.store,
     chain: ctx.wallet.indexerProvider,
     pins: args.pins,

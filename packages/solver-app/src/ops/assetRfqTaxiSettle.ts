@@ -1,7 +1,7 @@
 /** Persist before external effects; CAS against this caller's envelope and settle only on chain evidence. */
 
 import { hex } from '@scure/base'
-import { signJointGraphForOwner, type TaxiClient, type VerifiedReceiveQuote } from '@arkade-taxi/client'
+import { signJointGraphForOwner, TaxiError, type TaxiClient, type VerifiedReceiveQuote } from '@arkade-taxi/client'
 import { MultisigTapscript, scriptFromTapLeafScript, Transaction, type Identity } from '@arkade-os/sdk'
 import { base64 } from '@scure/base'
 import { OFFER_FILL_TEMPLATE, verifyOfferFillPlan, type JointGraph } from '@arkade-os/swap'
@@ -90,6 +90,15 @@ export interface TaxiCarrierSettleDeps {
   /** Rows whose POST was sent and never answered, for reconciliation to replay once. */
   unanswered?: Set<string>
 }
+
+/** Both spellings of the Taxi's explicit outcome-unknown reply: the older `/v1/fills` and the newer one. */
+const AMBIGUOUS_FILL_CODES: ReadonlySet<string> = new Set([
+  'fill_submission_ambiguous',
+  'swap_fill_submission_ambiguous',
+])
+
+const answeredAmbiguous = (error: unknown): boolean =>
+  error instanceof TaxiError && AMBIGUOUS_FILL_CODES.has(error.code)
 
 const contributionOf = (coin: CarrierCoin, leg: AssetLeg, dustSats: bigint): bigint => {
   if (leg === null) return BigInt(Math.max(usableSatsOf(coin, Number(dustSats)), 0))
@@ -363,7 +372,7 @@ export const createTaxiReceiveCarrierSettler = (deps: TaxiCarrierSettleDeps): Pi
     } catch (error) {
       if (mayHaveWritten && !liable) await releaseIfProvenNeverSubmitted(deps, pin, messageOf(error))
       if (expired && latched) await resolveExpiredNeverSent(deps, pin, latched, messageOf(error))
-      if (liable && !expired) deps.unanswered?.add(row.id)
+      if (liable && !expired && !answeredAmbiguous(error)) deps.unanswered?.add(row.id)
       throw error
     }
     return { status: 'submitted' }
@@ -373,7 +382,10 @@ export const createTaxiReceiveCarrierSettler = (deps: TaxiCarrierSettleDeps): Pi
       try {
         return await settleOnce(row)
       } catch (error) {
-        await deps.store.refuseUnattemptedCarrierFill(row.id, `not filled: ${messageOf(error)}`).catch(() => false)
+        const refused = await deps.store
+          .refuseUnattemptedCarrierFill(row.id, `not filled: ${messageOf(error)}`)
+          .catch(() => false)
+        if (refused) for (const pin of deps.pins.heldFor(row.id)) pin.release()
         throw error
       }
     },

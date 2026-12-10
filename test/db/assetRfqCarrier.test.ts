@@ -66,6 +66,15 @@ const filling = async (store: AssetRfqSwapStore, id: string, carrierTerms?: Asse
   await store.transition(id, 'funded', 'filling')
 }
 const attempt = async (store: AssetRfqSwapStore, id: string) => (await store.readCarrierAttempt(id))!
+const rawDriver = (store: AssetRfqSwapStore) =>
+  (
+    store as unknown as {
+      driver: {
+        run: (text: string, params: unknown[]) => Promise<unknown>
+        all: (text: string) => Promise<{ id: string }[]>
+      }
+    }
+  ).driver
 
 describe('asset RFQ carrier terms', () => {
   it('round-trips each mode and refuses terms that do not add up', () => {
@@ -104,9 +113,9 @@ describe('an asset RFQ carrier attempt', () => {
     expect(await store.markCarrierAttemptSubmitting('a', await attempt(store, 'a'))).toBe(true)
     expect(await store.settleCarrierAttempt('a', await attempt(store, 'a'), 'ab'.repeat(32))).toBe(true)
     const unresolved = await store.listUnresolvedCarrierAttempts()
-    expect(unresolved.map(({ row, attempt }) => [row.id, attempt.phase])).toEqual([['a', 'settled']])
+    expect(unresolved.records.map(({ row, attempt }) => [row.id, attempt.phase])).toEqual([['a', 'settled']])
     await store.transition('a', 'filling', 'filled', { fill_txid: 'ab'.repeat(32) })
-    expect(await store.listUnresolvedCarrierAttempts()).toEqual([])
+    expect(await store.listUnresolvedCarrierAttempts()).toEqual({ records: [], quarantined: [] })
     await store.close()
   })
 
@@ -130,7 +139,7 @@ describe('an asset RFQ carrier attempt', () => {
     expect(await store.cancelCarrierAttempt('c', sent, cancelling)).toBe(true)
     expect(await store.refuseCancelledCarrierAttempt('c', await attempt(store, 'c'), 'conflict landed')).toBe(true)
     expect(await store.get('c')).toMatchObject({ state: 'refused', failureReason: 'conflict landed' })
-    expect(await store.listUnresolvedCarrierAttempts()).toEqual([])
+    expect(await store.listUnresolvedCarrierAttempts()).toEqual({ records: [], quarantined: [] })
     expect(vi.mocked(store.onTransition!).mock.calls).toEqual([
       [{ id: 'b', from: 'filling', to: 'refused' }],
       [{ id: 'c', from: 'filling', to: 'refused' }],
@@ -171,7 +180,7 @@ describe('an asset RFQ carrier attempt', () => {
       store as unknown as { driver: { all: (text: string) => Promise<{ id: string }[]> } }
     ).driver.all(sql.unresolvedCarrierAttempts)
     expect(rows.map(({ id }) => id)).toEqual(['e', 'g'])
-    expect((await store.listUnresolvedCarrierAttempts()).map(({ row }) => row.id)).toEqual(['e', 'g'])
+    expect((await store.listUnresolvedCarrierAttempts()).records.map(({ row }) => row.id)).toEqual(['e', 'g'])
     await store.close()
   })
 
@@ -179,16 +188,43 @@ describe('an asset RFQ carrier attempt', () => {
     const store = await AssetRfqSwapStore.open(':memory:', () => 1_000)
     await filling(store, 'h', recycle)
     await store.prepareCarrierAttempt('h', {})
-    const driver = (
-      store as unknown as {
-        driver: {
-          run: (text: string, params: unknown[]) => Promise<unknown>
-          all: (text: string) => Promise<{ id: string }[]>
-        }
-      }
-    ).driver
+    const driver = rawDriver(store)
     await driver.run(`UPDATE asset_rfq_swap SET carrier_attempt = '{}' WHERE id = ?`, ['h'])
     expect((await driver.all(sql.unresolvedCarrierAttempts)).map(({ id }) => id)).toEqual(['h'])
+    // Malformed JSON would otherwise fail the whole query, so the row could never be named.
+    await driver.run(`UPDATE asset_rfq_swap SET carrier_attempt = ? WHERE id = ?`, ['not json at all', 'h'])
+    expect((await driver.all(sql.unresolvedCarrierAttempts)).map(({ id }) => id)).toEqual(['h'])
+    await store.close()
+  })
+
+  it('names the row of an attempt it cannot read, and keeps failing closed', async () => {
+    const store = await AssetRfqSwapStore.open(':memory:', () => 1_000)
+    for (const id of ['h', 'i']) await filling(store, id, recycle)
+    await store.prepareCarrierAttempt('h', { inputs: [{ txid: 'aa'.repeat(32), vout: 0 }] })
+    for (const unreadable of ['{}', 'not json at all', '{"v":1,"phase":"prepared","snapshot":7}']) {
+      await rawDriver(store).run(`UPDATE asset_rfq_swap SET carrier_attempt = ? WHERE id = ?`, [unreadable, 'i'])
+      await expect(store.listUnresolvedCarrierAttempts()).rejects.toThrow('asset_rfq_swap row i')
+    }
+    await store.close()
+  })
+
+  it('quarantines an unreadable phase beside the inputs it still names', async () => {
+    const store = await AssetRfqSwapStore.open(':memory:', () => 1_000)
+    for (const id of ['h', 'i']) await filling(store, id, recycle)
+    const healthy = [{ txid: 'aa'.repeat(32), vout: 0 }]
+    const pinned = [{ txid: 'bb'.repeat(32), vout: 1 }]
+    await store.prepareCarrierAttempt('h', { inputs: healthy })
+    await rawDriver(store).run(`UPDATE asset_rfq_swap SET carrier_attempt = ? WHERE id = ?`, [
+      JSON.stringify({ v: 1, phase: 'warping', snapshot: { inputs: pinned } }),
+      'i',
+    ])
+    const unresolved = await store.listUnresolvedCarrierAttempts()
+    expect(unresolved.records.map(({ row, attempt }) => [row.id, attempt.phase])).toEqual([['h', 'prepared']])
+    expect(unresolved.quarantined).toEqual([
+      { id: 'i', snapshot: { inputs: pinned }, reason: expect.stringContaining("'warping'") },
+    ])
+    // Still refused on the read every tick takes, so the row is never replayed or released.
+    await expect(store.readCarrierAttempt('i')).rejects.toThrow("'warping'")
     await store.close()
   })
 

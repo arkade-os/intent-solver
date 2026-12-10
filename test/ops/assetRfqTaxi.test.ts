@@ -7,7 +7,12 @@ import { describe, expect, it, vi } from 'vitest'
 import { MultisigTapscript, VtxoScript } from '@arkade-os/sdk'
 import { hex } from '@scure/base'
 import { verifyReceiveQuote } from '@arkade-taxi/client'
-import { carrierCoins, createTaxiReceiveCarrierReader } from '@arkade-os/solver-app/ops/assetRfqTaxi.js'
+import {
+  carrierCoins,
+  createTaxiReceiveCarrierReader,
+  taxiClientCache,
+} from '@arkade-os/solver-app/ops/assetRfqTaxi.js'
+import { carrierTaxiFor } from '@arkade-os/solver-app/ops/assetRfqTaxiAdapter.js'
 
 vi.mock('@arkade-taxi/client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@arkade-taxi/client')>()),
@@ -98,6 +103,19 @@ describe('the coins a carrier fill is offered', () => {
   })
 })
 
+describe('the client a carrier host is reached through', () => {
+  const policy = { isMainnet: false, allowPrivate: true }
+  const named = 'https://payee-taxi.example'
+  const row = { id: 'row', carrierTerms: { mode: 'recycle_receiver', taxiUrl: named, taxiKey: OPERATOR } }
+
+  it('is one per host across the funded read and the POST, with admission kept apart', () => {
+    const clientFor = taxiClientCache({ policy })
+    const funded = clientFor(named, 'fill')
+    expect(carrierTaxiFor({ policy, clientFor })(row as never).fills).toBe(funded)
+    expect(clientFor(named, 'quote')).not.toBe(funded)
+  })
+})
+
 describe('the Taxi quote reader', () => {
   it("counts only unreserved coins that clear the quote's input expiry floor", async () => {
     const coins = [
@@ -106,10 +124,12 @@ describe('the Taxi quote reader', () => {
       coin(3, { expiresAtHeight: 1_499 }),
       coin(4, { expiresAtHeight: undefined, expiresAt: new Date(2_000_000 * 1000) }),
     ]
-    const inventory = await reader(coins, [`${coin(2).txid}:0`]).available(request())
+    const { inventory, verified } = await reader(coins, [`${coin(2).txid}:0`]).available(request())
     expect(inventory.get(ASSET)).toBe(7n)
     // One coin left once the reservation, the low expiry and the wrong locktime domain are out.
     expect(inventory.get(null)).toBe(5_000n - 330n)
+    // Answered beside it, so the caller can refuse terms that moved since pricing.
+    expect(verified).toMatchObject({ quoteId: 'q-1', expiresAt: 1_600, inputExpiryFloor: { kind: 'height' } })
   })
 
   it('counts no coin the fill cannot sign, such as one under a rotated-out signer', async () => {
@@ -120,7 +140,7 @@ describe('the Taxi quote reader', () => {
       forfeitTapLeafScript: old.leaves[0]!,
       script: hex.encode(old.pkScript),
     })
-    const inventory = await reader([coin(1), stale]).available(request())
+    const { inventory } = await reader([coin(1), stale]).available(request())
     expect(inventory.get(ASSET)).toBeUndefined()
     expect(inventory.get(null)).toBe(5_000n)
   })

@@ -1436,6 +1436,10 @@ describe('carrier admission', () => {
     expiresAt: 1_600,
     ...over,
   })
+  const stock = (verified: ReceiveCarrierQuote = quoteFor(), inventory = new Map([[ASSET_A, 10n ** 18n]])) => ({
+    inventory,
+    verified,
+  })
   const receiver = {
     mode: 'recycle_receiver' as const,
     quoteId: 'q-1',
@@ -1444,6 +1448,35 @@ describe('carrier admission', () => {
   }
   const receiverRequest = (over: Record<string, unknown> = {}) =>
     request({ carrier: receiver, contractVersion: RFQ_ASSET_SWAP_DIRECTED_NONCE_V2, ...over })
+
+  it.each([
+    ['an expiry', { expiresAt: 1_590 }],
+    ['an input expiry floor', { inputExpiryFloor: { kind: 'height' as const, value: 999_000n } }],
+  ])('refuses when the inventory read verified %s the pricing read did not', async (_what, moved) => {
+    const { service, store } = await harness({
+      receiveCarrierQuotes: {
+        settle: vi.fn(),
+        reconcile: vi.fn(),
+        resolve: async () => quoteFor(),
+        available: async () => stock(quoteFor(moved)),
+      },
+    })
+    expect(await service.quote(receiverRequest())).toMatchObject({ accepted: false, reason: 'price_unavailable' })
+    expect(await store.findByRfqId(RFQ_ID)).toBeNull()
+  })
+
+  it('funds for the same window as before when both reads verified the same terms', async () => {
+    const { service, store } = await harness({
+      receiveCarrierQuotes: {
+        settle: vi.fn(),
+        reconcile: vi.fn(),
+        resolve: async () => quoteFor(),
+        available: async () => stock(),
+      },
+    })
+    expect(await service.quote(receiverRequest())).toMatchObject({ accepted: true })
+    expect(await store.get('swap-1')).toMatchObject({ validUntil: 1_030 })
+  })
 
   it.each([
     ['recycle', undefined],
@@ -1463,7 +1496,7 @@ describe('carrier admission', () => {
   })
 
   it("reads a carrier fill's inventory from the adapter, never the generic balance", async () => {
-    const available = vi.fn(async () => new Map([[ASSET_A, 10n ** 18n]]))
+    const available = vi.fn(async () => stock())
     const balance = vi.fn(async () => new Map())
     const { service, store } = await harness({
       balance,
@@ -1521,7 +1554,7 @@ describe('carrier admission', () => {
         settle: vi.fn(),
         reconcile: vi.fn(),
         resolve,
-        available: async () => new Map([[ASSET_A, 10n ** 18n]]),
+        available: async () => stock(),
       },
     })
 
@@ -1545,7 +1578,7 @@ describe('carrier admission', () => {
         settle: vi.fn(),
         reconcile: vi.fn(),
         resolve: async () => quoteFor({ receiverFare: { currency: 'asset', units: 10n ** 30n } }),
-        available: async () => new Map([[ASSET_A, 10n ** 18n]]),
+        available: async () => stock(),
       },
     })
     expect(await service.quote(receiverRequest())).toMatchObject({
@@ -1567,7 +1600,7 @@ describe('carrier admission', () => {
         resolve: async () => quoteFor({ loanSats: 329n, receiptSats: 1n }),
         available: async () => {
           at(1_020)
-          return new Map([[ASSET_A, 10n ** 18n]])
+          return stock()
         },
       },
     })
@@ -1605,7 +1638,7 @@ describe('a carrier fill', () => {
     request({ carrier: receiver, contractVersion: RFQ_ASSET_SWAP_DIRECTED_NONCE_V2, ...over })
   const adapter = (over: Partial<ReceiveCarrierQuotes> = {}): ReceiveCarrierQuotes => ({
     resolve: async () => quoteOf(),
-    available: async () => new Map([[ASSET_A, 10n ** 18n]]),
+    available: async () => ({ inventory: new Map([[ASSET_A, 10n ** 18n]]), verified: quoteOf() }),
     settle: vi.fn(async () => ({ status: 'submitted' as const })),
     reconcile: vi.fn(async () => ({ status: 'pending' as const })),
     ...over,
@@ -1798,7 +1831,10 @@ describe('payee-named Taxi rows', () => {
       depositAt: async (script) => deposit({ txid: script.slice(4) }),
       receiveCarrierQuotes: {
         resolve: async (request) => quote(request.quoteId, request.makerPublicKey),
-        available: async () => new Map([[ASSET_A, 10n ** 18n]]),
+        available: async (request) => ({
+          inventory: new Map([[ASSET_A, 10n ** 18n]]),
+          verified: quote(request.quoteId, request.makerPublicKey),
+        }),
         settle,
         reconcile: vi.fn(async () => ({ status: 'pending' as const })),
       },

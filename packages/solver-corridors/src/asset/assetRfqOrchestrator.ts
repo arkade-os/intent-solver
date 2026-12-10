@@ -157,10 +157,15 @@ export interface ReceiveCarrierQuoteRequest {
   boundFillId?: string
 }
 
+export interface ReceiveCarrierInventory {
+  inventory: ReadonlyMap<AssetLeg, bigint>
+  verified: ReceiveCarrierQuote
+}
+
 export interface ReceiveCarrierQuotes {
   resolve: (request: ReceiveCarrierQuoteRequest) => Promise<ReceiveCarrierQuote>
   /** Re-reads the named quote and answers the inventory a carrier fill could spend, net of reservations. */
-  available: (request: ReceiveCarrierQuoteRequest) => Promise<ReadonlyMap<AssetLeg, bigint>>
+  available: (request: ReceiveCarrierQuoteRequest) => Promise<ReceiveCarrierInventory>
   settle: (row: AssetRfqSwapRow) => Promise<ReceiveCarrierSettleOutcome>
   /** Read-only observation: settled only on verified transaction, deposit and quote evidence. */
   reconcile: (row: AssetRfqSwapRow) => Promise<ReceiveCarrierReconcileOutcome>
@@ -184,8 +189,15 @@ type CarrierRead =
       priceTerm: bigint
       publishedSats: bigint
       receiverFare?: ReceiveCarrierQuote['receiverFare']
+      inputExpiryFloor?: ReceiveCarrierQuote['inputExpiryFloor']
     }
   | { ok: false; detail: string }
+
+const carrierTermsMoved = (read: ReceiveCarrierInventory, priced: Extract<CarrierRead, { ok: true }>): boolean =>
+  read.verified.expiresAt !== priced.terms?.expiresAt ||
+  priced.inputExpiryFloor === undefined ||
+  read.verified.inputExpiryFloor.kind !== priced.inputExpiryFloor.kind ||
+  read.verified.inputExpiryFloor.value !== priced.inputExpiryFloor.value
 
 /** Fill time kept between `valid_until` and the Taxi quote's expiry, which the Taxi enforces at submit:
  * four 5 s round trips (settle's read, the fill request, the post-sign read, the submit) and 10 s of skew. */
@@ -377,7 +389,7 @@ export class AssetRfqSwapService {
   private async quoteInner(
     request: AssetRfqQuoteRequest,
     /** `null`: the prefetch ran and declined. `undefined`: there was no prefetch, so no allowance is spent yet. */
-    prefetched?: { carrier: CarrierRead; inventory?: ReadonlyMap<AssetLeg, bigint> | null } | null,
+    prefetched?: { carrier: CarrierRead; inventory?: ReceiveCarrierInventory | null } | null,
   ): Promise<AssetRfqQuoteOutcome> {
     const pair = parseAssetPair(request.pair)
     if (!pair) {
@@ -503,13 +515,21 @@ export class AssetRfqSwapService {
     // `tick` runs the same gate again immediately before spending. Quoting a
     // payout the float already cannot cover would commit this solver to a price
     // it knows it cannot honour.
-    const available = carrierSettled(terms)
+    const stock: ReceiveCarrierInventory | null = carrierSettled(terms)
       ? prefetched?.inventory !== undefined
         ? prefetched.inventory
         : await this.carrierInventory(request, terms, pair.to)
-      : unwrap(await inventoryP!)
+      : null
+    const available = carrierSettled(terms) ? (stock?.inventory ?? null) : unwrap(await inventoryP!)
     if (available === null) {
       return { accepted: false, reason: 'price_unavailable', detail: 'carrier inventory could not be read' }
+    }
+    if (stock !== null && carrierTermsMoved(stock, carrier)) {
+      return {
+        accepted: false,
+        reason: 'price_unavailable',
+        detail: 'the carrier re-quoted this fill on other terms while it was being priced',
+      }
     }
     if ((available.get(pair.to) ?? 0n) < resolved.toAmount) {
       return { accepted: false, reason: 'insufficient_inventory' }
@@ -894,16 +914,7 @@ export class AssetRfqSwapService {
     request: AssetRfqQuoteRequest,
     market: AssetRfqMarket,
     payout: AssetLeg,
-  ): Promise<
-    | {
-        ok: true
-        terms?: AssetRfqCarrierTerms
-        priceTerm: bigint
-        publishedSats: bigint
-        receiverFare?: ReceiveCarrierQuote['receiverFare']
-      }
-    | { ok: false; detail: string }
-  > {
+  ): Promise<CarrierRead> {
     const carrier = request.carrier
     if (carrier === undefined) return { ok: true, priceTerm: market.carrierSats, publishedSats: market.carrierSats }
     const dust = this.deps.dustSats
@@ -956,6 +967,7 @@ export class AssetRfqSwapService {
         priceTerm: 0n,
         publishedSats: 0n,
         receiverFare: quote.receiverFare,
+        inputExpiryFloor: quote.inputExpiryFloor,
       }
     }
     const priceTerm = quote.receiptSats + quote.serviceFareSats
@@ -973,6 +985,7 @@ export class AssetRfqSwapService {
       },
       priceTerm,
       publishedSats: quote.physicalSats,
+      inputExpiryFloor: quote.inputExpiryFloor,
     }
   }
 
@@ -1012,7 +1025,7 @@ export class AssetRfqSwapService {
     request: AssetRfqQuoteRequest,
     terms: AssetRfqCarrierTerms,
     payout: AssetLeg,
-  ): Promise<ReadonlyMap<AssetLeg, bigint> | null> {
+  ): Promise<ReceiveCarrierInventory | null> {
     try {
       return await this.deps.receiveCarrierQuotes!.available({
         quoteId: terms.quoteId!,
@@ -1032,7 +1045,7 @@ export class AssetRfqSwapService {
   /** For a payee-named Taxi only: the carrier read and its inventory, taken outside the queue. */
   private async prefetchCarrier(
     request: AssetRfqQuoteRequest,
-  ): Promise<{ carrier: CarrierRead; inventory?: ReadonlyMap<AssetLeg, bigint> | null } | null> {
+  ): Promise<{ carrier: CarrierRead; inventory?: ReceiveCarrierInventory | null } | null> {
     const pair = parseAssetPair(request.pair)
     const market =
       pair &&
@@ -1058,7 +1071,7 @@ export class AssetRfqSwapService {
     carrier: ReceiveCarrierQuotes,
   ): Promise<ReadonlyMap<AssetLeg, bigint> | null> {
     try {
-      return await carrier.available({
+      const read = await carrier.available({
         quoteId: row.carrierTerms!.quoteId!,
         makerPkScript: row.makerPkScript,
         makerPublicKey: row.makerPublicKey,
@@ -1067,6 +1080,7 @@ export class AssetRfqSwapService {
         admission: false,
         ...receiveCarrierTaxiOf(row.carrierTerms),
       })
+      return read.inventory
     } catch (error) {
       this.deps.onError?.(row.id, error)
       return null

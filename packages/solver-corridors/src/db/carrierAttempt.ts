@@ -107,6 +107,16 @@ const carrierAttemptToJson = (attempt: CarrierAttempt): Record<string, unknown> 
   }
 }
 
+export class CarrierAttemptPhaseError extends Error {
+  constructor(
+    readonly snapshot: JsonObject,
+    phase: unknown,
+  ) {
+    super(`carrier attempt phase '${String(phase)}' is unknown`)
+    this.name = 'CarrierAttemptPhaseError'
+  }
+}
+
 const carrierAttemptFromJson = (value: unknown): CarrierAttempt => {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw new Error('carrier attempt is not an object')
@@ -117,16 +127,16 @@ const carrierAttemptFromJson = (value: unknown): CarrierAttempt => {
   }
   // A later build's shape could describe a submission this build cannot read.
   if (raw.v !== VERSION) throw new Error(`carrier attempt version '${String(raw.v)}' is not one this build wrote`)
+  // Read BEFORE the phase, so a caller told the phase is unreadable has the pinned inputs beside it.
+  const snapshot = detachJsonObject(raw.snapshot, 'snapshot')
   const phase = raw.phase
-  if (typeof phase !== 'string' || !PHASES.has(phase)) {
-    throw new Error(`carrier attempt phase '${String(phase)}' is unknown`)
-  }
+  if (typeof phase !== 'string' || !PHASES.has(phase)) throw new CarrierAttemptPhaseError(snapshot, phase)
   const binding = raw.binding === undefined ? undefined : detachJsonObject(raw.binding, 'binding')
   assertBinding(phase as CarrierAttemptPhase, binding !== undefined)
   assertFillTxid(phase as CarrierAttemptPhase, raw.fill_txid)
   return {
     phase: phase as CarrierAttemptPhase,
-    snapshot: detachJsonObject(raw.snapshot, 'snapshot'),
+    snapshot,
     ...(binding === undefined ? {} : { binding }),
     ...(raw.fill_txid === undefined ? {} : { fillTxid: raw.fill_txid as string }),
   }

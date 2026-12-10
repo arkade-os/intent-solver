@@ -83,10 +83,8 @@ const harness = async (
     ...(options.carrier === undefined
       ? {}
       : {
-          receiveCarrierQuotes: {
-            settle: vi.fn(),
-            reconcile: vi.fn(),
-            resolve: async () => ({
+          receiveCarrierQuotes: (() => {
+            const quoted = (): ReceiveCarrierQuote => ({
               quoteId: 'q-1',
               makerPkScript: PK_SCRIPT,
               makerPublicKey: XONLY,
@@ -98,9 +96,14 @@ const harness = async (
               inputExpiryFloor: { kind: 'height' as const, value: 1_000_000n },
               expiresAt: 1_600,
               ...options.carrier,
-            }),
-            available: async () => new Map([[ASSET_A, 10n ** 18n]]),
-          },
+            })
+            return {
+              settle: vi.fn(),
+              reconcile: vi.fn(),
+              resolve: async () => quoted(),
+              available: async () => ({ inventory: new Map([[ASSET_A, 10n ** 18n]]), verified: quoted() }),
+            }
+          })(),
         }),
   })
   return { store, service, corridor: assetRfqCorridor(BUY, service, store), tick: (n: number) => (clock = n) }

@@ -13,7 +13,7 @@ import type { EsploraClient } from '@arkade-os/solver-rails-esplora/esplora.js'
 import { RateLimiter } from '@arkade-os/solver-core/core/rateLimit.js'
 import { nowSeconds } from '@arkade-os/solver-core/util/poll.js'
 import { createPinnedTaxiFetch, guardedTaxiFetch, normalizeTaxiUrl, type TaxiUrlPolicy } from './taxiUrlGuard.js'
-import type { CarrierAttemptRecord } from '@arkade-os/solver-corridors/db/assetRfqSwaps.js'
+import type { CarrierAttemptRecord, QuarantinedCarrierAttempt } from '@arkade-os/solver-corridors/db/assetRfqSwaps.js'
 import { outpointKey, usableSatsOf } from '@arkade-os/solver-arkade/arkade/lockupFunding.js'
 import type { ReleaseReservation } from '@arkade-os/solver-arkade/arkade/reservations.js'
 import type { JsonObject } from '@arkade-os/solver-corridors/db/carrierAttempt.js'
@@ -311,7 +311,8 @@ export const createTaxiReceiveCarrierReader = (deps: TaxiReceiveCarrierDeps): Ta
     verified: async (request) => (await checkedQuote(request)).verified,
 
     available: async (request) => {
-      const floor = (await quoteFor(request)).inputExpiryFloor
+      const verified = await quoteFor(request)
+      const floor = verified.inputExpiryFloor
       const coins = await deps.coins()
       // AFTER every await above: a pin taken during one is still a pin.
       const reserved = deps.reserved()
@@ -329,7 +330,7 @@ export const createTaxiReceiveCarrierReader = (deps: TaxiReceiveCarrierDeps): Ta
           if (amount > 0n) inventory.set(held.assetId, (inventory.get(held.assetId) ?? 0n) + amount)
         }
       }
-      return inventory
+      return { inventory, verified }
     },
   }
 }
@@ -411,6 +412,7 @@ export interface TaxiCarrierComposition {
   tipHeight?: () => Promise<number>
   /** SSRF policy for request-named URLs; configured URLs are trusted separately. */
   policy: TaxiUrlPolicy
+  clientFor?: (url?: string, budget?: TaxiBudget) => TaxiCarrierClient
 }
 
 /** Do not cache the chain tip: a newly mined block can invalidate the expiry floor. */
@@ -479,10 +481,8 @@ export const taxiClientCache = (deps: {
 
 export const taxiReceiveCarrier = async (deps: TaxiCarrierComposition): Promise<TaxiReceiveCarrierReader> =>
   createTaxiReceiveCarrierReader({
-    clientFor: taxiClientCache({
-      configuredUrl: deps.taxiUrl?.trim() || undefined,
-      policy: deps.policy,
-    }),
+    clientFor:
+      deps.clientFor ?? taxiClientCache({ configuredUrl: deps.taxiUrl?.trim() || undefined, policy: deps.policy }),
     trust: await deps.trust(),
     maxServiceFareSats: deps.maxServiceFareSats,
     coins: deps.coins,
@@ -498,14 +498,17 @@ export const taxiReceiveCarrier = async (deps: TaxiCarrierComposition): Promise<
 /** Restore unresolved pins before any tick; liability survives process-local reservations. */
 export const restoreCarrierAttemptPins = async (deps: {
   attempts: () => Promise<readonly CarrierAttemptRecord[]>
+  quarantined?: readonly QuarantinedCarrierAttempt[]
   reserve: (outpoints: readonly CarrierOutpoint[]) => ReleaseReservation
   pins: CarrierPinLedger
 }): Promise<readonly string[]> => {
   const records = await deps.attempts()
-  const pinned = records.map(({ row, attempt }) => ({
-    id: row.id,
-    inputs: decodeCarrierAttemptInputs(attempt.snapshot, row.id),
-  }))
+  const named = [
+    ...records.map(({ row, attempt }) => ({ id: row.id, snapshot: attempt.snapshot })),
+    ...(deps.quarantined ?? []),
+  ]
+  // Decoded in full before anything is pinned, so an undecodable row leaves spending disabled.
+  const pinned = named.map(({ id, snapshot }) => ({ id, inputs: decodeCarrierAttemptInputs(snapshot, id) }))
   for (const { id, inputs } of pinned) deps.pins.adopt(id, deps.reserve(inputs))
   return pinned.map(({ id }) => id)
 }

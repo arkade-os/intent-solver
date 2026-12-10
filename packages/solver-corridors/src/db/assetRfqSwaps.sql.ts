@@ -153,8 +153,10 @@ export const refuseCarrierAttempt = `UPDATE asset_rfq_swap SET carrier_attempt =
 export const refuseUnattemptedCarrierFill = `UPDATE asset_rfq_swap SET state = 'refused', failure_reason = ?, updated_at = ?
        WHERE id = ? AND state = 'filling' AND carrier_attempt IS NULL`
 
-/** COALESCE so a phase this SQL cannot read is KEPT: an attempt dropped here is a pin never restored. */
+const attemptPhase = `COALESCE(CASE WHEN json_valid(carrier_attempt)
+       THEN json_extract(carrier_attempt, '$.phase') END, '')`
+
 export const unresolvedCarrierAttempts = `SELECT * FROM asset_rfq_swap WHERE carrier_attempt IS NOT NULL
-       AND COALESCE(json_extract(carrier_attempt, '$.phase'), '') NOT IN ('not_submitted', 'cancelled')
-       AND NOT (COALESCE(json_extract(carrier_attempt, '$.phase'), '') = 'settled' AND state = 'filled')
+       AND ${attemptPhase} NOT IN ('not_submitted', 'cancelled')
+       AND NOT (${attemptPhase} = 'settled' AND state = 'filled')
        ORDER BY created_at ASC, id ASC`

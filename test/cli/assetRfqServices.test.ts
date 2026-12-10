@@ -361,8 +361,18 @@ describe('createServices — the Taxi receive carrier', () => {
     expect(source.indexOf('restoreCarrierAttemptPins(')).toBeLessThan(gate)
     expect(source).toContain('...(receiveCarrierQuotes ? { receiveCarrierQuotes } : {})')
     expect(source).toContain("['assetRfqService', () => assetRfqService.stop()]")
-    expect(source).toMatch(/unanswered: unresolvedAttempts[\s\S]{0,120}attempt\.phase === 'submitting'/)
+    expect(source).toMatch(/unanswered: unresolvedAttempts\.records[\s\S]{0,120}attempt\.phase === 'submitting'/)
     expect(source.match(/listUnresolvedCarrierAttempts\(\)/g)).toHaveLength(1)
+  })
+
+  it('re-pins and reports a quarantined row, and leaves it out of the replay list', () => {
+    const source = body()
+    const restore = source.indexOf('restoreCarrierAttemptPins(')
+    expect(source.slice(restore, source.indexOf('})', restore))).toContain(
+      'quarantined: unresolvedAttempts.quarantined',
+    )
+    expect(source).toContain('quarantined asset_rfq_swap row')
+    expect(source).not.toMatch(/unanswered:[\s\S]{0,160}quarantined/)
   })
 
   it('still reconciles an open attempt without TAXI_URL, on the same pins and with no Taxi seam', () => {
