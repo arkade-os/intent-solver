@@ -49,8 +49,6 @@ export const registerOfferRoutes = (app: Hono, deps: AdminDeps): void => {
       cursor: query.cursor ?? null,
     }
 
-    // A deployment serving no market has no store, or one opened only to recover a
-    // journalled fill. `serving: false` rather than a 404, so the console can say which.
     const store = deps.services.offerStore
     let page: { rows: OfferFillRow[]; nextCursor: string | null } = { rows: [], nextCursor: null }
     if (store) {
