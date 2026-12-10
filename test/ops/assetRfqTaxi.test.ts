@@ -6,6 +6,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { MultisigTapscript, VtxoScript } from '@arkade-os/sdk'
 import { hex } from '@scure/base'
+import { verifyReceiveQuote } from '@arkade-taxi/client'
 import { carrierCoins, createTaxiReceiveCarrierReader } from '@arkade-os/solver-app/ops/assetRfqTaxi.js'
 
 vi.mock('@arkade-taxi/client', async (importOriginal) => ({
@@ -45,7 +46,7 @@ const coin = (seed: number, over: Record<string, unknown> = {}) => ({
   ...over,
 })
 
-const reader = (coins: ReturnType<typeof coin>[], reserved: string[] = []) =>
+const reader = (coins: ReturnType<typeof coin>[], reserved: string[] = [], live: () => Uint8Array = () => serverKey) =>
   createTaxiReceiveCarrierReader({
     clientFor: () => ({
       info: async () => ({ operatorKey: OPERATOR, assetRules: [] }) as never,
@@ -54,7 +55,6 @@ const reader = (coins: ReturnType<typeof coin>[], reserved: string[] = []) =>
       submitFill: vi.fn(),
     }),
     trust: {
-      serverKey,
       dustSats: 330n,
       vtxoMinAmount: 330n,
       hrp: 'tark',
@@ -65,7 +65,7 @@ const reader = (coins: ReturnType<typeof coin>[], reserved: string[] = []) =>
     coins: async () => coins,
     reserved: () => new Set(reserved),
     solverKeys: [hex.encode(solverKey)],
-    serverKey: () => serverKey,
+    serverKey: live,
     quoteValiditySeconds: 30,
     tipHeight: async () => 1_000,
   })
@@ -133,6 +133,15 @@ describe('the Taxi quote reader', () => {
       loanSats: 329n,
       inputExpiryFloor: { kind: 'height', value: 1_500n },
     })
+  })
+
+  it('verifies against the wallet key of the moment, not the one captured when it was built', async () => {
+    const rotated = hex.decode('44'.repeat(32))
+    let live = serverKey
+    const subject = reader([], [], () => live)
+    live = rotated
+    await subject.resolve(request())
+    expect(vi.mocked(verifyReceiveQuote).mock.lastCall?.[0].trustedServerKey).toEqual(rotated)
   })
 
   it.each([

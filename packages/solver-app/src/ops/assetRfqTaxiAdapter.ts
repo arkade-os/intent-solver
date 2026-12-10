@@ -160,7 +160,6 @@ export const taxiReceiveCarrierFor = async (args: {
     taxiUrl: args.taxiUrl,
     policy: args.policy,
     trust: async () => ({
-      serverKey: ctx.wallet.arkServerPublicKey,
       dustSats: ctx.dustSats,
       vtxoMinAmount: ctx.vtxoMinSats,
       hrp: ctx.hrp,
