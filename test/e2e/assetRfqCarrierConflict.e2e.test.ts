@@ -271,7 +271,6 @@ const cancelByConflict = async (coin: CarrierCoin) => {
   expect(spent?.arkTxId).toBe(conflict.txid)
   expect(conflict.checkpoint_txids).toContain(spent?.spentBy)
 
-  // Its result is arkd's pending lookup for a conflict it already finalized; only the release is asserted.
   hidden = conflict.txid
   await pass().catch(() => undefined)
   hidden = undefined
