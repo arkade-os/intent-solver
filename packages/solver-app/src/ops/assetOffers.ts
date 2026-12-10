@@ -557,7 +557,11 @@ export class AssetOfferService {
       return
     }
     // Deferred, not parked: `stuck` is a state the journal's walk-back cannot leave.
-    if (await this.deps.unsentDirectFill?.(directFillProofOf(row))) return
+    const unsent = await this.deps.unsentDirectFill?.(directFillProofOf(row)).catch((error: unknown) => {
+      this.deps.onError?.(row.id, error)
+      return true
+    })
+    if (unsent) return
     const error = new Error('fill outcome unknown after restart; check the offer address')
     this.deps.onError?.(row.id, error)
     await this.deps.store.fail(row.id, 'filling', error.message)
