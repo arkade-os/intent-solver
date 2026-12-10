@@ -59,6 +59,8 @@ export const NON_TERMINAL: readonly OfferFillState[] = ['fillable', 'filling']
 /** `stuck` under this prefix is a PROVEN no-fill, not an unknown outcome: the conflict spent the inputs. */
 export const CANCELLED_BY_CONFLICT = 'direct fill cancelled by confirmed conflict '
 
+export const RETRIES_EXHAUSTED = ' retries exhausted'
+
 const LEGAL_EDGES: Record<OfferFillState, readonly OfferFillState[]> = {
   // `lost` from `fillable` too: an offer can be filled by another solver or
   // cancelled by its funder between the decision and the submission.
@@ -382,6 +384,7 @@ export class OfferFillStore {
       }
       if (row.state === 'filling' && row.fillPhase === 'submitting') return 'blocked'
       if (row.state !== 'stuck' || row.fillTxid !== null) return 'unneeded'
+      if (row.failureReason?.endsWith(RETRIES_EXHAUSTED)) return 'unneeded'
       // Parked for an outcome this proof says never existed; a successor holding the deposit keeps it.
       if (await this.findLiveByOutpoint(row.offerTxid, row.offerVout)) return 'unneeded'
       if (!(await this.repairStuckDirectFill(proof))) return 'blocked'
