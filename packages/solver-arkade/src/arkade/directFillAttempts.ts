@@ -41,6 +41,7 @@ export interface DirectFillAttempt {
 }
 
 const keyOf = (parent: DirectFillParent): string => `${parent.kind}:${parent.id}`
+// Key order matters and holds: each side is a stored body's JSON.parse, or the object that body was stringified from.
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b)
 const TXID = /^[0-9a-f]{64}$/
 const outpointValid = (coin: DirectFillOutpoint): boolean =>

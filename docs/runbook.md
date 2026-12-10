@@ -1050,6 +1050,41 @@ That one needs wallet-level idempotency to fix properly, which the port does not
 have. Until then it is an operator procedure: confirm on the backend that no
 payment exists, then treat it as `not-paid`.
 
+### An asset RFQ row parked by its Taxi carrier
+
+An asset RFQ fill on Taxi carrier terms (`recycle` or `recycle_receiver`)
+spends solver coins as carrier inputs, pinned while the attempt is unresolved.
+Once the conflict deadline has passed, reconciliation moves the row from
+`filling` to `stuck` if the chain shows those inputs spent in a way neither
+outcome explains. `failure_reason` says which:
+
+- `carrier input spent by <txid>, which is neither the fill nor its conflict`
+- `carrier inputs spent by both the fill and its conflict`
+
+The deadline falls 900 to 930 seconds after the attempt's `valid_until`, which
+is never more than 30 seconds past the row's own.
+
+What holds after that:
+
+- **Nothing retries the row and nothing releases its pins.** The attempt stays
+  in `carrier_attempt`, so every boot pins its inputs again and logs
+  `receive carrier: re-pinned the inputs of N unresolved attempt(s)`. A pinned
+  input that is already spent costs nothing. An unspent one stays out of coin
+  selection.
+- **The console has no view or action for asset RFQ rows.** To find these rows,
+  read the store: `asset_rfq_swap` rows with `state = 'stuck'` and a
+  `carrier_attempt` value.
+
+What to do:
+
+1. Look up the spender that `failure_reason` names on arkd's indexer, and
+   record what it is.
+2. Check whether the client's deposit (`deposit_txid`:`deposit_vout`) is spent,
+   and by what.
+3. **Push nothing.** No action closes the row or releases its pins, so an
+   unspent pinned input stays locked. Report the row id with what steps 1 and
+   2 found.
+
 ## Verifying a deployment
 
 ```

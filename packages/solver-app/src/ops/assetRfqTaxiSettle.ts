@@ -274,7 +274,8 @@ export const createTaxiReceiveCarrierSettler = (deps: TaxiCarrierSettleDeps): Pi
       validUntil,
     })
 
-    // Pin after synchronous refusals but before the durable input write.
+    // Pin after synchronous refusals but before the durable input write. Nothing has awaited since `reserved()`
+    // was read, so no other settle can have taken these coins.
     const pin = deps.pins.adopt(row.id, deps.reserve(outpoints))
 
     const prepared: CarrierAttempt = { phase: 'prepared', snapshot }
