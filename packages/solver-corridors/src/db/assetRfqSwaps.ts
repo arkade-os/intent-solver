@@ -703,10 +703,13 @@ export class AssetRfqSwapStore extends BaseSwapStore<AssetRfqSwapRow, AssetRfqSw
       ])
       if (result.changes !== 1) return false
       await this.recordEvent(proof.id, row.state, next, cancelled ? reason : txid)
-      return { from: row.state, to: next }
+      return { from: row.state, to: next, delivered: !cancelled }
     })
     if (typeof moved === 'boolean') return moved
     if (moved.from !== moved.to) announceTransition(this.onTransition, proof.id, moved.from, moved.to)
+    // The same one-time proven delivery the offer store announces: the row stays stuck because a
+    // later negotiation holds its script, not because nothing was delivered.
+    else if (moved.delivered) announceTransition(this.onTransition, proof.id, moved.from, 'filled')
     return true
   }
 

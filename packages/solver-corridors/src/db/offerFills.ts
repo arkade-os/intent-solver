@@ -413,10 +413,13 @@ export class OfferFillStore {
       ])
       if (result.changes !== 1) return false
       await this.recordEvent(proof.id, row.state, next, cancelled ? reason : txid)
-      return { from: row.state, to: next }
+      return { from: row.state, to: next, delivered: !cancelled }
     })
     if (typeof moved === 'boolean') return moved
     if (moved.from !== moved.to) announceTransition(this.onTransition, proof.id, moved.from, moved.to)
+    // A delivery this row cannot show, because a later row holds its outpoint. Announced once — the
+    // idempotent return above answers a replayed proof — and only the outcome reporter reads this.
+    else if (moved.delivered) announceTransition(this.onTransition, proof.id, moved.from, 'filled')
     return true
   }
 
