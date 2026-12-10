@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { lookup } from 'node:dns/promises'
+import type { Socket } from 'node:net'
 import { RateLimiter } from '@arkade-os/solver-core/core/rateLimit.js'
 import {
   createPinnedTaxiFetch,
@@ -290,9 +291,11 @@ describe('the pinned Taxi fetch', () => {
 
   it('rejects a protocol upgrade and closes the socket Node hands over with it', async () => {
     const { createServer } = await import('node:net')
-    let closed: Promise<unknown> | undefined
+    let closed: Promise<void> | undefined
+    let accepted: Socket | undefined
     const server = createServer((socket) => {
-      closed = new Promise((resolve) => socket.once('close', resolve))
+      accepted = socket
+      closed = new Promise<void>((resolve) => socket.once('close', () => resolve()))
       socket.once('data', () =>
         socket.write('HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: upgrade\r\n\r\n'),
       )
@@ -303,8 +306,13 @@ describe('the pinned Taxi fetch', () => {
     try {
       const sent = pinnedFetch(`http://taxi.example:${port}/v1/fills`, { method: 'POST', body: 'signed' })
       await expect(sent).rejects.toThrow('protocol upgrade')
-      await closed
+      // Under the test timeout, so a client that leaves the socket open fails here rather than hanging.
+      await expect(
+        Promise.race([closed, new Promise((_, reject) => setTimeout(reject, 1_000, new Error('socket stayed open')))]),
+      ).resolves.toBeUndefined()
     } finally {
+      // After the assertion, so this cleanup can never be what makes the regression pass.
+      accepted?.destroy()
       await new Promise<void>((resolve) => server.close(() => resolve()))
     }
   })

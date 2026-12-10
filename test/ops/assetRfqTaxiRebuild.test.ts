@@ -17,9 +17,10 @@ const leaf = (seed: number) =>
   MultisigTapscript.encode({ pubkeys: [schnorr.getPublicKey(new Uint8Array(32).fill(seed))] }).script
 const tree = new VtxoScript([leaf(2), leaf(3)])
 const txid = 'ab'.repeat(32)
+const DEPOSIT = 'cd'.repeat(32)
 const request = (spendLeaf: string): CarrierFillRebuildRequest =>
   ({
-    row: { id: 'leaf-check' },
+    row: { id: 'leaf-check', depositTxid: DEPOSIT, depositVout: 2 },
     physicalSats: 1n,
     contributionSats: 1n,
     maxFareSats: 0n,
@@ -52,5 +53,7 @@ describe('Taxi funding spend-leaf admission', () => {
     expect(vi.mocked(buildOfferFillPlan).mock.calls[0]![3]?.sponsor?.fund[0]?.tapLeafScript).toEqual(
       tree.findLeaf(second),
     )
+    // The planner resolves the deposit by outpoint, so the row's own must reach it.
+    expect(vi.mocked(buildOfferFillPlan).mock.calls[0]![3]?.fundingOutpoint).toEqual({ txid: DEPOSIT, vout: 2 })
   })
 })

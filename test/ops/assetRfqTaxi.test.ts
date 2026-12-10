@@ -100,7 +100,8 @@ describe('the coins a carrier fill is offered', () => {
     const held = coin(2)
     const wallet = {
       // The SDK drops an outpoint a registered intent holds; a raw contract read does not.
-      getSpendableVtxos: vi.fn(async () => [coin(1)]),
+      // Unscripted, so the assertion below tests derivation rather than the fixture's own field.
+      getSpendableVtxos: vi.fn(async () => [{ ...coin(1), script: undefined }]),
       getContractManager: () => {
         throw new Error('the raw contract read returns intent-locked coins')
       },

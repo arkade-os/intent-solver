@@ -487,6 +487,43 @@ describe('the carrier fill settle', () => {
     await store.close()
   })
 
+  it('releases its pin when the refusal commits without its event, and still propagates that error', async () => {
+    const { store, pins, coin } = await submitted()
+    const cancel = createCarrierConflictCanceller({
+      store,
+      chain: {
+        getVtxos: async ({ outpoints }) => ({ vtxos: outpoints.map((point) => ({ ...point })) }),
+        getVirtualTxs: async () => ({ txs: [] }),
+      },
+      pins,
+      ark: () => ({
+        submitTx: async (arkTx: string, checkpoints: string[]) =>
+          ({ arkTxid: Transaction.fromPSBT(base64.decode(arkTx)).id, signedCheckpointTxs: checkpoints }) as never,
+        finalizeTx: async () => {},
+        getPendingTxs: async () => [],
+      }),
+      serverUnrollScript: () =>
+        CSVMultisigTapscript.encode({ timelock: { type: 'blocks', value: 10n }, pubkeys: [SERVER_KEY] }),
+      signer: solver,
+      coins: async () => [coin],
+      solverKeys: [me],
+      serverKey: () => SERVER_KEY,
+      now: () => 100_000,
+    })
+    expect(await cancel(await store.get('row'), (await store.readCarrierAttempt('row'))!)).toEqual({
+      status: 'pending',
+    })
+    const cancelling = (await store.readCarrierAttempt('row'))!
+    expect(cancelling.phase).toBe('cancelling')
+    // A pass-through transaction: the phase is durable, only its event insert failed.
+    vi.spyOn(store, 'refuseCancelledCarrierAttempt').mockRejectedValueOnce(new Error('event insert failed'))
+    vi.spyOn(store, 'readCarrierAttempt').mockResolvedValueOnce({ ...cancelling, phase: 'cancelled' })
+    await expect(cancel(await store.get('row'), cancelling)).rejects.toThrow('event insert failed')
+    expect(pins.heldFor('row')).toHaveLength(0)
+    vi.restoreAllMocks()
+    await store.close()
+  })
+
   it('does not post a fill whose deadline passed while its durable writes were in flight', async () => {
     let late = false
     const { store, submitFill, pins, outcome, unanswered } = await submitted(undefined, undefined, (opened) => {
@@ -653,7 +690,7 @@ describe('the carrier fill settle', () => {
     await store.close()
   })
 
-  it('releases its pin when the cancellation lands but its event row does not', async () => {
+  it('rolls the refusal back with the event row that failed beside it, keeping the pin', async () => {
     const { store, pins, coin } = await submitted()
     const conflicts: string[] = []
     const cancel = createCarrierConflictCanceller({
@@ -870,56 +907,65 @@ describe('the carrier fill settle', () => {
   })
 
   it('keeps the replay token for a refusal before the POST, and spends it for a failure after one', async () => {
-    const { store } = await submitted()
-    const replayUnder = async (fetchImpl: typeof fetch) => {
-      vi.stubGlobal('fetch', fetchImpl)
-      try {
-        return await completeTaxiReceiveCarrier({} as never, {
-          taxiUrl: 'https://taxi.example',
-          policy: { isMainnet: false, allowPrivate: true },
-          store,
-          chain: { getVtxos: async () => ({ vtxos: [] }), getVirtualTxs: async () => ({ txs: [] }) } as never,
-          pins: createCarrierPinLedger(),
-          coins: async () => [],
-          reserved: () => new Set(),
-          reserve: () => () => {},
-          wallet: {} as never,
-          identity: solver,
-          operatorUrl: 'http://arkd.invalid',
-          dustSats: 330n,
-          offerHex: () => '00',
-          proceedsAddress: new ArkAddress(SERVER_KEY, solverKey, 'tark').encode(),
-          solverKeys: [me],
-          serverKey: () => SERVER_KEY,
-          now: () => 1_000,
-          unanswered: ['row'],
-        })
-          .reconcile(await store.get('row'))
-          .then(
-            () => undefined,
-            (error: unknown) => error,
-          )
-      } finally {
-        vi.unstubAllGlobals()
-      }
-    }
+    const { store, pins } = await submitted()
     // The limiter lives inside the client's own fetch, so the client wraps it exactly like this.
-    const limited = await replayUnder(async () => {
+    let reply: () => Response = () => {
       throw new TaxiRateLimitedError('taxi host is rate-limited: taxi.example')
+    }
+    let reached = 0
+    vi.stubGlobal('fetch', async () => {
+      reached += 1
+      return reply()
     })
-    expect(limited).toBeInstanceOf(CarrierReplayUnsentError)
+    onTestFinished(() => {
+      vi.unstubAllGlobals()
+    })
+    // ONE adapter across every pass: the replay token is its state, not the caller's.
+    const reconcile = completeTaxiReceiveCarrier({} as never, {
+      taxiUrl: 'https://taxi.example',
+      policy: { isMainnet: false, allowPrivate: true },
+      store,
+      chain: { getVtxos: async () => ({ vtxos: [] }), getVirtualTxs: async () => ({ txs: [] }) } as never,
+      pins,
+      coins: async () => [],
+      reserved: () => new Set(),
+      reserve: () => () => {},
+      wallet: {} as never,
+      identity: solver,
+      operatorUrl: 'http://arkd.invalid',
+      dustSats: 330n,
+      offerHex: () => '00',
+      proceedsAddress: new ArkAddress(SERVER_KEY, solverKey, 'tark').encode(),
+      solverKeys: [me],
+      serverKey: () => SERVER_KEY,
+      now: () => 1_000,
+      unanswered: ['row'],
+    }).reconcile
+    const pass = async () =>
+      reconcile(await store.get('row')).then(
+        (outcome) => outcome,
+        (error: unknown) => error,
+      )
 
-    const lostReply = await replayUnder(
-      async () =>
-        new Response(
-          new ReadableStream({
-            start: (controller) => controller.error(new Error('connection reset while reading the reply')),
-          }),
-          { status: 200 },
-        ),
-    )
+    expect(await pass()).toBeInstanceOf(CarrierReplayUnsentError)
+    expect(reached).toBe(1)
+
+    reply = () =>
+      new Response(
+        new ReadableStream({
+          start: (controller) => controller.error(new Error('connection reset while reading the reply')),
+        }),
+        { status: 200 },
+      )
+    const lostReply = await pass()
     expect(lostReply).toBeInstanceOf(Error)
     expect(lostReply).not.toBeInstanceOf(CarrierReplayUnsentError)
+    expect(reached).toBe(2)
+
+    // The token is spent, so this pass must reach the conflict instead of posting again.
+    expect(await pass()).toEqual({ status: 'pending' })
+    expect(reached).toBe(2)
+    expect(pins.heldFor('row')).toHaveLength(1)
     await store.close()
   })
 
