@@ -892,7 +892,7 @@ describe('a directed deposit', () => {
   })
 })
 
-describe('a v2 fill, which arkd co-signs itself', () => {
+describe('a fill arkd co-signs itself', () => {
   const deposit = () => {
     const coin = { ...mintCoin(60_000), assets: [{ assetId: ASSET_B, amount: 900n }] }
     state.vtxos = [coin]
@@ -973,6 +973,29 @@ describe('a v2 fill, which arkd co-signs itself', () => {
       acknowledged: true,
     })
     expect(context.reservations.reserved().size).toBe(0)
+  })
+
+  it("sends a legacy offer whose emulator key is arkd's own to arkd too, journalled and finalized", async () => {
+    const at = deposit()
+    state.arkd = 'accept'
+    let seen: Awaited<ReturnType<typeof directFills.list>> = []
+    state.onArkdSubmit = async () => {
+      seen = await directFills.list()
+    }
+    const offer = offerFor(
+      { offerAsset: asset.AssetId.fromString(ASSET_B), taker: takerKey, emulatorPubkey: SERVER_KEY },
+      RFQ_ASSET_SWAP_DIRECTED,
+    )
+
+    const txid = await fulfillOffer(ctx([fundingCoin(80_000)], undefined, signer), 'http://emulator.test', offer, at)
+
+    expect(seen[0]?.phase).toBe('submitting')
+    expect(state.emulatorSubmits).toBe(0)
+    state.finalizedCheckpoints!.forEach(signedByEveryLeafKey)
+    expect(await directFills.read(`standalone:${at.txid}:${at.vout}`)).toMatchObject({
+      phase: 'settled',
+      outcomeTxid: txid,
+    })
   })
 
   it('keeps the pins through a lost reply, and the sweep finalizes what arkd holds', async () => {
