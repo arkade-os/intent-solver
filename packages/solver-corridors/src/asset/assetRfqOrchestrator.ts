@@ -476,9 +476,8 @@ export class AssetRfqSwapService {
     // BEFORE the feed read, so an unavailable adapter cannot fall through to the market's free carrier.
     const carrier = prefetched?.carrier ?? (await this.resolveCarrier(request, market, pair.to))
     if (!carrier.ok) return { accepted: false, reason: 'price_unavailable', detail: carrier.detail }
-    const terms = carrier.terms
 
-    const inventoryP = carrierSettled(terms) ? undefined : capture(this.deps.balance())
+    const inventoryP = carrierSettled(carrier.terms) ? undefined : capture(this.deps.balance())
     let feed: Price
     try {
       feed = await this.deps.fetchPrice(market.feedUrl, market.pricePath)
@@ -488,6 +487,12 @@ export class AssetRfqSwapService {
       return { accepted: false, reason: 'price_unavailable', detail: 'the market feed could not be read' }
     }
     const pricedAt = this.now()
+    // A purchase carrier answers to no external clock, so its window is the quote's own and starts
+    // where a generic quote's does. Minted before the feed read, a slow-but-successful one lapsed it.
+    const terms =
+      carrier.terms?.mode === 'purchase'
+        ? { ...carrier.terms, expiresAt: pricedAt + this.deps.quoteValiditySeconds }
+        : carrier.terms
 
     const resolved = decomposeAssetQuote({
       pair,

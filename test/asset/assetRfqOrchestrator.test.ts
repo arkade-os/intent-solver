@@ -214,6 +214,22 @@ describe('quote', () => {
     expect(outcome.swap.validUntil).toBe(1_040)
   })
 
+  it('starts a purchase carrier window when pricing completes, not before the feed read', async () => {
+    let at: (seconds: number) => void = () => {}
+    const built = await harness({
+      fetchPrice: async () => {
+        at(1_031)
+        return { mantissa: 100_000n, scale: 0 }
+      },
+    })
+    at = built.tick
+
+    const outcome = await built.service.quote(request({ carrier: { mode: 'purchase' } }))
+    if (!outcome.accepted) throw new Error('expected a quote')
+    expect(outcome.swap.validUntil).toBe(1_061)
+    expect(outcome.swap.carrierTerms).toMatchObject({ mode: 'purchase', expiresAt: 1_061 })
+  })
+
   it('records the input flat fee and output spread in their native units', async () => {
     const { service } = await harness({
       markets: [{ ...MARKET, sellBaseFeeFlat: 300n }],
