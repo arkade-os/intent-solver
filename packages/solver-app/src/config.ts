@@ -954,11 +954,12 @@ const operatorUrlFromEnv = (env: Knobs, name: string, isMainnet: boolean): strin
   try {
     url = new URL(raw)
   } catch {
-    throw new Error(`${name} must be an absolute URL, got "${raw}"`)
+    throw new Error(`${name} must be an absolute URL, like https://operator.example.com`)
   }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-    throw new Error(`${name} must be http or https, got "${url.protocol}"`)
+    throw new Error(`${name} must be http or https`)
   }
+  if (url.username || url.password) throw new Error(`${name} must not carry credentials`)
   // On `raw`, not `url.search`/`url.hash`: those read empty for a bare `?` or `#`, which still swallows every path.
   if (/[?#]/.test(raw)) throw new Error(`${name} must not carry a query or fragment`)
   if (url.protocol === 'https:' || isLoopback(url.hostname) || !isMainnet) return raw
@@ -1170,7 +1171,6 @@ export const configFromKnobs = (env: Knobs): Config => {
     // deployment's money path at whichever service this repository happened to
     // name — a choice that belongs to whoever runs the solver.
     emulatorUrl: required(env, 'EMULATOR_URL'),
-    // Plaintext to a remote host on mainnet is a quote anyone on the path can rewrite.
     taxiUrl: operatorUrlFromEnv(env, 'TAXI_URL', profile.isMainnet),
     arkade: {
       mnemonic: required(env, 'WALLET_MNEMONIC'),

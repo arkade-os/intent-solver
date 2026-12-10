@@ -26,7 +26,7 @@ import { createCorridorReaderSet } from '@arkade-os/solver-core/core/corridor.js
 import { DEFAULT_SERVING } from '@arkade-os/solver-core/core/assetMarketConfig.js'
 import { betterSqliteDriver } from '@arkade-os/solver-db/driver.js'
 import { NETWORKS } from '@arkade-os/solver-core/core/networks.js'
-import { poll } from '@arkade-os/solver-core/util/poll.js'
+import { GiveUp, messageOf, poll } from '@arkade-os/solver-core/util/poll.js'
 import { openArkade, SETUP_TIMEOUT_MS, SWAP_TIMEOUT_MS, type E2eArkade } from './support/stack.js'
 
 let taxiUrl = 'http://localhost:8080'
@@ -92,8 +92,8 @@ const policyRulesForPatch = (rules: TaxiRuleWire[]): Record<string, unknown>[] =
     })),
   }))
 
-const ensureTaxiAssetTerms = async (id: string): Promise<void> => {
-  const response = await fetch(`${adminUrl()}/admin/api/policy`)
+const ensureTaxiAssetTerms = async (id: string, deadline: AbortSignal): Promise<void> => {
+  const response = await fetch(`${adminUrl()}/admin/api/policy`, { signal: deadline })
   if (!response.ok) throw new Error(`Taxi policy read returned HTTP ${response.status}`)
   const policy = (await response.json()) as { assetRules: TaxiRuleWire[] }
   originalTaxiRules = policyRulesForPatch(policy.assetRules)
@@ -106,6 +106,7 @@ const ensureTaxiAssetTerms = async (id: string): Promise<void> => {
       rule.assetId.txid !== assetRuleId.txid ||
       rule.assetId.groupIndex !== assetRuleId.groupIndex,
   )
+  deadline.throwIfAborted()
   await patchTaxiRules([
     ...policyRulesForPatch(preserved),
     {
@@ -297,20 +298,27 @@ const party = async (mnemonic = generateMnemonic(wordlist, 128)): Promise<Arkade
 }
 
 const waitForDaemon = async (): Promise<void> => {
-  await poll(
-    async () => {
-      if (daemon.exitCode !== null) throw new Error(`solver exited ${daemon.exitCode}: ${daemonLog}`)
-      const health = await fetch(`http://127.0.0.1:${solverAdminPort}/api/healthz`).then(
-        async (response) => (await response.json()) as { ok?: boolean },
-        () => null,
-      )
-      return health?.ok && daemonLog.includes('relay ingress open') ? true : null
-    },
-    { attempts: 60, intervalMs: 500, whenExhausted: `solver did not become ready: ${daemonLog}` },
-  )
+  try {
+    await poll(
+      async () => {
+        const stopped = daemon.exitCode ?? daemon.signalCode
+        if (stopped !== null) throw new GiveUp(`solver exited ${stopped}`)
+        const health = await fetch(`http://127.0.0.1:${solverAdminPort}/api/healthz`).then(
+          async (response) => (await response.json()) as { ok?: boolean },
+          () => null,
+        )
+        return health?.ok && daemonLog.includes('relay ingress open') ? true : null
+      },
+      { attempts: 60, intervalMs: 500, whenExhausted: 'solver did not become ready' },
+    )
+  } catch (error) {
+    throw new Error(`${messageOf(error)}: ${daemonLog}`, { cause: error })
+  }
 }
 
 beforeAll(async () => {
+  // vitest abandons a timed-out hook without stopping it: setup gives up first, leaving the PATCH its own 5s.
+  const deadline = AbortSignal.timeout(SETUP_TIMEOUT_MS - 10_000)
   arkade = await openArkade()
   taxiUrl = process.env.TAXI_URL || taxiUrl
   relayUrl = process.env.E2E_NOSTR_RELAY_URL ?? relayUrl
@@ -319,7 +327,7 @@ beforeAll(async () => {
   if (!held) throw new Error('asset RFQ Taxi E2E requires the asset group to mint ARFQ first')
   assetId = held.assetId
   taxi = new TaxiClient({ baseUrl: taxiUrl })
-  await ensureTaxiAssetTerms(assetId)
+  await ensureTaxiAssetTerms(assetId, deadline)
   workdir = mkdtempSync(join(tmpdir(), 'solver-taxi-rfq-'))
   const solverMnemonic = generateMnemonic(wordlist, 128)
   solver = await party(solverMnemonic)

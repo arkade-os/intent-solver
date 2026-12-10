@@ -156,12 +156,13 @@ describe('a guarded Taxi fetch', () => {
 
   it('spends the host budget before the network, and the global one only after it', async () => {
     const base = vi.fn<typeof fetch>(async () => new Response('{}'))
-    const once = () => new RateLimiter(1, 60, () => 0)
-    const guarded = guardedTaxiFetch(base, once(), { global: once() })
+    const global = new RateLimiter(2, 60, () => 0)
+    const guarded = guardedTaxiFetch(base, new RateLimiter(1, 60, () => 0), { global })
     await guarded('https://a.example.com')
     await expect(guarded('https://a.example.com')).rejects.toThrow('rate-limited: a.example.com')
-    await expect(guarded('https://b.example.com')).rejects.toThrow('across every host')
-    expect(base).toHaveBeenCalledOnce()
+    await guarded('https://b.example.com')
+    await expect(guarded('https://c.example.com')).rejects.toThrow('across every host')
+    expect(base).toHaveBeenCalledTimes(2)
   })
 })
 
@@ -233,6 +234,27 @@ describe('the pinned Taxi fetch', () => {
     try {
       const sent = pinnedFetch(`http://taxi.example:${port}/v1/fills`, { method: 'POST', body: 'signed' })
       await expect(sent).rejects.toThrow('range of 200 to 599')
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
+  })
+
+  it('rejects a protocol upgrade and closes the socket Node hands over with it', async () => {
+    const { createServer } = await import('node:net')
+    let closed: Promise<unknown> | undefined
+    const server = createServer((socket) => {
+      closed = new Promise((resolve) => socket.once('close', resolve))
+      socket.once('data', () =>
+        socket.write('HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: upgrade\r\n\r\n'),
+      )
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const port = (server.address() as { port: number }).port
+    const pinnedFetch = createPinnedTaxiFetch(async () => ({ address: '127.0.0.1', family: 4 }))
+    try {
+      const sent = pinnedFetch(`http://taxi.example:${port}/v1/fills`, { method: 'POST', body: 'signed' })
+      await expect(sent).rejects.toThrow('protocol upgrade')
+      await closed
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()))
     }
