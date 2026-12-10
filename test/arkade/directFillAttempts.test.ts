@@ -706,6 +706,27 @@ describe('durable direct-fill attempts', () => {
     expect((await store.list())[0]?.phase).toBe('cancelling')
     expect(pins.reserved().size).toBe(1)
     expect(onError).toHaveBeenCalledOnce()
+    // The signing error belonged to the original graph, which is no longer the one being probed.
+    expect((await recovery.diagnostics()).attempts[0]?.error).toBeNull()
+  })
+
+  it('drops a cached signing error once its attempt is no longer unresolved', async () => {
+    const { db } = database()
+    const store = await DirectFillAttempts.open(db, createReservationLedger(), 'wallet', script, () => 1_000)
+    const ark = arkHolding(await pendingDirected(store))
+    const recovery = unspentRecovery(store, ark, () => 1_100, vi.fn())
+    await recovery.sweep()
+    expect((await recovery.diagnostics()).attempts[0]?.error).toMatch(/Missing signatures/)
+
+    const sent = (await store.list())[0]!
+    const rejected = { ...sent, phase: 'rejected' as const }
+    expect(await store.change(sent, rejected)).toBe(true)
+    expect(await store.acknowledge(rejected)).toBe(true)
+    await recovery.sweep()
+    const retried = await store.prepare(input)
+    store.finishInvocation(retried.key)
+
+    expect((await recovery.diagnostics()).attempts[0]).toMatchObject({ id: 'offer:row', error: null })
   })
 
   it('keeps a failed pending lookup fatal, even past the conflict bound', async () => {
@@ -752,10 +773,19 @@ describe('durable direct-fill attempts', () => {
     const store = await DirectFillAttempts.open(db, pins, 'wallet', script)
     await submitting(store)
     store.finishInvocation('offer:row')
+    // Sorts after `offer:row`, so only a sweep that carries on past the timeout reaches it.
+    const later = await store.prepare({
+      ...input,
+      parent: { kind: 'rfq' as const, id: 'later' },
+      deposit: { ...deposit, vout: 7 },
+      funding: [{ ...funding[0]!, txid: '03'.repeat(32) }],
+    })
+    store.finishInvocation(later.key)
+    expect(pins.reserved().size).toBe(2)
     const onError = vi.fn()
     const recovery = createDirectFillRecovery({
       attempts: store,
-      parent: () => null,
+      parent: latchless,
       chain: { getVtxos: () => new Promise<never>(() => {}), getVirtualTxs: async () => ({ txs: [] }) },
       graph: {
         ark: { getPendingTxs: vi.fn(), submitTx: vi.fn(), finalizeTx: vi.fn() },
@@ -770,6 +800,32 @@ describe('durable direct-fill attempts', () => {
     })
     await recovery.sweep()
     expect(onError).toHaveBeenCalledWith('offer:row', new Error('the indexer getVtxos did not answer within 20ms'))
+    expect(await store.read(later.key)).toMatchObject({ phase: 'abandoned', acknowledged: true })
+    expect((await store.list()).map((attempt) => attempt.key)).toEqual(['offer:row'])
+    expect((await store.list())[0]?.phase).toBe('submitting')
+    expect(pins.reserved().size).toBe(1)
+  })
+
+  it('gives up a wallet coin read that never answers, leaving the attempt pinned', async () => {
+    const { db } = database()
+    const pins = createReservationLedger()
+    const store = await DirectFillAttempts.open(db, pins, 'wallet', script, () => 1_000)
+    const ark = arkHolding(await pendingDirected(store))
+    const onError = vi.fn()
+    const recovery = createDirectFillRecovery({
+      attempts: store,
+      parent: () => null,
+      chain: { getVtxos: async ({ outpoints }) => ({ vtxos: outpoints }), getVirtualTxs: async () => ({ txs: [] }) },
+      graph: { ark, signer: solver, serverKey, solverKeys: [hex.encode(solverKey)] },
+      coins: () => new Promise<never>(() => {}),
+      serverUnrollScript: unroll,
+      now: () => 2_000,
+      onError,
+      arkTimeoutMs: 20,
+    })
+    await recovery.sweep()
+    expect(onError).toHaveBeenCalledWith('offer:row', new Error('the wallet coin read did not answer within 20ms'))
+    expect(ark.submitTx).not.toHaveBeenCalled()
     expect((await store.list())[0]?.phase).toBe('submitting')
     expect(pins.reserved().size).toBe(1)
   })

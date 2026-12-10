@@ -274,7 +274,10 @@ const watchSwaps = async (services: Services, startEvmSendSweep: () => void, sig
     },
     onError: (error) => log('direct fill recovery failed:', error instanceof Error ? error.message : String(error)),
   })
-  const recovered = await tickEveryCorridor('recovery')
+  const recovered = await tickEveryCorridor('recovery').catch(async (error: unknown) => {
+    await directFillRecovery.stop()
+    throw error
+  })
   startEvmSendSweep()
   log(`recovered ${recovered} swap(s) across ${services.corridors.size} corridor(s); watching`)
   const served = CORRIDORS.filter((corridor) => services.config.corridorEnabled[corridor])

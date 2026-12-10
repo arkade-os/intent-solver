@@ -677,6 +677,19 @@ describe('tickAll recovers a row a restart left filling', () => {
       expect.objectContaining({ id: 'fill-1', depositTxid: found.txid, depositVout: found.vout }),
     )
   })
+
+  it('isolates an unreadable journal probe to the offer it asked about', async () => {
+    const unsentDirectFill = vi.fn(async (): Promise<boolean> => {
+      throw new Error('invalid direct fill journal row offer:fill-1')
+    })
+    const { store, service, settle, errors } = await crashed('submitting', { unsentDirectFill })
+    expect(await service.consider({ ...found, txid: 'b'.repeat(64) })).toEqual({ fill: true, id: 'fill-2' })
+    expect(await service.tickAll()).toBe(1)
+    expect(settle).toHaveBeenCalledTimes(1)
+    expect(await store.findById('fill-1')).toMatchObject({ state: 'filling', fillPhase: 'submitting' })
+    expect(await store.findById('fill-2')).toMatchObject({ state: 'filled', fillTxid: '0xfill' })
+    expect(errors).toHaveLength(1)
+  })
 })
 
 describe('tickAll defers a fill the float cannot fund yet', () => {
@@ -746,6 +759,16 @@ describe('tickAll defers a fill the float cannot fund yet', () => {
     expect(row!.failureReason).toMatch(/retries exhausted/)
     expect(settle).toHaveBeenCalledTimes(MAX_FILL_DEFERRALS + 1)
     expect(errors).toHaveLength(1)
+  })
+
+  it('waits out an unacknowledged journal attempt without spending the budget', async () => {
+    const unsentDirectFill = vi.fn(async () => true)
+    const { store, service, settle, errors, deferred } = await pinned({ unsentDirectFill })
+    for (let sweep = 0; sweep <= MAX_FILL_DEFERRALS; sweep += 1) expect(await service.tickAll()).toBe(0)
+    expect(settle).not.toHaveBeenCalled()
+    expect(await store.findById('fill-1')).toMatchObject({ state: 'fillable', fillPhase: null })
+    expect(errors).toEqual([])
+    expect(deferred).toEqual([])
   })
 
   it('budgets each row on its own, so one exhausting does not spend another`s', async () => {

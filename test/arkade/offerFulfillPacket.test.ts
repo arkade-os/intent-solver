@@ -12,10 +12,11 @@
  * = 0`. Every other asset on every input must still be declared or arkd
  * answers ASSET_NOT_FOUND.
  */
-import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
+import { afterEach, beforeEach, describe, it, expect, onTestFinished, vi } from 'vitest'
 import { base64, hex } from '@scure/base'
 import { schnorr, secp256k1 } from '@noble/curves/secp256k1.js'
 import {
+  DIRECT_FILL_SEND_TIMEOUT_MS,
   fulfillOffer,
   offerInventoryFor,
   OfferNotSubmittedError,
@@ -46,6 +47,7 @@ const state = vi.hoisted(() => ({
   pending: undefined as { arkTxid: string; finalArkTx: string; signedCheckpointTxs: string[] } | undefined,
   finalizedCheckpoints: undefined as string[] | undefined,
   onArkdSubmit: undefined as (() => Promise<void>) | undefined,
+  onArkdFinalize: undefined as (() => Promise<void>) | undefined,
   emulatorSubmits: 0,
 }))
 
@@ -99,6 +101,7 @@ vi.mock('@arkade-os/sdk', async (importOriginal) => {
       return state.pending
     }
     async finalizeTx(_arkTxid: string, checkpoints: string[]) {
+      await state.onArkdFinalize?.()
       state.finalizedCheckpoints = checkpoints
       state.arkTx = state.pending!.finalArkTx
       state.checkpointTxs = checkpoints
@@ -213,6 +216,7 @@ beforeEach(async () => {
     pending: undefined,
     finalizedCheckpoints: undefined,
     onArkdSubmit: undefined,
+    onArkdFinalize: undefined,
     emulatorSubmits: 0,
   })
 })
@@ -1069,6 +1073,26 @@ describe('a fill arkd co-signs itself', () => {
     expect(outcome).toBeInstanceOf(OfferNotSubmittedError)
     expect(state.arkdTx).toBeUndefined()
     expect(context.reservations.reserved().size).toBe(0)
+  })
+
+  it('bounds a finalize arkd never answers, leaving the accepted graph for the sweep', async () => {
+    const at = deposit()
+    state.arkd = 'accept'
+    state.onArkdFinalize = () => new Promise<void>(() => {})
+    const context = ctx([fundingCoin(80_000)], undefined, signer)
+    vi.useFakeTimers()
+    onTestFinished(() => void vi.useRealTimers())
+    const running = fulfillOffer(context, 'http://emulator.test', v2Offer(), at).catch((error: unknown) => error)
+    await vi.advanceTimersByTimeAsync(DIRECT_FILL_SEND_TIMEOUT_MS + 1_000)
+    const outcome = await running
+
+    expect(outcome).toBeInstanceOf(Error)
+    expect(outcome).not.toBeInstanceOf(OfferNotSubmittedError)
+    expect(outcome).not.toBeInstanceOf(OfferSubmitRejectedError)
+    const key = `standalone:${at.txid}:${at.vout}`
+    expect(await directFills.read(key)).toMatchObject({ phase: 'submitting', acknowledged: false })
+    expect(directFills.invocationActive(key)).toBe(false)
+    expect(context.reservations.reserved().size).toBe(1)
   })
 
   it('keeps the pins through a lost reply, and the sweep finalizes what arkd holds', async () => {

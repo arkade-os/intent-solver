@@ -189,7 +189,6 @@ export const onchainSendEconomics = (row: OnchainSendSwapRow): SwapEconomics =>
 export const assetRfqEconomics = (row: AssetRfqSwapRow, descriptor: CorridorDescriptor): SwapEconomics =>
   economicsOf({
     ...common(descriptor, row),
-    // A fill txid on a stuck row is a proven delivery, not lost capital: a later row holds its script.
     lost: row.state === LOST && row.fillTxid === null,
     // The deposit outpoint is exact evidence: until one is observed at the
     // offer script, the quoted `fromAmount` is terms and not an intake.
