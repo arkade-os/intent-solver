@@ -560,15 +560,26 @@ requires a new version identifier.
 ```
 
 - An Arkade asset rides on sats, and an asset-swap quote MAY carry
-  `carrier_sats` — the canonical decimal string of that dust. It is **not a fee**
-  and is already netted into the two amounts: returned inside `to_amount` when
-  the payout leg is BTC (the maker fronted it on their deposit), and charged out
-  of `from_amount` when the payout leg is an asset (the solver fronts it at
-  output 0). A client funding an asset deposit sends `from_amount` of the asset
-  plus `carrier_sats` in sats, and a client aiming at a target payout adds
-  `carrier_sats` to the input it asks to be quoted on. Absent means zero. A
-  client refuses a `carrier_sats` above the operator's dust (swap 0.1.14 and
-  later), so a solver publishes the dust or nothing.
+  `carrier_sats` — the canonical decimal string of those sats. It is **not a
+  fee**. A client funding an asset deposit sends `from_amount` of the asset
+  plus `carrier_sats` in sats.
+- On a quote with one BTC leg, `carrier_sats` is the operator's dust, and the
+  part of it the solver prices is already netted into the two amounts:
+  returned inside `to_amount` when the payout leg is BTC (the maker fronted it
+  on their deposit), and charged out of `from_amount` when the payout leg is an
+  asset (the solver fronts it at output 0). That priced part is
+  `profile.carrier.priced_sats` when the quote echoes one (below) and
+  `carrier_sats` otherwise; on a `recycle` it is the receipt plus the service
+  fare, not the dust. A client aiming at a target payout adds the priced part
+  to the input it asks to be quoted on. Absent means nothing is netted, but an
+  asset deposit still needs its carrier: swap 0.1.23 then sends 330 sats. A
+  solver publishes the dust or nothing here, and swap 0.1.23 refuses an
+  asset-deposit quote whose `carrier_sats` exceeds the larger of the dust and
+  330 sats.
+- A two-asset quote MUST carry `carrier_sats`, equal to the larger of the
+  operator's dust and its minimum VTXO amount. It cancels across the two legs,
+  so it is netted into neither amount. Swap 0.1.23 refuses a two-asset quote
+  whose `carrier_sats` is absent or any other value.
 - An asset-payout `rfq_request` MAY name how that carrier is paid, in
   `profile.carrier`; absent, the request and its quote are unchanged. The
   modes are `{ "mode": "purchase" }` (the solver buys the dust, priced into
@@ -582,9 +593,11 @@ requires a new version identifier.
   arkd co-signs itself. A recycle needs a solver with a Taxi configured;
   otherwise, or when the Taxi quote cannot be read or verified, the request is
   refused as `pricing_unavailable`. The quote echoes the terms it was netted
-  against in `profile.carrier` as decimal strings (`physical_sats`,
-  `loan_sats`, `receipt_sats`, `service_fare_sats`, `priced_sats`, plus
-  `quote_id` on a recycle), with `expires_at` never later than `valid_until`.
+  against in `profile.carrier`: `mode`; `physical_sats`, `loan_sats`,
+  `receipt_sats`, `service_fare_sats` and `priced_sats` as decimal strings;
+  `quote_id` on `recycle` and `recycle_receiver`; `taxi_url` and `taxi_key` on
+  `recycle_receiver`; and `expires_at` in unix seconds, never later than
+  `valid_until`.
   A recycle quote's `valid_until` also stops 30 seconds short of the Taxi
   quote's expiry, the time a fill needs after the deposit lands.
 - On `recycle_receiver`, `to_amount` is what the solver delivers into the
