@@ -3,7 +3,7 @@
  * arkd gates, and the bytes it posts. The Taxi's server path is replayed offline through the
  * 2.0.0 client's own seal, sign and prepare; its app admission and arkd are not.
  */
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { schnorr } from '@noble/curves/secp256k1.js'
 import { base64, hex } from '@scure/base'
 import {
@@ -32,7 +32,10 @@ import {
 import { AssetRfqSwapStore, type AssetRfqSwapRow } from '@arkade-os/solver-corridors/db/assetRfqSwaps.js'
 import { createCarrierPinLedger, restoreCarrierAttemptPins } from '@arkade-os/solver-app/ops/assetRfqTaxi.js'
 import { createCarrierConflictCanceller } from '@arkade-os/solver-app/ops/assetRfqTaxiCancel.js'
-import { createTaxiReceiveCarrierObserver } from '@arkade-os/solver-app/ops/assetRfqTaxiProof.js'
+import {
+  CarrierReplayUnsentError,
+  createTaxiReceiveCarrierObserver,
+} from '@arkade-os/solver-app/ops/assetRfqTaxiProof.js'
 import {
   carrierFillSigner,
   createTaxiReceiveCarrierSettler,
@@ -192,6 +195,8 @@ describe('the carrier fill settle', () => {
     over: (opened: AssetRfqSwapStore) => Partial<TaxiCarrierSettleDeps> = () => ({}),
   ) => {
     const store = await AssetRfqSwapStore.open(':memory:', () => 1_000)
+    // The native handle must go even when an assertion below never reaches its own close.
+    onTestFinished(() => store.close())
     const carrierTerms = {
       mode: 'recycle' as const,
       quoteId: 'q-1',
@@ -235,7 +240,8 @@ describe('the carrier fill settle', () => {
     const floor = { kind: 'height' as const, value: 1_500n }
     const atPost: (CarrierAttempt | null)[] = []
     const submitFill = vi.fn(async (_request: unknown) => {
-      atPost.push(await store.readCarrierAttempt('row'))
+      // Tolerant, so a test that fails the store's reads observes the POST rather than this probe.
+      atPost.push(await store.readCarrierAttempt('row').catch(() => null))
       return post()
     })
     const pins = createCarrierPinLedger()
@@ -343,10 +349,26 @@ describe('the carrier fill settle', () => {
     expect((await store.readCarrierAttempt('row'))?.phase).toBe('submitting')
     expect(pins.heldFor('row')).toHaveLength(1)
     expect((await store.get('row')).state).toBe('filling')
+
+    const replayed: unknown[] = []
+    const cancel = vi.fn(async () => ({ status: 'pending' as const }))
+    const reconcile = createTaxiReceiveCarrierObserver({
+      store,
+      chain: { getVtxos: async () => ({ vtxos: [] }), getVirtualTxs: async () => ({ txs: [] }) },
+      pins,
+      cancel,
+      resubmit: async (row, attempt) => void replayed.push(storedFillRequest(row, attempt)),
+      unanswered,
+    }).reconcile
+    const row = await store.get('row')
+    expect(await reconcile(row)).toEqual({ status: 'pending' })
+    expect(await reconcile(row)).toEqual({ status: 'pending' })
+    expect(replayed).toEqual([storedFillRequest(row, (await store.readCarrierAttempt('row'))!)])
+    expect(cancel).toHaveBeenCalledOnce()
     await store.close()
   })
 
-  it('replays a fill whose submitting mark landed but whose read-back failed', async () => {
+  it('sends the fill when a store read fails after the latch: the CAS is the last fallible step', async () => {
     let reads = 0
     const { store, submitFill, pins, unanswered } = await submitted(undefined, undefined, (opened) => {
       const read = opened.readCarrierAttempt.bind(opened)
@@ -356,14 +378,13 @@ describe('the carrier fill settle', () => {
       })
       return {}
     })
-    expect(submitFill).not.toHaveBeenCalled()
-    expect((await store.readCarrierAttempt('row'))?.phase).toBe('submitting')
+    expect(submitFill).toHaveBeenCalledOnce()
+    expect(unanswered.size).toBe(0)
     expect(pins.heldFor('row')).toHaveLength(1)
-    expect(unanswered).toEqual(new Set(['row']))
     await store.close()
   })
 
-  it('releases its pin when the refusal lands but its event row does not', async () => {
+  it('keeps the row refusable when its refusal event does not land, and finishes it next pass', async () => {
     const { store, submitFill, pins } = await submitted(undefined, undefined, (opened) => ({
       resolve: async () => {
         vi.spyOn(opened as unknown as { recordEvent: () => Promise<void> }, 'recordEvent').mockRejectedValueOnce(
@@ -373,8 +394,20 @@ describe('the carrier fill settle', () => {
       },
     }))
     expect(submitFill).not.toHaveBeenCalled()
+    expect((await store.readCarrierAttempt('row'))?.phase).toBe('quoted')
+    expect((await store.get('row')).state).toBe('filling')
+    expect(pins.heldFor('row')).toHaveLength(1)
+
+    const reconcile = createTaxiReceiveCarrierObserver({
+      store,
+      chain: { getVtxos: async () => ({ vtxos: [] }), getVirtualTxs: async () => ({ txs: [] }) },
+      pins,
+      cancel: async () => ({ status: 'pending' as const }),
+    }).reconcile
+    expect(await reconcile(await store.get('row'))).toEqual({ status: 'pending' })
     expect((await store.readCarrierAttempt('row'))?.phase).toBe('not_submitted')
     expect((await store.get('row')).state).toBe('refused')
+    expect((await store.history('row')).at(-1)).toMatchObject({ from: 'filling', to: 'refused' })
     expect(pins.heldFor('row')).toHaveLength(0)
     await store.close()
   })
@@ -393,10 +426,12 @@ describe('the carrier fill settle', () => {
     expect(String(outcome)).toContain('expired')
     expect(submitFill).not.toHaveBeenCalled()
     expect(unanswered.size).toBe(0)
-    expect((await store.readCarrierAttempt('row'))?.phase).toBe('submitting')
-    expect(pins.heldFor('row')).toHaveLength(1)
-    // Latched and never sent, so reconciliation must reach the conflict that releases those pins
-    // on its FIRST pass: there is no reply to wait for, and nothing to replay.
+    // Latched but provably never sent, so it resolves as unsent here rather than waiting out the
+    // conflict bound: both POST sites refuse an expired request.
+    expect((await store.readCarrierAttempt('row'))?.phase).toBe('not_submitted')
+    expect((await store.get('row')).state).toBe('refused')
+    expect((await store.history('row')).at(-1)).toMatchObject({ from: 'filling', to: 'refused' })
+    expect(pins.heldFor('row')).toHaveLength(0)
     const cancel = vi.fn(async () => ({ status: 'pending' as const }))
     const resubmit = vi.fn(async () => {})
     const reconcile = createTaxiReceiveCarrierObserver({
@@ -409,7 +444,26 @@ describe('the carrier fill settle', () => {
     }).reconcile
     expect(await reconcile(await store.get('row'))).toEqual({ status: 'pending' })
     expect(resubmit).not.toHaveBeenCalled()
-    expect(cancel).toHaveBeenCalledOnce()
+    expect(cancel).not.toHaveBeenCalled()
+    await store.close()
+  })
+
+  it('keeps an expired fill latched and pinned when its unsent resolution cannot commit', async () => {
+    let late = false
+    const { store, submitFill, pins, unanswered } = await submitted(undefined, undefined, (opened) => {
+      const mark = opened.markCarrierAttemptSubmitting.bind(opened)
+      vi.spyOn(opened, 'markCarrierAttemptSubmitting').mockImplementation(async (id, expected) => {
+        const marked = await mark(id, expected)
+        late = true
+        return marked
+      })
+      vi.spyOn(opened, 'refuseExpiredCarrierAttempt').mockRejectedValue(new Error('refusal write failed'))
+      return { now: () => (late ? 9_000 : 1_000) }
+    })
+    expect(submitFill).not.toHaveBeenCalled()
+    expect((await store.readCarrierAttempt('row'))?.phase).toBe('submitting')
+    expect(pins.heldFor('row')).toHaveLength(1)
+    expect(unanswered.size).toBe(0)
     await store.close()
   })
 
@@ -440,6 +494,44 @@ describe('the carrier fill settle', () => {
     delivered = true
     expect(await reconcile(await store.get('row'))).toEqual({ status: 'settled', txid: finalTx.id })
     expect(pins.heldFor('row')).toHaveLength(0)
+    await store.close()
+  })
+
+  it('builds no conflict for a pinned input the indexer calls spent without naming a spender', async () => {
+    const { store, pins, coin } = await submitted()
+    const conflicts: string[] = []
+    const canceller = (over: Record<string, unknown>) =>
+      createCarrierConflictCanceller({
+        store,
+        chain: {
+          getVtxos: async ({ outpoints }) => ({ vtxos: outpoints.map((point) => ({ ...point, ...over })) }),
+          getVirtualTxs: async () => ({ txs: [] }),
+        },
+        pins,
+        ark: () => ({
+          submitTx: async (arkTx: string, checkpoints: string[]) => {
+            const tx = Transaction.fromPSBT(base64.decode(arkTx))
+            conflicts.push(tx.id)
+            return { arkTxid: tx.id, signedCheckpointTxs: checkpoints } as never
+          },
+          finalizeTx: async () => {},
+          getPendingTxs: async () => [],
+        }),
+        serverUnrollScript: () =>
+          CSVMultisigTapscript.encode({ timelock: { type: 'blocks', value: 10n }, pubkeys: [SERVER_KEY] }),
+        signer: solver,
+        coins: async () => [coin],
+        solverKeys: [me],
+        serverKey: () => SERVER_KEY,
+        now: () => 100_000,
+      })
+    const attempt = (await store.readCarrierAttempt('row'))!
+    for (const over of [{ isSpent: true }, { isSwept: true }]) {
+      expect(await canceller(over)(await store.get('row'), attempt)).toEqual({ status: 'pending' })
+      expect(conflicts).toEqual([])
+      expect((await store.readCarrierAttempt('row'))?.phase).toBe('submitting')
+      expect(pins.heldFor('row')).toHaveLength(1)
+    }
     await store.close()
   })
 
@@ -482,7 +574,14 @@ describe('the carrier fill settle', () => {
       new Error('event insert failed'),
     )
     await expect(cancel(await store.get('row'), cancelling)).rejects.toThrow('event insert failed')
+    expect((await store.readCarrierAttempt('row'))?.phase).toBe('cancelling')
+    expect((await store.get('row')).state).toBe('filling')
+    expect(pins.heldFor('row')).toHaveLength(1)
+    // The conflict is already proven, so the retry records it without submitting a second one.
+    expect(await cancel(await store.get('row'), cancelling)).toEqual({ status: 'pending' })
+    expect(conflicts).toHaveLength(1)
     expect((await store.readCarrierAttempt('row'))?.phase).toBe('cancelled')
+    expect((await store.history('row')).at(-1)).toMatchObject({ from: 'filling', to: 'refused' })
     expect(pins.heldFor('row')).toHaveLength(0)
     await store.close()
   })
@@ -527,6 +626,81 @@ describe('the carrier fill settle', () => {
       vi.unstubAllGlobals()
       await store.close()
     }
+  })
+
+  it('forgets a settled row, so neither its replay token nor its error history outlives it', async () => {
+    const { store, pins } = await submitted()
+    const graph = (await store.readCarrierAttempt('row'))!.binding!.graph as { ark_tx: string; checkpoints: string[] }
+    const finalTx = Transaction.fromPSBT(base64.decode(graph.ark_tx))
+    const checkpoint = Transaction.fromPSBT(base64.decode(graph.checkpoints[0]!))
+    const unanswered = new Set(['row'])
+    const reconcile = createTaxiReceiveCarrierObserver({
+      store,
+      chain: {
+        getVtxos: async ({ outpoints }: { outpoints: { txid: string; vout: number }[] }) => ({
+          vtxos: outpoints.map((point) =>
+            point.txid === '71'.repeat(32) ? { ...point, spentBy: checkpoint.id } : point,
+          ),
+        }),
+        getVirtualTxs: async () => ({ txs: [base64.encode(checkpoint.toPSBT()), base64.encode(finalTx.toPSBT())] }),
+      },
+      pins,
+      cancel: async () => ({ status: 'pending' as const }),
+      resubmit: async () => {},
+      unanswered,
+    }).reconcile
+    expect(await reconcile(await store.get('row'))).toEqual({ status: 'settled', txid: finalTx.id })
+    expect(unanswered.size).toBe(0)
+    await store.close()
+  })
+
+  it('raises the same read error again once a read in between has succeeded', async () => {
+    const { store, pins } = await submitted()
+    let down = true
+    const reconcile = createTaxiReceiveCarrierObserver({
+      store,
+      chain: {
+        getVtxos: async () => {
+          if (down) throw new Error('indexer unavailable')
+          return { vtxos: [] }
+        },
+        getVirtualTxs: async () => ({ txs: [] }),
+      },
+      pins,
+      cancel: async () => ({ status: 'pending' as const }),
+    }).reconcile
+    const row = await store.get('row')
+    await expect(reconcile(row)).rejects.toThrow('indexer unavailable')
+    expect(await reconcile(row)).toEqual({ status: 'pending' })
+    down = false
+    expect(await reconcile(row)).toEqual({ status: 'pending' })
+    down = true
+    await expect(reconcile(row)).rejects.toThrow('indexer unavailable')
+    await store.close()
+  })
+
+  it('keeps the replay available when the replay provably sent nothing', async () => {
+    const { store, pins } = await submitted()
+    const unanswered = new Set(['row'])
+    const chain = { getVtxos: async () => ({ vtxos: [] }), getVirtualTxs: async () => ({ txs: [] }) }
+    const cancel = vi.fn(async () => ({ status: 'pending' as const }))
+    const observer = (resubmit: () => Promise<void>) =>
+      createTaxiReceiveCarrierObserver({ store, chain, pins, cancel, resubmit, unanswered }).reconcile
+    const row = await store.get('row')
+    await expect(
+      observer(async () => {
+        throw new CarrierReplayUnsentError('bound to another Taxi')
+      })(row),
+    ).rejects.toThrow('bound to another Taxi')
+    expect(unanswered).toEqual(new Set(['row']))
+    await expect(
+      observer(async () => {
+        throw new Error('the POST may have landed')
+      })(row),
+    ).rejects.toThrow('may have landed')
+    expect(unanswered.size).toBe(0)
+    expect(cancel).not.toHaveBeenCalled()
+    await store.close()
   })
 
   it('raises a contradiction even after a transient read error was raised for the row', async () => {

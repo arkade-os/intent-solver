@@ -990,8 +990,10 @@ export const createServices = async (
   }
   // On ROWS, not on TAXI_URL: unsetting the knob over an open attempt must not free the coins it may spend.
   const carrierPins = createCarrierPinLedger()
+  // Shared: the re-pin and the replay list below ask the same rows, and nothing between them writes.
+  const unresolvedAttempts = await assetRfqStore.listUnresolvedCarrierAttempts()
   const repinned = await restoreCarrierAttemptPins({
-    attempts: () => assetRfqStore.listUnresolvedCarrierAttempts(),
+    attempts: async () => unresolvedAttempts,
     reserve: (outpoints) => arkade.reservations.reserve(outpoints),
     pins: carrierPins,
   })
@@ -1013,9 +1015,7 @@ export const createServices = async (
       offerHex: quotedOfferHexFor(assetRfqDerivation),
       pins: carrierPins,
       // Replayed once after a restart, as a lost reply is: the Taxi answers a same-terms repeat idempotently.
-      unanswered: (await assetRfqStore.listUnresolvedCarrierAttempts())
-        .filter(({ attempt }) => attempt.phase === 'submitting')
-        .map(({ row }) => row.id),
+      unanswered: unresolvedAttempts.filter(({ attempt }) => attempt.phase === 'submitting').map(({ row }) => row.id),
     })
   }
   const assetRfqService = new AssetRfqSwapService({

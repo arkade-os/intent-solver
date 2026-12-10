@@ -25,9 +25,9 @@ import type {
   ReceiveCarrierQuotes,
 } from '@arkade-os/solver-corridors/asset/assetRfqOrchestrator.js'
 
-/** Trust comes from the running wallet, never the request-named operator. */
+/** Trust comes from the running wallet, never the request-named operator. The server key is not
+ * here: it rotates, so each verification reads `serverKey()`. */
 export interface TaxiCarrierTrust {
-  serverKey: Uint8Array
   dustSats: bigint
   vtxoMinAmount: bigint
   hrp: string
@@ -181,7 +181,7 @@ const verifiedQuoteFor = async (
   const verified = await verifyReceiveQuote({
     quote,
     info,
-    trustedServerKey: deps.trust.serverKey,
+    trustedServerKey: deps.serverKey(),
     dust: deps.trust.dustSats,
     vtxoMinAmount: deps.trust.vtxoMinAmount,
     hrp: deps.trust.hrp,
@@ -196,7 +196,8 @@ const verifiedQuoteFor = async (
         ? { payer: 'receiver' as const, fareId: receiverFareId(info, quote, assetId, deps.trust.dustSats) }
         : {}),
       maxServiceFareSats: deps.maxServiceFareSats,
-      minRecoveryLocktime: { kind: deps.trust.locktimeDomain, value: 1n },
+      // Wall-clock by the covenant's own rule, unlike the floor; the client rejects any other kind.
+      minRecoveryLocktime: { kind: 'time' as const, value: 1n },
       minInputExpiryFloor,
     },
   })

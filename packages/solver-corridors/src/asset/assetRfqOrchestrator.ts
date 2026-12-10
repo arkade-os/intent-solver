@@ -333,6 +333,9 @@ export class AssetRfqSwapService {
   private readonly serialise: Serialiser = createSerialiser()
   /** Payee-named Taxi rows, each driven on its own: a slow or hostile Taxi holds back only its rows. */
   private readonly named = new Map<string, Promise<void>>()
+  /** Ticks in flight, from their first read: a tick owns no named work until it has read the row. */
+  private readonly ticking = new Set<Promise<void>>()
+  private stopping = false
 
   constructor(private readonly deps: AssetRfqDeps) {
     this.now = deps.now ?? nowSeconds
@@ -591,41 +594,61 @@ export class AssetRfqSwapService {
    * both act.
    */
   async tick(id: string): Promise<void> {
-    const row = await this.deps.store.findById(id)
-    if (row && payeeNamed(row)) return this.driveNamed(id)
-    return this.serialise(() => this.drive(id))
+    if (this.stopping) return
+    const work = (async () => {
+      const row = await this.deps.store.findById(id)
+      if (row && payeeNamed(row)) return this.driveNamed(id)
+      // Awaited here, off the queue: a tick must not say `ok` for a drive still running or to throw.
+      await (
+        await this.serialise(() => this.drive(id))
+      )?.()
+    })()
+    this.ticking.add(work)
+    try {
+      await work
+    } finally {
+      this.ticking.delete(work)
+    }
   }
 
   /** One drive per row at a time, off the main queue; a sweep does not wait for it. */
   private driveNamed(id: string): Promise<void> {
     const running = this.named.get(id)
     if (running) return running
-    const work = this.drive(id, true).finally(() => this.named.delete(id))
+    // Nothing new behind the drain: the stores close, and the row is still there at the next boot.
+    if (this.stopping) return Promise.resolve()
+    const work = this.drive(id, true)
+      .then(() => undefined)
+      .finally(() => this.named.delete(id))
     this.named.set(id, work)
     return work
   }
 
+  /** Drain from a tick's first read, not its registration: the stores close as this resolves. */
   async stop(): Promise<void> {
-    await Promise.allSettled([...this.named.values()])
+    this.stopping = true
+    while (this.ticking.size > 0 || this.named.size > 0) {
+      await Promise.allSettled([...this.ticking, ...this.named.values()])
+    }
   }
 
-  private async drive(id: string, named = false): Promise<void> {
+  private async drive(id: string, named = false): Promise<(() => Promise<void>) | undefined> {
     const row = await this.deps.store.findById(id)
-    if (!row) return
-    // Re-read inside the queue: a row that became payee-named since the caller looked must leave it.
-    if (!named && payeeNamed(row)) {
-      this.driveNamed(id).catch((error: unknown) => this.deps.onError?.(id, error))
-      return
-    }
+    if (!row) return undefined
+    // Re-read inside the queue: a row payee-named since the caller looked is handed back, to run off it.
+    if (!named && payeeNamed(row)) return () => this.driveNamed(id)
     switch (row.state) {
       case 'quoted':
-        return this.whenQuoted(row)
+        await this.whenQuoted(row)
+        return undefined
       case 'funded':
-        return this.whenFunded(row)
+        await this.whenFunded(row)
+        return undefined
       case 'filling':
-        return this.whenFilling(row)
+        await this.whenFilling(row)
+        return undefined
       default:
-        return
+        return undefined
     }
   }
 
@@ -644,14 +667,15 @@ export class AssetRfqSwapService {
     return this.serialise(async () => {
       const driven: string[] = []
       for (const row of await this.deps.store.listNonTerminal()) {
+        // SCHEDULED, not driven: its Taxi work runs off this queue and may still fail.
         if (payeeNamed(row)) {
           this.driveNamed(row.id).catch((error: unknown) => this.deps.onError?.(row.id, error))
-          driven.push(row.id)
           continue
         }
         try {
-          await this.drive(row.id)
-          driven.push(row.id)
+          const handoff = await this.drive(row.id)
+          if (handoff) void handoff().catch((error: unknown) => this.deps.onError?.(row.id, error))
+          else driven.push(row.id)
         } catch (error) {
           this.deps.onError?.(row.id, error)
         }

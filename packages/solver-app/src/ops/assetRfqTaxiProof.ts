@@ -31,6 +31,9 @@ export interface CarrierSpentVtxo {
   spentBy?: string
   arkTxId?: string
   settledBy?: string
+  /** The wire contract permits either flag with no spender named at all. */
+  isSpent?: boolean
+  isSwept?: boolean
 }
 
 export interface CarrierChainReader {
@@ -274,36 +277,52 @@ export const refuseNeverSubmitted = async (
   }
 }
 
+/** A replay a guard refused BEFORE the POST: nothing was sent, so the row keeps its one replay. */
+export class CarrierReplayUnsentError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'CarrierReplayUnsentError'
+  }
+}
+
 export const createTaxiReceiveCarrierObserver = (
   deps: TaxiCarrierProofDeps,
-): Pick<ReceiveCarrierQuotes, 'reconcile'> => ({ reconcile: observeWith(deps, new Set<string>()) })
+): Pick<ReceiveCarrierQuotes, 'reconcile'> => ({ reconcile: observeWith(deps, new Map<string, string>()) })
 
-/** Raise each distinct contradiction once per row while retaining the pins. */
+/** Raise each contradiction once per unbroken run of it, per row, while retaining the pins. */
 const observeWith =
-  (deps: TaxiCarrierProofDeps, raised: Set<string>) =>
+  (deps: TaxiCarrierProofDeps, raised: Map<string, string>) =>
   async (row: AssetRfqSwapRow): Promise<ReceiveCarrierReconcileOutcome> => {
+    const forget = (): void => {
+      deps.unanswered?.delete(row.id)
+      raised.delete(row.id)
+    }
     const attempt = await deps.store.readCarrierAttempt(row.id)
     // No attempt means no POST; a racing prepare owns and releases its own pin.
     if (attempt === null) {
       const reason = 'not filled: receive-carrier settlement stopped before preparing an attempt'
       await deps.store.refuseUnattemptedCarrierFill(row.id, reason)
+      forget()
       return { status: 'pending' }
     }
     if (attempt.phase === 'settled') {
       const txid = attempt.fillTxid
       if (txid === undefined) throw new Error(`carrier fill ${row.id} is settled against no transaction`)
       releaseEveryPin(deps.pins, row.id)
+      forget()
       return { status: 'settled', txid }
     }
     // not_submitted proves no submission; cancelled proves the conflict landed.
     if (attempt.phase === 'not_submitted' || attempt.phase === 'cancelled') {
       releaseEveryPin(deps.pins, row.id)
+      forget()
       return { status: 'pending' }
     }
     if (attempt.phase !== 'submitting' && attempt.phase !== 'cancelling') {
       // The durable submitting marker precedes the POST.
       const reason = `not filled: reconciliation found the attempt still '${attempt.phase}', so it never submitted`
       await refuseNeverSubmitted(deps.store, row.id, attempt, reason, () => releaseEveryPin(deps.pins, row.id))
+      forget()
       return { status: 'pending' }
     }
 
@@ -311,15 +330,23 @@ const observeWith =
     try {
       proof = await proveCarrierFill(row, attempt, deps.chain)
     } catch (error) {
-      const key = `${row.id} ${messageOf(error)}`
-      if (raised.has(key)) return { status: 'pending' }
-      raised.add(key)
+      const message = messageOf(error)
+      if (raised.get(row.id) === message) return { status: 'pending' }
+      raised.set(row.id, message)
       throw error
     }
+    raised.delete(row.id)
     if (proof === null) {
       // A lost reply may have left the Taxi without the fill: replay it once before any conflict.
-      if (attempt.phase === 'submitting' && deps.resubmit && deps.unanswered?.delete(row.id)) {
-        await deps.resubmit(row, attempt)
+      if (attempt.phase === 'submitting' && deps.resubmit && deps.unanswered?.has(row.id)) {
+        try {
+          await deps.resubmit(row, attempt)
+        } catch (error) {
+          // Only a pre-POST refusal proves nothing was sent; an error from the POST is outcome-unknown.
+          if (!(error instanceof CarrierReplayUnsentError)) deps.unanswered.delete(row.id)
+          throw error
+        }
+        deps.unanswered.delete(row.id)
         return { status: 'pending' }
       }
       return deps.cancel(row, attempt)
@@ -327,5 +354,6 @@ const observeWith =
     if (!(await deps.store.settleCarrierAttempt(row.id, attempt, proof.txid))) return { status: 'pending' }
     // Release only after proving the spend of these reserved coins.
     releaseEveryPin(deps.pins, row.id)
+    forget()
     return { status: 'settled', txid: proof.txid }
   }

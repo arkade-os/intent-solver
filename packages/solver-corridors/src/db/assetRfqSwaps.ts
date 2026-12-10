@@ -724,10 +724,12 @@ export class AssetRfqSwapStore extends BaseSwapStore<AssetRfqSwapRow, AssetRfqSw
       ])
       if (result.changes !== 1) return false
       await this.recordEvent(proof.id, row.state, next, cancelled ? reason : txid)
-      return { from: row.state, to: next }
+      return { from: row.state, to: next, delivered: !cancelled }
     })
     if (typeof moved === 'boolean') return moved
     if (moved.from !== moved.to) announceTransition(this.onTransition, proof.id, moved.from, moved.to)
+    // As the offer store announces it: stuck because a later row holds its script, not undelivered.
+    else if (moved.delivered) announceTransition(this.onTransition, proof.id, moved.from, 'filled')
     return true
   }
 
@@ -802,9 +804,13 @@ export class AssetRfqSwapStore extends BaseSwapStore<AssetRfqSwapRow, AssetRfqSw
   async refuseUnattemptedCarrierFill(id: string, reason: string): Promise<boolean> {
     const terms = (await this.get(id)).carrierTerms
     if (terms?.mode !== 'recycle' && terms?.mode !== 'recycle_receiver') return false
-    const result = await this.driver.run(sql.refuseUnattemptedCarrierFill, [reason, this.now(), id])
-    if (result.changes !== 1) return false
-    await this.recordEvent(id, 'filling', 'refused', null)
+    const refused = await this.driver.transaction(async () => {
+      const result = await this.driver.run(sql.refuseUnattemptedCarrierFill, [reason, this.now(), id])
+      if (result.changes !== 1) return false
+      await this.recordEvent(id, 'filling', 'refused', null)
+      return true
+    })
+    if (!refused) return false
     announceTransition(this.onTransition, id, 'filling', 'refused')
     return true
   }
@@ -812,6 +818,17 @@ export class AssetRfqSwapStore extends BaseSwapStore<AssetRfqSwapRow, AssetRfqSw
   async refuseNeverSubmittedCarrierAttempt(id: string, expected: CarrierAttempt, reason: string): Promise<boolean> {
     if (expected.phase !== 'prepared' && expected.phase !== 'quoted') {
       throw new Error(`carrier attempt ${id} is '${expected.phase}', which is not proven never-submitted`)
+    }
+    return this.refuseCarrierAttempt(id, expected, { ...expected, phase: 'not_submitted' }, reason)
+  }
+
+  /**
+   * The ONE exit a latched attempt has without the chain, for a caller that can prove the request
+   * expired before any POST. Safe because the CAS compares these exact `submitting` bytes.
+   */
+  async refuseExpiredCarrierAttempt(id: string, expected: CarrierAttempt, reason: string): Promise<boolean> {
+    if (expected.phase !== 'submitting') {
+      throw new Error(`carrier attempt ${id} is '${expected.phase}', not submitting: it holds no latch to give back`)
     }
     return this.refuseCarrierAttempt(id, expected, { ...expected, phase: 'not_submitted' }, reason)
   }
@@ -846,22 +863,27 @@ export class AssetRfqSwapStore extends BaseSwapStore<AssetRfqSwapRow, AssetRfqSw
     return result.changes === 1
   }
 
-  /** One statement, since SqlDriver.transaction is best effort on D1: the checkpoint and the parent move together. */
+  /** One statement for the move itself, since SqlDriver.transaction is best effort on D1: the
+   * checkpoint and the parent go together there even when the event insert does not. */
   private async refuseCarrierAttempt(
     id: string,
     expected: CarrierAttempt,
     next: CarrierAttempt,
     reason: string,
   ): Promise<boolean> {
-    const result = await this.driver.run(sql.refuseCarrierAttempt, [
-      encodeCarrierAttempt(next),
-      reason,
-      this.now(),
-      id,
-      encodeCarrierAttempt(expected),
-    ])
-    if (result.changes !== 1) return false
-    await this.recordEvent(id, 'filling', 'refused', null)
+    const refused = await this.driver.transaction(async () => {
+      const result = await this.driver.run(sql.refuseCarrierAttempt, [
+        encodeCarrierAttempt(next),
+        reason,
+        this.now(),
+        id,
+        encodeCarrierAttempt(expected),
+      ])
+      if (result.changes !== 1) return false
+      await this.recordEvent(id, 'filling', 'refused', null)
+      return true
+    })
+    if (!refused) return false
     announceTransition(this.onTransition, id, 'filling', 'refused')
     return true
   }

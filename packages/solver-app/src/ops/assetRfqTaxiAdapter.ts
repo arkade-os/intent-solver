@@ -21,7 +21,11 @@ import {
   type CarrierAttemptStore,
   type CarrierTaxi,
 } from './assetRfqTaxiSettle.js'
-import { createTaxiReceiveCarrierObserver, type CarrierProofStore } from './assetRfqTaxiProof.js'
+import {
+  CarrierReplayUnsentError,
+  createTaxiReceiveCarrierObserver,
+  type CarrierProofStore,
+} from './assetRfqTaxiProof.js'
 import { createCarrierConflictCanceller, type CarrierConflictStore } from './assetRfqTaxiCancel.js'
 import { createCarrierFillRebuilder } from './assetRfqTaxiRebuild.js'
 import { normalizeTaxiUrl, type TaxiUrlPolicy } from './taxiUrlGuard.js'
@@ -117,7 +121,7 @@ export const completeTaxiReceiveCarrier = (
         if (deps.now() >= (request.validUntil ?? 0)) return
         const taxi = taxiFor(row)
         if (taxi.provider !== attempt.snapshot.provider) {
-          throw new Error(
+          throw new CarrierReplayUnsentError(
             `carrier fill ${row.id} is bound to ${String(attempt.snapshot.provider)}, not ${taxi.provider}`,
           )
         }
@@ -160,7 +164,6 @@ export const taxiReceiveCarrierFor = async (args: {
     taxiUrl: args.taxiUrl,
     policy: args.policy,
     trust: async () => ({
-      serverKey: ctx.wallet.arkServerPublicKey,
       dustSats: ctx.dustSats,
       vtxoMinAmount: ctx.vtxoMinSats,
       hrp: ctx.hrp,

@@ -357,12 +357,12 @@ describe('createServices — the Taxi receive carrier', () => {
     const gate = source.indexOf('if (config.taxiUrl) {')
     expect(gate).toBeGreaterThan(0)
     expect(source.indexOf('receiveCarrierQuotes = await taxiReceiveCarrierFor(')).toBeGreaterThan(gate)
+    expect(source).toContain('restoreCarrierAttemptPins(')
     expect(source.indexOf('restoreCarrierAttemptPins(')).toBeLessThan(gate)
     expect(source).toContain('...(receiveCarrierQuotes ? { receiveCarrierQuotes } : {})')
     expect(source).toContain("['assetRfqService', () => assetRfqService.stop()]")
-    expect(source).toMatch(
-      /unanswered: \(await assetRfqStore\.listUnresolvedCarrierAttempts\(\)\)\s*\.filter\(\(\{ attempt \}\) => attempt\.phase === 'submitting'\)/,
-    )
+    expect(source).toMatch(/unanswered: unresolvedAttempts[\s\S]{0,120}attempt\.phase === 'submitting'/)
+    expect(source.match(/listUnresolvedCarrierAttempts\(\)/g)).toHaveLength(1)
   })
 
   it('reads a height-typed carrier tip, uncached, from the chain-tip URL the deadlines use', () => {

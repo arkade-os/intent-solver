@@ -5,6 +5,7 @@ import {
   carrierTermsToJson,
   type AssetRfqCarrierTerms,
 } from '@arkade-os/solver-corridors/db/assetRfqSwaps.js'
+import * as sql from '@arkade-os/solver-corridors/db/assetRfqSwaps.sql.js'
 import {
   decodeCarrierAttempt,
   detachJsonObject,
@@ -151,6 +152,46 @@ describe('an asset RFQ carrier attempt', () => {
     await store.close()
   })
 
+  it('leaves a resolved attempt out of the query, not out of the rows it decoded', async () => {
+    const store = await AssetRfqSwapStore.open(':memory:', () => 1_000)
+    const settle = async (id: string, txid: string) => {
+      await store.prepareCarrierAttempt(id, {})
+      await store.bindCarrierAttempt(id, await attempt(store, id), { graph: 'g' })
+      await store.markCarrierAttemptSubmitting(id, await attempt(store, id))
+      await store.settleCarrierAttempt(id, await attempt(store, id), txid)
+    }
+    for (const id of ['d', 'e', 'f', 'g']) await filling(store, id, recycle)
+    await store.prepareCarrierAttempt('d', {})
+    await store.refuseNeverSubmittedCarrierAttempt('d', await attempt(store, 'd'), 'quote expired')
+    await store.prepareCarrierAttempt('e', {})
+    await settle('f', 'ac'.repeat(32))
+    await store.transition('f', 'filling', 'filled', { fill_txid: 'ac'.repeat(32) })
+    await settle('g', 'ad'.repeat(32))
+    const rows = await (
+      store as unknown as { driver: { all: (text: string) => Promise<{ id: string }[]> } }
+    ).driver.all(sql.unresolvedCarrierAttempts)
+    expect(rows.map(({ id }) => id)).toEqual(['e', 'g'])
+    expect((await store.listUnresolvedCarrierAttempts()).map(({ row }) => row.id)).toEqual(['e', 'g'])
+    await store.close()
+  })
+
+  it('keeps a checkpoint whose phase the query cannot read, so no pin is dropped', async () => {
+    const store = await AssetRfqSwapStore.open(':memory:', () => 1_000)
+    await filling(store, 'h', recycle)
+    await store.prepareCarrierAttempt('h', {})
+    const driver = (
+      store as unknown as {
+        driver: {
+          run: (text: string, params: unknown[]) => Promise<unknown>
+          all: (text: string) => Promise<{ id: string }[]>
+        }
+      }
+    ).driver
+    await driver.run(`UPDATE asset_rfq_swap SET carrier_attempt = '{}' WHERE id = ?`, ['h'])
+    expect((await driver.all(sql.unresolvedCarrierAttempts)).map(({ id }) => id)).toEqual(['h'])
+    await store.close()
+  })
+
   it('decodes only the envelope this build wrote', () => {
     const quoted: CarrierAttempt = { phase: 'quoted', snapshot: { b: 1, a: [true, null] }, binding: { q: 'x' } }
     const encoded = encodeCarrierAttempt(quoted)
@@ -164,5 +205,19 @@ describe('an asset RFQ carrier attempt', () => {
     expect(() => detachJsonObject({ amount: 1n }, 'snapshot')).toThrow('bigint')
     expect(() => detachJsonObject({ at: new Date() }, 'snapshot')).toThrow('live instance')
     expect(() => detachJsonObject({ n: 2 ** 53 }, 'snapshot')).toThrow('exactly representable')
+  })
+
+  it('carries an own __proto__ key through the copy and back out of the store', async () => {
+    const parsed = JSON.parse('{"__proto__":{"evil":1},"quote":"q-1"}') as object
+    const copy = detachJsonObject(parsed, 'snapshot')
+    expect(Object.keys(copy)).toEqual(['__proto__', 'quote'])
+    expect(Object.getPrototypeOf(copy)).toBe(Object.prototype)
+    const store = await AssetRfqSwapStore.open(':memory:', () => 1_000)
+    await filling(store, 'g', recycle)
+    expect(await store.prepareCarrierAttempt('g', parsed)).toBe(true)
+    const stored = await attempt(store, 'g')
+    expect(stored.snapshot).toEqual(copy)
+    expect(await store.bindCarrierAttempt('g', stored, { graph: 'g' })).toBe(true)
+    await store.close()
   })
 })
