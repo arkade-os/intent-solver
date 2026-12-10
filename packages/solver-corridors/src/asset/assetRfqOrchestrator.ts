@@ -923,9 +923,10 @@ export class AssetRfqSwapService {
     })
   }
 
+  /** `stop` settles what it drains, so the swallow only covers a detach nobody ever drains. */
   private track(work: Promise<void>): void {
     this.ticking.add(work)
-    void work.finally(() => this.ticking.delete(work))
+    void work.catch(() => {}).finally(() => this.ticking.delete(work))
   }
 
   /** `priceTerm` is what the amounts net; `publishedSats` is the physical dust `carrier_sats` reports. */
