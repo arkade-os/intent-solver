@@ -6,6 +6,7 @@
  */
 
 import { randomBytes, randomInt } from 'node:crypto'
+import { rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest'
 import { base64, hex } from '@scure/base'
@@ -65,7 +66,13 @@ beforeAll(async () => {
   dir = tempStoreDir()
 }, SETUP_TIMEOUT_MS)
 
-afterAll(async () => await arkade?.close())
+afterAll(async () => {
+  try {
+    await arkade?.close()
+  } finally {
+    if (dir) rmSync(dir, { recursive: true, force: true })
+  }
+})
 
 const coins = (): Promise<readonly CarrierCoin[]> => carrierCoins(arkade.ctx.wallet)
 
