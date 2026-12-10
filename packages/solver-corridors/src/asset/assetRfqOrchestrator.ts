@@ -487,7 +487,6 @@ export class AssetRfqSwapService {
       return { accepted: false, reason: 'price_unavailable', detail: 'the market feed could not be read' }
     }
     const pricedAt = this.now()
-    // No external clock, so the window is the quote's own: minted pre-read, a slow one lapsed it.
     const terms =
       carrier.terms?.mode === 'purchase'
         ? { ...carrier.terms, expiresAt: pricedAt + this.deps.quoteValiditySeconds }
@@ -756,9 +755,7 @@ export class AssetRfqSwapService {
       await this.deps.store.fail(row.id, 'funded', 'not filled: receive-carrier adapter unavailable')
       return
     }
-    // BEFORE the float is read, never after: the sweep releases the pins outside this queue, so an
-    // acknowledgement landing between the two would answer a pinned reading with a journal that has
-    // already let go. Asked first, a `false` here means the read below sees the released coins.
+    // BEFORE the float: the sweep releases off this queue, so a later `false` can answer a stale read.
     const unsent = await this.unsentAttempt(row)
     const [deposit, available] = await Promise.all([
       this.findDeposit(row),
@@ -777,8 +774,7 @@ export class AssetRfqSwapService {
     if (!decision.fill) {
       // Nothing has been submitted, so every refusal here is clean: the row
       // ends `refused` and the client's deposit — which was never ours —
-      // remains its own to reclaim with `cancel`. Except a shortage nothing proved — a read that
-      // threw, or the journal still holding this row's OWN pins out of it. `validUntil` bounds both.
+      // remains its own to reclaim with `cancel`.
       if (decision.reason === 'insufficient_inventory' && (available === null || unsent)) return
       await this.deps.store.fail(row.id, 'funded', `not filled: ${decision.reason}`)
       return
@@ -897,8 +893,6 @@ export class AssetRfqSwapService {
     await this.deps.store.fail(row.id, 'filling', 'fill outcome unknown after restart; check the offer address')
   }
 
-  /** The journal's word that this row's last attempt reached nothing remote, so its pins and its
-   * latch are both still owed back. @see unsentDirectFillProof */
   private async unsentAttempt(row: AssetRfqSwapRow): Promise<boolean> {
     if (row.depositTxid === null || row.depositVout === null) return false
     const proof = {
@@ -915,15 +909,13 @@ export class AssetRfqSwapService {
     return this.serialise(async () => {
       const before = await this.deps.store.findById(proof.id)
       const recovered = await this.deps.store.recoverDirectFill(proof, fillTxid)
-      // DETACHED: the boot sweep awaits this before ingress, and a stalled feed would hold the door
-      // shut once per row. Drained by `stop`, and a crash loses the mark only — see the docblock.
+      // DETACHED: the boot sweep awaits this before ingress, and a stalled feed held the door per row.
       if (recovered && before?.state !== 'filled' && before?.fillPriceMantissa === null)
         this.track(this.recordFillMark(before))
       return recovered
     })
   }
 
-  /** `stop` settles what it drains, so the swallow only covers a detach nobody ever drains. */
   private track(work: Promise<void>): void {
     this.ticking.add(work)
     void work.catch(() => {}).finally(() => this.ticking.delete(work))
