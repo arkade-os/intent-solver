@@ -123,7 +123,11 @@ import { watchRail, type RailWatch } from './railWatch.js'
 import { createSerialiser } from '@arkade-os/solver-core/util/serialise.js'
 import { QUOTE_RATE_LIMIT, QUOTE_RATE_WINDOW_SECONDS, RateLimiter } from '@arkade-os/solver-core/core/rateLimit.js'
 import { committedAcrossCorridors } from './pool.js'
-import { OfferFillStore, NON_TERMINAL as OFFER_FILL_NON_TERMINAL } from '@arkade-os/solver-corridors/db/offerFills.js'
+import {
+  CANCELLED_BY_CONFLICT,
+  OfferFillStore,
+  NON_TERMINAL as OFFER_FILL_NON_TERMINAL,
+} from '@arkade-os/solver-corridors/db/offerFills.js'
 import { AssetOfferService, type AssetMarket } from './assetOffers.js'
 import { offerOutputsAt } from '@arkade-os/solver-arkade/arkade/offerOutputs.js'
 import { offerSettleFor } from '@arkade-os/solver-arkade/arkade/offerSettle.js'
@@ -598,6 +602,7 @@ export const createServices = async (
     corridor: string,
     states: CorridorStates,
     terms: (id: string) => Promise<string>,
+    resolved?: (id: string) => Promise<boolean>,
   ) => {
     target.onTransition = createSwapOutcomeReporter({
       corridor,
@@ -605,6 +610,7 @@ export const createServices = async (
       balances,
       lightning: config.lnBackend !== null,
       terms,
+      ...(resolved ? { resolved } : {}),
       post: (text) => notifier.post(text),
       now: nowSeconds,
       onError: (error) => log('business event failed:', error instanceof Error ? error.message : String(error)),
@@ -893,6 +899,12 @@ export const createServices = async (
         const row = await offerStore.findById(id)
         if (!row) throw new Error(`offer fill ${id} not found`)
         return `receive ${leg(row.offerAssetId, row.offerAmount)} -> pay ${leg(row.wantAssetId, row.wantAmount)}`
+      },
+      // As the RFQ store already reports it, which lands a proven cancellation in `refused`.
+      async (id) => {
+        const row = await offerStore.findById(id)
+        if (!row) throw new Error(`offer fill ${id} not found`)
+        return row.fillTxid === null && (row.failureReason?.startsWith(CANCELLED_BY_CONFLICT) ?? false)
       },
     )
   }
