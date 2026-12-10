@@ -190,6 +190,16 @@ describe('durable direct-fill attempts', () => {
     expect(await store.list()).toEqual([])
     expect(pins.reserved().size).toBe(0)
   })
+  it('keeps a pin whose row claims acknowledgement in its column but not in its body', async () => {
+    const { db } = database()
+    const pins = createReservationLedger()
+    const store = await DirectFillAttempts.open(db, pins, 'wallet', script)
+    const sent = await submitting(store)
+    await db.run('UPDATE direct_fill_attempt SET acknowledged = 1 WHERE id = ?', [sent.key])
+    expect(await store.list()).toEqual([])
+    expect(pins.reserved()).toEqual(new Set([`${funding[0]!.txid}:0`]))
+    expect(store.invalid().get(sent.key)).toMatch(/invalid direct fill journal row/)
+  })
   it('restores exact selected holds from a reopened SQLite file and leaves unrelated inputs usable', async () => {
     const { db, path } = database()
     const store = await DirectFillAttempts.open(db, createReservationLedger(), 'wallet', script)

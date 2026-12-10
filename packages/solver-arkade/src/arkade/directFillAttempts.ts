@@ -197,14 +197,20 @@ export class DirectFillAttempts {
 
   async list(): Promise<DirectFillAttempt[]> {
     for (const [key, release] of this.pins) {
-      // The RAW row: only `acknowledged` decides a release, and a damaged one must keep its pin.
       const row = await this.db.get<AttemptRow>('SELECT * FROM direct_fill_attempt WHERE id = ?', [key])
       if (!row) throw new Error(`direct fill ${key} pinned journal row vanished`)
-      if (row.acknowledged === 1) {
-        release()
-        this.pins.delete(key)
-        this.damaged.delete(key)
+      if (row.acknowledged !== 1) continue
+      // NOT the column alone: the unresolved scan below never reads such a row, so nothing else
+      // would notice a body that disagrees — and a damaged row must keep its pin.
+      try {
+        this.parse(row)
+      } catch (error) {
+        this.damaged.set(key, error instanceof Error ? error.message : String(error))
+        continue
       }
+      release()
+      this.pins.delete(key)
+      this.damaged.delete(key)
     }
     const rows = await this.db.all<AttemptRow>('SELECT * FROM direct_fill_attempt WHERE acknowledged = 0 ORDER BY id')
     const attempts: DirectFillAttempt[] = []
