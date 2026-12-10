@@ -31,8 +31,10 @@ Rebuild them from the Taxi commit:
 git checkout 334ac8f2ec698f46fe6c9b60b40c23cf15c63c7d
 rm -rf packages/*/dist   # the library builds do not clean, so an older dist would be packed
 pnpm install --frozen-lockfile && pnpm -r build
+OUT=$(mktemp -d)   # absolute: each pack runs from inside its own package
 for p in client covenant protocol; do (cd packages/$p && pnpm pack --pack-destination "$OUT"); done
-# then add the -334ac8f2 suffix to each file name and compare sha256 with the table
+# then add the -334ac8f2 suffix to each file name in $OUT, compare sha256 with the table,
+# and copy them into packages/solver-app/vendor/carrier/ of the solver checkout
 ```
 
 `pnpm pack` has written the client's two `@arkade-taxi` dependencies in either order from run to
