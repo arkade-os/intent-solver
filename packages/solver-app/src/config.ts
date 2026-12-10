@@ -959,6 +959,8 @@ const operatorUrlFromEnv = (env: Knobs, name: string, isMainnet: boolean): strin
   if (url.protocol !== 'http:' && url.protocol !== 'https:') {
     throw new Error(`${name} must be http or https, got "${url.protocol}"`)
   }
+  // On `raw`, not `url.search`/`url.hash`: those read empty for a bare `?` or `#`, which still swallows every path.
+  if (/[?#]/.test(raw)) throw new Error(`${name} must not carry a query or fragment`)
   if (url.protocol === 'https:' || isLoopback(url.hostname) || !isMainnet) return raw
   throw new Error(`${name} must use https on mainnet, got "${url.protocol}//${url.host}"`)
 }

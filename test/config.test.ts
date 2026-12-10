@@ -225,6 +225,21 @@ describe('loadConfig — TAXI_URL', () => {
     process.env.TAXI_URL = 'ftp://operator.example.com'
     expect(() => configFromKnobs(process.env)).toThrow('TAXI_URL must be http or https')
   })
+
+  it.each([
+    'https://operator.example.com/?a=1',
+    'https://operator.example.com/#ops',
+    'https://operator.example.com/?',
+    'https://operator.example.com#',
+  ])('refuses %s, since the Taxi client appends its paths to the raw base', (url) => {
+    process.env.TAXI_URL = url
+    expect(() => configFromKnobs(process.env)).toThrow('TAXI_URL must not carry a query or fragment')
+  })
+
+  it('keeps a base path', () => {
+    process.env.TAXI_URL = 'https://operator.example.com/taxi'
+    expect(configFromKnobs(process.env).taxiUrl).toBe('https://operator.example.com/taxi')
+  })
 })
 
 describe('obsolete rebalance recovery settings', () => {
