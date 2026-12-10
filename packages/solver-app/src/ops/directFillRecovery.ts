@@ -180,7 +180,9 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
     outcomeTxid: string,
   ): Promise<void> => {
     const next: DirectFillAttempt = { ...attempt, phase, outcomeTxid }
-    if (await deps.attempts.change(attempt, next)) await acknowledge(next)
+    if (!(await deps.attempts.change(attempt, next))) return
+    unfinalizable.delete(attempt.key)
+    await acknowledge(next)
   }
 
   const recover = async (attempt: DirectFillAttempt): Promise<void> => {
@@ -239,7 +241,10 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
       attempt.proceedsScript,
     )
     const next: DirectFillAttempt = { ...attempt, phase: 'cancelling', conflict }
-    if (await deps.attempts.change(attempt, next)) await submitDirectFillConflict(graphDeps, conflict, attempt.funding)
+    if (!(await deps.attempts.change(attempt, next))) return
+    // The cached error is the ORIGINAL graph's, and no later pass probes that graph again.
+    unfinalizable.delete(attempt.key)
+    await submitDirectFillConflict(graphDeps, conflict, attempt.funding)
   }
 
   return {
@@ -253,6 +258,13 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
         for (const [id, reason] of deps.attempts.invalid()) {
           errors.set(id, reason)
           deps.onError?.(id, new Error(reason))
+        }
+        // A resolved row frees its key for a retry, so an entry left behind would be read as the successor's.
+        const unresolved = new Set([...attempts.map((attempt) => attempt.key), ...deps.attempts.invalid().keys()])
+        for (const key of [...errors.keys(), ...unfinalizable.keys()]) {
+          if (unresolved.has(key)) continue
+          errors.delete(key)
+          unfinalizable.delete(key)
         }
         for (const attempt of attempts) {
           if (opts?.signal?.aborted) return

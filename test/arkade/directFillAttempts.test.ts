@@ -706,6 +706,27 @@ describe('durable direct-fill attempts', () => {
     expect((await store.list())[0]?.phase).toBe('cancelling')
     expect(pins.reserved().size).toBe(1)
     expect(onError).toHaveBeenCalledOnce()
+    // The signing error belonged to the original graph, which is no longer the one being probed.
+    expect((await recovery.diagnostics()).attempts[0]?.error).toBeNull()
+  })
+
+  it('drops a cached signing error once its attempt is no longer unresolved', async () => {
+    const { db } = database()
+    const store = await DirectFillAttempts.open(db, createReservationLedger(), 'wallet', script, () => 1_000)
+    const ark = arkHolding(await pendingDirected(store))
+    const recovery = unspentRecovery(store, ark, () => 1_100, vi.fn())
+    await recovery.sweep()
+    expect((await recovery.diagnostics()).attempts[0]?.error).toMatch(/Missing signatures/)
+
+    const sent = (await store.list())[0]!
+    const rejected = { ...sent, phase: 'rejected' as const }
+    expect(await store.change(sent, rejected)).toBe(true)
+    expect(await store.acknowledge(rejected)).toBe(true)
+    await recovery.sweep()
+    const retried = await store.prepare(input)
+    store.finishInvocation(retried.key)
+
+    expect((await recovery.diagnostics()).attempts[0]).toMatchObject({ id: 'offer:row', error: null })
   })
 
   it('keeps a failed pending lookup fatal, even past the conflict bound', async () => {
