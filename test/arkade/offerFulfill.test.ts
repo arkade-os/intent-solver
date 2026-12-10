@@ -5,20 +5,26 @@
  * would assert that covenant code "works" on the strength of the mock.
  * `test/e2e/assetOffer.e2e.test.ts` settles a real offer instead.
  */
-import { describe, it, expect, vi } from 'vitest'
-import { offerVtxoScript, type Offer } from '@arkade-os/swap/protocol'
+import { afterEach, describe, it, expect, vi } from 'vitest'
+import { fillOffer, offerVtxoScript, type Offer } from '@arkade-os/swap/protocol'
 import { schnorr } from '@noble/curves/secp256k1.js'
-import { hex } from '@scure/base'
-import { ArkAddress, asset, MultisigTapscript, VtxoScript } from '@arkade-os/sdk'
+import { base64, hex } from '@scure/base'
+import { ArkAddress, asset, buildOffchainTx, CSVMultisigTapscript, MultisigTapscript, VtxoScript } from '@arkade-os/sdk'
 import {
   fulfillOffer,
   ASSET_CARRIER_SATS,
   makerScriptHex,
   OfferNotSubmittedError,
+  OfferSubmitRejectedError,
 } from '@arkade-os/solver-arkade/arkade/offerFulfill.js'
 import { createReservationLedger } from '@arkade-os/solver-arkade/arkade/reservations.js'
-import { DirectFillAttempts } from '@arkade-os/solver-arkade/arkade/directFillAttempts.js'
+import { DirectFillAttempts, type DirectFillAttempt } from '@arkade-os/solver-arkade/arkade/directFillAttempts.js'
 import { sqliteExecutor, type ArkadeContext } from '@arkade-os/solver-arkade/arkade/wallet.js'
+
+vi.mock('@arkade-os/swap/protocol', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@arkade-os/swap/protocol')>()),
+  fillOffer: vi.fn(),
+}))
 
 const xonly = (fill: number): Uint8Array => schnorr.getPublicKey(new Uint8Array(32).fill(fill))
 const SERVER = xonly(2)
@@ -242,6 +248,113 @@ describe('which refusals a caller may retry', () => {
     )
     expect(error).toBeInstanceOf(Error)
     expect(error).not.toBeInstanceOf(OfferNotSubmittedError)
+  })
+})
+
+/**
+ * The journal around the submission, with `fillOffer`'s build replaced by the graph this
+ * solver would have signed: what the covenant does with it is `test/e2e/assetOffer.e2e.test.ts`.
+ */
+describe('a fill whose journal write fails around the send', () => {
+  const unroll = CSVMultisigTapscript.encode({ timelock: { type: 'blocks', value: 10n }, pubkeys: [SERVER] })
+  const fundingTree = new VtxoScript([MultisigTapscript.encode({ pubkeys: [xonly(5), SERVER] }).script])
+  const offerTree = offerVtxoScript(offerWith({ swapPkScript: new Uint8Array(34) }), SERVER)
+  const proceeds = new ArkAddress(SERVER, xonly(6), 'tark')
+  const fundingCoin = {
+    ...coin,
+    tapTree: fundingTree.encode(),
+    forfeitTapLeafScript: fundingTree.leaves[0]!,
+  }
+  const graph = () => {
+    const built = buildOffchainTx(
+      [
+        {
+          txid: deposit.txid,
+          vout: 0,
+          value: deposit.value,
+          tapLeafScript: offerTree.leaves[0]!,
+          tapTree: offerTree.encode(),
+        },
+        {
+          txid: fundingCoin.txid,
+          vout: 0,
+          value: fundingCoin.value,
+          tapLeafScript: fundingTree.leaves[0]!,
+          tapTree: fundingTree.encode(),
+        },
+      ],
+      [{ script: proceeds.pkScript, amount: BigInt(deposit.value + fundingCoin.value) }],
+      unroll,
+    )
+    return {
+      arkTx: base64.encode(built.arkTx.toPSBT()),
+      checkpoints: built.checkpoints.map((tx) => base64.encode(tx.toPSBT())),
+    }
+  }
+
+  const filling = async (failWhen: (next: DirectFillAttempt) => boolean) => {
+    const db = sqliteExecutor(':memory:')
+    const directFills = await DirectFillAttempts.open(
+      db,
+      createReservationLedger(),
+      'wallet',
+      hex.encode(proceeds.pkScript),
+    )
+    const change = directFills.change.bind(directFills)
+    vi.spyOn(directFills, 'change').mockImplementation(async (expected, next) => {
+      // Commits first where the phase is reached: a write whose reply is lost still landed.
+      if (failWhen(next) && next.phase === 'submitting') throw new Error('journal write failed')
+      const committed = await change(expected, next)
+      if (failWhen(next)) throw new Error('journal read-back failed')
+      return committed
+    })
+    vi.mocked(fillOffer).mockImplementation(async (_wallet, _url, _binding, options) => {
+      const signed = graph()
+      await (
+        options as { emulator: { submitTx: (arkTx: string, checkpoints: string[]) => Promise<unknown> } }
+      ).emulator.submitTx(signed.arkTx, signed.checkpoints)
+      return 'unreached'
+    })
+    vi.stubGlobal(
+      'fetch',
+      async () =>
+        new Response(
+          JSON.stringify({
+            details: [
+              {
+                name: 'VTXO_ALREADY_SPENT',
+                code: 6,
+                metadata: { vtxo_outpoints: `[${fundingCoin.txid}:0]` },
+              },
+            ],
+          }),
+          { status: 400 },
+        ),
+    )
+    const spending = ctx(
+      { getSpendableVtxos: async () => [fundingCoin], getAddress: async () => proceeds.encode() },
+      { directFills, operatorUrl: 'http://arkd.test' },
+    )
+    const error = await rejectionOf(
+      fulfillOffer(spending, 'http://emulator.test', offerWith({ swapPkScript: honest }), deposit, {
+        markSubmitting: async () => true,
+      }),
+    )
+    return { error, directFills, db }
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it('keeps the typed rejection when its own journal write commits and then fails', async () => {
+    const { error, directFills, db } = await filling((next) => next.phase === 'rejected')
+    expect(error).toBeInstanceOf(OfferSubmitRejectedError)
+    expect((error as OfferSubmitRejectedError).depositSpent).toBe(false)
+    expect((await directFills.read('standalone:' + `${deposit.txid}:0`))?.phase).toBe('rejected')
+    expect(await directFills.list()).toEqual([])
+    db.close()
   })
 })
 

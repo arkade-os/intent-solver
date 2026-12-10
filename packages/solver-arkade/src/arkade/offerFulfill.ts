@@ -453,9 +453,16 @@ const unreserved = (ctx: ArkadeContext, coins: ExtendedVirtualCoin[]): ExtendedV
   return coins.filter((coin) => !reserved.has(outpointKey(coin.txid, coin.vout)))
 }
 
+/** A throw from a CAS cannot say whether it landed; only this exact row, read back, can. */
+const landed = async (ctx: ArkadeContext, expected: DirectFillAttempt): Promise<boolean> =>
+  JSON.stringify(await ctx.directFills.read(expected.key).catch(() => undefined)) === JSON.stringify(expected)
+
 const closeRejected = async (ctx: ArkadeContext, sent: DirectFillAttempt): Promise<boolean> => {
   const rejected: DirectFillAttempt = { ...sent, phase: 'rejected' }
-  if (!(await ctx.directFills.change(sent, rejected))) return false
+  const committed = await ctx.directFills
+    .change(sent, rejected)
+    .catch(async (error: unknown) => (await landed(ctx, rejected)) || Promise.reject(error))
+  if (!committed) return false
   // Proven once durable; the sweep acknowledges what this misses, and `prepare` waits for it.
   await ctx.directFills.acknowledge(rejected).catch(() => {})
   return true
