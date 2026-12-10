@@ -81,11 +81,18 @@ describe('the address a Taxi host resolves to', () => {
     )
   })
 
+  it.each(['::ffff:10.0.0.1', '::10.0.0.1'])('refuses %s, an answer with a dotted IPv4 tail', async (address) => {
+    await expect(publicTaxiAddress('taxi.example.com', resolver({ address, family: 6 }))).rejects.toThrow(
+      'private address',
+    )
+  })
+
   it('returns the first answer when every one is public', async () => {
     const answers = resolver(
       { address: '93.184.216.34', family: 4 },
       { address: '2606:2800:220:1::1', family: 6 },
       { address: '64:ff9b::5db8:d822', family: 6 },
+      { address: '::ffff:8.8.8.8', family: 6 },
     )
     await expect(publicTaxiAddress('taxi.example.com', answers)).resolves.toEqual({
       address: '93.184.216.34',
