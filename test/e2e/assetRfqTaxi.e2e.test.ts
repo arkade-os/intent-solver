@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process'
+import { once } from 'node:events'
 import { createServer, type Server } from 'node:http'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -74,6 +75,7 @@ const patchTaxiRules = async (rules: Record<string, unknown>[]): Promise<void> =
     method: 'PATCH',
     headers: { 'content-type': 'application/json', 'x-taxi-operator': 'intent-solver-e2e' },
     body: JSON.stringify({ assetRules: rules }),
+    signal: AbortSignal.timeout(5_000),
   })
   if (!response.ok) throw new Error(`Taxi policy update returned HTTP ${response.status}: ${await response.text()}`)
 }
@@ -440,27 +442,49 @@ beforeAll(async () => {
   await taxi.info()
 }, SETUP_TIMEOUT_MS)
 
+const stopDaemon = async (): Promise<void> => {
+  if (!daemon || daemon.exitCode !== null || daemon.signalCode !== null) return
+  const exited = (ms: number) =>
+    once(daemon, 'exit', { signal: AbortSignal.timeout(ms) }).then(
+      () => true,
+      () => false,
+    )
+  daemon.kill('SIGTERM')
+  if (await exited(10_000)) return
+  daemon.kill('SIGKILL')
+  if (!(await exited(5_000))) throw new Error(`solver ${daemon.pid} did not exit after SIGKILL`)
+}
+
 afterAll(async () => {
-  try {
-    if (originalTaxiRules) await patchTaxiRules(originalTaxiRules)
-  } finally {
-    if (daemon && daemon.exitCode === null && daemon.signalCode === null) {
-      daemon.kill('SIGTERM')
-      await new Promise<void>((resolve) => daemon.once('exit', () => resolve()))
-    }
-    await Promise.all([buyer?.close(), solver?.close()].filter(Boolean))
-    await arkade?.close()
-    if (feed) await new Promise<void>((resolve) => feed.close(() => resolve()))
-    if (workdir) {
-      const target = resolve(workdir)
-      if (dirname(target) === resolve(tmpdir()) && basename(target).startsWith('solver-taxi-rfq-')) {
-        rmSync(target, { recursive: true, force: true })
-      } else {
-        console.error(`refusing to remove unexpected E2E temp path: ${target}`)
-      }
+  const failures: unknown[] = []
+  const attempt = async (step: () => unknown): Promise<boolean> => {
+    try {
+      await step()
+      return true
+    } catch (error) {
+      failures.push(error)
+      return false
     }
   }
-})
+  const rules = originalTaxiRules
+  if (rules) await attempt(() => patchTaxiRules(rules))
+  const daemonStopped = await attempt(stopDaemon)
+  const partiesClosed = await Promise.all([buyer, solver].map((party) => attempt(() => party?.close())))
+  await attempt(() => arkade?.close())
+  if (feed) await attempt(() => new Promise<void>((resolve) => feed.close(() => resolve())))
+  if (workdir) {
+    const target = resolve(workdir)
+    // The daemon and both parties keep SQLite files in workdir, so one that did not close keeps it.
+    if (!daemonStopped || !partiesClosed.every(Boolean)) {
+      console.error(`keeping E2E temp path, a database in it may still be open: ${target}`)
+    } else if (dirname(target) === resolve(tmpdir()) && basename(target).startsWith('solver-taxi-rfq-')) {
+      await attempt(() => rmSync(target, { recursive: true, force: true }))
+    } else {
+      console.error(`refusing to remove unexpected E2E temp path: ${target}`)
+    }
+  }
+  if (failures.length > 0) throw new AggregateError(failures, 'asset RFQ Taxi E2E teardown failed')
+}, SETUP_TIMEOUT_MS)
 
 describe('running solver to Taxi on regtest', () => {
   it(
