@@ -88,17 +88,19 @@ describe('the address a Taxi host resolves to', () => {
     )
   })
 
-  it('returns the first answer when every one is public', async () => {
+  it('returns every answer when every one is public, so the connection can fall back', async () => {
     const answers = resolver(
       { address: '93.184.216.34', family: 4 },
       { address: '2606:2800:220:1::1', family: 6 },
       { address: '64:ff9b::5db8:d822', family: 6 },
       { address: '::ffff:8.8.8.8', family: 6 },
     )
-    await expect(publicTaxiAddress('taxi.example.com', answers)).resolves.toEqual({
-      address: '93.184.216.34',
-      family: 4,
-    })
+    await expect(publicTaxiAddress('taxi.example.com', answers)).resolves.toEqual([
+      { address: '93.184.216.34', family: 4 },
+      { address: '2606:2800:220:1::1', family: 6 },
+      { address: '64:ff9b::5db8:d822', family: 6 },
+      { address: '::ffff:8.8.8.8', family: 6 },
+    ])
   })
 })
 
@@ -203,7 +205,7 @@ describe('the pinned Taxi fetch', () => {
     const pinned: string[] = []
     const pinnedFetch = createPinnedTaxiFetch(async (host) => {
       pinned.push(host)
-      return { address: '127.0.0.1', family: 4 }
+      return [{ address: '127.0.0.1', family: 4 }]
     })
     try {
       const reply = await pinnedFetch(`http://taxi.example:${port}/v1/fills`, { method: 'POST', body: 'signed' })
@@ -226,12 +228,39 @@ describe('the pinned Taxi fetch', () => {
     })
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
     const port = (server.address() as { port: number }).port
-    const pinnedFetch = createPinnedTaxiFetch(async () => ({ address: '127.0.0.1', family: 4 }))
+    const pinnedFetch = createPinnedTaxiFetch(async () => [{ address: '127.0.0.1', family: 4 }])
     try {
       const reply = await pinnedFetch(`http://taxi.example:${port}/v1/info`, {
         headers: { 'accept-encoding': 'gzip' },
       })
       expect(await reply.json()).toEqual({ ok: true })
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
+  })
+
+  it('falls back to the second vetted answer, and still writes the POST exactly once', async () => {
+    const { createServer } = await import('node:http')
+    const bodies: string[] = []
+    const server = createServer((request, response) => {
+      let body = ''
+      request.on('data', (chunk) => (body += chunk))
+      request.on('end', () => {
+        bodies.push(body)
+        response.end('{"ok":true}')
+      })
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const port = (server.address() as { port: number }).port
+    // 192.0.2.1 is TEST-NET-1, so the first answer can only ever fail to connect.
+    const pinnedFetch = createPinnedTaxiFetch(async () => [
+      { address: '192.0.2.1', family: 4 },
+      { address: '127.0.0.1', family: 4 },
+    ])
+    try {
+      const reply = await pinnedFetch(`http://taxi.example:${port}/v1/fills`, { method: 'POST', body: 'signed' })
+      expect(await reply.json()).toEqual({ ok: true })
+      expect(bodies).toEqual(['signed'])
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()))
     }
@@ -250,7 +279,7 @@ describe('the pinned Taxi fetch', () => {
     })
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
     const port = (server.address() as { port: number }).port
-    const pinnedFetch = createPinnedTaxiFetch(async () => ({ address: '127.0.0.1', family: 4 }))
+    const pinnedFetch = createPinnedTaxiFetch(async () => [{ address: '127.0.0.1', family: 4 }])
     try {
       const sent = pinnedFetch(`http://taxi.example:${port}/v1/fills`, { method: 'POST', body: 'signed' })
       await expect(sent).rejects.toThrow('range of 200 to 599')
@@ -270,7 +299,7 @@ describe('the pinned Taxi fetch', () => {
     })
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
     const port = (server.address() as { port: number }).port
-    const pinnedFetch = createPinnedTaxiFetch(async () => ({ address: '127.0.0.1', family: 4 }))
+    const pinnedFetch = createPinnedTaxiFetch(async () => [{ address: '127.0.0.1', family: 4 }])
     try {
       const sent = pinnedFetch(`http://taxi.example:${port}/v1/fills`, { method: 'POST', body: 'signed' })
       await expect(sent).rejects.toThrow('protocol upgrade')
