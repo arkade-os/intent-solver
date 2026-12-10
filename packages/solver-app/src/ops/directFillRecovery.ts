@@ -79,14 +79,24 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
     offerPkScript: attempt.offerPkScript,
   })
 
+  /**
+   * Hand a latched parent back an attempt that provably sent nothing, since the invocation that
+   * would have answered it is gone. BOUND TO THIS ATTEMPT, because the sweep acts on a list read
+   * before its awaits: while this exact row is unacknowledged no later attempt can hold the
+   * parent's latch, as `prepare` must replace this row to reach `markSubmitting`. A live
+   * invocation is still closing its own row and answers its own parent.
+   */
+  const revertLatchedParent = async (attempt: DirectFillAttempt): Promise<void> => {
+    if (attempt.parent.kind === 'standalone' || deps.attempts.invocationActive(attempt.key)) return
+    const stored = await deps.attempts.read(attempt.key)
+    if (stored?.acknowledged !== false || JSON.stringify(stored) !== JSON.stringify(attempt)) return
+    await deps.parent(attempt.parent.kind)?.revertDirectFill(proofOf(attempt))
+  }
+
   const acknowledge = async (attempt: DirectFillAttempt): Promise<void> => {
-    // Neither sent anything, so the parent is latched on a fill that can never land: hand it back
-    // before closing the row, since the invocation that would have answered it is gone. A parent
-    // that has moved on refuses, which is its own answer; a parent that throws is tried again.
+    // Neither sent anything a parent must hear about, beyond the latch it may still hold.
     if (attempt.phase === 'abandoned' || attempt.phase === 'rejected') {
-      if (attempt.parent.kind !== 'standalone') {
-        await deps.parent(attempt.parent.kind)?.revertDirectFill(proofOf(attempt))
-      }
+      await revertLatchedParent(attempt)
       await deps.attempts.acknowledge(attempt)
       return
     }

@@ -317,6 +317,40 @@ describe('durable direct-fill attempts', () => {
     expect(pins.reserved().size).toBe(0)
   })
 
+  it('never hands back a latch a newer attempt holds, nor one its own invocation still owns', async () => {
+    const { db } = database()
+    const store = await DirectFillAttempts.open(db, createReservationLedger(), 'wallet', script)
+    const sent = await submitting(store)
+    const closed: DirectFillAttempt = { ...sent, phase: 'rejected' }
+    expect(await store.change(sent, closed)).toBe(true)
+    const parent = {
+      recoverDirectFill: vi.fn(),
+      cancelDirectFill: vi.fn(),
+      revertDirectFill: vi.fn(async () => true),
+    }
+    const recovery = recoveryFor(store, () => parent)
+    // The sweep acts on a list read taken before its awaits, so its row may already be replaced.
+    await store.acknowledge(closed)
+    const retried = await store.prepare(input)
+    store.finishInvocation(retried.key)
+    vi.spyOn(store, 'list').mockResolvedValue([closed])
+    await recovery.sweep()
+    expect(parent.revertDirectFill).not.toHaveBeenCalled()
+
+    const abandoned: DirectFillAttempt = { ...retried, phase: 'abandoned' }
+    expect(await store.change(retried, abandoned)).toBe(true)
+    await store.acknowledge(abandoned)
+    const live = await store.prepare(input)
+    const liveSent: DirectFillAttempt = { ...live, phase: 'submitting', graph }
+    expect(await store.change(live, liveSent)).toBe(true)
+    const liveClosed: DirectFillAttempt = { ...liveSent, phase: 'rejected' }
+    expect(await store.change(liveSent, liveClosed)).toBe(true)
+    vi.mocked(store.list).mockResolvedValue([liveClosed])
+    await recovery.sweep()
+    expect(parent.revertDirectFill).not.toHaveBeenCalled()
+    vi.mocked(store.list).mockRestore()
+  })
+
   it.each(['wallet identity', 'graph', 'outcome', 'deposit script', 'proceeds script'])(
     'fails closed on corrupted %s before admitting work',
     async (field) => {
