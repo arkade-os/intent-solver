@@ -114,7 +114,14 @@ export const completeTaxiReceiveCarrier = (
       unanswered,
       resubmit: async (row, attempt) => {
         const request = storedFillRequest(row, attempt)
-        if (deps.now() < (request.validUntil ?? 0)) await taxiFor(row).fills.submitFill(request)
+        if (deps.now() >= (request.validUntil ?? 0)) return
+        const taxi = taxiFor(row)
+        if (taxi.provider !== attempt.snapshot.provider) {
+          throw new Error(
+            `carrier fill ${row.id} is bound to ${String(attempt.snapshot.provider)}, not ${taxi.provider}`,
+          )
+        }
+        await taxi.fills.submitFill(request)
       },
       cancel: createCarrierConflictCanceller({
         store: deps.store,

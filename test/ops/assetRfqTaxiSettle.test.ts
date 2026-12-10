@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { schnorr } from '@noble/curves/secp256k1.js'
 import { base64, hex } from '@scure/base'
 import {
+  ArkAddress,
   arkade,
   createAssetPacket,
   CSVMultisigTapscript,
@@ -35,7 +36,9 @@ import {
   carrierFillSigner,
   createTaxiReceiveCarrierSettler,
   storedFillRequest,
+  type TaxiCarrierSettleDeps,
 } from '@arkade-os/solver-app/ops/assetRfqTaxiSettle.js'
+import { completeTaxiReceiveCarrier } from '@arkade-os/solver-app/ops/assetRfqTaxiAdapter.js'
 import type { CarrierAttempt } from '@arkade-os/solver-corridors/db/carrierAttempt.js'
 
 const seed = (n: number) => new Uint8Array(32).fill(n)
@@ -185,6 +188,7 @@ describe('the carrier fill settle', () => {
   const submitted = async (
     post: () => Promise<never> = async () => ({}) as never,
     contractVersion: string = RFQ_ASSET_SWAP_DIRECTED_NONCE_V2,
+    over: (opened: AssetRfqSwapStore) => Partial<TaxiCarrierSettleDeps> = () => ({}),
   ) => {
     const store = await AssetRfqSwapStore.open(':memory:', () => 1_000)
     const carrierTerms = {
@@ -228,7 +232,11 @@ describe('the carrier fill settle', () => {
       script: hex.encode(funding.pkScript),
     }
     const floor = { kind: 'height' as const, value: 1_500n }
-    const submitFill = vi.fn(async (_request: unknown) => post())
+    const atPost: (CarrierAttempt | null)[] = []
+    const submitFill = vi.fn(async (_request: unknown) => {
+      atPost.push(await store.readCarrierAttempt('row'))
+      return post()
+    })
     const pins = createCarrierPinLedger()
     const unanswered = new Set<string>()
     const settle = createTaxiReceiveCarrierSettler({
@@ -249,19 +257,21 @@ describe('the carrier fill settle', () => {
       fill: { rebuild: async () => directedFill(undefined, true), sign: carrierFillSigner(solver) },
       now: () => 1_000,
       unanswered,
+      ...over(store),
     }).settle
 
     const outcome = await settle(await store.get('row')).catch((error: unknown) => error)
-    return { store, submitFill, coin, pins, outcome, unanswered }
+    return { store, submitFill, coin, pins, outcome, unanswered, atPost }
   }
 
   it('binds the signed graph before it posts, and posts exactly the bytes it bound', async () => {
-    const { store, submitFill, outcome, unanswered } = await submitted()
+    const { store, submitFill, outcome, unanswered, atPost } = await submitted()
     expect(outcome).toEqual({ status: 'submitted' })
     expect(unanswered.size).toBe(0)
     const bound = (await store.readCarrierAttempt('row'))!
     const graph = bound.binding!.graph as { ark_tx: string; checkpoints: string[] }
     expect(bound.phase).toBe('submitting')
+    expect(atPost).toEqual([bound])
     expect(keysOn(graph.ark_tx, 0)).toEqual([me])
     expect(submitFill).toHaveBeenCalledOnce()
     expect(submitFill.mock.calls[0]![0]).toMatchObject({
@@ -332,6 +342,107 @@ describe('the carrier fill settle', () => {
     expect((await store.readCarrierAttempt('row'))?.phase).toBe('submitting')
     expect(pins.heldFor('row')).toHaveLength(1)
     expect((await store.get('row')).state).toBe('filling')
+    await store.close()
+  })
+
+  it('replays a fill whose submitting mark landed but whose read-back failed', async () => {
+    let reads = 0
+    const { store, submitFill, pins, unanswered } = await submitted(undefined, undefined, (opened) => {
+      const read = opened.readCarrierAttempt.bind(opened)
+      vi.spyOn(opened, 'readCarrierAttempt').mockImplementation(async (id) => {
+        if (++reads === 2) throw new Error('read failed')
+        return read(id)
+      })
+      return {}
+    })
+    expect(submitFill).not.toHaveBeenCalled()
+    expect((await store.readCarrierAttempt('row'))?.phase).toBe('submitting')
+    expect(pins.heldFor('row')).toHaveLength(1)
+    expect(unanswered).toEqual(new Set(['row']))
+    await store.close()
+  })
+
+  it('releases its pin when the refusal lands but its event row does not', async () => {
+    const { store, submitFill, pins } = await submitted(undefined, undefined, (opened) => ({
+      resolve: async () => {
+        vi.spyOn(opened as unknown as { recordEvent: () => Promise<void> }, 'recordEvent').mockRejectedValueOnce(
+          new Error('event insert failed'),
+        )
+        return { inputExpiryFloor: { kind: 'height', value: 1_499n } } as never
+      },
+    }))
+    expect(submitFill).not.toHaveBeenCalled()
+    expect((await store.readCarrierAttempt('row'))?.phase).toBe('not_submitted')
+    expect((await store.get('row')).state).toBe('refused')
+    expect(pins.heldFor('row')).toHaveLength(0)
+    await store.close()
+  })
+
+  it('replays a stored fill only to the Taxi it was bound to', async () => {
+    const { store } = await submitted()
+    const posted: string[] = []
+    vi.stubGlobal('fetch', async (input: string | URL | Request) => {
+      posted.push(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url)
+      return new Response('{}', { status: 500 })
+    })
+    const replayVia = async (taxiUrl: string) =>
+      completeTaxiReceiveCarrier({} as never, {
+        taxiUrl,
+        policy: { isMainnet: false, allowPrivate: true },
+        store,
+        chain: { getVtxos: async () => ({ vtxos: [] }), getVirtualTxs: async () => ({ txs: [] }) } as never,
+        pins: createCarrierPinLedger(),
+        coins: async () => [],
+        reserved: () => new Set(),
+        reserve: () => () => {},
+        wallet: {} as never,
+        identity: solver,
+        operatorUrl: 'http://arkd.invalid',
+        dustSats: 330n,
+        offerHex: () => '00',
+        proceedsAddress: new ArkAddress(SERVER_KEY, solverKey, 'tark').encode(),
+        solverKeys: [me],
+        serverKey: () => SERVER_KEY,
+        now: () => 1_000,
+        unanswered: ['row'],
+      })
+        .reconcile(await store.get('row'))
+        .catch(() => undefined)
+    try {
+      await replayVia('https://taxi-b.example')
+      expect(posted).toEqual([])
+      await replayVia('https://taxi.example')
+      expect(posted).toHaveLength(1)
+      expect(posted[0]).toMatch(/^https:\/\/taxi\.example\//)
+    } finally {
+      vi.unstubAllGlobals()
+      await store.close()
+    }
+  })
+
+  it('raises a contradiction even after a transient read error was raised for the row', async () => {
+    const { store } = await submitted()
+    const graph = (await store.readCarrierAttempt('row'))!.binding!.graph as { checkpoints: string[] }
+    const forged = Transaction.fromPSBT(base64.decode(graph.checkpoints[0]!))
+    forged.updateInput(0, { witnessUtxo: { ...forged.getInput(0).witnessUtxo!, amount: 1n } }, true)
+    let down = true
+    const reconcile = createTaxiReceiveCarrierObserver({
+      store,
+      chain: {
+        getVtxos: async () => {
+          if (down) throw new Error('indexer unavailable')
+          return { vtxos: [{ txid: '71'.repeat(32), vout: 0, spentBy: forged.id }] }
+        },
+        getVirtualTxs: async () => ({ txs: [base64.encode(forged.toPSBT())] }),
+      },
+      pins: createCarrierPinLedger(),
+      cancel: async () => ({ status: 'pending' as const }),
+    }).reconcile
+    const row = await store.get('row')
+    await expect(reconcile(row)).rejects.toThrow('indexer unavailable')
+    down = false
+    await expect(reconcile(row)).rejects.toThrow('input 0 prevout value')
+    expect(await reconcile(row)).toEqual({ status: 'pending' })
     await store.close()
   })
 })

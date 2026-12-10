@@ -3,6 +3,7 @@
 import { base64, hex } from '@scure/base'
 import { Extension, getArkPsbtFields, Transaction, VtxoTaprootTree } from '@arkade-os/sdk'
 import { verifyOfferFillPlan } from '@arkade-os/swap'
+import { messageOf } from '@arkade-os/solver-core/util/poll.js'
 import { sameVtxoTaprootTrees } from '@arkade-os/solver-arkade/arkade/directFillGraph.js'
 import {
   assertAssetPayouts,
@@ -253,11 +254,27 @@ const releaseEveryPin = (pins: CarrierPinLedger, id: string): void => {
   for (const pin of pins.heldFor(id)) pin.release()
 }
 
+/** The refusal commits before its event row, so a throw can follow a refusal that landed. */
+export const refuseNeverSubmitted = async (
+  store: Pick<CarrierProofStore, 'readCarrierAttempt' | 'refuseNeverSubmittedCarrierAttempt'>,
+  id: string,
+  attempt: CarrierAttempt,
+  reason: string,
+  release: () => void,
+): Promise<void> => {
+  try {
+    if (await store.refuseNeverSubmittedCarrierAttempt(id, attempt, reason)) release()
+  } catch (error) {
+    if ((await store.readCarrierAttempt(id).catch(() => null))?.phase === 'not_submitted') release()
+    throw error
+  }
+}
+
 export const createTaxiReceiveCarrierObserver = (
   deps: TaxiCarrierProofDeps,
 ): Pick<ReceiveCarrierQuotes, 'reconcile'> => ({ reconcile: observeWith(deps, new Set<string>()) })
 
-/** Raise contradictions once per adapter while retaining the pins. */
+/** Raise each distinct contradiction once per row while retaining the pins. */
 const observeWith =
   (deps: TaxiCarrierProofDeps, raised: Set<string>) =>
   async (row: AssetRfqSwapRow): Promise<ReceiveCarrierReconcileOutcome> => {
@@ -282,9 +299,7 @@ const observeWith =
     if (attempt.phase !== 'submitting' && attempt.phase !== 'cancelling') {
       // The durable submitting marker precedes the POST.
       const reason = `not filled: reconciliation found the attempt still '${attempt.phase}', so it never submitted`
-      if (await deps.store.refuseNeverSubmittedCarrierAttempt(row.id, attempt, reason)) {
-        releaseEveryPin(deps.pins, row.id)
-      }
+      await refuseNeverSubmitted(deps.store, row.id, attempt, reason, () => releaseEveryPin(deps.pins, row.id))
       return { status: 'pending' }
     }
 
@@ -292,8 +307,9 @@ const observeWith =
     try {
       proof = await proveCarrierFill(row, attempt, deps.chain)
     } catch (error) {
-      if (raised.has(row.id)) return { status: 'pending' }
-      raised.add(row.id)
+      const key = `${row.id} ${messageOf(error)}`
+      if (raised.has(key)) return { status: 'pending' }
+      raised.add(key)
       throw error
     }
     if (proof === null) {

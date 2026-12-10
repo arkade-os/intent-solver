@@ -27,6 +27,7 @@ import {
   type CarrierPinLedger,
   type CarrierTaprootEvidence,
 } from './assetRfqTaxi.js'
+import { refuseNeverSubmitted } from './assetRfqTaxiProof.js'
 import { outpointKey, usableSatsOf } from '@arkade-os/solver-arkade/arkade/lockupFunding.js'
 
 type Locktime = Readonly<{ kind: 'height' | 'time'; value: bigint }>
@@ -344,8 +345,8 @@ export const createTaxiReceiveCarrierSettler = (deps: TaxiCarrierSettleDeps): Pi
       if (!(await deps.store.markCarrierAttemptSubmitting(row.id, bound))) {
         throw new Error(`carrier fill ${row.id} could not mark itself submitting; nothing has been sent`)
       }
-      const submission = storedFillRequest(row, await deps.store.readCarrierAttempt(row.id))
       liable = true
+      const submission = storedFillRequest(row, await deps.store.readCarrierAttempt(row.id))
       await taxi.fills.submitFill(submission)
     } catch (error) {
       if (mayHaveWritten && !liable) await releaseIfProvenNeverSubmitted(deps, pin, messageOf(error))
@@ -380,9 +381,7 @@ const releaseIfProvenNeverSubmitted = async (
   // Anything past `quoted` may have been submitted, and keeps its pin for good.
   if (current.phase !== 'prepared' && current.phase !== 'quoted') return
   // Only the caller that WINS the terminal CAS may release, and only its own.
-  if (await deps.store.refuseNeverSubmittedCarrierAttempt(pin.id, current, `not filled: ${reason}`)) {
-    pin.release()
-  }
+  await refuseNeverSubmitted(deps.store, pin.id, current, `not filled: ${reason}`, () => pin.release())
 }
 
 /** The fill request a bound attempt was posted with, rebuilt from what the store holds so a retry replays it. */
