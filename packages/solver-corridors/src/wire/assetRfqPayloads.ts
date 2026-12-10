@@ -34,8 +34,7 @@ import type { AssetLeg } from '@arkade-os/solver-core/core/assetRfq.js'
 import { carrierTermsToJson, type AssetRfqSwapRow } from '../db/assetRfqSwaps.js'
 import { type RfqState } from './payloads.js'
 
-/** The client's carrier choice, parsed. Absent is the request as it was before the field existed.
- * `recycle_receiver` names the payee's own Taxi, priced at zero. */
+/** `recycle_receiver` names the payee's own Taxi, priced at zero. */
 export type AssetRfqCarrierChoice =
   | { mode: 'purchase' }
   | { mode: 'recycle'; quoteId: string }
@@ -75,7 +74,6 @@ const CARRIER_QUOTE_ID = z.string().min(1).max(128)
 const AssetRfqCarrierField = z.discriminatedUnion('mode', [
   z.object({ mode: z.literal('purchase') }).strict(),
   z.object({ mode: z.literal('recycle'), quote_id: CARRIER_QUOTE_ID }).strict(),
-  // `taxi_key` is x-only, as the Taxi publishes `info().operatorKey`.
   z
     .object({
       mode: z.literal('recycle_receiver'),
@@ -115,14 +113,13 @@ export const AssetRfqRequest = z
         /** The client's x-only key: the `cancel` path's `user` signer. */
         maker_public_key: XONLY_HEX,
         emulator_pubkey: EMULATOR_PUBKEY,
-        /** OPTIONAL; absent leaves the request and its quote byte-identical. */
+        /** Absent leaves the request and its quote byte-identical. */
         carrier: AssetRfqCarrierField.optional(),
       })
       .strict(),
   })
   .strict()
 
-/** The wire's snake_case choice in the internal spelling. `never` makes an unhandled mode a compile error. */
 export const assetRfqCarrierChoice = (profile: {
   carrier?: z.infer<typeof AssetRfqCarrierField>
 }): AssetRfqCarrierChoice | undefined => {
@@ -183,7 +180,7 @@ export const assetRfqQuotePayload = (
   profile: {
     offer_address: row.offerAddress,
     offer_pk_script: row.offerPkScript,
-    // The terms the amounts were netted against, for the client to check; a legacy row carries none.
+    // The terms the amounts were netted against, for the client to check.
     ...(row.carrierTerms === null
       ? {}
       : {

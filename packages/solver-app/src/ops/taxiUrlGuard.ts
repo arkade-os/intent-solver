@@ -98,10 +98,8 @@ const headersOf = (raw: IncomingHttpHeaders): Headers => {
   return headers
 }
 
-/**
- * A fetch whose socket connects to the address `pin` vetted, so a name cannot resolve public for the
- * check and private for the connection. Over node:http(s): the built-in fetch takes no lookup.
- */
+/** Connects to the address `pin` vetted, so a name cannot resolve public for the check and private for
+ * the connection. Over node:http(s) because the built-in fetch takes no lookup. */
 export const createPinnedTaxiFetch =
   (pin: (host: string) => Promise<{ address: string; family: number }> = (host) => publicTaxiAddress(host)) =>
   async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {

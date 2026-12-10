@@ -508,7 +508,6 @@ export class AssetRfqSwapService {
       return { accepted: false, reason: 'insufficient_inventory' }
     }
 
-    // A carrier quote binds no longer than its Taxi quote, less the time a fill needs after funding.
     const carrierUntil =
       terms === undefined
         ? undefined
@@ -604,7 +603,6 @@ export class AssetRfqSwapService {
     return work
   }
 
-  /** Waits out the payee-Taxi work a sweep left running. */
   async stop(): Promise<void> {
     await Promise.allSettled([...this.named.values()])
   }
@@ -872,7 +870,6 @@ export class AssetRfqSwapService {
     if (carrier === undefined) return { ok: true, priceTerm: market.carrierSats, publishedSats: market.carrierSats }
     const dust = this.deps.dustSats
     if (carrier.mode === 'purchase') {
-      // Bought outright: no loan to return and no receipt to reserve.
       const expiresAt = this.now() + this.deps.quoteValiditySeconds
       const terms = { mode: 'purchase' as const, physicalSats: dust, loanSats: 0n, receiptSats: 0n }
       return {
@@ -941,7 +938,6 @@ export class AssetRfqSwapService {
     }
   }
 
-  /** Each request-bound field is matched on its own, so a refusal names the one that disagreed. */
   private carrierQuoteRefusal(
     quote: ReceiveCarrierQuote,
     request: AssetRfqQuoteRequest,
@@ -974,7 +970,6 @@ export class AssetRfqSwapService {
     return undefined
   }
 
-  /** The adapter's inventory for a carrier fill; null when it could not be read. */
   private async carrierInventory(
     request: AssetRfqQuoteRequest,
     terms: AssetRfqCarrierTerms,
@@ -1020,7 +1015,6 @@ export class AssetRfqSwapService {
     return { carrier, inventory: await this.carrierInventory(request, carrier.terms, pair.to) }
   }
 
-  /** Fill-time inventory through the adapter; null when it could not be read. */
   private async carrierFillInventory(
     row: AssetRfqSwapRow,
     carrier: ReceiveCarrierQuotes,

@@ -169,7 +169,6 @@ jobs:
           ref: ${{ matrix.regtestRef || env.REGTEST_REF }}
           path: arkade-regtest
 
-      # The `taxi` profile runs the image `arkade-taxi:regtest`, built here from the pinned source.
       - name: Checkout the Taxi
         if: matrix.taxiRef
         uses: actions/checkout@v4
@@ -224,7 +223,6 @@ jobs:
           POSTGRES_PORT: '29372'
         run: |
           set -eu
-          # Either quote style: the taxi lane's newer arkade-regtest writes it single-quoted.
           sed -i -E "s/DATABASE_ENABLED: (['\"])true(['\"])/DATABASE_ENABLED: \1false\2/" docker/compose.base.yml
           grep -qE "DATABASE_ENABLED: ['\"]false['\"]" docker/compose.base.yml
           if [ "$SECONDS_TYPED" = "true" ] && [ "$GROUP_NAME" != "taxi" ]; then
@@ -232,8 +230,7 @@ jobs:
                    ARKD_PUBLIC_UNILATERAL_EXIT_DELAY=512 ARKD_BOARDING_EXIT_DELAY=2048 \
                    ARKD_CHECKPOINT_EXIT_DELAY=1536
           fi
-          # .env.taxi pins arkd v0.9.27, whose signer co-signs v2 fills, with the expiry headroom the
-          # Taxi needs and no fees, which the conservation checks want.
+          # .env.taxi: arkd v0.9.27 (its signer co-signs v2 fills), the Taxi's expiry headroom, and no fees.
           regtest_env=()
           if [ "$GROUP_NAME" = "taxi" ]; then
             export ARKD_SESSION_DURATION=10
