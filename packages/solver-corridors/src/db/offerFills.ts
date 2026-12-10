@@ -185,6 +185,11 @@ export class OfferFillStore {
     return store
   }
 
+  /** @see AssetRfqSwapStore.tableExists — a read-only caller's licence, since {@link open} adds DDL. */
+  static async tableExists(driver: SqlDriver): Promise<boolean> {
+    return (await driver.all<{ name: string }>(sql.tableInfo)).length > 0
+  }
+
   /** Additive: `CREATE TABLE IF NOT EXISTS` never alters an existing table. No backfill. */
   private async migrate(): Promise<void> {
     await addColumns(this.driver, 'offer_fill', sql.ADDED_COLUMNS)

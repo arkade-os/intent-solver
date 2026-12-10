@@ -23,6 +23,7 @@ import { corridorSetFromDeps, readerSetFromDeps } from '@arkade-os/solver-app/op
 import { assetRfqMarketsFrom, recoverReadableMarkets } from '@arkade-os/solver-app/ops/assetRfqMarkets.js'
 import type { ReadableAssetRfqMarket } from '@arkade-os/solver-corridors/corridors/assetRfq.js'
 import { AssetRfqSwapStore } from '@arkade-os/solver-corridors/db/assetRfqSwaps.js'
+import { betterSqliteDriver } from '@arkade-os/solver-corridors/db/driver.js'
 import { resolveDbLayout } from '@arkade-os/solver-corridors/db/layout.js'
 import { DEFAULT_SERVING, type AssetMarketPricingView } from '@arkade-os/solver-core/core/assetMarketConfig.js'
 import { createServicesBody } from '../support/createServicesBody.js'
@@ -31,9 +32,10 @@ const USDA = '1a'.repeat(34)
 const body = () => createServicesBody()
 
 describe('createServices — the asset RFQ service', () => {
-  it('opens the real offer store for journal recovery when no offer market is configured', async () => {
+  it('opens the real offer store for journal recovery, and for reads once the table exists', async () => {
     const db = sqliteExecutor(':memory:')
     const directFills = await DirectFillAttempts.open(db, createReservationLedger(), 'wallet', '5120' + '33'.repeat(32))
+    const swapFile = betterSqliteDriver(':memory:')
     const source = body()
     const branch = source.slice(source.indexOf('const recoverOffers ='), source.indexOf('const leg ='))
     expect(branch).toContain('await OfferFillStore.open(swapFile)')
@@ -43,12 +45,12 @@ describe('createServices — the asset RFQ service', () => {
         arkade: { directFills },
         servesOffers: false,
         OfferFillStore,
-        swapFile: ':memory:',
+        swapFile,
       }) as Promise<OfferFillStore | null>
     let recovered: OfferFillStore | null = null
     try {
       expect(await open()).toBeNull()
-      await directFills.prepare({
+      const attempt = await directFills.prepare({
         parent: { kind: 'offer', id: 'pending-offer' },
         deposit: { txid: '11'.repeat(32), vout: 0 },
         funding: [{ txid: '22'.repeat(32), vout: 0, value: 1000, script: '5120' + '33'.repeat(32), assets: [] }],
@@ -58,8 +60,15 @@ describe('createServices — the asset RFQ service', () => {
       recovered = await open()
       expect(recovered).toBeInstanceOf(OfferFillStore)
       expect(await recovered!.listNonTerminal()).toEqual([])
+      // Settled journal, outcome still on disk: the console must keep reading it after a restart.
+      const abandoned = { ...attempt, phase: 'abandoned' as const }
+      expect(await directFills.change(attempt, abandoned)).toBe(true)
+      expect(await directFills.acknowledge(abandoned)).toBe(true)
+      expect(await directFills.list()).toEqual([])
+      expect(await open()).toBeInstanceOf(OfferFillStore)
     } finally {
       await recovered?.close()
+      await swapFile.close()
       db.close()
     }
   })
