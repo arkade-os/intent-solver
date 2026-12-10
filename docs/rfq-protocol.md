@@ -563,15 +563,15 @@ requires a new version identifier.
   `carrier_sats` — the canonical decimal string of those sats. It is **not a
   fee**. A client funding an asset deposit sends `from_amount` of the asset
   plus `carrier_sats` in sats.
-- On a quote with one BTC leg, `carrier_sats` is the operator's dust, and the
-  part of it the solver prices is already netted into the two amounts:
-  returned inside `to_amount` when the payout leg is BTC (the maker fronted it
-  on their deposit), and charged out of `from_amount` when the payout leg is an
-  asset (the solver fronts it at output 0). That priced part is
+- On a quote with one BTC leg, `carrier_sats` is the operator's dust, and what
+  the solver prices for it is already netted into the two amounts: returned
+  inside `to_amount` when the payout leg is BTC (the maker fronted it on their
+  deposit), and charged out of `from_amount` when the payout leg is an asset
+  (the solver fronts it at output 0). That priced amount is
   `profile.carrier.priced_sats` when the quote echoes one (below) and
   `carrier_sats` otherwise; on a `recycle` it is the receipt plus the service
-  fare, not the dust. A client aiming at a target payout adds the priced part
-  to the input it asks to be quoted on. Absent means nothing is netted, but an
+  fare, not the dust. A client aiming at a target payout adds the priced
+  amount to the input it asks to be quoted on. Absent means nothing is netted, but an
   asset deposit still needs its carrier: swap 0.1.23 then sends 330 sats. A
   solver publishes the dust or nothing here, and swap 0.1.23 refuses an
   asset-deposit quote whose `carrier_sats` exceeds the larger of the dust and
@@ -596,8 +596,8 @@ requires a new version identifier.
   against in `profile.carrier`: `mode`; `physical_sats`, `loan_sats`,
   `receipt_sats`, `service_fare_sats` and `priced_sats` as decimal strings;
   `quote_id` on `recycle` and `recycle_receiver`; `taxi_url` and `taxi_key` on
-  `recycle_receiver`; and `expires_at` in unix seconds, never later than
-  `valid_until`.
+  `recycle_receiver`; and `expires_at`, a number of unix seconds never later
+  than `valid_until`.
   A recycle quote's `valid_until` also stops 30 seconds short of the Taxi
   quote's expiry, the time a fill needs after the deposit lands.
 - On `recycle_receiver`, `to_amount` is what the solver delivers into the
