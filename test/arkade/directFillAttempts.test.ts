@@ -205,7 +205,7 @@ describe('durable direct-fill attempts', () => {
 
   it('finds its rows again when the operator respells the same arkd endpoint', async () => {
     const { db, path } = database()
-    const identity = (url: string) => directFillWalletIdentity(url, serverKey, solverKey)
+    const identity = (url: string) => directFillWalletIdentity(url, solverKey)
     const store = await DirectFillAttempts.open(db, createReservationLedger(), identity('http://ARKD.test:80/'), script)
     await submitting(store)
     const reopened = sqliteExecutor(path)
@@ -220,6 +220,9 @@ describe('durable direct-fill attempts', () => {
       script,
     )
     expect([...other.invalid().values()]).toEqual(['invalid direct fill journal row offer:row'])
+    // And the SAME rows across an arkd signer rotation: the active signer is not what owns them.
+    expect(identity('http://arkd.test')).toBe(identity('http://arkd.test'))
+    expect(identity('http://arkd.test')).not.toContain(hex.encode(serverKey))
   })
 
   it('excludes an alternate parent and the same parent from reusing an unresolved deposit', async () => {

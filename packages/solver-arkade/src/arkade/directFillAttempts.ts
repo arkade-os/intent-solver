@@ -41,14 +41,18 @@ export interface DirectFillAttempt {
 }
 
 /**
- * The journal's wallet identity, over a CANONICAL endpoint: an operator respelling the same
- * arkd — a default port, a trailing slash, a capitalised host — would otherwise orphan the rows
- * the startup scan has to find, and the wallet never reaches recovery.
+ * The journal's wallet identity: WHOSE rows these are, over a CANONICAL endpoint. An operator
+ * respelling the same arkd — a default port, a trailing slash, a capitalised host — would
+ * otherwise orphan the rows the startup scan has to find, and the wallet never reaches recovery.
+ *
+ * Deliberately NOT arkd's active signer, which is a property of the endpoint and rotates under a
+ * wallet that has not moved: including it orphaned every unresolved attempt the moment arkd
+ * deprecated a key. The wallet key and the endpoint are what ownership means here.
  */
-export const directFillWalletIdentity = (operatorUrl: string, serverKey: Uint8Array, walletKey: Uint8Array): string => {
+export const directFillWalletIdentity = (operatorUrl: string, walletKey: Uint8Array): string => {
   const url = new URL(operatorUrl.trim())
   const endpoint = `${url.protocol}//${url.host}${url.pathname.replace(/\/+$/, '')}${url.search}`
-  return `${endpoint}:${hex.encode(serverKey)}:${hex.encode(walletKey)}`
+  return `${endpoint}:${hex.encode(walletKey)}`
 }
 
 /** The journal row one parent owns. Exported so a reader looking a parent up cannot spell it
