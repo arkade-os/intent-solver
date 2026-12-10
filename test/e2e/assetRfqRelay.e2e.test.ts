@@ -872,7 +872,7 @@ describe('Alice, Bob and the solver over the regtest Nostr relay', () => {
         const transport = nostrTransport()
         const amount = depositSats(20_000)
         const rfqId = randomBytes(32).toString('hex')
-        const swap = await requestArkadeSwap(alice.wallet, transport, {
+        const swap = await requestSwap(alice.wallet, transport, {
           amount,
           rfqId,
           wantAsset: asset.AssetId.fromString(assetId),
