@@ -560,7 +560,9 @@ describe('the carrier fill settle', () => {
       store,
       chain: {
         getVtxos: async ({ outpoints }: { outpoints: { txid: string; vout: number }[] }) => ({
-          vtxos: outpoints.map((point) => (point.txid === '71'.repeat(32) ? { ...point, spentBy: checkpoint.id } : point)),
+          vtxos: outpoints.map((point) =>
+            point.txid === '71'.repeat(32) ? { ...point, spentBy: checkpoint.id } : point,
+          ),
         }),
         getVirtualTxs: async () => ({ txs: [base64.encode(checkpoint.toPSBT()), base64.encode(finalTx.toPSBT())] }),
       },

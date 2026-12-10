@@ -345,9 +345,8 @@ export const createTaxiReceiveCarrierSettler = (deps: TaxiCarrierSettleDeps): Pi
         throw new Error(`carrier fill ${row.id} expired before it was sent, at ${validUntil}`)
       }
       const bound: CarrierAttempt = { phase: 'quoted', snapshot, binding }
-      // Built from the binding the CAS is about to compare against, not read back after it: the CAS
-      // carries this exact binding forward, so a read here would only add a fallible step between
-      // taking liability and sending — one that leaves the row latched with nothing posted.
+      // Before the CAS, which compares against these bytes: a read after it is one more fallible
+      // step between taking liability and sending.
       const submission = storedFillRequest(row, bound)
       if (!(await deps.store.markCarrierAttemptSubmitting(row.id, bound))) {
         throw new Error(`carrier fill ${row.id} could not mark itself submitting; nothing has been sent`)

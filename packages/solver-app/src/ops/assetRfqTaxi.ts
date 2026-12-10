@@ -25,8 +25,8 @@ import type {
   ReceiveCarrierQuotes,
 } from '@arkade-os/solver-corridors/asset/assetRfqOrchestrator.js'
 
-/** Trust comes from the running wallet, never the request-named operator. The server key is
- * NOT here: it rotates, so every verification reads `serverKey()` instead. */
+/** Trust comes from the running wallet, never the request-named operator. The server key is not
+ * here: it rotates, so each verification reads `serverKey()`. */
 export interface TaxiCarrierTrust {
   dustSats: bigint
   vtxoMinAmount: bigint
@@ -181,8 +181,6 @@ const verifiedQuoteFor = async (
   const verified = await verifyReceiveQuote({
     quote,
     info,
-    // The wallet's key NOW: `trust` is read once at construction, and a signer rotation
-    // would leave every later quote verified against the superseded key.
     trustedServerKey: deps.serverKey(),
     dust: deps.trust.dustSats,
     vtxoMinAmount: deps.trust.vtxoMinAmount,

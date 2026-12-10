@@ -290,7 +290,6 @@ export const createTaxiReceiveCarrierObserver = (
 const observeWith =
   (deps: TaxiCarrierProofDeps, raised: Map<string, string>) =>
   async (row: AssetRfqSwapRow): Promise<ReceiveCarrierReconcileOutcome> => {
-    // Terminal rows leave the sweep, so what is keyed to them here is dropped with them.
     const forget = (): void => {
       deps.unanswered?.delete(row.id)
       raised.delete(row.id)
