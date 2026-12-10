@@ -144,6 +144,7 @@ const buildSchema = (railNames: readonly string[]) =>
         emulatorUrl: str,
         esploraUrl: str,
         unilateralExitDelay: num,
+        taxiUrl: str,
         poolAutoMint: bool,
         contractRetentionDays: num,
         rebalanceRecovery: section({ adminUrl: str, readMacaroon: str }).describe(
