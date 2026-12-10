@@ -100,6 +100,27 @@ describe('a guarded Taxi fetch', () => {
     await expect(guardedTaxiFetch(streamed, limiter())('https://taxi.example.com')).rejects.toThrow('over 262144 bytes')
   })
 
+  it.each([
+    ['a redirect', { status: 302 }, 'redirect'],
+    ['an oversized declared length', { headers: { 'content-length': String(256 * 1024 + 1) } }, 'content-length'],
+  ])('cancels the body of %s it refuses on headers alone', async (_what, init, reason) => {
+    const cancel = vi.fn()
+    const body = new ReadableStream<Uint8Array>({ cancel })
+    const guarded = guardedTaxiFetch(async () => new Response(body, init), limiter())
+    await expect(guarded('https://taxi.example.com')).rejects.toThrow(reason)
+    expect(cancel).toHaveBeenCalledOnce()
+  })
+
+  it('keeps the header refusal when cancelling its body fails', async () => {
+    const body = new ReadableStream<Uint8Array>({
+      cancel: () => {
+        throw new Error('cancel failed')
+      },
+    })
+    const guarded = guardedTaxiFetch(async () => new Response(body, { status: 302 }), limiter())
+    await expect(guarded('https://taxi.example.com')).rejects.toThrow('redirect')
+  })
+
   it.each([204, 205])('passes a %i through with the null body its status requires', async (status) => {
     const reply = await guardedTaxiFetch(
       async () => new Response(null, { status }),

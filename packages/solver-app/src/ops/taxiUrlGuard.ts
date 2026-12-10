@@ -219,11 +219,15 @@ export const guardedTaxiFetch =
 
     const signal = AbortSignal.timeout(options.timeoutMs ?? TIMEOUT_MS)
     const response = await base(input, { ...init, redirect: 'error', signal })
+    // Unread, a pinned body holds its socket until the timeout; a failed cancel must not mask the refusal.
+    const discard = () => response.body?.cancel().catch(() => undefined)
     if (response.status >= 300 && response.status < 400) {
+      await discard()
       throw new Error(`taxi response was a redirect: HTTP ${response.status}`)
     }
     const declared = response.headers.get('content-length')
     if (declared !== null && Number(declared) > BODY_CAP_BYTES) {
+      await discard()
       throw new Error(`taxi response body too large: content-length ${declared} bytes`)
     }
     const body = await readCapped(response.body)
