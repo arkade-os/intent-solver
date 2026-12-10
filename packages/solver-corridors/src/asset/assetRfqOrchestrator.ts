@@ -416,6 +416,17 @@ export class AssetRfqSwapService {
         detail: 'profile.carrier applies to an asset payout funded in bitcoin only',
       }
     }
+    // The Taxi fills only v2's leaf, which arkd co-signs itself.
+    if (
+      (request.carrier?.mode === 'recycle' || request.carrier?.mode === 'recycle_receiver') &&
+      request.contractVersion !== RFQ_ASSET_SWAP_DIRECTED_NONCE_V2
+    ) {
+      return {
+        accepted: false,
+        reason: 'unsupported_payload',
+        detail: `profile.carrier ${request.carrier.mode} requires ${RFQ_ASSET_SWAP_DIRECTED_NONCE_V2}`,
+      }
+    }
 
     // A market `replaceMarkets` added since the prefetch is not one this turn may serve: reading the
     // payee's Taxi here would put that I/O in the shared queue and spend a second allowance.
@@ -995,7 +1006,14 @@ export class AssetRfqSwapService {
         (m) => (pair.from === m.base && pair.to === m.quote) || (pair.from === m.quote && pair.to === m.base),
       )
     // The queued turn refuses each of these itself.
-    if (!pair || !market || pair.to === null || pair.from !== null) return null
+    if (
+      !pair ||
+      !market ||
+      pair.to === null ||
+      pair.from !== null ||
+      request.contractVersion !== RFQ_ASSET_SWAP_DIRECTED_NONCE_V2
+    )
+      return null
     const carrier = await this.resolveCarrier(request, market, pair.to)
     if (!carrier.ok || !carrierSettled(carrier.terms)) return { carrier }
     return { carrier, inventory: await this.carrierInventory(request, carrier.terms, pair.to) }

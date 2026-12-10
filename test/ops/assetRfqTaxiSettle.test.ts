@@ -23,7 +23,11 @@ import { digestJointGraph, OFFER_FILL_TEMPLATE, type JointGraph } from '@arkade-
 import { prepareFillSubmission, sealFillGraph, signFillForTaxi } from '@arkade-taxi/client'
 import { offerExitDelay, offerScriptFrom } from '@arkade-os/solver-arkade/arkade/offerTerms.js'
 import { quotedOfferHexFor } from '@arkade-os/solver-arkade/arkade/quotedOfferSettle.js'
-import { RFQ_ASSET_SWAP_DIRECTED, RFQ_ASSET_SWAP_DIRECTED_NONCE } from '@arkade-os/solver-core/core/rfqContract.js'
+import {
+  RFQ_ASSET_SWAP_DIRECTED,
+  RFQ_ASSET_SWAP_DIRECTED_NONCE,
+  RFQ_ASSET_SWAP_DIRECTED_NONCE_V2,
+} from '@arkade-os/solver-core/core/rfqContract.js'
 import { AssetRfqSwapStore, type AssetRfqSwapRow } from '@arkade-os/solver-corridors/db/assetRfqSwaps.js'
 import { createCarrierPinLedger, restoreCarrierAttemptPins } from '@arkade-os/solver-app/ops/assetRfqTaxi.js'
 import { createTaxiReceiveCarrierObserver } from '@arkade-os/solver-app/ops/assetRfqTaxiProof.js'
@@ -179,7 +183,10 @@ describe('the carrier fill signer', () => {
 })
 
 describe('the carrier fill settle', () => {
-  const submitted = async (post: () => Promise<never> = async () => ({}) as never) => {
+  const submitted = async (
+    post: () => Promise<never> = async () => ({}) as never,
+    contractVersion: string = RFQ_ASSET_SWAP_DIRECTED_NONCE_V2,
+  ) => {
     const store = await AssetRfqSwapStore.open(':memory:', () => 1_000)
     const carrierTerms = {
       mode: 'recycle' as const,
@@ -206,6 +213,7 @@ describe('the carrier fill settle', () => {
       solverPubkey: me,
       validUntil: 1_500,
       carrierTerms,
+      contractVersion,
     })
     await store.transition('row', 'quoted', 'funded', { deposit_txid: '71'.repeat(32), deposit_vout: 0 })
     await store.transition('row', 'funded', 'filling')
@@ -263,6 +271,16 @@ describe('the carrier fill settle', () => {
       checkpoints: graph.checkpoints,
       taxiInputIndexes: [2],
     })
+    await store.close()
+  })
+
+  it('refuses a row quoted on another contract before it pins or posts anything', async () => {
+    const { store, submitFill, pins, outcome } = await submitted(undefined, RFQ_ASSET_SWAP_DIRECTED_NONCE)
+    expect(String(outcome)).toContain(`fills ${RFQ_ASSET_SWAP_DIRECTED_NONCE_V2} only`)
+    expect(submitFill).not.toHaveBeenCalled()
+    expect(pins.heldFor('row')).toHaveLength(0)
+    expect(await store.readCarrierAttempt('row')).toBeNull()
+    expect((await store.get('row')).state).toBe('refused')
     await store.close()
   })
 

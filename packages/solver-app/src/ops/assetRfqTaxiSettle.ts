@@ -7,6 +7,7 @@ import { base64 } from '@scure/base'
 import { OFFER_FILL_TEMPLATE, verifyOfferFillPlan, type JointGraph } from '@arkade-os/swap'
 import type { ReleaseReservation } from '@arkade-os/solver-arkade/arkade/reservations.js'
 import type { AssetLeg } from '@arkade-os/solver-core/core/assetRfq.js'
+import { RFQ_ASSET_SWAP_DIRECTED_NONCE_V2 } from '@arkade-os/solver-core/core/rfqContract.js'
 import { messageOf } from '@arkade-os/solver-core/util/poll.js'
 import type { AssetRfqSwapRow } from '@arkade-os/solver-corridors/db/assetRfqSwaps.js'
 import type { CarrierAttempt, JsonObject } from '@arkade-os/solver-corridors/db/carrierAttempt.js'
@@ -209,6 +210,11 @@ export const createTaxiReceiveCarrierSettler = (deps: TaxiCarrierSettleDeps): Pi
       throw new Error(`asset rfq swap ${row.id} is not a recycle, so it has no carrier fill to settle`)
     }
     if (row.toAssetId === null) throw new Error(`carrier fill ${row.id} pays no asset leg to recycle a carrier for`)
+    if (row.contractVersion !== RFQ_ASSET_SWAP_DIRECTED_NONCE_V2) {
+      throw new Error(
+        `carrier fill ${row.id} was quoted on ${row.contractVersion ?? 'the baseline contract'}, and the Taxi fills ${RFQ_ASSET_SWAP_DIRECTED_NONCE_V2} only`,
+      )
+    }
     if (row.depositTxid === null || row.depositVout === null) {
       throw new Error(`carrier fill ${row.id} records no deposit outpoint to spend`)
     }

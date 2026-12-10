@@ -1431,6 +1431,25 @@ describe('carrier admission', () => {
     taxiUrl: 'https://taxi.example',
     taxiKey: 'd'.repeat(64),
   }
+  const receiverRequest = (over: Record<string, unknown> = {}) =>
+    request({ carrier: receiver, contractVersion: RFQ_ASSET_SWAP_DIRECTED_NONCE_V2, ...over })
+
+  it.each([
+    ['recycle', undefined],
+    ['recycle_receiver', RFQ_ASSET_SWAP_DIRECTED_NONCE],
+  ] as const)('refuses a %s carrier on %s before reading any Taxi', async (mode, contractVersion) => {
+    const resolve = vi.fn(async () => quoteFor())
+    const { service, store } = await harness({
+      receiveCarrierQuotes: { settle: vi.fn(), reconcile: vi.fn(), resolve, available: vi.fn() },
+    })
+    const carrier = mode === 'recycle' ? { mode, quoteId: 'q-1' } : receiver
+    expect(await service.quote(request({ carrier, contractVersion }))).toMatchObject({
+      accepted: false,
+      reason: 'unsupported_payload',
+    })
+    expect(resolve).not.toHaveBeenCalled()
+    expect(await store.findByRfqId(RFQ_ID)).toBeNull()
+  })
 
   it("reads a carrier fill's inventory from the adapter, never the generic balance", async () => {
     const available = vi.fn(async () => new Map([[ASSET_A, 10n ** 18n]]))
@@ -1444,7 +1463,7 @@ describe('carrier admission', () => {
         available,
       },
     })
-    expect(await service.quote(request({ carrier: receiver }))).toMatchObject({ accepted: true, carrierSats: 0n })
+    expect(await service.quote(receiverRequest())).toMatchObject({ accepted: true, carrierSats: 0n })
     expect(balance).not.toHaveBeenCalled()
     expect(available).toHaveBeenCalledWith(expect.objectContaining({ receiverPaid: true, admission: true }))
     expect((await store.get('swap-1')).carrierTerms).toMatchObject({ mode: 'recycle_receiver', pricedSats: 0n })
@@ -1463,7 +1482,7 @@ describe('carrier admission', () => {
         },
       },
     })
-    const outcome = await service.quote(request({ carrier: receiver }))
+    const outcome = await service.quote(receiverRequest())
     expect(outcome).toMatchObject({ accepted: false, reason: 'price_unavailable' })
     expect(errors).toEqual([new Error('taxi down')])
     expect(await store.findByRfqId(RFQ_ID)).toBeNull()
@@ -1498,7 +1517,7 @@ describe('carrier admission', () => {
     // Parks the queue, so the replace below is queued ahead of the carrier's turn.
     const parker = service.quote(request({ rfqId: 'b'.repeat(64), pair: `arkade:BTC->arkade:${ASSET_B}` }))
     const replacing = service.replaceMarkets([marketB, MARKET])
-    const quoting = service.quote(request({ carrier: receiver, requesterKey: 'peer-1' }))
+    const quoting = service.quote(receiverRequest({ requesterKey: 'peer-1' }))
     // Released only once the carrier request has spent its allowance and queued its turn behind the replace.
     await vi.waitFor(() => expect(take).toHaveBeenCalledTimes(1))
     release()
@@ -1518,7 +1537,7 @@ describe('carrier admission', () => {
         available: async () => new Map([[ASSET_A, 10n ** 18n]]),
       },
     })
-    expect(await service.quote(request({ carrier: receiver }))).toMatchObject({
+    expect(await service.quote(receiverRequest())).toMatchObject({
       accepted: false,
       reason: 'price_unavailable',
     })
@@ -1546,6 +1565,8 @@ describe('a carrier fill', () => {
     taxiUrl: 'https://taxi.example',
     taxiKey: 'd'.repeat(64),
   }
+  const receiverRequest = (over: Record<string, unknown> = {}) =>
+    request({ carrier: receiver, contractVersion: RFQ_ASSET_SWAP_DIRECTED_NONCE_V2, ...over })
   const adapter = (over: Partial<ReceiveCarrierQuotes> = {}): ReceiveCarrierQuotes => ({
     resolve: async () => quoteOf(),
     available: async () => new Map([[ASSET_A, 10n ** 18n]]),
@@ -1562,7 +1583,7 @@ describe('a carrier fill', () => {
       newId: sequentialIds(),
       deriveOffer: perClientOffer,
     })
-    expect(await built.service.quote(request({ carrier: receiver }))).toMatchObject({ accepted: true })
+    expect(await built.service.quote(receiverRequest())).toMatchObject({ accepted: true })
     await built.service.tick('swap-1')
     expect((await built.store.get('swap-1')).state).toBe('funded')
     return { ...built, genericSettle: settle }
@@ -1671,7 +1692,12 @@ describe('payee-named Taxi rows', () => {
         taxiUrl: `https://taxi-${n}.example`,
         taxiKey: 'd'.repeat(64),
       }
-      const request_ = request({ rfqId: n.repeat(64), makerPublicKey: key.repeat(64), carrier })
+      const request_ = request({
+        rfqId: n.repeat(64),
+        makerPublicKey: key.repeat(64),
+        carrier,
+        contractVersion: RFQ_ASSET_SWAP_DIRECTED_NONCE_V2,
+      })
       expect(await service.quote(request_)).toMatchObject({ accepted: true })
     }
     await service.tickAll()

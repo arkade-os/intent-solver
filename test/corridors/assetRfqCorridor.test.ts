@@ -458,6 +458,7 @@ describe('the read half', () => {
 describe('profile.carrier through the corridor', () => {
   const carrierRequest = (carrier: unknown) =>
     rfqRequest({ profile: { maker_pk_script: PK_SCRIPT, maker_public_key: XONLY, carrier } })
+  const V2 = { contractVersion: RFQ_ASSET_SWAP_DIRECTED_NONCE_V2 }
   const carrierOf = (outcome: { kind: string; payload?: unknown }) =>
     (outcome.payload as { profile: { carrier?: Record<string, unknown> } }).profile.carrier
 
@@ -478,7 +479,7 @@ describe('profile.carrier through the corridor', () => {
 
   it('echoes the pinned recycle split and holds the fill margin back from its expiry', async () => {
     const { corridor, store } = await harness(undefined, { dustSats: 330n, carrier: { expiresAt: 1_040 } })
-    const outcome = await corridor.quote(carrierRequest({ mode: 'recycle', quote_id: 'q-1' }))
+    const outcome = await corridor.quote(carrierRequest({ mode: 'recycle', quote_id: 'q-1' }), V2)
     expect(outcome.kind).toBe('quote')
     expect(carrierOf(outcome)).toMatchObject({ mode: 'recycle', quote_id: 'q-1', loan_sats: '329', priced_sats: '1' })
     expect((await store.get('swap-1')).validUntil).toBe(1_040 - CARRIER_FILL_MARGIN_SECONDS)
@@ -495,7 +496,7 @@ describe('profile.carrier through the corridor', () => {
     ['the split does not sum to the dust', { loanSats: 300n }],
   ])('refuses a recycle when %s, in the closed vocabulary', async (_why, carrier) => {
     const { corridor, store } = await harness(undefined, { dustSats: 330n, carrier })
-    const outcome = await corridor.quote(carrierRequest({ mode: 'recycle', quote_id: 'q-1' }))
+    const outcome = await corridor.quote(carrierRequest({ mode: 'recycle', quote_id: 'q-1' }), V2)
     expect(outcome).toMatchObject({ kind: 'refused', payload: { reason: 'pricing_unavailable' } })
     expect(await store.findByRfqId(RFQ_ID)).toBeNull()
   })
@@ -505,7 +506,7 @@ describe('profile.carrier through the corridor', () => {
       dustSats: 330n,
       carrier: { expiresAt: 1_000 + MAX_ASSET_QUOTE_VALIDITY_SECONDS },
     })
-    expect((await corridor.quote(carrierRequest({ mode: 'recycle', quote_id: 'q-1' }))).kind).toBe('quote')
+    expect((await corridor.quote(carrierRequest({ mode: 'recycle', quote_id: 'q-1' }), V2)).kind).toBe('quote')
   })
 
   it('answers an unknown mode as an unsupported payload', async () => {

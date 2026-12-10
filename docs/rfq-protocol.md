@@ -577,7 +577,9 @@ requires a new version identifier.
   `{ "mode": "recycle_receiver", "quote_id", "taxi_url", "taxi_key" }` (the
   payee's own Taxi loans the whole dust at no price; `taxi_key` is that Taxi's
   x-only operator key). Unknown modes and fields are `unsupported_payload`, as
-  is a mode on a BTC payout. A recycle needs a solver with a Taxi configured;
+  is a mode on a BTC payout or on a two-asset pair, and a recycle on any
+  `contract_version` but `asset-swap-directed-nonce-v2`, whose `fulfill` leaf
+  arkd co-signs itself. A recycle needs a solver with a Taxi configured;
   otherwise, or when the Taxi quote cannot be read or verified, the request is
   refused as `pricing_unavailable`. The quote echoes the terms it was netted
   against in `profile.carrier` as decimal strings (`physical_sats`,
