@@ -274,7 +274,9 @@ const watchSwaps = async (services: Services, startEvmSendSweep: () => void, sig
     intervalMs: FULL_SWEEP_MS,
     signal,
     pass: async () => {
-      await services.directFillRecovery?.sweep()
+      // The signal as well as the interval: `stop` waits for the pass in flight, and a SIGTERM
+      // during a pass over twenty rows must not spend twenty deadlines before the stores close.
+      await services.directFillRecovery?.sweep({ signal })
     },
     onError: (error) => log('direct fill recovery failed:', error instanceof Error ? error.message : String(error)),
   })

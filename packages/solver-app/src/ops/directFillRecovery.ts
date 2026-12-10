@@ -250,8 +250,12 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
      * outcomes already recorded — and leaves the rest pinned for a later pass. That subset is
      * what corridor recovery and ingress depend on, and it is bounded by SQLite rather than by
      * the attempt count times the arkd deadline. @see cli.ts
+     *
+     * `signal` stops the pass starting further attempts, so shutdown waits for the one in flight
+     * — itself bounded by {@link DIRECT_FILL_ARK_TIMEOUT_MS} — and not for the whole backlog.
+     * Whatever it leaves stays pinned for the next boot.
      */
-    sweep(opts?: { localOnly?: boolean }): Promise<void> {
+    sweep(opts?: { localOnly?: boolean; signal?: AbortSignal }): Promise<void> {
       if (running) return running
       running = (async () => {
         const attempts = await deps.attempts.list()
@@ -262,6 +266,7 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
           deps.onError?.(id, new Error(reason))
         }
         for (const attempt of attempts) {
+          if (opts?.signal?.aborted) return
           if (opts?.localOnly && REMOTE_PHASES.includes(attempt.phase)) continue
           if (deps.backoff?.shouldSkip(attempt.key)) continue
           try {

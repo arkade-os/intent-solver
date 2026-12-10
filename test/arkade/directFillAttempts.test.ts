@@ -815,6 +815,33 @@ describe('durable direct-fill attempts', () => {
     expect(pins.reserved().size).toBe(1)
   })
 
+  it('starts no further attempt once shutdown is signalled, and keeps the rest pinned', async () => {
+    const { db } = database()
+    const pins = createReservationLedger()
+    const store = await DirectFillAttempts.open(db, pins, 'wallet', script)
+    const first = await store.prepare(input)
+    store.finishInvocation(first.key)
+    const second = await store.prepare({
+      ...input,
+      parent: { kind: 'rfq' as const, id: 'second' },
+      deposit: { ...deposit, vout: 5 },
+    })
+    store.finishInvocation(second.key)
+    const stopping = new AbortController()
+    const parent = {
+      recoverDirectFill: vi.fn(),
+      cancelDirectFill: vi.fn(),
+      revertDirectFill: vi.fn(async (): Promise<DirectFillRevert> => {
+        stopping.abort()
+        return 'reverted'
+      }),
+    }
+    await recoveryFor(store, () => parent).sweep({ signal: stopping.signal })
+    expect(parent.revertDirectFill).toHaveBeenCalledOnce()
+    expect((await store.list()).map((attempt) => attempt.key)).toEqual(['rfq:second'])
+    expect(pins.reserved().size).toBe(1)
+  })
+
   it('does not clean up a prepared attempt while its builder is active', async () => {
     const { db } = database()
     const pins = createReservationLedger()
