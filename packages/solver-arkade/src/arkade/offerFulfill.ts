@@ -63,8 +63,7 @@ import {
   type DirectFillOutpoint,
 } from './directFillGraph.js'
 
-/** How long a journalled graph's dispatch may run before its outcome is UNKNOWN. Far above any
- * healthy submit, but a hang holds this invocation, and so the row the sweep skips for it. */
+/** How long a journalled graph's dispatch may run before its outcome is UNKNOWN: far above any healthy submit. */
 export const DIRECT_FILL_SEND_TIMEOUT_MS = 120_000
 /** Bounded so a stalled body cannot keep a landed fill's txid from its caller. */
 export const DIRECT_FILL_PROBE_TIMEOUT_MS = 30_000
@@ -302,8 +301,7 @@ export const fulfillOffer = async (
     validateDirectFillGraph(graph, [prepared.deposit, ...prepared.funding])
     const submitting: DirectFillAttempt = { ...prepared, phase: 'submitting', graph }
     const committed = await ctx.directFills.change(prepared, submitting).catch(async (error: unknown) => {
-      // A throw cannot say whether the UPDATE landed; only these read-backs can. Already
-      // `submitting` means it committed and only the read-back failed, so this may still send.
+      // A throw cannot say whether the UPDATE landed; only these read-backs of the exact row can.
       if (await landed(ctx, submitting)) return true
       if (!(await landed(ctx, prepared))) throw error
       // Still `prepared`: nothing was sent, and the latch landed, so `selecting`'s matches no row.
@@ -480,8 +478,8 @@ const closeRejected = async (ctx: ArkadeContext, sent: DirectFillAttempt): Promi
     .change(sent, rejected)
     .catch(async (error: unknown) => (await landed(ctx, rejected)) || Promise.reject(error))
   if (!committed) return false
-  // A PARENTED row is the only proof its latch may go back, and the caller records that outcome
-  // after this returns: closing it here strands the parent if we stop in between. @see settleIfFinal
+  // A PARENTED row is the only proof its latch may go back, and the caller records that after
+  // this returns: closing it here strands the parent if we stop in between.
   if (rejected.parent.kind === 'standalone') await ctx.directFills.acknowledge(rejected).catch(() => {})
   return true
 }

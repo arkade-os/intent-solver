@@ -260,8 +260,7 @@ const watchSwaps = async (services: Services, startEvmSendSweep: () => void, sig
     }
     return ticked
   }
-  // AWAITED, and local: an unsent row gives its parent's latch back here, which is what stops the
-  // corridors below parking it stuck. The arkd backlog goes on the cadence beside them instead.
+  // AWAITED and local: an unsent row hands its latch back before the corridors below park it stuck.
   await services.directFillRecovery
     ?.sweep({ localOnly: true })
     .catch((error: unknown) =>
@@ -271,7 +270,6 @@ const watchSwaps = async (services: Services, startEvmSendSweep: () => void, sig
     intervalMs: FULL_SWEEP_MS,
     signal,
     pass: async () => {
-      // Signal as well as interval: a SIGTERM mid-pass must not spend one deadline per row.
       await services.directFillRecovery?.sweep({ signal })
     },
     onError: (error) => log('direct fill recovery failed:', error instanceof Error ? error.message : String(error)),

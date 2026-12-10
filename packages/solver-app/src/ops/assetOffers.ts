@@ -154,7 +154,6 @@ export interface AssetOfferDeps {
   rfqOwnsLegacyScript?: (offerPkScript: string) => Promise<boolean>
   /** This solver's x-only key, hex. A directed packet naming another taker is skipped. */
   solverPubkey: string
-  /** Durable proof that this row's attempt reached nothing remote. @see unsentDirectFillProof */
   unsentDirectFill?: (proof: DirectFillParentProof) => Promise<boolean>
   onError?: (id: string, error: unknown) => void
   /**
