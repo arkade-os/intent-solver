@@ -21,7 +21,7 @@ import {
 } from '@arkade-os/sdk'
 import { decodeOffer, offerVtxoScript, type AssetSwapContractVersion } from '@arkade-os/swap/protocol'
 import { digestJointGraph, OFFER_FILL_TEMPLATE, type JointGraph } from '@arkade-os/swap'
-import { prepareFillSubmission, sealFillGraph, signFillForTaxi } from '@arkade-taxi/client'
+import { prepareFillSubmission, sealFillGraph, signFillForTaxi, TaxiError } from '@arkade-taxi/client'
 import { offerExitDelay, offerScriptFrom } from '@arkade-os/solver-arkade/arkade/offerTerms.js'
 import { quotedOfferHexFor } from '@arkade-os/solver-arkade/arkade/quotedOfferSettle.js'
 import {
@@ -382,6 +382,23 @@ describe('the carrier fill settle', () => {
     expect(pins.heldFor('row')).toHaveLength(0)
     await store.close()
   })
+
+  // Both spellings are live: the vendored client's own Taxi answers the first, a later one the second.
+  it.each(['fill_submission_ambiguous', 'swap_fill_submission_ambiguous'])(
+    'keeps an attempt answered %s pinned and observable, and never replays it',
+    async (code) => {
+      const reply = new TaxiError(code, 'fill submission is ambiguous (ambiguous: reconcile before retrying)')
+      const { store, pins, outcome, unanswered } = await submitted(async () => {
+        throw reply
+      })
+      expect(outcome).toBe(reply)
+      expect(unanswered).toEqual(new Set())
+      expect((await store.readCarrierAttempt('row'))?.phase).toBe('submitting')
+      expect(pins.heldFor('row')).toHaveLength(1)
+      expect((await store.get('row')).state).toBe('filling')
+      await store.close()
+    },
+  )
 
   it('keeps a POST that timed out as submitted, pinned, for reconciliation rather than release', async () => {
     const timedOut = new DOMException('The operation was aborted due to timeout', 'TimeoutError')
