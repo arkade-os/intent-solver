@@ -735,6 +735,40 @@ describe('durable direct-fill attempts', () => {
     expect(pins.reserved().size).toBe(1)
   })
 
+  it('starts no second finalization while the first POST is still outstanding', async () => {
+    const { db } = database()
+    const pins = createReservationLedger()
+    const store = await DirectFillAttempts.open(db, pins, 'wallet', script)
+    const sent = await submitting(store)
+    const ark = {
+      getPendingTxs: vi.fn(async () => [
+        {
+          arkTxid: fixture.arkTx.id,
+          // Signed over the row's OWN graph: a fresh solver signature conflicts on merge.
+          finalArkTx: encode(await server.sign(Transaction.fromPSBT(base64.decode(graph.arkTx)), [0, 1])),
+          signedCheckpointTxs: await Promise.all(
+            graph.checkpoints.map(async (psbt) =>
+              encode(await server.sign(Transaction.fromPSBT(base64.decode(psbt)), [0])),
+            ),
+          ),
+        },
+      ]),
+      submitTx: vi.fn(),
+      finalizeTx: vi.fn(() => new Promise<void>(() => {})),
+    }
+    const onError = vi.fn()
+    const recovery = unspentRecovery(store, ark as never, () => 1_100, onError, 20)
+    await recovery.sweep()
+    expect(ark.finalizeTx).toHaveBeenCalledOnce()
+    expect(onError).toHaveBeenLastCalledWith('offer:row', new Error('arkd finalizeTx did not answer within 20ms'))
+
+    await recovery.sweep()
+    expect(ark.finalizeTx).toHaveBeenCalledOnce()
+    expect(onError).toHaveBeenLastCalledWith('offer:row', new Error('arkd finalizeTx is still outstanding'))
+    expect((await store.list())[0]).toEqual(sent)
+    expect(pins.reserved().size).toBe(1)
+  })
+
   it('falls back to its conflict when a pending fill the emulator alone can finalize outlives the bound, its inputs still unspent', async () => {
     const { db } = database()
     const pins = createReservationLedger()
@@ -787,6 +821,7 @@ describe('durable direct-fill attempts', () => {
     expect(pins.reserved().size).toBe(1)
 
     reply!()
+    await new Promise((settled) => setTimeout(settled, 0))
     await recovery.sweep()
     expect(ark.submitTx).toHaveBeenCalledTimes(2)
   })
