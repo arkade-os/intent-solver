@@ -42,14 +42,7 @@ const withoutCredentials = (relay: string): string => {
 /** `Services` satisfies it whole; `cli card`, which builds no stack, assembles one. */
 export type CardSource = Pick<
   Services,
-  | 'config'
-  | 'policy'
-  | 'bootPolicy'
-  | 'assetMarkets'
-  | 'liveOfferMarkets'
-  | 'assetRfqMarkets'
-  | 'providerPubkey'
-  | 'withheldContractVersions'
+  'config' | 'policy' | 'bootPolicy' | 'assetMarkets' | 'liveOfferMarkets' | 'assetRfqMarkets' | 'providerPubkey'
 > & { arkade: { identity: Pick<Services['arkade']['identity'], 'signMessage'> } }
 
 type AssetRfqMarket = CardSource['assetRfqMarkets'][number]
@@ -57,7 +50,7 @@ type AssetRfqMarket = CardSource['assetRfqMarkets'][number]
 const corridorRfqServed = (source: CardSource, corridor: Corridor): boolean => {
   const { contractVersion, contractVersions } = descriptorFor(corridor)
   return (contractVersions ?? [contractVersion]).some((version) =>
-    rfqContractEnabled(source.bootPolicy.rfqContractVersions, version, source.withheldContractVersions),
+    rfqContractEnabled(source.bootPolicy.rfqContractVersions, version),
   )
 }
 
@@ -67,9 +60,7 @@ const assetRfqVersions = (market: AssetRfqMarket) =>
   assetRfqContractVersionsFor({ from: market.base, to: market.quote })
 
 const assetRfqServed = (source: CardSource, market: AssetRfqMarket): boolean =>
-  assetRfqVersions(market).some((version) =>
-    rfqContractEnabled(source.bootPolicy.rfqContractVersions, version, source.withheldContractVersions),
-  )
+  assetRfqVersions(market).some((version) => rfqContractEnabled(source.bootPolicy.rfqContractVersions, version))
 
 /** ENABLED already — `assetMarketPolicy` drops a pause. */
 const assetMarketsOf = (source: CardSource, ignoreRfqAvailability = false) =>
@@ -98,11 +89,7 @@ export const evmCardMarketsOf = (source: CardSource) => {
   const unavailable: string[] = []
   const chainId = source.config.evmChain?.chainId
   const served = (policy: { direction: 'send' | 'receive' }): boolean =>
-    rfqContractEnabled(
-      source.bootPolicy.rfqContractVersions,
-      evmContractVersionOf(policy.direction),
-      source.withheldContractVersions,
-    )
+    rfqContractEnabled(source.bootPolicy.rfqContractVersions, evmContractVersionOf(policy.direction))
   if (chainId !== undefined) {
     for (const market of source.config.evmMarkets ?? []) {
       const policies = source.bootPolicy.evmCorridors.filter(

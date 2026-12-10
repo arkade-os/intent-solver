@@ -558,15 +558,10 @@ the signed card and never bid on in open discovery (§ 4.6):
 
 Lightning sends and receives serve `unified-htlc-v1` by default. Unified
 settlement requires an arkd that runs Arkade Script in its signer: v0.9.27 or
-later. At boot the solver reads the version from arkd's `/v1/info`, and against
-an older one or a pre-release of v0.9.27 it warns and quotes neither
-`unified-htlc-v1` nor `asset-swap-directed-nonce-v2`, whatever the allowlist
-says. Upgrade arkd and restart to serve them. An unreadable version, such as
-the empty one mutinynet's arkd reports, withholds nothing. The offline
-`cli card` asks no server and applies the allowlist alone. With an
-explicit allowlist, include `unified-htlc-v1` to serve new clients and keep the
-Lightning baseline versions to serve clients that omit version negotiation.
-Bitcoin sends continue to serve their baseline version for released clients.
+later. With an explicit allowlist, include `unified-htlc-v1` to serve new
+clients and keep the Lightning baseline versions to serve clients that omit
+version negotiation. Bitcoin sends continue to serve their baseline version for
+released clients.
 
 `asset-swap-directed-nonce-v2` carries the same arkd requirement. Keep `asset-swap-directed-nonce` and
 `asset-swap-directed` to serve existing clients.

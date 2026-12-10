@@ -35,7 +35,6 @@ import { RestEmulatorProvider } from '@arkade-os/sdk'
 import { hex } from '@scure/base'
 import { Address, OutScript } from '@scure/btc-signer'
 import { corridorSetFromDeps, readerSetFromDeps, servedContractVersions } from './corridorSet.js'
-import { MIN_COVENANT_SIGNER_ARKD, withheldContractVersions } from '@arkade-os/solver-core/core/rfqContract.js'
 import { resolveOnchainEsploraUrl, type Config } from '../config.js'
 import type { PricingStrategy } from '@arkade-os/solver-core/core/pricing.js'
 import { onchainCorridorPricing, onchainFeeRateSampler } from './onchainPricing.js'
@@ -175,8 +174,6 @@ export interface Services {
   /** What {@link Services.bootPolicy} was resolved from, so `pendingRestartKeys` can
    * tell an override already in force from one still waiting. */
   bootOverrides: Record<string, string>
-  /** Contract versions this arkd is too old to co-sign; absent where no server was asked. */
-  withheldContractVersions?: ReadonlySet<string>
   /**
    * The Arkade asset markets this process trades, from the console's stored rows.
    * {@link Services.replaceMarkets} refreshes it without a restart; EMPTY when none are configured.
@@ -839,13 +836,6 @@ export const createServices = async (
       )
     : true
   const arkade = await createArkadeContext(config.arkade)
-  const withheld = withheldContractVersions(arkade.arkdVersion)
-  if (withheld.size > 0) {
-    console.warn(
-      `[${new Date().toISOString()}] WARNING arkade — arkd reports version '${arkade.arkdVersion}', below ${MIN_COVENANT_SIGNER_ARKD}: ` +
-        `not quoting ${[...withheld].join(', ')}. Upgrade arkd and restart to serve them`,
-    )
-  }
   // The emulator key is read at startup and snapshotted per swap; a rotation
   // only affects new quotes, never the reconstruction of funded scripts.
   const emulatorInfo = await new RestEmulatorProvider(config.emulatorUrl).getInfo()
@@ -1533,7 +1523,7 @@ export const createServices = async (
       evmCorridors: livePolicy.evmCorridors,
       assetRfqService,
       assetRfqStore,
-      rfqContractVersions: servedContractVersions(livePolicy.rfqContractVersions, extraCorridors, withheld),
+      rfqContractVersions: servedContractVersions(livePolicy.rfqContractVersions, extraCorridors),
       railUp: rail?.probe ? () => railWatch?.up() ?? false : undefined,
     }
     return {
@@ -1662,7 +1652,6 @@ export const createServices = async (
     policy,
     bootPolicy: policy,
     bootOverrides,
-    withheldContractVersions: withheld,
     claimLightningCollateral: claimCollateral('lightning'),
     assetMarkets: assetMarkets.pricing,
     store,
