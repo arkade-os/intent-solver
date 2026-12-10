@@ -4,7 +4,7 @@
  * arkade-regtest runs TWO LND nodes with a live, balanced channel between
  * them, and the channel exists for exactly this purpose:
  *
- *   boltz-lnd  alias "Ark Labs"             — the SOLVER's own backend
+ *   lnd-peer   alias "Ark Labs"             — the SOLVER's own backend
  *                                             (`LND_SOCKET`, `.env.regtest.lnd`)
  *   lnd        alias "arkade-counterparty"  — free, and named for the job
  *
@@ -61,7 +61,7 @@ const LNCLI_TIMEOUT_MS = 30_000
 export const counterpartyContainer = (): string => process.env.E2E_LN_COUNTERPARTY_CONTAINER ?? 'lnd'
 
 /** The solver's own container, for reads the shipped adapter cannot express. */
-export const solverContainer = (): string => process.env.E2E_LN_SOLVER_CONTAINER ?? 'boltz-lnd'
+export const solverContainer = (): string => process.env.E2E_LN_SOLVER_CONTAINER ?? 'lnd-peer'
 
 const dockerArgs = (container: string, args: readonly string[]): string[] => [
   'exec',
