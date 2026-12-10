@@ -156,12 +156,13 @@ describe('a guarded Taxi fetch', () => {
 
   it('spends the host budget before the network, and the global one only after it', async () => {
     const base = vi.fn<typeof fetch>(async () => new Response('{}'))
-    const once = () => new RateLimiter(1, 60, () => 0)
-    const guarded = guardedTaxiFetch(base, once(), { global: once() })
+    const global = new RateLimiter(2, 60, () => 0)
+    const guarded = guardedTaxiFetch(base, new RateLimiter(1, 60, () => 0), { global })
     await guarded('https://a.example.com')
     await expect(guarded('https://a.example.com')).rejects.toThrow('rate-limited: a.example.com')
-    await expect(guarded('https://b.example.com')).rejects.toThrow('across every host')
-    expect(base).toHaveBeenCalledOnce()
+    await guarded('https://b.example.com')
+    await expect(guarded('https://c.example.com')).rejects.toThrow('across every host')
+    expect(base).toHaveBeenCalledTimes(2)
   })
 })
 
