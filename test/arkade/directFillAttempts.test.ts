@@ -701,6 +701,9 @@ describe('durable direct-fill attempts', () => {
     expect(onError.mock.calls[0]![1]).toBeInstanceOf(DirectFillUnfinalizableError)
     expect(ark.getPendingTxs).toHaveBeenCalledOnce()
     expect(ark.submitTx).not.toHaveBeenCalled()
+    // Reported once, but still the reason this attempt is unresolved — the sweep returned
+    // normally below the conflict age, and that must not blank the diagnostic.
+    expect((await recovery.diagnostics()).attempts[0]?.error).toMatch(/Missing signatures/)
     clock = 2_000
     await recovery.sweep()
     expect(ark.submitTx).toHaveBeenCalledOnce()

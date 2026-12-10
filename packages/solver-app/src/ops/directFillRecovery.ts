@@ -86,7 +86,10 @@ export const DIRECT_FILL_ARK_TIMEOUT_MS = 30_000
 
 export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
   const now = deps.now ?? (() => Math.floor(Date.now() / 1000))
-  const unfinalizable = new Map<string, number>()
+  // The message beside the recheck time: the sweep returns NORMALLY on an unfinalizable graph
+  // below the conflict age, which clears `errors`, and the attempt would then read unresolved
+  // with no reason at all. Separate from the backoff, which this must not drive. @see diagnostics
+  const unfinalizable = new Map<string, { recheckAt: number; error: string }>()
   const errors = new Map<string, string>()
   let running: Promise<void> | undefined
 
@@ -113,16 +116,19 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
     attempt: DirectFillAttempt,
     expected: readonly DirectFillOutpoint[],
   ): Promise<boolean> => {
-    const recheckAt = unfinalizable.get(attempt.key)
-    if (recheckAt !== undefined && now() < recheckAt) return false
+    const pending = unfinalizable.get(attempt.key)
+    if (pending !== undefined && now() < pending.recheckAt) return false
     try {
       const finalized = await recoverDirectFillGraph(graphDeps, attempt.graph!, expected, attempt.funding)
       unfinalizable.delete(attempt.key)
       return finalized
     } catch (error) {
       if (!(error instanceof DirectFillUnfinalizableError)) throw error
-      if (recheckAt === undefined) deps.onError?.(attempt.key, error)
-      unfinalizable.set(attempt.key, now() + DIRECT_FILL_UNFINALIZABLE_RECHECK_SECONDS)
+      if (pending === undefined) deps.onError?.(attempt.key, error)
+      unfinalizable.set(attempt.key, {
+        recheckAt: now() + DIRECT_FILL_UNFINALIZABLE_RECHECK_SECONDS,
+        error: messageOf(error),
+      })
       return false
     }
   }
@@ -294,7 +300,7 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
           phase: attempt.phase,
           ageSeconds: Math.max(0, now() - attempt.createdAt),
           heldInputs: attempt.funding.length,
-          error: errors.get(attempt.key) ?? null,
+          error: errors.get(attempt.key) ?? unfinalizable.get(attempt.key)?.error ?? null,
         })),
         invalid,
       }
