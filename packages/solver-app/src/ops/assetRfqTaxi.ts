@@ -28,7 +28,6 @@ import type {
 /** Trust comes from the running wallet, never the request-named operator. */
 export interface TaxiCarrierTrust {
   serverKey: Uint8Array
-  emulatorKey: Uint8Array
   dustSats: bigint
   vtxoMinAmount: bigint
   hrp: string
@@ -180,7 +179,6 @@ const verifiedQuoteFor = async (
     quote,
     info,
     trustedServerKey: deps.trust.serverKey,
-    trustedEmulatorKey: deps.trust.emulatorKey,
     dust: deps.trust.dustSats,
     vtxoMinAmount: deps.trust.vtxoMinAmount,
     hrp: deps.trust.hrp,

@@ -54,7 +54,6 @@ const reader = (coins: ReturnType<typeof coin>[], reserved: string[] = []) =>
     }),
     trust: {
       serverKey,
-      emulatorKey: hex.decode('33'.repeat(32)),
       dustSats: 330n,
       vtxoMinAmount: 330n,
       hrp: 'tark',

@@ -2,18 +2,21 @@
 
 The root `package.json` overrides resolve these names to the archives here until the Taxi publishes
 them. A frozen install refuses any archive whose bytes differ from the `integrity` in
-`pnpm-lock.yaml`, which is the sha512 below. Each pins `@arkade-os/sdk` 0.5.14, the npm release the
-workspace pins, so one SDK copy is linked. SDK 0.5.14 and swap 0.1.16 carry ts-sdk #1282, #1283 and
-#1284, which earlier builds of this branch vendored as `0.5.14-taxi.1` / `0.1.16-taxi.1`.
+`pnpm-lock.yaml`, which is the sha512 below. Each pins `@arkade-os/sdk` 0.5.21 exactly, the npm
+release the workspace pins, so one SDK copy is linked: the Taxi client then derives every covenant
+and fill leaf with the same SDK the solver signs with. A second copy could compile them differently,
+and SDKs before 0.5.20 cannot read `asset-swap-directed-nonce-v2` at all.
 
 | Archive                                   | Source                                                           | sha256                                                             | sha512 (lockfile `integrity`)                                                                     |
 | ----------------------------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------- |
-| `arkade-taxi-client-1.1.4-5df105e8.tgz`   | ArkLabsHQ/arkade-taxi `5df105e82f33a1c74a1d898c93356cb9a70150c7` | `0415203f0613d5e4494add128fccf15fdc746f999396d87b7ae2bfa5e6a75dfc` | `sha512-77ZpY/j58LT3arAYjc6nbzM1U2FBZvjllW3rB3KlmxJBIoTl4hsnfQIxCvvC3jOimemLwYVEVD/Fsg/lixc4+A==` |
-| `arkade-taxi-covenant-1.1.4-5df105e8.tgz` | ArkLabsHQ/arkade-taxi `5df105e82f33a1c74a1d898c93356cb9a70150c7` | `c8f8d2e1752bff621caa6d16827382f1c0040c7d041258513cd907f1dcbb475f` | `sha512-7MFT18dqxpmxEm19RF61+OGzwrlB/wJ0pkkEfcfjSHsEvf/I5beBVIF3DLhXX/A5lsa3N8Y4be93uMN4q7lbOA==` |
-| `arkade-taxi-protocol-1.1.4-5df105e8.tgz` | ArkLabsHQ/arkade-taxi `5df105e82f33a1c74a1d898c93356cb9a70150c7` | `5d04fd42d6ededac5c22720e1f1d58dd6f26c2aa77e889f2e472002c42115705` | `sha512-sHLPc/WL0Q9TyUthW2lZDkVOLiq3JntcrwRn5rUV7cPeBtXGwuwTCEPpDgAzEC4qzFyafk5IrQ2xsVxiXAfGCw==` |
+| `arkade-taxi-client-2.0.0-334ac8f2.tgz`   | ArkLabsHQ/arkade-taxi `334ac8f2ec698f46fe6c9b60b40c23cf15c63c7d` | `21782cf6ef2ff839e3e0d95849892c6216b973604c67c8e0b7fb824d96a6862d` | `sha512-TVyVZK0CfX5yeIyeR7F4mqAq2tkNQSFTADksnfydjG9Mc7qjNgnxQnpyQ1+IQUC5KSPtBekWVAbI57/l5/uh/Q==` |
+| `arkade-taxi-covenant-2.0.0-334ac8f2.tgz` | ArkLabsHQ/arkade-taxi `334ac8f2ec698f46fe6c9b60b40c23cf15c63c7d` | `437eed14e376a47106b41f12c4f687ba86d86a15059e959b9d62c4f0d962b748` | `sha512-aD2txKWhzjojoFcEF1rZ2AKtrzKWRBBq5aj1QgfNxP6B9DlgoDm8B/bT+CDCLnozYoY3MGjFOueqGQ6RIwDiCg==` |
+| `arkade-taxi-protocol-2.0.0-334ac8f2.tgz` | ArkLabsHQ/arkade-taxi `334ac8f2ec698f46fe6c9b60b40c23cf15c63c7d` | `48127e997af1fad1156c268f943b05e199bd1af922c473def57a06bb2cd6b2a6` | `sha512-KfB4emEXHogGnzsr77OizxnpjfZ92+QsbDNACnf0oRWiDUGvZT4Q0a/ByXx960sigPcPUyeEsEvAobrEHAcFsQ==` |
 
-The Taxi commit is the merge of ArkLabsHQ/arkade-taxi#51, which cut 1.1.4; the Taxi repository has
-no tags.
+The Taxi commit is the head of ArkLabsHQ/arkade-taxi#56 (`feat/native-signer`), which cuts 2.0.0 on
+arkd's native signer. These archives are provisional: once #56 merges they are rebuilt from its
+merge commit and swapped in, with the file names, the overrides and this table following. The Taxi
+repository has no tags.
 
 Check an archive:
 
@@ -22,15 +25,15 @@ sha256sum packages/solver-app/vendor/carrier/*.tgz
 openssl dgst -sha512 -binary <archive> | base64   # prefix sha512-, compare with pnpm-lock.yaml
 ```
 
-Reproduce them from the Taxi commit:
+Rebuild them from the Taxi commit:
 
 ```sh
-git checkout 5df105e82f33a1c74a1d898c93356cb9a70150c7
+git checkout 334ac8f2ec698f46fe6c9b60b40c23cf15c63c7d
+rm -rf packages/*/dist   # the library builds do not clean, so an older dist would be packed
 pnpm install --frozen-lockfile && pnpm -r build
 for p in client covenant protocol; do (cd packages/$p && pnpm pack --pack-destination "$OUT"); done
-# then add the -5df105e8 suffix to each file name and compare sha256 with the table
+# then add the -334ac8f2 suffix to each file name and compare sha256 with the table
 ```
 
-A fresh rebuild matches all three. `pnpm pack` writes the client's two `@arkade-taxi` dependencies in
-either order from run to run, so repack the client until it matches; both orders name the same
-versions.
+`pnpm pack` has written the client's two `@arkade-taxi` dependencies in either order from run to
+run, so repack the client until it matches; both orders name the same versions.

@@ -476,7 +476,6 @@ describe('running solver to Taxi on regtest', () => {
         assetId: assetWire(assetId),
         payer: 'receiver',
         trustedServerKey: arkade.ctx.wallet.arkServerPublicKey,
-        trustedEmulatorKey: hex.decode(arkade.emulator.pubkey).slice(-32),
         dust: arkade.ctx.dustSats,
         vtxoMinAmount: arkade.ctx.vtxoMinSats,
         hrp: arkade.profile.arkadeHrp,
@@ -573,14 +572,12 @@ describe('running solver to Taxi on regtest', () => {
         },
         {
           serverKey: arkade.ctx.wallet.arkServerPublicKey,
-          emulatorKey: hex.decode(arkade.emulator.pubkey).slice(-32),
           operatorKey: hex.decode(info.operatorKey),
           vtxoMinAmount: arkade.ctx.vtxoMinSats,
           hrp: arkade.profile.arkadeHrp,
         },
         {
           arkdUrl: process.env.ARKADE_OPERATOR_URL!,
-          emulatorUrl: process.env.EMULATOR_URL!,
           network: 'regtest',
           serverUnrollScript: hex.encode(buyer.wallet.serverUnrollScript.script),
         },

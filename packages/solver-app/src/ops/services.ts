@@ -1016,7 +1016,6 @@ export const createServices = async (
       store: assetRfqStore,
       taxiUrl: config.taxiUrl,
       policy: { isMainnet: config.arkade.isMainnet, allowPrivate },
-      emulatorKey: assetRfqDerivation.emulatorPubkey,
       quoteValiditySeconds: policy.assetQuoteValiditySeconds,
       // Uncached, unlike the shared tip: a new block can move the input expiry floor.
       tipHeight: config.chainTipEsploraUrl

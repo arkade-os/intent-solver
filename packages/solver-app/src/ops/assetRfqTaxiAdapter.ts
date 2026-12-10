@@ -138,7 +138,6 @@ export const taxiReceiveCarrierFor = async (args: {
   store: TaxiCarrierFillComposition['store']
   taxiUrl: string
   policy: TaxiUrlPolicy
-  emulatorKey: Uint8Array
   quoteValiditySeconds: number
   tipHeight?: () => Promise<number>
   offerHex: (row: AssetRfqSwapRow) => string
@@ -153,7 +152,6 @@ export const taxiReceiveCarrierFor = async (args: {
     policy: args.policy,
     trust: async () => ({
       serverKey: ctx.wallet.arkServerPublicKey,
-      emulatorKey: args.emulatorKey,
       dustSats: ctx.dustSats,
       vtxoMinAmount: ctx.vtxoMinSats,
       hrp: ctx.hrp,
