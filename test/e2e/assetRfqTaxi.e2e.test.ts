@@ -92,8 +92,8 @@ const policyRulesForPatch = (rules: TaxiRuleWire[]): Record<string, unknown>[] =
     })),
   }))
 
-const ensureTaxiAssetTerms = async (id: string): Promise<void> => {
-  const response = await fetch(`${adminUrl()}/admin/api/policy`)
+const ensureTaxiAssetTerms = async (id: string, deadline: AbortSignal): Promise<void> => {
+  const response = await fetch(`${adminUrl()}/admin/api/policy`, { signal: deadline })
   if (!response.ok) throw new Error(`Taxi policy read returned HTTP ${response.status}`)
   const policy = (await response.json()) as { assetRules: TaxiRuleWire[] }
   originalTaxiRules = policyRulesForPatch(policy.assetRules)
@@ -106,6 +106,7 @@ const ensureTaxiAssetTerms = async (id: string): Promise<void> => {
       rule.assetId.txid !== assetRuleId.txid ||
       rule.assetId.groupIndex !== assetRuleId.groupIndex,
   )
+  deadline.throwIfAborted()
   await patchTaxiRules([
     ...policyRulesForPatch(preserved),
     {
@@ -311,6 +312,8 @@ const waitForDaemon = async (): Promise<void> => {
 }
 
 beforeAll(async () => {
+  // vitest abandons a timed-out hook without stopping it: setup gives up first, leaving the PATCH its own 5s.
+  const deadline = AbortSignal.timeout(SETUP_TIMEOUT_MS - 10_000)
   arkade = await openArkade()
   taxiUrl = process.env.TAXI_URL || taxiUrl
   relayUrl = process.env.E2E_NOSTR_RELAY_URL ?? relayUrl
@@ -319,7 +322,7 @@ beforeAll(async () => {
   if (!held) throw new Error('asset RFQ Taxi E2E requires the asset group to mint ARFQ first')
   assetId = held.assetId
   taxi = new TaxiClient({ baseUrl: taxiUrl })
-  await ensureTaxiAssetTerms(assetId)
+  await ensureTaxiAssetTerms(assetId, deadline)
   workdir = mkdtempSync(join(tmpdir(), 'solver-taxi-rfq-'))
   const solverMnemonic = generateMnemonic(wordlist, 128)
   solver = await party(solverMnemonic)
