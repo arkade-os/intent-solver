@@ -13,6 +13,7 @@ import { ArkAddress, asset, buildOffchainTx, CSVMultisigTapscript, MultisigTapsc
 import {
   fulfillOffer,
   ASSET_CARRIER_SATS,
+  DIRECT_FILL_SEND_TIMEOUT_MS,
   makerScriptHex,
   OfferNotSubmittedError,
   OfferSubmitRejectedError,
@@ -320,7 +321,7 @@ describe('a fill whose journal write fails around the send', () => {
     return store
   }
 
-  const filling = async (failWhen: (next: DirectFillAttempt) => Fault, parent?: OfferFillStore) => {
+  const filling = async (failWhen: (next: DirectFillAttempt) => Fault, parent?: OfferFillStore, hang = false) => {
     const db = sqliteExecutor(':memory:')
     onTestFinished(() => db.close())
     const directFills = await DirectFillAttempts.open(
@@ -344,21 +345,21 @@ describe('a fill whose journal write fails around the send', () => {
       ).emulator.submitTx(signed.arkTx, signed.checkpoints)
       return 'unreached'
     })
-    vi.stubGlobal(
-      'fetch',
-      async () =>
-        new Response(
-          JSON.stringify({
-            details: [
-              {
-                name: 'VTXO_ALREADY_SPENT',
-                code: 6,
-                metadata: { vtxo_outpoints: `[${fundingCoin.txid}:0]` },
-              },
-            ],
-          }),
-          { status: 400 },
-        ),
+    vi.stubGlobal('fetch', async () =>
+      hang
+        ? new Promise<Response>(() => {})
+        : new Response(
+            JSON.stringify({
+              details: [
+                {
+                  name: 'VTXO_ALREADY_SPENT',
+                  code: 6,
+                  metadata: { vtxo_outpoints: `[${fundingCoin.txid}:0]` },
+                },
+              ],
+            }),
+            { status: 400 },
+          ),
     )
     const spending = ctx(
       { getSpendableVtxos: async () => [fundingCoin], getAddress: async () => proceeds.encode() },
@@ -407,6 +408,23 @@ describe('a fill whose journal write fails around the send', () => {
     // arkd's own refusal, naming our coin: proof that the committed row reached the dispatch.
     expect((error as OfferSubmitRejectedError).spentOutpoints).toEqual([`${fundingCoin.txid}:0`])
     expect((await directFills.read(`offer:${PARENT_ID}`))?.phase).toBe('rejected')
+  })
+
+  it('bounds a dispatch that never answers, keeping the graph, the pins and an unknown outcome', async () => {
+    vi.useFakeTimers()
+    onTestFinished(() => void vi.useRealTimers())
+    const parent = await latchedParent()
+    const running = filling(() => false, parent, true)
+    await vi.advanceTimersByTimeAsync(DIRECT_FILL_SEND_TIMEOUT_MS + 1_000)
+    const { error, directFills } = await running
+    expect(error).toBeInstanceOf(Error)
+    // Neither no-send type: nothing here proves the POST did not reach arkd.
+    expect(error).not.toBeInstanceOf(OfferNotSubmittedError)
+    expect(error).not.toBeInstanceOf(OfferSubmitRejectedError)
+    const key = `offer:${PARENT_ID}`
+    expect((await directFills.read(key))?.phase).toBe('submitting')
+    expect(await directFills.list()).toHaveLength(1)
+    expect(directFills.invocationActive(key)).toBe(false)
   })
 
   it('keeps the typed rejection when its own journal write commits and then fails', async () => {

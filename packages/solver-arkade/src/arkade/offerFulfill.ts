@@ -55,12 +55,23 @@ import { operatorHolds } from './cosignerKey.js'
 import type { DirectFillAttempt, DirectFillParent } from './directFillAttempts.js'
 import {
   assertDirectFillResponse,
+  deadlined,
   directFillFinalized,
   finalizeDirectFill,
   validateDirectFillGraph,
   type DirectFillGraph,
   type DirectFillOutpoint,
 } from './directFillGraph.js'
+
+/**
+ * How long a journalled graph's dispatch may run before its outcome is UNKNOWN. Deliberately far
+ * above any healthy submit: a slow arkd must not be abandoned, while a hang would otherwise hold
+ * this invocation — and so the row the sweep skips while it is active — until the process restarts.
+ */
+export const DIRECT_FILL_SEND_TIMEOUT_MS = 120_000
+/** The indexer read that settles an already-landed fill. Bounded so a stalled body cannot keep the
+ * txid from its caller; the sweep proves finality again anyway. */
+export const DIRECT_FILL_PROBE_TIMEOUT_MS = 30_000
 
 /** The dust carrier output[0] takes when the maker is paid in an ASSET, not sats.
  * Re-exported from the SDK rather than restated: it is a covenant constant, and a
@@ -317,7 +328,7 @@ export const fulfillOffer = async (
     }
     attempt = submitting
     entered = true
-    const reply = await send()
+    const reply = await deadlined(DIRECT_FILL_SEND_TIMEOUT_MS, `the dispatch of the fill of ${outpoint}`, send())
     accepted = true
     return reply
   }
@@ -495,7 +506,12 @@ const settleIfFinal = async (ctx: ArkadeContext, key: string, txid: string): Pro
   try {
     const sent = await ctx.directFills.read(key)
     if (sent?.phase !== 'submitting' || sent.graph === undefined) return
-    if (!(await directFillFinalized(ctx.wallet.indexerProvider, sent.graph, [sent.deposit, ...sent.funding]))) return
+    const finalized = await deadlined(
+      DIRECT_FILL_PROBE_TIMEOUT_MS,
+      `the finality probe for ${key}`,
+      directFillFinalized(ctx.wallet.indexerProvider, sent.graph, [sent.deposit, ...sent.funding]),
+    )
+    if (!finalized) return
     const settled: DirectFillAttempt = { ...sent, phase: 'settled', outcomeTxid: txid }
     if ((await ctx.directFills.change(sent, settled)) && sent.parent.kind === 'standalone') {
       await ctx.directFills.acknowledge(settled)
