@@ -174,6 +174,7 @@ const {
   VtxoScript,
   arkade,
   asset,
+  maybeArkError,
   scriptFromTapLeafScript,
   verifyTapscriptSignatures,
 } = await import('@arkade-os/sdk')
@@ -614,6 +615,37 @@ describe('the direct-fill journal around a fill', () => {
     expect(outcome).toMatchObject({ depositSpent: false, spentOutpoints: [] })
     expect(state.arkTx).toBeUndefined()
   })
+
+  it('reports a refusal the journal closed as rejected though acknowledging it failed, and the sweep acknowledges it', async () => {
+    const at = deposit()
+    const coin = fundingCoin(80_000)
+    const context = ctx([coin])
+    state.submitError = refusing(`${coin.txid}:${coin.vout}`)
+    const get = wallet.db.get.bind(wallet.db)
+    const failing = vi.spyOn(wallet.db, 'get').mockImplementation(async (sql, params) => {
+      if (sql.startsWith('UPDATE direct_fill_attempt') && params?.[1] === 1) throw new Error('database is locked')
+      return get(sql, params)
+    })
+    const outcome = await fulfillOffer(context, 'http://emulator.test', offer(), at, {
+      parent: { kind: 'rfq', id: 'row' },
+    }).catch((error: unknown) => error)
+    state.submitError = undefined
+    failing.mockRestore()
+    expect(outcome).toBeInstanceOf(OfferSubmitRejectedError)
+    expect(await directFills.read('rfq:row')).toMatchObject({ phase: 'rejected', acknowledged: false })
+    expect(context.reservations.reserved().size).toBe(1)
+
+    await createDirectFillRecovery({
+      attempts: directFills,
+      chain: context.wallet.indexerProvider,
+      parent: () => null,
+      coins: async () => [],
+      serverUnrollScript: {} as never,
+      graph: { ark: {} as never, signer: identity as never, serverKey: SERVER_KEY, solverKeys: [] },
+    }).sweep()
+    expect(await directFills.read('rfq:row')).toMatchObject({ phase: 'rejected', acknowledged: true })
+    expect(context.reservations.reserved().size).toBe(0)
+  })
 })
 
 /** The bodies are arkd's own shape, `vtxo_outpoints` included. @see outpointsIn */
@@ -1046,5 +1078,70 @@ describe('a fill arkd co-signs itself', () => {
 
     expect(await directFills.list()).toEqual([])
     expect(context.reservations.reserved().size).toBe(0)
+  })
+
+  /** What the SDK's provider throws for arkd's own refusal body. */
+  const arkdRefusal = (...outpoints: string[]) =>
+    maybeArkError(
+      new Error(
+        JSON.stringify({
+          code: 3,
+          message: 'VTXO_ALREADY_SPENT (6): vtxo(s) already spent',
+          details: [
+            {
+              '@type': 'type.googleapis.com/ark.v1.ErrorDetails',
+              code: 6,
+              name: 'VTXO_ALREADY_SPENT',
+              message: 'VTXO_ALREADY_SPENT (6): vtxo(s) already spent',
+              metadata: { vtxo_outpoint: outpoints[0], vtxo_outpoints: `[${outpoints.join(' ')}]` },
+            },
+          ],
+        }),
+      ),
+    )!
+
+  it('closes a graph arkd itself refused as rejected, so the same row retries and fills', async () => {
+    const at = deposit()
+    const coin = fundingCoin(80_000)
+    const context = ctx([coin], undefined, signer)
+    const parent = { kind: 'rfq' as const, id: 'row' }
+    state.onArkdSubmit = async () => {
+      throw arkdRefusal(`${coin.txid}:${coin.vout}`)
+    }
+    const outcome = await fulfillOffer(context, 'http://emulator.test', v2Offer(), at, { parent }).catch((e) => e)
+    expect(outcome).toMatchObject({ depositSpent: false, spentOutpoints: [`${coin.txid}:${coin.vout}`] })
+    expect(await directFills.read('rfq:row')).toMatchObject({ phase: 'rejected', acknowledged: true })
+    expect(context.reservations.reserved().size).toBe(0)
+
+    state.onArkdSubmit = undefined
+    state.arkd = 'accept'
+    const txid = await fulfillOffer(context, 'http://emulator.test', v2Offer(), at, { parent })
+    expect(await directFills.read('rfq:row')).toMatchObject({ phase: 'settled', outcomeTxid: txid })
+  })
+
+  it('leaves a fill arkd accepted in submitting, whatever finalizing it throws', async () => {
+    const at = deposit()
+    const coin = fundingCoin(80_000)
+    state.arkd = 'accept'
+    const context = ctx([coin], undefined, signer)
+    vi.spyOn(context.wallet.arkProvider, 'finalizeTx').mockRejectedValueOnce(arkdRefusal(`${coin.txid}:${coin.vout}`))
+    const outcome = await fulfillOffer(context, 'http://emulator.test', v2Offer(), at).catch((e) => e)
+    expect(outcome).not.toBeInstanceOf(OfferSubmitRejectedError)
+    expect((await directFills.list())[0]?.phase).toBe('submitting')
+    expect(context.reservations.reserved().size).toBe(1)
+  })
+
+  it('leaves arkd naming the deposit beside one of our coins unclassified', async () => {
+    const at = deposit()
+    const coin = fundingCoin(80_000)
+    const refusal = arkdRefusal(`${at.txid}:${at.vout}`, `${coin.txid}:${coin.vout}`)
+    state.onArkdSubmit = async () => {
+      throw refusal
+    }
+    const outcome = await fulfillOffer(ctx([coin], undefined, signer), 'http://emulator.test', v2Offer(), at).catch(
+      (e) => e,
+    )
+    expect(outcome).toBe(refusal)
+    expect((await directFills.list())[0]?.phase).toBe('submitting')
   })
 })

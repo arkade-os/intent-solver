@@ -26,6 +26,7 @@
  */
 import {
   ArkAddress,
+  ArkError,
   MultisigTapscript,
   RestEmulatorProvider,
   Transaction,
@@ -125,6 +126,7 @@ const outpointsIn = (metadata: Record<string, unknown> | undefined): string[] =>
 /** Null for anything but a parsed `VTXO_ALREADY_SPENT` entry: it is read off the structured
  * detail, never the prose, which is a format string in arkd. */
 const spentOutpointsIn = (error: unknown): string[] | null => {
+  if (error instanceof ArkError) return spentIn([error])
   if (!(error instanceof Error) || !error.message.startsWith(SUBMIT_FAILURE_PREFIX)) return null
   let body: unknown
   try {
@@ -133,7 +135,10 @@ const spentOutpointsIn = (error: unknown): string[] | null => {
     return null
   }
   const details = (body as { details?: unknown } | null)?.details
-  if (!Array.isArray(details)) return null
+  return Array.isArray(details) ? spentIn(details) : null
+}
+
+const spentIn = (details: readonly unknown[]): string[] | null => {
   for (const detail of details) {
     const entry = detail as { code?: unknown; name?: unknown; metadata?: Record<string, unknown> } | null
     // BOTH: arkd sets the two off one registry entry, and codes 4, 7, 8 and 9
@@ -282,6 +287,7 @@ export const fulfillOffer = async (
   const outpoint = outpointKey(deposit.txid, deposit.vout)
   let attempt: DirectFillAttempt | undefined
   let entered = false
+  let accepted = false
   // The journal holds the exact graph before arkd sees it, so a lost reply stays recoverable.
   const journalled: Journalled = async (graph, send) => {
     if (attempt?.phase !== 'prepared') throw new Error(`direct fill of ${outpoint} has no prepared journal row`)
@@ -296,7 +302,9 @@ export const fulfillOffer = async (
     }
     attempt = submitting
     entered = true
-    return send()
+    const reply = await send()
+    accepted = true
+    return reply
   }
   const emulator = new RestEmulatorProvider(emulatorUrl)
   const submitTx = emulator.submitTx.bind(emulator)
@@ -377,7 +385,8 @@ export const fulfillOffer = async (
           { cause: error, ...(spentBy === null ? {} : { spentBy }) },
         )
       }
-      const spent = spentOutpointsIn(error)
+      // Once arkd has answered the submit it holds the graph, so a later ArkError (finalize) refuses nothing.
+      const spent = accepted ? null : spentOutpointsIn(error)
       // Rethrown as it was: unclassified keeps meaning "outcome unknown".
       if (spent === null) throw error
       const depositSpent = spent.includes(outpointKey(deposit.txid, deposit.vout).toLowerCase())
@@ -446,7 +455,10 @@ const unreserved = (ctx: ArkadeContext, coins: ExtendedVirtualCoin[]): ExtendedV
 
 const closeRejected = async (ctx: ArkadeContext, sent: DirectFillAttempt): Promise<boolean> => {
   const rejected: DirectFillAttempt = { ...sent, phase: 'rejected' }
-  return (await ctx.directFills.change(sent, rejected)) && (await ctx.directFills.acknowledge(rejected))
+  if (!(await ctx.directFills.change(sent, rejected))) return false
+  // Proven once durable; the sweep acknowledges what this misses, and `prepare` waits for it.
+  await ctx.directFills.acknowledge(rejected).catch(() => {})
+  return true
 }
 
 const abandonUnsent = async (ctx: ArkadeContext, key: string): Promise<void> => {
