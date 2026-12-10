@@ -422,11 +422,14 @@ const fillViaOperator = async (
   const plan = await buildOfferFillPlan(ctx.wallet, ctx.operatorUrl, binding, fill)
   const unsigned = Transaction.fromPSBT(base64.decode(plan.arkTx))
   const solverKey = hex.encode(await ctx.wallet.identity.xOnlyPublicKey())
-  const ours = Array.from({ length: unsigned.inputsLength }, (_, i) => i).filter((i) =>
-    MultisigTapscript.decode(scriptFromTapLeafScript(unsigned.getInput(i).tapLeafScript![0]!)).params.pubkeys.some(
+  const ours = Array.from({ length: unsigned.inputsLength }, (_, i) => i).filter((i) => {
+    const leaf = unsigned.getInput(i).tapLeafScript?.at(0)
+    if (!leaf)
+      throw new OfferNotSubmittedError(`the fill plan's input ${i} carries no tapscript leaf; nothing was submitted`)
+    return MultisigTapscript.decode(scriptFromTapLeafScript(leaf)).params.pubkeys.some(
       (key) => hex.encode(key) === solverKey,
-    ),
-  )
+    )
+  })
   const signed = await ctx.wallet.identity.sign(unsigned, ours)
   const graph = { arkTx: base64.encode(signed.toPSBT()), checkpoints: [...plan.checkpoints] }
   const ark = ctx.wallet.arkProvider

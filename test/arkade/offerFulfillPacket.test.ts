@@ -158,6 +158,10 @@ vi.mock('@arkade-os/swap/protocol', async (importOriginal) => {
   const mod = await importOriginal<typeof import('@arkade-os/swap/protocol')>()
   return { ...mod, fillOffer: vi.fn(mod.fillOffer) }
 })
+vi.mock('@arkade-os/swap', async (importOriginal) => {
+  const mod = await importOriginal<typeof import('@arkade-os/swap')>()
+  return { ...mod, buildOfferFillPlan: vi.fn(mod.buildOfferFillPlan) }
+})
 
 const {
   ArkAddress,
@@ -174,6 +178,7 @@ const {
   verifyTapscriptSignatures,
 } = await import('@arkade-os/sdk')
 const { bindingFromOffer, fillOffer, offerVtxoScript } = await import('@arkade-os/swap/protocol')
+const { buildOfferFillPlan } = await import('@arkade-os/swap')
 type Offer = import('@arkade-os/swap/protocol').Offer
 
 const SERVER_KEY = schnorr.getPublicKey(state.serverSecret)
@@ -996,6 +1001,24 @@ describe('a fill arkd co-signs itself', () => {
       phase: 'settled',
       outcomeTxid: txid,
     })
+  })
+
+  it('sends nothing, retryably, when the plan hands back an input with no tapscript leaf', async () => {
+    const at = deposit()
+    const real = vi.mocked(buildOfferFillPlan).getMockImplementation()!
+    vi.mocked(buildOfferFillPlan).mockImplementationOnce(async (...args) => {
+      const plan = await real(...args)
+      const tx = Transaction.fromPSBT(base64.decode(plan.arkTx))
+      tx.updateInput(1, { tapLeafScript: undefined })
+      return { ...plan, arkTx: base64.encode(tx.toPSBT()) }
+    })
+    const context = ctx([fundingCoin(80_000)])
+
+    const outcome = await fulfillOffer(context, 'http://emulator.test', v2Offer(), at).catch((error: unknown) => error)
+
+    expect(outcome).toBeInstanceOf(OfferNotSubmittedError)
+    expect(state.arkdTx).toBeUndefined()
+    expect(context.reservations.reserved().size).toBe(0)
   })
 
   it('keeps the pins through a lost reply, and the sweep finalizes what arkd holds', async () => {
