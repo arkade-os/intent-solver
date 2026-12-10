@@ -348,6 +348,14 @@ describe('a fill whose journal write fails around the send', () => {
     vi.restoreAllMocks()
   })
 
+  it('types a write that never reached submitting as provably unsent', async () => {
+    const { error, directFills, db } = await filling((next) => next.phase === 'submitting')
+    expect(error).toBeInstanceOf(OfferNotSubmittedError)
+    expect((await directFills.read(`standalone:${deposit.txid}:0`))?.phase).toBe('abandoned')
+    expect(await directFills.list()).toEqual([])
+    db.close()
+  })
+
   it('keeps the typed rejection when its own journal write commits and then fails', async () => {
     const { error, directFills, db } = await filling((next) => next.phase === 'rejected')
     expect(error).toBeInstanceOf(OfferSubmitRejectedError)

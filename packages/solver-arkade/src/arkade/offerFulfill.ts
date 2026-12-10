@@ -291,11 +291,19 @@ export const fulfillOffer = async (
   // The journal holds the exact graph before arkd sees it, so a lost reply stays recoverable.
   const journalled: Journalled = async (graph, send) => {
     if (attempt?.phase !== 'prepared') throw new Error(`direct fill of ${outpoint} has no prepared journal row`)
-    validateDirectFillGraph(graph, [attempt.deposit, ...attempt.funding])
-    const submitting: DirectFillAttempt = { ...attempt, phase: 'submitting', graph }
-    if (!(await ctx.directFills.change(attempt, submitting))) {
+    const prepared = attempt
+    validateDirectFillGraph(graph, [prepared.deposit, ...prepared.funding])
+    const submitting: DirectFillAttempt = { ...prepared, phase: 'submitting', graph }
+    const committed = await ctx.directFills.change(prepared, submitting).catch(async (error: unknown) => {
+      // A row still exactly `prepared` proves the latch never landed, so `send` was never reached.
+      if (!(await landed(ctx, prepared))) throw error
+      throw new OfferNotSubmittedError(`the fill of ${outpoint} could not be journalled; nothing was submitted`, {
+        cause: error,
+      })
+    })
+    if (!committed) {
       throw new OfferSubmitRejectedError(
-        `direct fill ${attempt.key} was closed before it was sent; nothing was submitted`,
+        `direct fill ${prepared.key} was closed before it was sent; nothing was submitted`,
         [],
         false,
       )
