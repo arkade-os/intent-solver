@@ -1,5 +1,6 @@
 import { hex } from '@scure/base'
 import { VtxoScript } from '@arkade-os/sdk'
+import { messageOf } from '@arkade-os/solver-core/util/poll.js'
 import type { ArkadeContext } from '@arkade-os/solver-arkade/arkade/wallet.js'
 import type { DirectFillAttempt, DirectFillAttempts } from '@arkade-os/solver-arkade/arkade/directFillAttempts.js'
 import {
@@ -47,6 +48,7 @@ export const DIRECT_FILL_UNFINALIZABLE_RECHECK_SECONDS = 60
 export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
   const now = deps.now ?? (() => Math.floor(Date.now() / 1000))
   const unfinalizable = new Map<string, number>()
+  const errors = new Map<string, string>()
   let running: Promise<void> | undefined
 
   // A pending graph only another signer can finish is reported once, re-asked once a minute,
@@ -169,8 +171,10 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
           if (deps.backoff?.shouldSkip(attempt.key)) continue
           try {
             await recover(attempt)
+            errors.delete(attempt.key)
             deps.backoff?.clear(attempt.key)
           } catch (error) {
+            errors.set(attempt.key, messageOf(error))
             deps.onError?.(attempt.key, error)
           }
         }
@@ -178,6 +182,19 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
         running = undefined
       })
       return running
+    },
+    async diagnostics() {
+      const attempts = await deps.attempts.list()
+      return {
+        unresolved: attempts.length,
+        attempts: attempts.map((attempt) => ({
+          id: attempt.key,
+          phase: attempt.phase,
+          ageSeconds: Math.max(0, now() - attempt.createdAt),
+          heldInputs: attempt.funding.length,
+          error: errors.get(attempt.key) ?? null,
+        })),
+      }
     },
   }
 }

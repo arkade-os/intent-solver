@@ -602,6 +602,18 @@ describe('durable direct-fill attempts', () => {
     await recovery.sweep()
     expect(pins.reserved().size).toBe(1)
     expect(onError).toHaveBeenCalledWith('offer:row', new Error('parent write lost'))
+    expect(await recovery.diagnostics()).toEqual({
+      unresolved: 1,
+      attempts: [
+        {
+          id: 'offer:row',
+          phase: 'settled',
+          ageSeconds: expect.any(Number),
+          heldInputs: sent.funding.length,
+          error: 'parent write lost',
+        },
+      ],
+    })
     await recovery.sweep()
     expect(parent.recoverDirectFill).toHaveBeenCalledTimes(2)
     expect(parent.recoverDirectFill).toHaveBeenLastCalledWith(
@@ -610,5 +622,6 @@ describe('durable direct-fill attempts', () => {
     )
     expect(pins.reserved().size).toBe(0)
     expect(await store.list()).toEqual([])
+    expect(await recovery.diagnostics()).toEqual({ unresolved: 0, attempts: [] })
   })
 })
