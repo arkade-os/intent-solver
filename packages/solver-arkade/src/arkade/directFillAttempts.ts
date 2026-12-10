@@ -200,8 +200,7 @@ export class DirectFillAttempts {
       const row = await this.db.get<AttemptRow>('SELECT * FROM direct_fill_attempt WHERE id = ?', [key])
       if (!row) throw new Error(`direct fill ${key} pinned journal row vanished`)
       if (row.acknowledged !== 1) continue
-      // NOT the column alone: the unresolved scan below never reads such a row, so nothing else
-      // would notice a body that disagrees — and a damaged row must keep its pin.
+      // NOT the column alone: a damaged row keeps its pin, and the scan below never reads this one.
       try {
         this.parse(row)
       } catch (error) {

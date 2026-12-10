@@ -89,10 +89,7 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
 
   const timeoutMs = deps.arkTimeoutMs ?? DIRECT_FILL_ARK_TIMEOUT_MS
   const bounded = <T>(call: string, work: Promise<T>): Promise<T> => deadlined(timeoutMs, call, work)
-  /** ONE outstanding POST per write: the deadline frees the sweep but cannot cancel the request —
-   * SDK 0.5.21 gives `submitTx` and `finalizeTx` no abort signal — so a later pass re-sending the
-   * same graph would submit it twice. Reads stay re-askable; only a write can land twice.
-   * ponytail: a POST that never settles blocks its own operation until restart, pins held. */
+  /** ONE outstanding POST per write: SDK 0.5.21 cannot cancel one, so a retry would send it twice. */
   const outstanding = new Set<string>()
   const write = <T>(call: string, operation: string, send: () => Promise<T>): Promise<T> => {
     if (outstanding.has(operation)) return Promise.reject(new Error(`${call} is still outstanding`))
