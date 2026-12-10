@@ -774,7 +774,7 @@ export const claimSwapScriptDetailed = async (
   }
   const txid = await signAndSubmitOffchainTx({
     ...spend,
-    // Signs every checkpoint before submit, so each carries the preimage arkd v0.9.24+ demands there.
+    // Signs every checkpoint before submit, so each carries the preimage arkd demands there.
     identity: preimageSigner(ctx.identity, preimage),
     provider: ctx.wallet.arkProvider,
     // The leaf's own key, not the wallet's live one: a lockup quoted before a signer rotation is co-signed under it.

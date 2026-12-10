@@ -556,16 +556,13 @@ the signed card and never bid on in open discovery (§ 4.6):
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `rfq.contractVersions` | string identifiers this deployment serves. The defaults are `lightning-send-v2`, `lightning-receive-v2`, `onchain-send-v2`, `asset-swap-directed-nonce`, `asset-swap-directed`, `asset-swap-directed-nonce-v2`, `evm-send-v1`, `evm-receive-v1`, `unified-htlc-v1`, plus the versions each injected corridor declares. An explicit list replaces those defaults. Asset RFQ needs at least one of the three `asset-swap-directed` versions. A corridor with no enabled versions refuses new quotes. Status, recovery and sweep continue for rows already negotiated. Removing a method's baseline refuses every client that names no version. Identifiers are opaque strings: a name, or a content hash as hex or `sha256:` plus hex or unpadded base64url (a raw base64 `+`, `/` or `=` is refused). An empty, repeated or malformed identifier refuses at startup |
 
-Lightning sends and receives serve `unified-htlc-v1` by default. Unified
-settlement requires an arkd that runs Arkade Script in its signer: v0.9.27 or
-later. The solver does not check the version: against an older arkd, set an
-explicit allowlist without `unified-htlc-v1`. Otherwise an explicit allowlist
-should include `unified-htlc-v1` to serve new clients. Either way, keep the
+Lightning sends and receives serve `unified-htlc-v1` by default. With an
+explicit allowlist, include `unified-htlc-v1` to serve new clients and keep the
 Lightning baseline versions to serve clients that omit version negotiation.
 Bitcoin sends continue to serve their baseline version for released clients.
 
-`asset-swap-directed-nonce-v2` carries the same arkd requirement. Keep `asset-swap-directed-nonce` and
-`asset-swap-directed` to serve existing clients.
+Keep `asset-swap-directed-nonce` and `asset-swap-directed` to serve existing
+clients.
 
 To retire the legacy HTLC versions, set this allowlist and restart the solver:
 
