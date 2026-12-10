@@ -349,6 +349,24 @@ export class OfferFillStore {
     return result.changes === 1
   }
 
+  /**
+   * The one exception to {@link markSubmitting}'s rule, and only on the direct-fill journal's
+   * durable proof that the latched attempt reached neither arkd nor the emulator: the latch is
+   * given back instead of parking the row for a human. Scoped to the attempt's own outpoint and
+   * script, so it cannot undo newer work.
+   */
+  async revertDirectFill(proof: DirectFillParentProof): Promise<boolean> {
+    const row = await this.findById(proof.id)
+    if (
+      !row ||
+      row.offerTxid !== proof.depositTxid ||
+      row.offerVout !== proof.depositVout ||
+      row.offerPkScript !== proof.offerPkScript
+    )
+      return false
+    return this.revertRejectedSubmit(proof.id)
+  }
+
   async recoverDirectFill(proof: DirectFillParentProof, fillTxid: string): Promise<boolean> {
     return this.resolveDirectFill(proof, fillTxid, false)
   }

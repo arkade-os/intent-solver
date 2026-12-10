@@ -19,7 +19,7 @@ import {
   type DirectFillAttempt,
 } from '@arkade-os/solver-arkade/arkade/directFillAttempts.js'
 import { createReservationLedger } from '@arkade-os/solver-arkade/arkade/reservations.js'
-import { createDirectFillRecovery } from '@arkade-os/solver-app/ops/directFillRecovery.js'
+import { createDirectFillRecovery, type DirectFillRecoveryDeps } from '@arkade-os/solver-app/ops/directFillRecovery.js'
 import { TickErrorTracker } from '@arkade-os/solver-app/ops/tickErrors.js'
 import { DirectFillUnfinalizableError, type DirectFillChain } from '@arkade-os/solver-arkade/arkade/directFillGraph.js'
 
@@ -77,10 +77,10 @@ const submitting = async (store: DirectFillAttempts): Promise<DirectFillAttempt>
   return sent
 }
 
-const recoveryFor = (attempts: DirectFillAttempts) =>
+const recoveryFor = (attempts: DirectFillAttempts, parent: DirectFillRecoveryDeps['parent'] = () => null) =>
   createDirectFillRecovery({
     attempts,
-    parent: () => null,
+    parent,
     chain: { getVtxos: vi.fn(), getVirtualTxs: vi.fn() },
     graph: {
       ark: { getPendingTxs: vi.fn(), submitTx: vi.fn(), finalizeTx: vi.fn() },
@@ -295,6 +295,28 @@ describe('durable direct-fill attempts', () => {
     expect(pins.reserved().size).toBe(1)
   })
 
+  it('hands the parent back the attempt it left prepared, before closing the row', async () => {
+    const { db } = database()
+    const store = await DirectFillAttempts.open(db, createReservationLedger(), 'wallet', script)
+    await store.prepare(input)
+    const pins = createReservationLedger()
+    const restarted = await DirectFillAttempts.open(db, pins, 'wallet', script)
+    const parent = {
+      recoverDirectFill: vi.fn(),
+      cancelDirectFill: vi.fn(),
+      revertDirectFill: vi.fn(async () => true),
+    }
+    await recoveryFor(restarted, () => parent).sweep()
+    expect(parent.revertDirectFill).toHaveBeenCalledWith({
+      id: input.parent.id,
+      depositTxid: deposit.txid,
+      depositVout: deposit.vout,
+      offerPkScript: script,
+    })
+    expect(await restarted.list()).toEqual([])
+    expect(pins.reserved().size).toBe(0)
+  })
+
   it.each(['wallet identity', 'graph', 'outcome', 'deposit script', 'proceeds script'])(
     'fails closed on corrupted %s before admitting work',
     async (field) => {
@@ -357,7 +379,7 @@ describe('durable direct-fill attempts', () => {
       getVirtualTxs: vi.fn(async () => ({ txs: [graph.arkTx, ...graph.checkpoints] })),
     }
     const ark = { getPendingTxs: vi.fn(), submitTx: vi.fn(), finalizeTx: vi.fn() }
-    const parent = { recoverDirectFill: vi.fn(async () => true), cancelDirectFill: vi.fn() }
+    const parent = { recoverDirectFill: vi.fn(async () => true), cancelDirectFill: vi.fn(), revertDirectFill: vi.fn() }
     const coins = vi.fn(async () => [])
     const recovery = createDirectFillRecovery({
       attempts: store,
@@ -445,7 +467,11 @@ describe('durable direct-fill attempts', () => {
       }),
       getVirtualTxs: async () => ({ txs: finalized ? [finalArk, ...finalCheckpoints] : [] }),
     }
-    const parent = { recoverDirectFill: vi.fn(async () => true), cancelDirectFill: vi.fn(async () => true) }
+    const parent = {
+      recoverDirectFill: vi.fn(async () => true),
+      cancelDirectFill: vi.fn(async () => true),
+      revertDirectFill: vi.fn(async () => true),
+    }
     const deps = {
       chain,
       parent: () => parent,
@@ -602,6 +628,7 @@ describe('durable direct-fill attempts', () => {
     const parent = {
       recoverDirectFill: vi.fn().mockRejectedValueOnce(new Error('parent write lost')).mockResolvedValue(true),
       cancelDirectFill: vi.fn(),
+      revertDirectFill: vi.fn(),
     }
     const onError = vi.fn()
     const recovery = createDirectFillRecovery({

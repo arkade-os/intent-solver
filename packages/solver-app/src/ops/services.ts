@@ -1056,6 +1056,7 @@ export const createServices = async (
             // Through the service, so a recovery waits out the fill it would race and marks the price.
             recoverDirectFill: (proof, txid) => assetRfqService.recoverDirectFill(proof, txid),
             cancelDirectFill: (proof, txid) => assetRfqStore.cancelDirectFill(proof, txid),
+            revertDirectFill: (proof) => assetRfqStore.revertDirectFill(proof),
           },
     tickErrorLogger('direct fill recovery'),
     tickErrors,

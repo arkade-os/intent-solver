@@ -635,6 +635,19 @@ export class AssetRfqSwapStore extends BaseSwapStore<AssetRfqSwapRow, AssetRfqSw
     return result.changes === 1
   }
 
+  /** @see OfferFillStore.revertDirectFill */
+  async revertDirectFill(proof: DirectFillParentProof): Promise<boolean> {
+    const row = await this.findById(proof.id)
+    if (
+      !row ||
+      row.depositTxid !== proof.depositTxid ||
+      row.depositVout !== proof.depositVout ||
+      row.offerPkScript !== proof.offerPkScript
+    )
+      return false
+    return this.revertRejectedSubmit(proof.id)
+  }
+
   async recoverDirectFill(proof: DirectFillParentProof, fillTxid: string): Promise<boolean> {
     return this.resolveDirectFill(proof, fillTxid, false)
   }

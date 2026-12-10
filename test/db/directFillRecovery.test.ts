@@ -145,6 +145,21 @@ for (const kind of ['public', 'rfq'] as const) {
           expect(await store.cancelDirectFill(proof, conflict)).toBe(false)
         }))
     }
+    it('hands a latched parent back on proof that its attempt sent nothing', () =>
+      fixture(async (store, driver) => {
+        await driver.run(
+          `UPDATE ${kind === 'public' ? 'offer_fill' : 'asset_rfq_swap'} SET fill_phase = 'selecting' WHERE id = ?`,
+          [proof.id],
+        )
+        expect(await store.markSubmitting(proof.id)).toBe(true)
+        expect(await store.revertDirectFill({ ...proof, depositVout: 1 })).toBe(false)
+        expect(await store.revertDirectFill(proof)).toBe(true)
+        expect(await store.findById(proof.id)).toMatchObject({
+          state: kind === 'public' ? 'fillable' : 'funded',
+          fillPhase: null,
+        })
+        expect(await store.revertDirectFill(proof)).toBe(false)
+      }))
     it('keeps generic stuck lifecycle edges closed', () =>
       fixture(async (store) => {
         await store.fail(proof.id, 'filling', 'lost reply')

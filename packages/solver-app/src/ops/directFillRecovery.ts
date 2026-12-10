@@ -26,6 +26,7 @@ export interface DirectFillParentProof {
 export interface DirectFillParentStore {
   recoverDirectFill(proof: DirectFillParentProof, fillTxid: string): Promise<boolean>
   cancelDirectFill(proof: DirectFillParentProof, conflictTxid: string): Promise<boolean>
+  revertDirectFill(proof: DirectFillParentProof): Promise<boolean>
 }
 
 export interface DirectFillRecoveryDeps {
@@ -71,9 +72,21 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
     }
   }
 
+  const proofOf = (attempt: DirectFillAttempt): DirectFillParentProof => ({
+    id: attempt.parent.id,
+    depositTxid: attempt.deposit.txid,
+    depositVout: attempt.deposit.vout,
+    offerPkScript: attempt.offerPkScript,
+  })
+
   const acknowledge = async (attempt: DirectFillAttempt): Promise<void> => {
-    // Neither sent anything a parent must hear about; the fill path already answered it.
+    // Neither sent anything, so the parent is latched on a fill that can never land: hand it back
+    // before closing the row, since the invocation that would have answered it is gone. A parent
+    // that has moved on refuses, which is its own answer; a parent that throws is tried again.
     if (attempt.phase === 'abandoned' || attempt.phase === 'rejected') {
+      if (attempt.parent.kind !== 'standalone') {
+        await deps.parent(attempt.parent.kind)?.revertDirectFill(proofOf(attempt))
+      }
       await deps.attempts.acknowledge(attempt)
       return
     }
@@ -81,12 +94,7 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
     if (attempt.parent.kind !== 'standalone') {
       const parent = deps.parent(attempt.parent.kind)
       if (!parent) throw new Error(`direct fill ${attempt.key} parent store unavailable`)
-      const proof = {
-        id: attempt.parent.id,
-        depositTxid: attempt.deposit.txid,
-        depositVout: attempt.deposit.vout,
-        offerPkScript: attempt.offerPkScript,
-      }
+      const proof = proofOf(attempt)
       const accepted =
         attempt.phase === 'settled'
           ? await parent.recoverDirectFill(proof, attempt.outcomeTxid)

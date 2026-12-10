@@ -314,6 +314,7 @@ const harness = async (
       ? {
           recoverDirectFill: (proof, txid) => service.recoverDirectFill(proof, txid),
           cancelDirectFill: (proof, txid) => store.cancelDirectFill(proof, txid),
+          revertDirectFill: (proof) => store.revertDirectFill(proof),
         }
       : null,
   )
