@@ -773,10 +773,19 @@ describe('durable direct-fill attempts', () => {
     const store = await DirectFillAttempts.open(db, pins, 'wallet', script)
     await submitting(store)
     store.finishInvocation('offer:row')
+    // Sorts after `offer:row`, so only a sweep that carries on past the timeout reaches it.
+    const later = await store.prepare({
+      ...input,
+      parent: { kind: 'rfq' as const, id: 'later' },
+      deposit: { ...deposit, vout: 7 },
+      funding: [{ ...funding[0]!, txid: '03'.repeat(32) }],
+    })
+    store.finishInvocation(later.key)
+    expect(pins.reserved().size).toBe(2)
     const onError = vi.fn()
     const recovery = createDirectFillRecovery({
       attempts: store,
-      parent: () => null,
+      parent: latchless,
       chain: { getVtxos: () => new Promise<never>(() => {}), getVirtualTxs: async () => ({ txs: [] }) },
       graph: {
         ark: { getPendingTxs: vi.fn(), submitTx: vi.fn(), finalizeTx: vi.fn() },
@@ -791,6 +800,8 @@ describe('durable direct-fill attempts', () => {
     })
     await recovery.sweep()
     expect(onError).toHaveBeenCalledWith('offer:row', new Error('the indexer getVtxos did not answer within 20ms'))
+    expect(await store.read(later.key)).toMatchObject({ phase: 'abandoned', acknowledged: true })
+    expect((await store.list()).map((attempt) => attempt.key)).toEqual(['offer:row'])
     expect((await store.list())[0]?.phase).toBe('submitting')
     expect(pins.reserved().size).toBe(1)
   })
