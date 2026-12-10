@@ -240,7 +240,8 @@ describe('the carrier fill settle', () => {
     const floor = { kind: 'height' as const, value: 1_500n }
     const atPost: (CarrierAttempt | null)[] = []
     const submitFill = vi.fn(async (_request: unknown) => {
-      atPost.push(await store.readCarrierAttempt('row'))
+      // Tolerant, so a test that fails the store's reads observes the POST rather than this probe.
+      atPost.push(await store.readCarrierAttempt('row').catch(() => null))
       return post()
     })
     const pins = createCarrierPinLedger()
@@ -348,10 +349,26 @@ describe('the carrier fill settle', () => {
     expect((await store.readCarrierAttempt('row'))?.phase).toBe('submitting')
     expect(pins.heldFor('row')).toHaveLength(1)
     expect((await store.get('row')).state).toBe('filling')
+
+    const replayed: unknown[] = []
+    const cancel = vi.fn(async () => ({ status: 'pending' as const }))
+    const reconcile = createTaxiReceiveCarrierObserver({
+      store,
+      chain: { getVtxos: async () => ({ vtxos: [] }), getVirtualTxs: async () => ({ txs: [] }) },
+      pins,
+      cancel,
+      resubmit: async (row, attempt) => void replayed.push(storedFillRequest(row, attempt)),
+      unanswered,
+    }).reconcile
+    const row = await store.get('row')
+    expect(await reconcile(row)).toEqual({ status: 'pending' })
+    expect(await reconcile(row)).toEqual({ status: 'pending' })
+    expect(replayed).toEqual([storedFillRequest(row, (await store.readCarrierAttempt('row'))!)])
+    expect(cancel).toHaveBeenCalledOnce()
     await store.close()
   })
 
-  it('replays a fill whose submitting mark landed but whose read-back failed', async () => {
+  it('sends the fill when a store read fails after the latch: the CAS is the last fallible step', async () => {
     let reads = 0
     const { store, submitFill, pins, unanswered } = await submitted(undefined, undefined, (opened) => {
       const read = opened.readCarrierAttempt.bind(opened)
@@ -361,10 +378,9 @@ describe('the carrier fill settle', () => {
       })
       return {}
     })
-    expect(submitFill).not.toHaveBeenCalled()
-    expect((await store.readCarrierAttempt('row'))?.phase).toBe('submitting')
+    expect(submitFill).toHaveBeenCalledOnce()
+    expect(unanswered.size).toBe(0)
     expect(pins.heldFor('row')).toHaveLength(1)
-    expect(unanswered).toEqual(new Set(['row']))
     await store.close()
   })
 
