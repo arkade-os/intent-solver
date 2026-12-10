@@ -32,7 +32,10 @@ import {
 import { AssetRfqSwapStore, type AssetRfqSwapRow } from '@arkade-os/solver-corridors/db/assetRfqSwaps.js'
 import { createCarrierPinLedger, restoreCarrierAttemptPins } from '@arkade-os/solver-app/ops/assetRfqTaxi.js'
 import { createCarrierConflictCanceller } from '@arkade-os/solver-app/ops/assetRfqTaxiCancel.js'
-import { createTaxiReceiveCarrierObserver } from '@arkade-os/solver-app/ops/assetRfqTaxiProof.js'
+import {
+  CarrierReplayUnsentError,
+  createTaxiReceiveCarrierObserver,
+} from '@arkade-os/solver-app/ops/assetRfqTaxiProof.js'
 import {
   carrierFillSigner,
   createTaxiReceiveCarrierSettler,
@@ -527,6 +530,79 @@ describe('the carrier fill settle', () => {
       vi.unstubAllGlobals()
       await store.close()
     }
+  })
+
+  it('forgets a settled row, so neither its replay token nor its error history outlives it', async () => {
+    const { store, pins } = await submitted()
+    const graph = (await store.readCarrierAttempt('row'))!.binding!.graph as { ark_tx: string; checkpoints: string[] }
+    const finalTx = Transaction.fromPSBT(base64.decode(graph.ark_tx))
+    const checkpoint = Transaction.fromPSBT(base64.decode(graph.checkpoints[0]!))
+    const unanswered = new Set(['row'])
+    const reconcile = createTaxiReceiveCarrierObserver({
+      store,
+      chain: {
+        getVtxos: async ({ outpoints }: { outpoints: { txid: string; vout: number }[] }) => ({
+          vtxos: outpoints.map((point) => (point.txid === '71'.repeat(32) ? { ...point, spentBy: checkpoint.id } : point)),
+        }),
+        getVirtualTxs: async () => ({ txs: [base64.encode(checkpoint.toPSBT()), base64.encode(finalTx.toPSBT())] }),
+      },
+      pins,
+      cancel: async () => ({ status: 'pending' as const }),
+      resubmit: async () => {},
+      unanswered,
+    }).reconcile
+    expect(await reconcile(await store.get('row'))).toEqual({ status: 'settled', txid: finalTx.id })
+    expect(unanswered.size).toBe(0)
+    await store.close()
+  })
+
+  it('raises the same read error again once a read in between has succeeded', async () => {
+    const { store, pins } = await submitted()
+    let down = true
+    const reconcile = createTaxiReceiveCarrierObserver({
+      store,
+      chain: {
+        getVtxos: async () => {
+          if (down) throw new Error('indexer unavailable')
+          return { vtxos: [] }
+        },
+        getVirtualTxs: async () => ({ txs: [] }),
+      },
+      pins,
+      cancel: async () => ({ status: 'pending' as const }),
+    }).reconcile
+    const row = await store.get('row')
+    await expect(reconcile(row)).rejects.toThrow('indexer unavailable')
+    expect(await reconcile(row)).toEqual({ status: 'pending' })
+    down = false
+    expect(await reconcile(row)).toEqual({ status: 'pending' })
+    down = true
+    await expect(reconcile(row)).rejects.toThrow('indexer unavailable')
+    await store.close()
+  })
+
+  it('keeps the replay available when the replay provably sent nothing', async () => {
+    const { store, pins } = await submitted()
+    const unanswered = new Set(['row'])
+    const chain = { getVtxos: async () => ({ vtxos: [] }), getVirtualTxs: async () => ({ txs: [] }) }
+    const cancel = vi.fn(async () => ({ status: 'pending' as const }))
+    const observer = (resubmit: () => Promise<void>) =>
+      createTaxiReceiveCarrierObserver({ store, chain, pins, cancel, resubmit, unanswered }).reconcile
+    const row = await store.get('row')
+    await expect(
+      observer(async () => {
+        throw new CarrierReplayUnsentError('bound to another Taxi')
+      })(row),
+    ).rejects.toThrow('bound to another Taxi')
+    expect(unanswered).toEqual(new Set(['row']))
+    await expect(
+      observer(async () => {
+        throw new Error('the POST may have landed')
+      })(row),
+    ).rejects.toThrow('may have landed')
+    expect(unanswered.size).toBe(0)
+    expect(cancel).not.toHaveBeenCalled()
+    await store.close()
   })
 
   it('raises a contradiction even after a transient read error was raised for the row', async () => {
