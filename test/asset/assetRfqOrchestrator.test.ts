@@ -869,6 +869,23 @@ describe('a fill the float cannot fund yet', () => {
     expect(await store.get('swap-1')).toMatchObject({ state: 'filled', fillTxid: 'fa'.repeat(32) })
   })
 
+  it('asks the journal BEFORE the float, so a release mid-read cannot strand a stale shortage', async () => {
+    let reads = 0
+    let pinned = true
+    const { service, store } = await funded({
+      balance: async () => {
+        reads += 1
+        if (reads === 1) return new Map([[ASSET_A, 10n ** 18n]])
+        // The sweep acknowledges and releases the pins while this very read is still out.
+        pinned = false
+        return new Map([[ASSET_A, 0n]])
+      },
+      unsentDirectFill: async () => pinned,
+    })
+    await service.tick('swap-1')
+    expect(await store.get('swap-1')).toMatchObject({ state: 'funded', failureReason: null })
+  })
+
   it('refuses the shortage once the journal holds no unsent attempt for the row', async () => {
     let short = false
     const { service, store } = await funded({

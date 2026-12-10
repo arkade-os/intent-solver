@@ -756,6 +756,10 @@ export class AssetRfqSwapService {
       await this.deps.store.fail(row.id, 'funded', 'not filled: receive-carrier adapter unavailable')
       return
     }
+    // BEFORE the float is read, never after: the sweep releases the pins outside this queue, so an
+    // acknowledgement landing between the two would answer a pinned reading with a journal that has
+    // already let go. Asked first, a `false` here means the read below sees the released coins.
+    const unsent = await this.unsentAttempt(row)
     const [deposit, available] = await Promise.all([
       this.findDeposit(row),
       carrier ? this.carrierFillInventory(row, carrier) : this.deps.balance(),
@@ -775,8 +779,7 @@ export class AssetRfqSwapService {
       // ends `refused` and the client's deposit — which was never ours —
       // remains its own to reclaim with `cancel`. Except a shortage nothing proved — a read that
       // threw, or the journal still holding this row's OWN pins out of it. `validUntil` bounds both.
-      if (decision.reason === 'insufficient_inventory' && (available === null || (await this.unsentAttempt(row))))
-        return
+      if (decision.reason === 'insufficient_inventory' && (available === null || unsent)) return
       await this.deps.store.fail(row.id, 'funded', `not filled: ${decision.reason}`)
       return
     }
