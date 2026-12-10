@@ -31,7 +31,10 @@ import {
 } from '@arkade-os/solver-core/core/rfqContract.js'
 import { AssetRfqSwapStore, type AssetRfqSwapRow } from '@arkade-os/solver-corridors/db/assetRfqSwaps.js'
 import { createCarrierPinLedger, restoreCarrierAttemptPins } from '@arkade-os/solver-app/ops/assetRfqTaxi.js'
-import { createCarrierConflictCanceller } from '@arkade-os/solver-app/ops/assetRfqTaxiCancel.js'
+import {
+  CARRIER_CANCEL_ARK_TIMEOUT_MS,
+  createCarrierConflictCanceller,
+} from '@arkade-os/solver-app/ops/assetRfqTaxiCancel.js'
 import {
   CarrierReplayUnsentError,
   createTaxiReceiveCarrierObserver,
@@ -627,6 +630,67 @@ describe('the carrier fill settle', () => {
     expect((await store.readCarrierAttempt('row'))?.phase).toBe('cancelled')
     expect((await store.history('row')).at(-1)).toMatchObject({ from: 'filling', to: 'refused' })
     expect(pins.heldFor('row')).toHaveLength(0)
+    await store.close()
+  })
+
+  it('bounds each arkd call the conflict makes, keeping the stored bytes and the pin on a timeout', async () => {
+    const { store, pins, coin } = await submitted()
+    const stalls = { submitTx: false, finalizeTx: false, getPendingTxs: false }
+    let duplicate = false
+    const stalled = <T>(at: keyof typeof stalls, answer: () => T): Promise<T> =>
+      stalls[at] ? new Promise<T>(() => {}) : Promise.resolve(answer())
+    const cancel = createCarrierConflictCanceller({
+      store,
+      // Only the pinned coin is indexed, so the conflict output never proves finalize.
+      chain: {
+        getVtxos: async ({ outpoints }) => ({
+          vtxos: outpoints.filter((point) => point.txid === coin.txid).map((point) => ({ ...point })),
+        }),
+        getVirtualTxs: async () => ({ txs: [] }),
+      },
+      pins,
+      ark: () => ({
+        submitTx: (arkTx: string, checkpoints: string[]) =>
+          stalled('submitTx', () => {
+            const tx = Transaction.fromPSBT(base64.decode(arkTx))
+            if (duplicate) throw new Error(`duplicated offchain tx ${tx.id}`)
+            return { arkTxid: tx.id, signedCheckpointTxs: checkpoints } as never
+          }),
+        finalizeTx: () => stalled('finalizeTx', () => undefined),
+        getPendingTxs: () => stalled('getPendingTxs', () => [] as never),
+      }),
+      serverUnrollScript: () =>
+        CSVMultisigTapscript.encode({ timelock: { type: 'blocks', value: 10n }, pubkeys: [SERVER_KEY] }),
+      signer: solver,
+      coins: async () => [coin],
+      solverKeys: [me],
+      serverKey: () => SERVER_KEY,
+      now: () => 100_000,
+    })
+    vi.useFakeTimers()
+    onTestFinished(() => {
+      vi.useRealTimers()
+    })
+    const timesOut = async (at: keyof typeof stalls, attempt: CarrierAttempt) => {
+      stalls[at] = true
+      // Asserted before the clock moves, so the rejection is never momentarily unhandled.
+      const drive = expect(cancel(await store.get('row'), attempt)).rejects.toThrow('did not answer within')
+      await vi.advanceTimersByTimeAsync(CARRIER_CANCEL_ARK_TIMEOUT_MS)
+      await drive
+      stalls[at] = false
+    }
+
+    await timesOut('submitTx', (await store.readCarrierAttempt('row'))!)
+    const cancelling = (await store.readCarrierAttempt('row'))!
+    expect(cancelling.phase).toBe('cancelling')
+    expect(cancelling.binding!.conflict).toBeDefined()
+    expect(pins.heldFor('row')).toHaveLength(1)
+
+    await timesOut('finalizeTx', cancelling)
+    duplicate = true
+    await timesOut('getPendingTxs', cancelling)
+    expect((await store.readCarrierAttempt('row'))!.binding!.conflict).toEqual(cancelling.binding!.conflict)
+    expect(pins.heldFor('row')).toHaveLength(1)
     await store.close()
   })
 
