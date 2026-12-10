@@ -70,8 +70,8 @@
   },
   {
     "name": "send-lightning",
-    "why": "Needs the boltz profile: the counterparty is the base `lnd`, the solver's own node is `boltz-lnd`, and setupBoltz() is the only thing that funds that node and opens the channel between them. Seconds-typed, like every corridor group: the receive orchestrator refuses to write a block-height refund deadline without a chainTip provider, and these tests wire none. sendLightningApproval rides here because it is the same stack and the same corridor: it sets the approval threshold on its OWN service rather than in the shared env, so no other group's swaps are gated.",
-    "profiles": "emulator,boltz",
+    "why": "Needs the lightning profile: the counterparty is the base `lnd`, the solver's own node is `lnd-peer`, and setupLightning() is the only thing that funds that node and opens the channel between them. Seconds-typed, like every corridor group: the receive orchestrator refuses to write a block-height refund deadline without a chainTip provider, and these tests wire none. sendLightningApproval rides here because it is the same stack and the same corridor: it sets the approval threshold on its OWN service rather than in the shared env, so no other group's swaps are gated.",
+    "profiles": "emulator,lightning",
     "files": [
       "sendLightning.e2e.test.ts",
       "sendLightningEdges.e2e.test.ts",
@@ -86,7 +86,7 @@
   {
     "name": "receive-lightning",
     "why": "Runs the Lightning receive corridor on its own channel and Arkade float, including the held-HTLC settlement and refund paths.",
-    "profiles": "emulator,boltz",
+    "profiles": "emulator,lightning",
     "files": ["receiveLightning.e2e.test.ts", "receiveLightningEdges.e2e.test.ts"],
     "mintAsset": false,
     "lnd": true,
@@ -96,7 +96,7 @@
   {
     "name": "onchain",
     "why": "Same stack as send-lightning; split for run time and for attribution, since these files confirm real transactions and are the slowest set here.",
-    "profiles": "emulator,boltz",
+    "profiles": "emulator,lightning",
     "files": [
       "sendOnchain.e2e.test.ts",
       "sendOnchainEdges.e2e.test.ts",
@@ -111,7 +111,7 @@
   {
     "name": "self-payment",
     "why": "Same stack as send-lightning; split for run time and for attribution.",
-    "profiles": "emulator,boltz",
+    "profiles": "emulator,lightning",
     "files": ["selfPayment.e2e.test.ts", "selfPaymentEdges.e2e.test.ts"],
     "mintAsset": false,
     "lnd": true,

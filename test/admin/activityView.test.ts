@@ -16,7 +16,8 @@ const harness = (hash = '#activity', failOffers = false, response?: (path: strin
   }
   const renders: unknown[] = []
   let headerUpdates = 0,
-    balanceUpdates = 0
+    balanceUpdates = 0,
+    pricingPicks = 0
   const render = () => renders.push(structuredClone(state))
   const requests: string[] = []
   const api = async (path: string) => {
@@ -35,16 +36,17 @@ const harness = (hash = '#activity', failOffers = false, response?: (path: strin
     'MIN_SEARCH',
     'paintStatus',
     'paintOverviewBalances',
+    'pickPricing',
     `
     ${loading}
-    return { load, viewFromHash }
+    return { load, viewFromHash, tabFromHash, swapFromHash, hashFor, canonicalHash }
   `,
   )(
     state,
     api,
     render,
     { hash },
-    { activity: () => {} },
+    { activity: () => {}, overview: () => {}, pricing: () => {} },
     activitySections,
     3,
     () => {
@@ -54,9 +56,21 @@ const harness = (hash = '#activity', failOffers = false, response?: (path: strin
     () => {
       balanceUpdates++
     },
+    () => {
+      pricingPicks++
+    },
   ) as {
     load: (view: string) => Promise<void>
     viewFromHash: () => string
+    tabFromHash: () => string | undefined
+    swapFromHash: () => { id: string; corridor: string } | null
+    hashFor: (
+      view: string,
+      tab?: string,
+      edit?: string | null,
+      swap?: { id: string; corridor: string } | null,
+    ) => string
+    canonicalHash: () => string
   }
   return {
     ...ui,
@@ -65,6 +79,7 @@ const harness = (hash = '#activity', failOffers = false, response?: (path: strin
     renders,
     headerUpdates: () => headerUpdates,
     balanceUpdates: () => balanceUpdates,
+    pricingPicks: () => pricingPicks,
     recoverOffers: () => {
       failOffers = false
     },
@@ -260,6 +275,37 @@ describe('one activity page', () => {
     expect(harness(`#${view}`).viewFromHash()).toBe('overview')
   })
 
+  const swap = { id: '0b6f2c3e-4d1a-4e8b-9c7f-1a2b3c4d5e6f', corridor: 'arkade:BTC->onchain:BTC' }
+  it.each([
+    ['activity', 'quotes', null, swap],
+    ['overview', undefined, null, swap],
+    ['pricing', undefined, `arkade:${'ab'.repeat(34)}/arkade:btc`, null],
+    ['pricing', undefined, 'arkade:BTC->lightning:BTC', null],
+  ] as const)('reads back the %s link it writes for the open tab, row or swap', (view, tab, edit, open) => {
+    const hash = harness().hashFor(view, tab, edit, open)
+    const link = harness(hash)
+    expect([link.viewFromHash(), link.tabFromHash(), link.swapFromHash(), link.canonicalHash()]).toEqual([
+      view,
+      tab,
+      open,
+      hash,
+    ])
+  })
+
+  it('rewrites an old section link in the form it now writes, and opens no swap without its corridor', () => {
+    expect(harness('#quotes').canonicalHash()).toBe('#activity/quotes')
+    expect(harness('#settings?edit=x').canonicalHash()).toBe('#pricing?edit=x')
+    expect(harness('#activity?swap=x').swapFromHash()).toBeNull()
+    expect(harness('#pricing?edit=x&swap=y&corridor=z').canonicalHash()).toBe('#pricing?swap=y&corridor=z')
+  })
+
+  it('opens the Swap Settings row the hash names once the rows land', async () => {
+    const ui = harness('#pricing')
+    ui.state.view = 'pricing'
+    await ui.load('pricing')
+    expect(ui.pricingPicks()).toBe(1)
+  })
+
   it('keeps successful sections visible and marks a failed section instead of showing stale rows', async () => {
     const ui = harness('#activity', true)
     ui.state.data.offers = { stale: true }
@@ -318,5 +364,95 @@ describe('one activity page', () => {
     const nav = source.slice(source.indexOf('const VIEWS'), source.indexOf('const fail'))
     expect(nav).toContain("['activity', 'activity']")
     for (const view of activitySections) expect(nav).not.toContain(`['${view}',`)
+  })
+})
+
+const pane = () => {
+  const code =
+    source.slice(source.indexOf('let detailWanted'), source.indexOf('/** Shorten an id')) +
+    source.slice(source.indexOf('const followSwap'), source.indexOf('/** Navigation animates'))
+  const state = {
+    detail: null as { swap: { id: string } } | null,
+    dialog: null,
+    running: null as unknown,
+    result: null,
+  }
+  const reads: { id: string; resolve: (detail: unknown) => void; reject: (error: Error) => void }[] = []
+  const routes: boolean[] = []
+  const failures: string[] = []
+  let link: { id: string; corridor: string } | null = null
+  const ui = new Function(
+    'state',
+    'api',
+    'route',
+    'render',
+    'fail',
+    'document',
+    'swapFromHash',
+    `${code}; return { followSwap, openDetail }`,
+  )(
+    state,
+    (path: string) => new Promise((resolve, reject) => reads.push({ id: path.split('/').pop()!, resolve, reject })),
+    (push = true) => routes.push(push),
+    () => {},
+    (error: Error) => failures.push(error.message),
+    { activeElement: null, querySelector: () => null },
+    () => link,
+  ) as { followSwap: () => void; openDetail: (row: { id: string; corridor: string }) => Promise<void> }
+  const visit = (id: string | null) => {
+    link = id ? { id, corridor: 'c' } : null
+    ui.followSwap()
+  }
+  const click = (id: string) => void ui.openDetail({ id, corridor: 'c' })
+  const answer = async (id: string, found = true, nth = -1) => {
+    const read = reads.filter((each) => each.id === id).at(nth)!
+    if (found) read.resolve({ swap: { id, corridor: 'c' } })
+    else read.reject(new Error('not_found'))
+    await new Promise((resolve) => setTimeout(resolve))
+  }
+  return { state, routes, failures, visit, click, answer }
+}
+
+describe('the swap a link names', () => {
+  it('drops a read the link has moved past: it neither opens nor rewrites the link', async () => {
+    const ui = pane()
+    ui.visit('a')
+    ui.visit(null)
+    await ui.answer('a')
+    expect(ui.state.detail).toBeNull()
+    ui.visit('b')
+    ui.visit('c')
+    await ui.answer('b', false)
+    await ui.answer('c')
+    expect([ui.state.detail?.swap.id, ui.routes, ui.failures]).toEqual(['c', [true], []])
+  })
+
+  it.each([
+    ['the newer read succeeds first', [1, 0]],
+    ['the older read fails first', [0, 1]],
+  ])('lets only the latest of two reads of one swap decide when %s', async (_, order) => {
+    const ui = pane()
+    ui.click('a')
+    ui.click('a')
+    for (const nth of order) await ui.answer('a', nth === 1, nth)
+    expect([ui.state.detail?.swap.id, ui.routes, ui.failures]).toEqual(['a', [true], []])
+  })
+
+  it('falls back to the page from a dead link, closing the pane it replaced', async () => {
+    const ui = pane()
+    ui.visit('a')
+    await ui.answer('a')
+    ui.visit('gone')
+    await ui.answer('gone', false)
+    expect([ui.state.detail, ui.routes, ui.failures]).toEqual([null, [true, false], ['not_found']])
+  })
+
+  it('keeps the pane and its link while an action runs', async () => {
+    const ui = pane()
+    ui.visit('a')
+    await ui.answer('a')
+    ui.state.running = { name: 'park-swap', forSwap: 'a' }
+    ui.visit(null)
+    expect([ui.state.detail?.swap.id, ui.routes]).toEqual(['a', [true, true]])
   })
 })

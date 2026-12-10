@@ -63,32 +63,6 @@ export const RFQ_CONTRACT_VERSION_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
 
 export type RfqContractVersion = string
 
-/** The first arkd release that signs for a covenant-tweaked operator key (ArkLabsHQ/arkd#127). */
-export const MIN_COVENANT_SIGNER_ARKD = '0.9.27'
-
-const COVENANT_SIGNER_VERSIONS: readonly string[] = [RFQ_UNIFIED_HTLC_V1, RFQ_ASSET_SWAP_DIRECTED_NONCE_V2]
-
-const releaseOf = (version: string): { parts: number[]; preRelease: boolean } | null => {
-  const match = /^v?(\d+)\.(\d+)\.(\d+)(-.+)?$/.exec(version)
-  return match ? { parts: match.slice(1, 4).map(Number), preRelease: match[4] !== undefined } : null
-}
-
-/**
- * The versions not to quote against an arkd reporting `reported`: one read as older than the minimum, or
- * as a pre-release of it, since some of its release candidates lack the change. An unreadable string is
- * not judged: operators do not always advertise a version (mutinynet's `/v1/info` leaves it empty).
- */
-export const withheldContractVersions = (reported: string): ReadonlySet<string> => {
-  const found = releaseOf(reported)
-  const minimum = releaseOf(MIN_COVENANT_SIGNER_ARKD)!.parts
-  const differs = found?.parts.findIndex((part, i) => part !== minimum[i])
-  const enough = found === null || (differs === -1 ? !found.preRelease : found.parts[differs!]! > minimum[differs!]!)
-  return new Set(enough ? [] : COVENANT_SIGNER_VERSIONS)
-}
-
 /** Whether a version is served: the operator's list when one is set (non-null), else this build's defaults. */
-export const rfqContractEnabled = (
-  configured: readonly string[] | null,
-  version: string,
-  withheld?: ReadonlySet<string>,
-): boolean => !withheld?.has(version) && (configured ?? (RFQ_CONTRACT_VERSIONS as readonly string[])).includes(version)
+export const rfqContractEnabled = (configured: readonly string[] | null, version: string): boolean =>
+  (configured ?? (RFQ_CONTRACT_VERSIONS as readonly string[])).includes(version)

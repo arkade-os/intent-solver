@@ -918,9 +918,8 @@ to the Arkade server; the client's own interactive claim works either way.
 the Arkade server's own key `X` tweaked by that leaf's covenant, `t(X, fn)`,
 and `X` is the `signerPubkey` the client reads from its own `/v1/info`.
 `profile.emulator_pubkey` MUST be absent: a request naming it is refused
-`unsupported_payload`, `error_code` `unsupported_emulator_pubkey`. arkd has
-signed for `t(X, fn)` since `ArkLabsHQ/arkd#127`, first released in v0.9.27.
-The reference solver does not quote `unified-htlc-v1` against an older arkd. The deprecated
+`unsupported_payload`, `error_code` `unsupported_emulator_pubkey`. arkd signs
+for `t(X, fn)` since `ArkLabsHQ/arkd#127`. The deprecated
 covclaimd signs through the emulator, which cannot sign for `t(X, fn)`. A
 `UnifiedHTLC` claim template for `arkade-os/executor` is to
 replace it as the claim service; until one is registered, a receiving client
@@ -1422,11 +1421,19 @@ The reference solver sets `htlc_refund_delay` to the time from the quote to
 `htlc_locktime + htlc_refund_delay`, the latest it can open for a fill that
 confirmed by `htlc_locktime`, and derives `refund_locktime` and the lockup's
 solo refund from that time instead of from `htlc_locktime`. It refuses to
-fund inside the claim window before `htlc_locktime`. A fill that is broadcast
-in time and still unconfirmed is reported to the operator, as on the two-leaf
-HTLC, who bumps it or pays for it with a child before `refund_locktime`: that
-is how this solver resolves a late fill. A confirmed spend through a refund
-covenant, which any party may broadcast, is recorded as the refund.
+fund inside the claim window before `htlc_locktime`, and sends its solo refund
+`htlc_refund_delay` after it sees the fill confirm, however late that is. A
+fill that is broadcast in time and still unconfirmed is reported to the
+operator, as on the two-leaf HTLC, with two times: the last confirmation that
+leaves the solo refund room to confirm before `refund_locktime` less the claim
+window, and the last after which the solo refund cannot open before
+`refund_locktime`. The operator bumps the fill or pays for it with a child:
+that is how this solver resolves a late fill. A spend through a refund
+covenant, which any party may broadcast, is recorded as the refund once it
+confirms. One still unconfirmed when the solo refund is due is replaced with
+the solo refund, so a claim cannot replace it after `refund_locktime`. A
+covenant refund paid offchain through a batch registration is reported to the
+operator.
 
 Before serving this version, the solver MUST bound when the L1 fill can
 confirm. Both the Arkade-side absolute refund and its earliest solo refund

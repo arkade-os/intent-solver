@@ -46,6 +46,7 @@ const SEND_ONCHAIN_SWAP_COLUMNS = `
   rfq_id                        TEXT,
   fund_started_at               INTEGER,
   funding_tx                    TEXT,
+  funding_confirmed_at          INTEGER,
   unrolled_claim                TEXT,
   lockup_outpoints              TEXT
 `
@@ -88,6 +89,7 @@ export const ADDED_COLUMNS: readonly (readonly [column: string, type: string])[]
   ['unrolled_claim', 'TEXT'],
   ['lockup_outpoints', 'TEXT'],
   ['funding_tx', 'TEXT'],
+  ['funding_confirmed_at', 'INTEGER'],
 ]
 
 /**

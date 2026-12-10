@@ -15,7 +15,7 @@ name: E2E
 # GROUP, a group being the corridors that can share one stack configuration.
 # The split is forced by the stack, not chosen for parallelism — an asset in the
 # wallet changes what a sats corridor can spend, and the Lightning legs
-# need a funded `boltz-lnd` with a channel that only the `boltz` profile opens.
+# need a funded `lnd-peer` with a channel that only the `lightning` profile opens.
 #
 # A new `test/e2e/*.e2e.test.ts` that names no group would simply run nowhere
 # and leave every leg green. `test/ci/e2eGroups.test.ts` fails on that, and it
@@ -68,7 +68,7 @@ env:
   # Bumping it means re-reading that ref's profile list AND its container names —
   # both have been renamed across refs, and `test/e2e/support/counterparty.ts`
   # takes them from E2E_LN_COUNTERPARTY_CONTAINER / E2E_LN_SOLVER_CONTAINER.
-  REGTEST_REF: 6b0a60ca3f7ac48823fce7864034722262f348c7
+  REGTEST_REF: 9a48e981f5f55ce1c023e7904b359b648f5835ad
 
 jobs:
   # Reading the group file is its own job so the matrix can be data. A dispatch
@@ -221,6 +221,10 @@ jobs:
           GROUP_NAME: ${{ matrix.name }}
           NBXPLORER_PORT: '22838'
           POSTGRES_PORT: '29372'
+          # The arkd we ship. Process env beats arkade-regtest's .env.defaults.
+          ARKD_IMAGE: ghcr.io/arkade-os/arkd:v0.9.27@sha256:34ffd4d7e12bb870b2f71cf79af9769b4999e8afe2197e9d00d251210aa93a13
+          ARKD_WALLET_IMAGE: ghcr.io/arkade-os/arkd-wallet:v0.9.27@sha256:f1f674cce066bec11329c6784a55d373a05269d5e2a91a7080c8b35627575f51
+          ARKD_SIGNER_IMAGE: ghcr.io/arkade-os/arkd-signer:v0.9.27@sha256:d6d1e008a0f51ed510b8924fb6175e93c83d1c0c96d9943f4656e7eb95aac185
         run: |
           set -eu
           sed -i -E "s/DATABASE_ENABLED: (['\"])true(['\"])/DATABASE_ENABLED: \1false\2/" docker/compose.base.yml
@@ -256,17 +260,17 @@ jobs:
           echo "unilateralExitDelay=${delay}, group wants ${WANT}"
           if [ "$WANT" = "blocks" ]; then test "$delay" -lt 512; else test "$delay" -ge 512; fi
 
-      # `boltz-lnd` is the SOLVER's node. The base `lnd` is the counterparty, and
+      # `lnd-peer` is the SOLVER's node. The base `lnd` is the counterparty, and
       # the tests drive it with `docker exec lncli`, so it needs nothing here.
       - name: Extract the solver node's LND credentials
         if: matrix.lnd
         timeout-minutes: 5
         run: |
           set -eu
-          docker cp boltz-lnd:/root/.lnd/tls.cert ./boltz-lnd-tls.cert
-          docker cp boltz-lnd:/root/.lnd/data/chain/bitcoin/regtest/admin.macaroon ./boltz-lnd-admin.macaroon
+          docker cp lnd-peer:/root/.lnd/tls.cert ./boltz-lnd-tls.cert
+          docker cp lnd-peer:/root/.lnd/data/chain/bitcoin/regtest/admin.macaroon ./boltz-lnd-admin.macaroon
 
-      # setupBoltz() funds this node and then spends nearly all of it opening
+      # setupLightning() funds this node and then spends nearly all of it opening
       # the channel, so what it leaves ON CHAIN is whatever the channel did not
       # take. lndMempoolSpend needs 200k sats of it to make a real unconfirmed
       # spend, and CI failed with InsufficientBalanceToSendToChainAddress.
@@ -277,9 +281,9 @@ jobs:
         timeout-minutes: 10
         run: |
           set -eu
-          address=$(docker exec boltz-lnd lncli --network=regtest newaddress p2wkh | jq -r '.address')
+          address=$(docker exec lnd-peer lncli --network=regtest newaddress p2wkh | jq -r '.address')
           node arkade-regtest/regtest.mjs faucet "$address" 0.05 --confirm
-          docker exec boltz-lnd lncli --network=regtest walletbalance
+          docker exec lnd-peer lncli --network=regtest walletbalance
 
       # Generated HERE, never committed and never a repository secret: a regtest
       # seed is still a credential. No settle after the fund: it ends settled.
@@ -385,7 +389,7 @@ jobs:
         run: |
           docker ps -a --format 'table {{.Names}}\t{{.Status}}' || true
           for c in bitcoin bitcoin-miner fulcrum mempool_api mempool_web nbxplorer \
-                   arkd-wallet arkd-signer arkd emulator taxi boltz boltz-lnd boltz-fulmine \
+                   postgres redis arkd-wallet arkd-signer arkd emulator taxi lnd-peer \
                    lnd pricefeed lsw-anvil; do
             echo "===== logs: $c ====="
             docker logs --tail 80 "$c" 2>&1 || true

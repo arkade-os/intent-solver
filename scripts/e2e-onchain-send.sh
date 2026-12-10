@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # End-to-end test of arkade:BTC->onchain:BTC (send), against a live regtest
-# stack with a real LND onchain wallet (boltz-lnd).
+# stack with a real LND onchain wallet (lnd-peer).
 #
 # Unlike scripts/e2e-relay.sh (which proves the RELAY TRANSPORT with two
 # separate processes), this proves the MONEY PATH: `cli send-onchain` plays
@@ -12,17 +12,17 @@
 #
 #   1. quote arkade:BTC->onchain:BTC for the requested amount
 #   2. fund the Arkade lockup from the provider's own wallet (the "client" role)
-#   3. the solver observes it, funds the onchain HTLC via boltz-lnd's onchain wallet
+#   3. the solver observes it, funds the onchain HTLC via lnd-peer's onchain wallet
 #   4. the "client" role signs and broadcasts the claim transaction with an
 #      ephemeral keypair generated for the self-test
 #   5. the solver observes the claim, reveals P, claims the Arkade lockup
 #
 # Prerequisites (see docs/runbook.md § "Replicating end to end on regtest,
 # onchain leg"):
-#   - the arkade-regtest stack up WITH the boltz profile (arkd :7070,
-#     emulator :7073, boltz-lnd, bitcoin, miner, esplora :3000)
+#   - the arkade-regtest stack up WITH the lightning profile (arkd :7070,
+#     emulator :7073, lnd-peer, bitcoin, miner, esplora :3000)
 #   - .env.regtest.lnd filled in (WALLET_MNEMONIC, LND_SOCKET, LND_CERT_PATH /
-#     LND_MACAROON_PATH pointing at the extracted boltz-lnd cert/macaroon)
+#     LND_MACAROON_PATH pointing at the extracted lnd-peer cert/macaroon)
 #   - the provider's Arkade wallet funded (scripts/regtest-fund.mjs)
 #   - pnpm build has run
 #
@@ -39,7 +39,7 @@ PROVIDER_CONFIG=$($NODE --env-file=.env.regtest.lnd packages/solver-app/dist/cli
 
 echo "── sanity-checking the LND connection ────────────────────────────────"
 if ! SOLVER_CONFIG_JSON="$PROVIDER_CONFIG" $NODE packages/solver-app/dist/cli.js balances >"$LOGDIR/balances.log" 2>&1; then
-  echo "── FAIL: could not reach boltz-lnd or the Arkade wallet ──────────────"
+  echo "── FAIL: could not reach lnd-peer or the Arkade wallet ──────────────"
   cat "$LOGDIR/balances.log"
   exit 1
 fi

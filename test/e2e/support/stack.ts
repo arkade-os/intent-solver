@@ -185,7 +185,7 @@ const BALANCE_SETTLE_ATTEMPTS = 20
 const BALANCE_SETTLE_INTERVAL_MS = 3000
 
 /**
- * The solver's own Bitcoin L1 wallet, via boltz-lnd.
+ * The solver's own Bitcoin L1 wallet, via lnd-peer.
  *
  * LND for the same reason `docs/runbook.md`'s onchain walkthrough uses it: it
  * is the only shipped rail with a real onchain wallet on arkade-regtest's own
@@ -213,7 +213,7 @@ export const openOnchainBackend = async (): Promise<OnchainSendBackend & { close
  * The SOLVER's own Lightning node — the real, shipped LND adapter.
  *
  * The same `LndLightningBackendAdapter` `createServices` builds when
- * `LN_BACKEND=lnd`, against the same `LND_SOCKET` (boltz-lnd), sharing the
+ * `LN_BACKEND=lnd`, against the same `LND_SOCKET` (lnd-peer), sharing the
  * credentials {@link openOnchainBackend} already uses for that node. So the
  * code exercised by a corridor built on this IS the production Lightning path,
  * not a double of it.

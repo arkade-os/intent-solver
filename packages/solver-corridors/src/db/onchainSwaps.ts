@@ -72,6 +72,7 @@ const PATCH_COLUMNS = new Set([
   'onchain_refund_prior_txids',
   'unrolled_claim',
   'claim_ark_txid',
+  'funding_confirmed_at',
 ])
 
 export interface UnifiedOnchainHtlcTerms {
@@ -169,6 +170,8 @@ export interface OnchainSendSwapRow {
   /** The sat/vB {@link onchainRefundTxid} was built at, so the next version can be priced above it. */
   onchainRefundFeeRate: number | null
   onchainRefundBroadcastAt: number | null
+  /** When the fill was first seen confirmed: a unified row's CSV refund runs from it. Null on two-leaf rows. */
+  fundingConfirmedAt: number | null
   /** The refund versions {@link onchainRefundTxid} replaced, newest first: until one confirms, ANY of them can be the one that does. */
   onchainRefundPriorTxids: string[]
   refundArkTxid: string | null
@@ -232,6 +235,7 @@ const toRow = (raw: Raw): OnchainSendSwapRow => ({
   onchainRefundTxid: raw.onchain_refund_txid === null ? null : String(raw.onchain_refund_txid),
   onchainRefundFeeRate: numberOrNull(raw.onchain_refund_fee_rate),
   onchainRefundBroadcastAt: numberOrNull(raw.onchain_refund_broadcast_at),
+  fundingConfirmedAt: numberOrNull(raw.funding_confirmed_at),
   onchainRefundPriorTxids: txidList(raw.onchain_refund_prior_txids),
   refundArkTxid: raw.refund_ark_txid === null ? null : String(raw.refund_ark_txid),
   refundOutcome: raw.refund_outcome === null ? null : (String(raw.refund_outcome) as 'pushed' | 'external'),

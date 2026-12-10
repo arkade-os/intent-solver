@@ -14,7 +14,9 @@ import {
 } from '@arkade-os/solver-corridors/send/onchainOrchestrator.js'
 import { FEE_BUMP_ALL_IN_SECONDS, FEE_BUMP_INTERVAL_SECONDS } from '@arkade-os/solver-rails/onchain/feeBump.js'
 import { deriveUnilateralDelays } from '@arkade-os/solver-core/core/timelocks.js'
-import { onchainRefundConfirmDeadline } from '@arkade-os/solver-core/core/onchainSend.js'
+import { BIP68_ARM_MARGIN_SECONDS, onchainRefundConfirmDeadline } from '@arkade-os/solver-core/core/onchainSend.js'
+import { onchainRegisteredRefund } from '@arkade-os/solver-core/core/onchainSendPlan.js'
+import { buildUnifiedOnchainHtlc } from '@arkade-os/solver-corridors/send/unifiedOnchainHtlc.js'
 import {
   ARKADE_CLAIM_WINDOW_SECONDS,
   CLIENT_LOCKUP_RELEASE_DELAY_SECONDS,
@@ -2185,8 +2187,15 @@ describe('OnchainSendSwapService', () => {
     const broadcast = vi.spyOn(deps.onchain, 'broadcastRaw')
     const refundDelay = row.htlcRefundDelay!
 
-    now = row.htlcLocktime + refundDelay + HTLC_REFUND_MTP_MARGIN - 1
+    now = row.htlcLocktime + 4 * 3600
+    expect((await service.tick(row.id)).fundingConfirmedAt).toBeNull()
+    deps.onchain.mineBlocks(1)
+    const confirmedAt = now
+    expect((await service.tick(row.id)).fundingConfirmedAt).toBe(confirmedAt)
+
+    now = confirmedAt + refundDelay + BIP68_ARM_MARGIN_SECONDS - 1
     expect((await service.tick(row.id)).state).toBe('awaiting_claim')
+    expect(broadcast).not.toHaveBeenCalled()
     now += 1
     row = await service.tick(row.id)
     expect(row.state).toBe('refunding_onchain')
@@ -2217,6 +2226,68 @@ describe('OnchainSendSwapService', () => {
     row = await service.tick(row.id)
     expect(row.state).toBe('refunded')
     expect(row.onchainRefundTxid).toBeTruthy()
+  })
+
+  it('replaces a covenant refund left unconfirmed once our own refund is due, and records either', async () => {
+    let row = await unifiedAwaitingClaim()
+    deps.onchain.mineBlocks(1)
+    row = await service.tick(row.id)
+    const confirmedAt = row.fundingConfirmedAt!
+    deps.onchain.spendClaim(
+      row.fundingTxid!,
+      row.fundingVout!,
+      [new Uint8Array(64)],
+      [{ pkScript: refundDestinationScript, valueSats: row.payoutSats }],
+    )
+    const broadcast = vi.spyOn(deps.onchain, 'broadcastRaw')
+    const alerts: string[] = []
+    service.onTickError = (_id, error) => alerts.push(String(error))
+
+    row = await service.tick(row.id)
+    expect(row.state).toBe('refunding_onchain')
+    expect(broadcast).not.toHaveBeenCalled()
+    const covenantTxid = (await deps.onchain.findSpend({
+      txid: row.fundingTxid!,
+      vout: row.fundingVout!,
+      outputScript: hex.decode(row.onchainPkScript),
+    }))!.txid
+
+    now = confirmedAt + row.htlcRefundDelay! + BIP68_ARM_MARGIN_SECONDS
+    row = await service.tick(row.id)
+    expect(broadcast).toHaveBeenCalledOnce()
+    expect(alerts).toEqual([expect.stringContaining(`covenant refund ${covenantTxid} still unconfirmed`)])
+    expect(row.onchainRefundTxid).toBeTruthy()
+    expect(row.onchainRefundPriorTxids).toEqual([covenantTxid])
+
+    deps.onchain.mineBlocks(1)
+    row = await service.tick(row.id)
+    expect(row.state).toBe('refunded')
+  })
+
+  it('names a covenant refund paid through a batch registration rather than calling it foreign', async () => {
+    let row = await unifiedAwaitingClaim()
+    const terms = row.unifiedHtlc!
+    const htlc = buildUnifiedOnchainHtlc({
+      network: ONCHAIN_NETWORKS.regtest,
+      paymentHash: row.paymentHash,
+      claimPubkey: hex.decode(row.payoutPubkey),
+      refundPubkey: hex.decode(row.htlcPubkey),
+      operatorPubkey: hex.decode(row.serverPubkey).subarray(-32),
+      refundLocktime: row.htlcLocktime,
+      refundDelay: terms.refundDelay,
+      claimDelay: terms.claimDelay,
+      payoutPkScript: hex.decode(terms.payoutPkScript),
+      refundPkScript: hex.decode(terms.refundPkScript),
+      amountSats: row.payoutSats,
+      maxNetworkFeeSats: terms.maxNetworkFeeSats,
+    })
+    const witness = [new Uint8Array(64), new Uint8Array(64), htlc.covenantRefundScripts[0]!, new Uint8Array(65)]
+    deps.onchain.spendClaim(row.fundingTxid!, row.fundingVout!, witness, [
+      { pkScript: new Uint8Array(34).fill(7), valueSats: 1_000_000 },
+    ])
+    row = await service.tick(row.id)
+    expect(row.state).toBe('stuck')
+    expect(row.failureReason).toBe(onchainRegisteredRefund(terms.refundPkScript))
   })
 
   it('still needs a human for a preimage-less spend that short-pays the solver', async () => {

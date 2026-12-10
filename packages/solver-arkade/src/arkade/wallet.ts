@@ -174,8 +174,6 @@ export interface ArkadeContext {
   /** The server the wallet was built against. Carried because the SDK's own
    * entry points take it separately — the wallet does not expose it. */
   operatorUrl: string
-  /** As the server reports it at boot; empty when it reports none. */
-  arkdVersion: string
   /** Unilateral delays this server will accept, derived from its own minimum. */
   unilateralDelays: UnilateralDelays
   /** As advertised, BEFORE `ARKADE_UNILATERAL_EXIT_DELAY`: a client compiles an
@@ -401,7 +399,6 @@ export const createArkadeContext = async (config: ArkadeWalletConfig): Promise<A
       wallet,
       identity,
       operatorUrl: config.operatorUrl,
-      arkdVersion: info.version,
       unilateralDelays: deriveUnilateralDelays(config.unilateralExitDelayOverride ?? advertisedExitDelay),
       advertisedExitDelay,
       dustSats,
@@ -787,7 +784,7 @@ export const claimSwapScriptDetailed = async (
   }
   const txid = await signAndSubmitOffchainTx({
     ...spend,
-    // Signs every checkpoint before submit, so each carries the preimage arkd v0.9.24+ demands there.
+    // Signs every checkpoint before submit, so each carries the preimage arkd demands there.
     identity: preimageSigner(ctx.identity, preimage),
     provider: ctx.wallet.arkProvider,
     // The leaf's own key, not the wallet's live one: a lockup quoted before a signer rotation is co-signed under it.
