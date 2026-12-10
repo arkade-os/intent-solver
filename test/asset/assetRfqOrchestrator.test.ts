@@ -1645,7 +1645,8 @@ describe('a carrier fill', () => {
       }),
     })
     const { service, store } = await funded(carrier)
-    expect(await service.tickAll()).toEqual(['swap-1'])
+    // Scheduled, not driven: the sweep answers for the rows it finished with.
+    expect(await service.tickAll()).toEqual([])
     await vi.waitFor(() => expect(carrier.settle).toHaveBeenCalledOnce())
     expect(await service.quote(request({ rfqId: 'f'.repeat(64), makerPublicKey: 'c'.repeat(64) }))).toMatchObject({
       accepted: true,
@@ -1655,6 +1656,62 @@ describe('a carrier fill', () => {
     release()
     await service.stop()
     expect((await store.get('swap-1')).state).toBe('filling')
+  })
+
+  it('awaits the named drive a tick hands off the queue', async () => {
+    let release!: () => void
+    const held = new Promise<void>((resolve) => (release = resolve))
+    const carrier = adapter({
+      settle: vi.fn(async () => {
+        await held
+        return { status: 'submitted' as const }
+      }),
+    })
+    const { service, store } = await funded(carrier)
+    const row = await store.get('swap-1')
+    // Payee-named on the queue's own re-read only: the tick's first read must not be the decision.
+    vi.spyOn(store, 'findById').mockImplementationOnce(async () => ({ ...row, state: 'quoted' }))
+    let done = false
+    const ticked = service.tick('swap-1').then(() => {
+      done = true
+    })
+    await vi.waitFor(() => expect(carrier.settle).toHaveBeenCalledOnce())
+    expect(done).toBe(false)
+    release()
+    await ticked
+    expect((await store.get('swap-1')).state).toBe('filling')
+  })
+
+  it('waits for a tick inside its first read, and starts no named drive behind the drain', async () => {
+    const carrier = adapter()
+    const { service, store } = await funded(carrier)
+    let release!: () => void
+    const held = new Promise<void>((resolve) => (release = resolve))
+    const read = store.findById.bind(store)
+    vi.spyOn(store, 'findById').mockImplementationOnce(async (id: string) => {
+      await held
+      return read(id)
+    })
+    const ticked = service.tick('swap-1')
+    let stopped = false
+    const stopping = service.stop().then(() => {
+      stopped = true
+    })
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(stopped).toBe(false)
+    release()
+    await Promise.all([ticked, stopping])
+    expect(carrier.settle).not.toHaveBeenCalled()
+    expect((await store.get('swap-1')).state).toBe('funded')
+  })
+
+  it('drives nothing once stopped', async () => {
+    const carrier = adapter()
+    const { service, store } = await funded(carrier)
+    await service.stop()
+    await service.tick('swap-1')
+    expect(carrier.settle).not.toHaveBeenCalled()
+    expect((await store.get('swap-1')).state).toBe('funded')
   })
 
   it('refuses a carrier row at fill time when no adapter is configured', async () => {
