@@ -2,6 +2,7 @@ import { hex } from '@scure/base'
 import { RestArkProvider, type asset } from '@arkade-os/sdk'
 import type { RecycleCarrierQuote } from '@arkade-taxi/client'
 import { assertArkadeFundable, type RfqQuote, type RfqTransport } from '@arkade-os/swap/protocol'
+import { CARRIER_FILL_MARGIN_SECONDS } from '@arkade-os/solver-corridors/asset/assetRfqOrchestrator.js'
 import { carrierTermsFromJson } from '@arkade-os/solver-corridors/db/assetRfqSwaps.js'
 
 export const receiverPaidTransport = (
@@ -50,6 +51,9 @@ export const receiverPaidTransport = (
       (expectedDust !== undefined && terms.physicalSats !== expectedDust)
     ) {
       throw new Error('receiver-paid carrier echo changes the promised whole-dust funding')
+    }
+    if (quote.valid_until > descriptor.expiresAt - CARRIER_FILL_MARGIN_SECONDS) {
+      throw new Error('receiver-paid quote leaves the Taxi less than the fill margin after funding')
     }
     if (
       terms.expiresAt > descriptor.expiresAt ||
