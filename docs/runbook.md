@@ -1071,14 +1071,21 @@ What holds after that:
   `receive carrier: re-pinned the inputs of N unresolved attempt(s)`. A pinned
   input that is already spent costs nothing. An unspent one stays out of coin
   selection.
-- **The console has no view or action for asset RFQ rows.** To find these rows,
+- **The console shows these rows but has no action for them.** While the row's
+  asset market still serves RFQ, the swaps list shows it, and its detail shows
+  `failure_reason` and, under _raw row_, the deposit outpoint and carrier
+  terms. Neither shows `carrier_attempt`, and no console action closes the row
+  or releases its pins: `park-swap` takes only a live row, and `resolve-stuck`
+  only a Lightning one. For the attempt, or a row on a market no longer served,
   read the store: `asset_rfq_swap` rows with `state = 'stuck'` and a
   `carrier_attempt` value.
 
 What to do:
 
 1. Look up the spender that `failure_reason` names on arkd's indexer, and
-   record what it is.
+   record what it is. The "both" reason names none: look up each outpoint
+   under `snapshot.inputs` in the row's `carrier_attempt` instead, and record
+   which transaction spent each.
 2. Check whether the client's deposit (`deposit_txid`:`deposit_vout`) is spent,
    and by what.
 3. **Push nothing.** No action closes the row or releases its pins, so an
@@ -1829,11 +1836,11 @@ internally anyway.
 ```bash
 # steps 1-5 of the LND walkthrough above (stack + lightning profile, cert/macaroon
 # extraction, fund AND SETTLE the Arkade wallet), then:
-pnpm test:e2e
+pnpm test:e2e --exclude '**/assetRfqTaxi.e2e.test.ts'
 ```
 
-`assetRfqTaxi.e2e.test.ts` needs a funded Taxi, so on a stack without one pass
-the other files by name (`pnpm test:e2e <file>...`). To run it, stand up the
+`assetRfqTaxi.e2e.test.ts` needs a minted asset and a funded Taxi, which that
+stack lacks, so the command above leaves it out. To run it, stand up the
 `taxi` group of `.github/e2e-groups.json` as `.github/workflows/e2e.yml` does:
 build `arkade-taxi:regtest` from its `taxiRef`; start arkade-regtest at its
 `regtestRef` with `--env .env.taxi`, `ARKD_SESSION_DURATION=10` and profiles
