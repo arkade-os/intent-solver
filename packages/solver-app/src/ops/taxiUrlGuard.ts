@@ -117,7 +117,8 @@ export const createPinnedTaxiFetch =
       const send = url.protocol === 'https:' ? httpsRequest : httpRequest
       const options = {
         method: target.method,
-        headers: Object.fromEntries(target.headers),
+        // node:http never decodes, and these bytes become the `Response` as they arrive.
+        headers: { ...Object.fromEntries(target.headers), 'accept-encoding': 'identity' },
         lookup,
         signal: target.signal,
       }

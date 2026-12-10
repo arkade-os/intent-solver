@@ -170,6 +170,28 @@ describe('the pinned Taxi fetch', () => {
     }
   })
 
+  it('asks for an identity body, since nothing on the pinned path decodes one', async () => {
+    const { createServer } = await import('node:http')
+    const { gzipSync } = await import('node:zlib')
+    const server = createServer((request, response) => {
+      const json = JSON.stringify({ ok: true })
+      if (request.headers['accept-encoding'] === 'identity') return void response.end(json)
+      response.setHeader('content-encoding', 'gzip')
+      response.end(gzipSync(json))
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const port = (server.address() as { port: number }).port
+    const pinnedFetch = createPinnedTaxiFetch(async () => ({ address: '127.0.0.1', family: 4 }))
+    try {
+      const reply = await pinnedFetch(`http://taxi.example:${port}/v1/info`, {
+        headers: { 'accept-encoding': 'gzip' },
+      })
+      expect(await reply.json()).toEqual({ ok: true })
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
+  })
+
   it('refuses before connecting when the name resolves to a private address', async () => {
     const resolve = (async () => [{ address: '10.0.0.7', family: 4 }]) as never
     const pinnedFetch = createPinnedTaxiFetch((host) => publicTaxiAddress(host, resolve))
