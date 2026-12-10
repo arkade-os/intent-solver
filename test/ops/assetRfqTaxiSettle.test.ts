@@ -257,7 +257,7 @@ describe('the carrier fill settle', () => {
     const settle = createTaxiReceiveCarrierSettler({
       store,
       taxiFor: () => ({ provider: 'https://taxi.example', fills: { submitFill } }),
-      resolve: async () => ({ inputExpiryFloor: floor }) as never,
+      resolve: async () => ({ inputExpiryFloor: floor, expiresAt: 1_600 }) as never,
       receiveQuote: async () =>
         ({ quote: { inputExpiryFloor: { kind: 'height', value: '1500' } }, descriptor: { expiresAt: 1_600 } }) as never,
       coins: async () => [coin],
@@ -305,6 +305,18 @@ describe('the carrier fill settle', () => {
     expect(pins.heldFor('row')).toHaveLength(0)
     expect(await store.readCarrierAttempt('row')).toBeNull()
     expect((await store.get('row')).state).toBe('refused')
+    await store.close()
+  })
+
+  it('never latches a fill past the deadline the Taxi now grants, even when the covenant still verifies', async () => {
+    const { store, submitFill, pins, outcome, unanswered } = await submitted(undefined, undefined, () => ({
+      resolve: async () => ({ inputExpiryFloor: { kind: 'height', value: 1_500n }, expiresAt: 1_500 }) as never,
+    }))
+    expect(String(outcome)).toContain('is bound until 1530 and the Taxi now serves 1500')
+    expect(submitFill).not.toHaveBeenCalled()
+    expect(unanswered.size).toBe(0)
+    expect((await store.readCarrierAttempt('row'))?.phase).toBe('not_submitted')
+    expect(pins.heldFor('row')).toHaveLength(0)
     await store.close()
   })
 
