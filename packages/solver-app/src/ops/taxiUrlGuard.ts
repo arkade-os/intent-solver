@@ -227,5 +227,9 @@ export const guardedTaxiFetch =
       throw new Error(`taxi response body too large: content-length ${declared} bytes`)
     }
     const body = await readCapped(response.body)
-    return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers })
+    return new Response(NULL_BODY_STATUS.has(response.status) ? null : body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+    })
   }

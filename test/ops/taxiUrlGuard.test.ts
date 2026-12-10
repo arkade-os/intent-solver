@@ -100,6 +100,15 @@ describe('a guarded Taxi fetch', () => {
     await expect(guardedTaxiFetch(streamed, limiter())('https://taxi.example.com')).rejects.toThrow('over 262144 bytes')
   })
 
+  it.each([204, 205])('passes a %i through with the null body its status requires', async (status) => {
+    const reply = await guardedTaxiFetch(
+      async () => new Response(null, { status }),
+      limiter(),
+    )('https://taxi.example.com')
+    expect(reply.status).toBe(status)
+    expect(reply.body).toBeNull()
+  })
+
   it('spends the host budget before the network, and the global one only after it', async () => {
     const base = vi.fn<typeof fetch>(async () => new Response('{}'))
     const once = () => new RateLimiter(1, 60, () => 0)
