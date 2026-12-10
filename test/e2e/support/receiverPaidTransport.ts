@@ -33,7 +33,7 @@ export const receiverPaidTransport = (
     throw new Error('receiver-paid descriptor or Taxi identity is invalid')
   }
   let dust: bigint | undefined
-  const assertQuote = (quote: RfqQuote) => {
+  const assertQuote = (quote: RfqQuote, expectedDust = dust) => {
     const terms = carrierTermsFromJson(quote.profile?.carrier)
     if (
       terms.mode !== 'recycle_receiver' ||
@@ -47,7 +47,7 @@ export const receiverPaidTransport = (
       quote.carrier_sats !== undefined ||
       terms.physicalSats !== descriptor.physicalSats ||
       terms.loanSats !== descriptor.loanSats ||
-      (dust !== undefined && terms.physicalSats !== dust)
+      (expectedDust !== undefined && terms.physicalSats !== expectedDust)
     ) {
       throw new Error('receiver-paid carrier echo changes the promised whole-dust funding')
     }
@@ -85,8 +85,9 @@ export const receiverPaidTransport = (
         },
       })
       assertQuote(quote)
-      dust = (await new RestArkProvider(operatorUrl).getInfo()).dust
-      assertQuote(quote)
+      const fetched = (await new RestArkProvider(operatorUrl).getInfo()).dust
+      assertQuote(quote, fetched)
+      dust = fetched
       return quote
     },
   }
