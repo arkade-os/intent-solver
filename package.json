@@ -1,7 +1,7 @@
 {
   "name": "intent-solver",
   "license": "MIT",
-  "version": "0.7.1",
+  "version": "0.8.0",
   "private": true,
   "description": "Swap provider for Lightning <-> Arkade swaps",
   "type": "module",
@@ -22,10 +22,11 @@
     "format": "prettier --write test packages",
     "format:check": "prettier --check test packages",
     "gen:config-schema": "node scripts/gen-config-schema.mjs",
+    "gen:rfq-contract-schemas": "node scripts/gen-rfq-contract-schemas.mjs",
     "test:perf": "vitest run --config vitest.perf.config.ts"
   },
   "dependencies": {
-    "@arkade-os/sdk": "0.5.14",
+    "@arkade-os/sdk": "0.5.20",
     "@arkade-taxi/client": "1.1.4",
     "@hono/node-server": "^2.1.0",
     "@noble/curves": "^2.2.0",
@@ -51,11 +52,12 @@
     "nostr-tools": "2.24.1"
   },
   "devDependencies": {
-    "@arkade-os/solver-discovery": "0.3.0",
-    "@arkade-os/swap": "0.1.16",
+    "@arkade-os/solver-discovery": "0.4.0",
+    "@arkade-os/swap": "0.1.22",
     "@types/better-sqlite3": "^7.6.12",
     "@types/node": "^24.13.3",
     "@types/ws": "^8.18.1",
+    "ajv": "8.20.0",
     "prettier": "^3.9.6",
     "typescript": "^5.9.3",
     "vitest": "^3.2.7",

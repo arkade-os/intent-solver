@@ -20,7 +20,7 @@ import { sha256 } from '@noble/hashes/sha2.js'
 import { hex } from '@scure/base'
 import { Transaction } from '@scure/btc-signer'
 import { GiveUp, poll } from '@arkade-os/solver-core/util/poll.js'
-import type { FundedOnchainOutput, OnchainTxOutcome } from '@arkade-os/solver-core/ports/onchain.js'
+import type { FundedOnchainOutput, OnchainSpend, OnchainTxOutcome } from '@arkade-os/solver-core/ports/onchain.js'
 
 export interface EsploraTx {
   txid: string
@@ -266,13 +266,20 @@ export const txOutcomeVia = async (esplora: EsploraClient, txid: string): Promis
   return tx.status?.confirmed === true ? 'confirmed' : 'mempool'
 }
 
-/** The witness stack of input `inputIndex` in a raw, already-finalized transaction. */
-export const witnessFromRawTx = (txHex: string, inputIndex: number): Uint8Array[] => {
+/** Input `inputIndex`'s witness stack and the outputs of a raw, already-finalized transaction. */
+export const spendFromRawTx = (txHex: string, inputIndex: number): OnchainSpend => {
   const tx = Transaction.fromRaw(hex.decode(txHex), { allowUnknownInputs: true, allowUnknownOutputs: true })
   const input = tx.getInput(inputIndex)
   if (!input.finalScriptWitness) throw new Error(`input ${inputIndex} of ${tx.id} has no witness`)
-  return [...input.finalScriptWitness]
+  const outputs = Array.from({ length: tx.outputsLength }, (_, index) => {
+    const { script, amount } = tx.getOutput(index)
+    return { pkScript: script ?? new Uint8Array(), valueSats: Number(amount ?? 0n) }
+  })
+  return { txid: tx.id, witness: [...input.finalScriptWitness], outputs }
 }
+
+export const witnessFromRawTx = (txHex: string, inputIndex: number): Uint8Array[] =>
+  spendFromRawTx(txHex, inputIndex).witness
 
 /** Poll Esplora's address history for `txid`'s output paying `address`. No caller here; a downstream fork imports it. */
 export const pollForVout = async (esplora: EsploraClient, txid: string, address: string): Promise<number> =>

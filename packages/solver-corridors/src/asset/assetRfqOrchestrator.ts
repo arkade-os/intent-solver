@@ -52,6 +52,12 @@ import { createSerialiser, type Serialiser } from '@arkade-os/solver-core/util/s
 import { QUOTE_RATE_LIMIT, QUOTE_RATE_WINDOW_SECONDS, RateLimiter } from '@arkade-os/solver-core/core/rateLimit.js'
 import { UniqueConstraintError } from '@arkade-os/solver-core/core/driver.js'
 import {
+  NONCE_RFQ_CONTRACT_VERSIONS,
+  RFQ_ASSET_SWAP_DIRECTED_NONCE_V2,
+  bindsRfqNonce,
+} from '@arkade-os/solver-core/core/rfqContract.js'
+import { hasExactOfferAsset, heldOf } from '@arkade-os/solver-arkade/arkade/offerFill.js'
+import {
   DEPOSIT_SPENT_REASON,
   OfferNotSubmittedError,
   OfferSubmitRejectedError,
@@ -220,7 +226,7 @@ export interface AssetRfqDeps {
   quoteValiditySeconds: number
   /** The chain's dust floor. A rule, unlike the carrier, which is per market. */
   dustSats: bigint
-  /** arkd's smallest fundable output, `max(dust, vtxoMin)`. Floors a sats payout only. */
+  /** arkd's smallest fundable output, `max(dust, vtxoMin)`. */
   minOutputSats?: bigint
   /**
    * The offer covenant this solver will watch, derived from terms it has
@@ -232,8 +238,12 @@ export interface AssetRfqDeps {
   ) => { pkScript: string; address: string; emulatorPubkey?: string }
   /** The x-only key to build on for a client-named co-signer key, or null to refuse. Absent: refuse any. */
   cosignerKey?: (requested: string) => Promise<string | null>
-  /** What is funded at the offer's script, or null while nothing is. */
-  depositAt: (offerPkScript: string, depositLeg: AssetLeg | null) => Promise<ObservedDeposit | null>
+  /** Finds a live deposit. The optional predicate lets the adapter discard ineligible outpoints before ranking. */
+  depositAt: (
+    offerPkScript: string,
+    depositLeg: AssetLeg,
+    acceptDeposit?: (deposit: ObservedDeposit) => boolean,
+  ) => Promise<ObservedDeposit | null>
   /** Spendable balance per asset id — `available`, never `total`. */
   balance: () => Promise<ReadonlyMap<AssetLeg, bigint>>
   fetchPrice: (feedUrl: string, pricePath: string) => Promise<Price>
@@ -283,17 +293,6 @@ export interface AssetRfqQuoteRequest {
   /** The negotiated contract version, if any. Absent derives the corridor's baseline. */
   contractVersion?: string
   emulatorPubkey?: string
-}
-
-/** How much of one leg a deposit holds — sats when the leg is BTC. */
-const heldOf = (deposit: ObservedDeposit, leg: AssetLeg): bigint => {
-  if (leg === null) return deposit.sats
-  // Summed rather than found, for the reason `offerFill.ts` gives: nothing says
-  // one output holds the whole balance, and an offer funded by two payments is
-  // still an offer.
-  let held = 0n
-  for (const entry of deposit.assets) if (entry.assetId === leg) held += entry.amount
-  return held
 }
 
 /**
@@ -378,7 +377,15 @@ export class AssetRfqSwapService {
       return {
         accepted: false,
         reason: 'unsupported_pair',
-        detail: `pair ${JSON.stringify(request.pair)} is not an arkade-to-arkade pair with exactly one asset leg`,
+        detail: `pair ${JSON.stringify(request.pair)} must name two distinct Arkade legs`,
+      }
+    }
+    const twoAssets = pair.from !== null && pair.to !== null
+    if (twoAssets && !bindsRfqNonce(request.contractVersion)) {
+      return {
+        accepted: false,
+        reason: 'unsupported_pair',
+        detail: `a two-asset quote requires ${NONCE_RFQ_CONTRACT_VERSIONS.join(' or ')}`,
       }
     }
 
@@ -401,6 +408,14 @@ export class AssetRfqSwapService {
         detail: 'profile.carrier applies to an asset payout only',
       }
     }
+    // A carrier fill funds no change floor, and a two-asset fill's change carries the deposit asset.
+    if (request.carrier !== undefined && twoAssets) {
+      return {
+        accepted: false,
+        reason: 'unsupported_payload',
+        detail: 'profile.carrier applies to an asset payout funded in bitcoin only',
+      }
+    }
 
     // A market `replaceMarkets` added since the prefetch is not one this turn may serve: reading the
     // payee's Taxi here would put that I/O in the shared queue and spend a second allowance.
@@ -421,8 +436,9 @@ export class AssetRfqSwapService {
     ) {
       return { accepted: false, reason: 'rate_limited' }
     }
+    // v2's leaves name no co-signer key (arkd co-signs `fulfill` on its own), so a named one cannot move the address.
     const emulatorPubkey =
-      request.emulatorPubkey === undefined
+      request.emulatorPubkey === undefined || request.contractVersion === RFQ_ASSET_SWAP_DIRECTED_NONCE_V2
         ? undefined
         : ((await this.deps.cosignerKey?.(request.emulatorPubkey)) ?? null)
     if (emulatorPubkey === null) return { accepted: false, reason: 'unsupported_emulator_pubkey' }
@@ -540,7 +556,11 @@ export class AssetRfqSwapService {
         ...(terms === undefined ? {} : { validUntil: carrierUntil!, carrierTerms: terms }),
         ...(request.contractVersion === undefined ? {} : { contractVersion: request.contractVersion }),
       })
-      return { accepted: true, swap, carrierSats: carrier.publishedSats }
+      return {
+        accepted: true,
+        swap,
+        carrierSats: twoAssets ? (this.deps.minOutputSats ?? this.deps.dustSats) : carrier.publishedSats,
+      }
     } catch (error) {
       // Only the unique indexes mean duplicate — both onchain orchestrators narrow it so.
       if (error instanceof UniqueConstraintError) {
@@ -645,12 +665,23 @@ export class AssetRfqSwapService {
       return
     }
 
-    const deposit = await this.deps.depositAt(row.offerPkScript, row.fromAssetId)
+    const deposit = await this.findDeposit(row)
     if (!deposit || heldOf(deposit, row.fromAssetId) <= 0n) return
     await this.deps.store.transition(row.id, 'quoted', 'funded', {
       deposit_txid: deposit.txid,
       deposit_vout: deposit.vout,
     })
+  }
+
+  private async findDeposit(row: AssetRfqSwapRow): Promise<ObservedDeposit | null> {
+    const { fromAssetId, fromAmount, toAssetId, offerPkScript } = row
+    if (fromAssetId === null || toAssetId === null) return this.deps.depositAt(offerPkScript, fromAssetId)
+    const acceptDeposit = (deposit: ObservedDeposit) =>
+      (row.state === 'quoted' || (deposit.txid === row.depositTxid && deposit.vout === row.depositVout)) &&
+      hasExactOfferAsset(deposit, fromAssetId, fromAmount)
+    const deposit = await this.deps.depositAt(offerPkScript, fromAssetId, acceptDeposit)
+    // Older adapters can ignore the optional predicate.
+    return deposit && acceptDeposit(deposit) ? deposit : null
   }
 
   /**
@@ -664,7 +695,7 @@ export class AssetRfqSwapService {
       return
     }
     const [deposit, available] = await Promise.all([
-      this.deps.depositAt(row.offerPkScript, row.fromAssetId),
+      this.findDeposit(row),
       carrier ? this.carrierFillInventory(row, carrier) : this.deps.balance(),
     ])
     if (available === null) {
@@ -964,7 +995,7 @@ export class AssetRfqSwapService {
         (m) => (pair.from === m.base && pair.to === m.quote) || (pair.from === m.quote && pair.to === m.base),
       )
     // The queued turn refuses each of these itself.
-    if (!pair || !market || pair.to === null) return null
+    if (!pair || !market || pair.to === null || pair.from !== null) return null
     const carrier = await this.resolveCarrier(request, market, pair.to)
     if (!carrier.ok || !carrierSettled(carrier.terms)) return { carrier }
     return { carrier, inventory: await this.carrierInventory(request, carrier.terms, pair.to) }

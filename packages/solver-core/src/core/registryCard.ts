@@ -33,8 +33,7 @@ const RELAY = /^wss?:\/\/[^\s]+$/
 const MAX_RELAYS = 8
 /** The registry's ceiling on an asset's `decimals` AND on `price_decimals`. */
 const MAX_DECIMALS = 18
-/** Label width. The schema demands a ticker the config has none of, and the
- * spec makes labels decoration — clients group and price by `id`. */
+/** Label width for an asset leg without a symbol; labels are decoration, clients group and price by `id`. */
 const LABEL_CHARS = 8
 
 // CAIP-19 ids, mirroring solver-registry's `discovery-client/src/validate.ts`
@@ -99,6 +98,7 @@ export interface AssetCardMarket {
   quote: string | null
   baseDecimals: number
   quoteDecimals: number
+  symbol?: string | null
   feedUrl: string
   /** RFC 6901 pointer, ALREADY resolved: `''` reads as the whole document to a client. */
   pricePath: string
@@ -164,7 +164,12 @@ const MARKETS = [
   },
 ] as const satisfies readonly { quoteNamespace: ChainNamespace; quoteFrom: Corridor; baseFrom: Corridor | null }[]
 
-const cardAsset = (leg: string | null, decimals: number, network: SwapNetwork): Record<string, unknown> => {
+const cardAsset = (
+  leg: string | null,
+  decimals: number,
+  network: SwapNetwork,
+  symbol?: string | null,
+): Record<string, unknown> => {
   if (!Number.isInteger(decimals) || decimals < 0 || decimals > MAX_DECIMALS) {
     throw new Error(`an asset leg's decimals must be an integer in 0..${MAX_DECIMALS} to publish, got ${decimals}`)
   }
@@ -183,7 +188,12 @@ const cardAsset = (leg: string | null, decimals: number, network: SwapNetwork): 
     )
   }
   const label = leg.slice(0, LABEL_CHARS)
-  return { id: `${ARKADE}:${network}/asset:${leg}`, name: `Arkade asset ${label}`, ticker: label, decimals }
+  return {
+    id: `${ARKADE}:${network}/asset:${leg}`,
+    name: symbol || `Arkade asset ${label}`,
+    ticker: symbol || label,
+    decimals,
+  }
 }
 
 /** A side's bounds. Absent or zeroed is the schema's disabled `"0"`/`"0"`. */
@@ -224,12 +234,10 @@ const assetMarketEntry = (
   if (market.base === market.quote) {
     throw new Error(`an asset market names ${market.base ?? 'BTC'} on both legs; the two legs must differ`)
   }
-  const baseAsset = cardAsset(market.base, market.baseDecimals, network)
-  const quoteAsset = cardAsset(market.quote, market.quoteDecimals, network)
-  // Refused at `assetRfq.ts` for want of a covenant, so naming one is a lie.
-  if (market.base !== null && market.quote !== null) {
-    throw new Error(`an asset market where neither leg is BTC cannot be served, so it is not advertised`)
-  }
+  // A two-asset market's symbol names the pair, not either leg.
+  const symbol = market.base === null || market.quote === null ? market.symbol : null
+  const baseAsset = cardAsset(market.base, market.baseDecimals, network, symbol)
+  const quoteAsset = cardAsset(market.quote, market.quoteDecimals, network, symbol)
   // The CONFIGURED leg order, base then quote, is what the card publishes —
   // while `marketKeyForPair` sorts its two arkade legs, so the two disagree
   // for an asset id sorting before `btc`. Pre-existing; reachability is
@@ -335,6 +343,7 @@ export const assetCardMarkets = (
     quote: market.quote,
     baseDecimals: market.baseDecimals,
     quoteDecimals: market.quoteDecimals,
+    symbol: market.symbol,
     feedUrl: market.feedUrl,
     // `?? ''` cannot be reached by a stored market: `validateAssetMarket`
     // refuses an empty path its feed url cannot supply one for.

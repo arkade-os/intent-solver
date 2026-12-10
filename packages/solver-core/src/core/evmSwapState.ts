@@ -25,7 +25,7 @@ import { defineMachine, type StateOf } from './stateMachine.js'
 export const EvmSendMachine = defineMachine({
   quoted: { live: true, exposed: false, to: ['locking_evm', 'claiming', 'refused', 'stuck'] },
   funded: { live: true, exposed: false, to: ['locking_evm', 'claiming', 'refused', 'stuck'] },
-  locking_evm: { live: true, exposed: true, to: ['awaiting_claim', 'claiming', 'refunding_evm', 'stuck'] },
+  locking_evm: { live: true, exposed: true, to: ['awaiting_claim', 'claiming', 'refunding_evm', 'refused', 'stuck'] },
   awaiting_claim: { live: true, exposed: true, to: ['claiming', 'refunding_evm', 'stuck'] },
   claiming: { live: true, exposed: true, to: ['claimed', 'stuck'] },
   claimed: { live: false, exposed: false, to: [] },

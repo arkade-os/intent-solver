@@ -13,7 +13,7 @@
  * stays in `wire/payloads.ts` is what only the Lightning-send leg means — its
  * `profile`, its quote payload, its state mapping.
  */
-import { RFQ_CONTRACT_VERSION_UNSUPPORTED } from '@arkade-os/swap/rfq-contract'
+import { RFQ_CONTRACT_VERSIONS_KEY, RFQ_CONTRACT_VERSION_UNSUPPORTED } from '@arkade-os/swap/rfq-contract'
 import { z } from 'zod'
 import { WIRE_AMOUNT } from './wireAmount.js'
 import { MAX_PAIR_LENGTH } from './marketKey.js'
@@ -175,6 +175,7 @@ export interface RfqRefusalError {
 
 type ClientSafeErrorReason =
   | 'cltv_too_large'
+  | 'contract_version_unsupported'
   | 'exact_out_unsupported'
   | 'invalid_evm_amount'
   | 'invalid_payout_address'
@@ -185,6 +186,7 @@ type ClientSafeErrorReason =
 
 const CLIENT_SAFE_ERRORS = {
   cltv_too_large: { error_code: 'invoice_cltv_too_large', field: 'profile.invoice' },
+  contract_version_unsupported: { error_code: RFQ_CONTRACT_VERSION_UNSUPPORTED, field: RFQ_CONTRACT_VERSIONS_KEY },
   exact_out_unsupported: { error_code: 'exact_out_unsupported', field: 'amount_side' },
   invalid_evm_amount: { error_code: 'invalid_amount', field: 'amount' },
   invalid_payout_address: { error_code: 'invalid_payout_address', field: 'profile.payout_address' },
@@ -210,6 +212,7 @@ const clientSafeErrorFor = (reason: string): RfqRefusalError | undefined =>
  * which is why this is exported.
  */
 export const RFQ_REFUSAL_REASONS: Record<string, RfqRefusalReason> = {
+  contract_version_unsupported: 'unsupported_payload',
   wrong_network: 'unsupported_payload',
   zero_amount_invoice: 'unsupported_payload',
   invalid_refund_address: 'unsupported_payload',

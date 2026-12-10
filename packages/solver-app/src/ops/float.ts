@@ -38,13 +38,14 @@ import {
   type TimeHeight,
 } from '@arkade-os/sdk'
 import { log, nowSeconds } from '@arkade-os/solver-core/util/poll.js'
+import { COLLATERAL_ALREADY_ASSIGNED } from '@arkade-os/solver-core/core/sendCollateral.js'
 import {
   liveLockupRows,
   recoverableVtxosFrom,
   registeredLockupDeadlines,
   renewExpiringVtxos,
   runVtxoLifecycle,
-  LOCKUP_CONTRACT_TYPE,
+  LOCKUP_CONTRACT_TYPES,
   RENEWAL_THRESHOLD_MS,
   type BlockedLockupOutput,
   type LockupDeadline,
@@ -116,7 +117,7 @@ export const lockupDeadlinesOf = async (services: Services): Promise<readonly Lo
   // `getContracts`, never `getContractsWithVtxos`: that one re-syncs against
   // the indexer (every call, with `vtxoSyncMaxAgeMs` unset) and rethrows a
   // non-retryable answer. Only the stored params are read here, already local.
-  const registered = await manager.getContracts({ type: [LOCKUP_CONTRACT_TYPE] })
+  const registered = await manager.getContracts({ type: LOCKUP_CONTRACT_TYPES })
   return [
     ...rows.map((row) => ({
       script: row.pkScript,
@@ -231,10 +232,17 @@ const refundBlockingSweptLockups = async (
     ]
     try {
       let outcome: SweptLockupRefund = null
+      let assignedElsewhere: SweptLockupRefund = null
       for (const attempt of attempts) {
         outcome = await attempt()
+        if (outcome && 'heldInState' in outcome && outcome.why === COLLATERAL_ALREADY_ASSIGNED) {
+          assignedElsewhere ??= outcome
+          outcome = null
+          continue
+        }
         if (outcome) break
       }
+      outcome ??= assignedElsewhere
       if (!outcome) {
         note(`swept lockup at ${script} blocks recovery and no send swap of ours owns it`)
         continue

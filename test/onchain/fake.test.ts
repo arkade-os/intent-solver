@@ -90,6 +90,22 @@ describe('FakeOnchainBackend', () => {
     expect(OutScript.encode(Address(ONCHAIN_NETWORKS.regtest).decode(address))).toHaveLength(22)
   })
 
+  it('newReceiveAddress() answers a Taproot address when asked for one', async () => {
+    const address = await new FakeOnchainBackend().newReceiveAddress({ taproot: true })
+    expect(OutScript.encode(Address(ONCHAIN_NETWORKS.regtest).decode(address))).toHaveLength(34)
+  })
+
+  it('findSpend() names the spender and its outputs', async () => {
+    const backend = new FakeOnchainBackend()
+    const { txid } = await backend.fund({ address: 'bcrt1qexample', amountSats: 1000, idempotencyKey: 'k' })
+    const outputs = [{ pkScript: Uint8Array.from([0x51]), valueSats: 900 }]
+    backend.spendClaim(txid, 0, [Uint8Array.from([1])], outputs)
+
+    const spend = await backend.findSpend({ txid, vout: 0, outputScript: new Uint8Array() })
+    expect(spend).toMatchObject({ witness: [Uint8Array.from([1])], outputs })
+    expect(await backend.transactionOutcome(spend!.txid)).toBe('mempool')
+  })
+
   it('newReceiveAddress() honours the network it was constructed with — a regtest address on mainnet would throw', async () => {
     const mainnet = await new FakeOnchainBackend(5, 0, ONCHAIN_NETWORKS.bitcoin).newReceiveAddress()
 

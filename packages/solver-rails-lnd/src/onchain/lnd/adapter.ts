@@ -36,12 +36,13 @@ import {
   spenderOf,
   toFundedOutputs,
   txOutcomeVia,
-  witnessFromRawTx,
+  spendFromRawTx,
 } from '@arkade-os/solver-rails-esplora/esplora.js'
 import type {
   FundedOnchainOutput,
   OnchainBalance,
   OnchainSendBackend,
+  OnchainSpend,
   OnchainTxOutcome,
 } from '@arkade-os/solver-core/ports/onchain.js'
 
@@ -198,6 +199,10 @@ export class LndOnchainAdapter implements OnchainSendBackend {
     vout: number
     outputScript: Uint8Array
   }): Promise<Uint8Array[] | null> {
+    return (await this.findSpend(params))?.witness ?? null
+  }
+
+  async findSpend(params: { txid: string; vout: number; outputScript: Uint8Array }): Promise<OnchainSpend | null> {
     const esplora = this.esploraFor(
       'onchain spend lookup needs an Esplora URL: lnd dispatches spends only on confirmation, and never for ' +
         'a third-party output it does not own',
@@ -238,7 +243,7 @@ export class LndOnchainAdapter implements OnchainSendBackend {
       )
     }
     const rawTx = (await esplora.getText(`/tx/${spender.txid}/hex`)).trim()
-    return witnessFromRawTx(rawTx, spender.vin)
+    return spendFromRawTx(rawTx, spender.vin)
   }
 
   /**
@@ -261,7 +266,7 @@ export class LndOnchainAdapter implements OnchainSendBackend {
       outputScript: Uint8Array
     },
     minHeight: number,
-  ): Promise<Uint8Array[] | null> {
+  ): Promise<OnchainSpend | null> {
     return new Promise((resolve, reject) => {
       const sub = subscribeToChainSpend({
         lnd: this.lnd,
@@ -277,7 +282,7 @@ export class LndOnchainAdapter implements OnchainSendBackend {
       sub.once('confirmation', (event: { transaction: string; vin: number }) => {
         clearTimeout(timer)
         sub.removeAllListeners()
-        resolve(witnessFromRawTx(event.transaction, event.vin))
+        resolve(spendFromRawTx(event.transaction, event.vin))
       })
       sub.once('error', (error: Error) => {
         clearTimeout(timer)
@@ -323,12 +328,12 @@ export class LndOnchainAdapter implements OnchainSendBackend {
   /**
    * LND's own `newAddress` RPC, so the reclaimed funds land back in the very
    * wallet `sendToChainAddress` funded the HTLC out of. The default format
-   * (`p2wpkh`) is left alone: nothing here needs taproot, and asking for it
-   * costs an extra `listAccounts` round-trip plus a hard failure on LND 0.14.5
-   * and below, which have no p2tr support.
+   * (`p2wpkh`) is left alone unless taproot is asked for: that costs an extra
+   * `listAccounts` round-trip plus a hard failure on LND 0.14.5 and below,
+   * which have no p2tr support.
    */
-  async newReceiveAddress(): Promise<string> {
-    const { address } = await createChainAddress({ lnd: this.lnd })
+  async newReceiveAddress(options?: { taproot?: boolean }): Promise<string> {
+    const { address } = await createChainAddress({ lnd: this.lnd, ...(options?.taproot ? { format: 'p2tr' } : {}) })
     return address
   }
 

@@ -18,6 +18,7 @@ import {
   arkadeClaimTimeLeft,
   evaluateOnchainSendFunding,
   expiryBeforeClaimDeadline,
+  htlcRefundOpensAt,
   lockupExpiryFloor,
 } from './onchainSend.js'
 import { paymentHashFromPreimage } from './preimage.js'
@@ -36,6 +37,7 @@ export interface OnchainSendPlanRow {
   payoutSats: number
   refundLocktime: number
   htlcLocktime: number
+  htlcRefundDelay?: number | null
   minConfirmations: number
   onchainLockupValue: number | null
   fundingTxid: string | null
@@ -67,7 +69,11 @@ export interface OnchainSendReads {
   /** Outputs at this swap's own HTLC address. */
   payoutOutputs(): Promise<readonly { txid: string; vout: number; valueSats: number }[]>
   /** The spend of our HTLC output, or null while it is unspent. */
-  spend(): Promise<{ preimage: Uint8Array | null } | null>
+  /** `covenantRefund`: a spend through a refund covenant, which anyone may broadcast and which pays the solver. */
+  spend(): Promise<{
+    preimage: Uint8Array | null
+    covenantRefund?: { txid: string; confirmed: boolean }
+  } | null>
   fundingOutcome(): Promise<OnchainTxOutcome>
   /** The best outcome among our own earlier refund attempts. */
   refundOutcome(): Promise<{ outcome: OnchainTxOutcome; txid: string | null }>
@@ -137,7 +143,7 @@ export const lockupShortfall = (row: OnchainSendPlanRow, held: number): string |
 const whenQuoted = async (row: OnchainSendPlanRow, reads: OnchainSendReads): Promise<OnchainSendAction> => {
   const lockup = await reads.lockups()
   const expiresTooSoon = reads.checksLockupExpiry()
-    ? expiryBeforeClaimDeadline(lockup.spendable, row.htlcLocktime)
+    ? expiryBeforeClaimDeadline(lockup.spendable, htlcRefundOpensAt(row))
     : null
   return judgeClientLockup(lockup, {
     amountSats: row.amountSats,
@@ -148,7 +154,7 @@ const whenQuoted = async (row: OnchainSendPlanRow, reads: OnchainSendReads): Pro
     refusal:
       expiresTooSoon === null
         ? null
-        : `lockup expires at ${expiresTooSoon}, before ${lockupExpiryFloor(row.htlcLocktime)} — the last moment ` +
+        : `lockup expires at ${expiresTooSoon}, before ${lockupExpiryFloor(htlcRefundOpensAt(row))} — the last moment ` +
           'a claim answering this swap could still need it',
   })
 }
@@ -189,7 +195,7 @@ const whenAwaitingClaim = async (row: OnchainSendPlanRow, reads: OnchainSendRead
 
   // A spend that is not a matching claim is most likely our own refund. Either way a human looks.
   const preimage = matchingPreimage(row, spend)
-  if (preimage === null) return fail(ONCHAIN_FOREIGN_SPEND)
+  if (preimage === null) return spend.covenantRefund ? { do: 'start_refund' } : fail(ONCHAIN_FOREIGN_SPEND)
   // TLA+ F7: after downtime the claim may be on chain with the deadline nearly spent. Claiming anyway is
   // the only recourse and collects in full if it lands, so the row moves on; someone is told of the squeeze.
   const timeLeft = arkadeClaimTimeLeft(row.refundLocktime, reads.now())
@@ -204,18 +210,21 @@ const whenAwaitingClaim = async (row: OnchainSendPlanRow, reads: OnchainSendRead
 }
 
 const waitForClaim = async (row: OnchainSendPlanRow, reads: OnchainSendReads): Promise<OnchainSendAction> => {
-  if (reads.now() >= row.htlcLocktime + HTLC_REFUND_MTP_MARGIN) return { do: 'start_refund' }
+  if (reads.now() >= htlcRefundOpensAt(row) + HTLC_REFUND_MTP_MARGIN) return { do: 'start_refund' }
   const { fundStartedAt } = row
   const fundingLooksStuck = fundStartedAt !== null && reads.now() - fundStartedAt >= FUNDING_STUCK_ALERT_SECONDS
   if (fundStartedAt === null || !fundingLooksStuck) return WAIT
   if ((await reads.fundingOutcome()) === 'confirmed') return WAIT
-  // A confirm past refund_locktime pays both sides, and only a human can bump or CPFP it.
+  // A confirm past refund_locktime pays both sides, and only a human can bump or CPFP it. A CSV refund
+  // opens `htlcRefundDelay` after the confirm, so that fill has to land that much sooner.
+  const confirmBy = row.refundLocktime - (row.htlcRefundDelay ?? 0)
   return {
     do: 'wait',
     alert:
       `funding ${row.fundingTxid} unconfirmed ${reads.now() - fundStartedAt}s after broadcast — ` +
-      `bump or CPFP before refund_locktime ${row.refundLocktime} (the client reclaims the Arkade lockup ` +
-      `after it, so a later confirm pays both sides); htlc_locktime ${row.htlcLocktime}`,
+      `bump or CPFP before ${confirmBy} (the client reclaims the Arkade lockup at refund_locktime ` +
+      `${row.refundLocktime}, so a confirm our refund cannot follow in time pays both sides); ` +
+      `htlc_locktime ${row.htlcLocktime}`,
   }
 }
 
@@ -237,7 +246,11 @@ const whenRefundingOnchain = async (row: OnchainSendPlanRow, reads: OnchainSendR
   const spend = await reads.spend()
   if (spend === null) return { do: 'push_refund' }
   const preimage = matchingPreimage(row, spend)
-  return preimage === null ? fail(ONCHAIN_FOREIGN_SPEND) : { do: 'record_claim', preimage }
+  if (preimage !== null) return { do: 'record_claim', preimage }
+  const { covenantRefund } = spend
+  if (!covenantRefund) return fail(ONCHAIN_FOREIGN_SPEND)
+  // Unconfirmed, a claim can still replace it.
+  return covenantRefund.confirmed ? { do: 'record_refund', txid: covenantRefund.txid } : WAIT
 }
 
 /** What to do when this tick's refund could not be built or would not relay. */

@@ -9,6 +9,8 @@ import type {
   DepositKind,
   RebalanceBackend,
   RebalanceDeposit,
+  RebalanceFundingCheck,
+  RebalanceOutpoint,
   RebalancePolicy,
   RebalancePool,
   RebalanceTransfer,
@@ -32,9 +34,28 @@ export interface RebalanceSource {
   pinPendingInputs(row: RebalanceTransfer): () => void
   inputsAbsent(rows: readonly RebalanceTransfer[]): Promise<ReadonlySet<string>>
   submit(row: RebalanceTransfer): Promise<string>
-  reconcile(row: RebalanceTransfer): Promise<{ state: 'unknown' | 'submitted' | 'refunded'; fundingTxid?: string }>
+  reconcile(
+    row: RebalanceTransfer,
+    verifyWalletForfeit?: boolean,
+  ): Promise<{
+    state: 'unknown' | 'submitted' | 'refunded'
+    fundingTxid?: string
+    fundingCheck?: Omit<RebalanceFundingCheck, 'checkedAt'>
+    walletForfeitInputVerified?: boolean
+  }>
   close?(): Promise<void>
 }
+
+export class RebalanceWalletStopped extends Error {
+  constructor(
+    error: Error,
+    readonly forfeitInput: RebalanceOutpoint,
+  ) {
+    super(error.message, { cause: error })
+  }
+}
+
+export type FailedSendRecoveryStatus = 'available' | 'wallet-proof-missing'
 
 interface RebalanceDeps {
   store: RebalanceStore
@@ -401,6 +422,9 @@ export class RebalanceService {
     } catch (error) {
       row.state = 'needs_reconciliation'
       row.error = error instanceof Error ? error.message : String(error)
+      row.submissionError = row.error
+      if (row.deposit.kind === 'onchain' && error instanceof RebalanceWalletStopped)
+        row.failedSendWalletInput = error.forfeitInput
       row.updatedAt = this.now()
       await this.deps.store.save(row)
       this.notice(
@@ -418,6 +442,57 @@ export class RebalanceService {
       row.updatedAt = this.now()
       await this.deps.store.save(row)
       return row
+    })
+  }
+
+  failedSendRecoveryStatus(row: RebalanceTransfer): FailedSendRecoveryStatus | undefined {
+    if (
+      !this.holds.has(row.id) ||
+      row.state !== 'needs_reconciliation' ||
+      row.deposit.kind !== 'onchain' ||
+      row.chargedAt === undefined ||
+      row.fundingTxid !== undefined ||
+      row.creditedSats !== undefined ||
+      !row.inputs.length
+    )
+      return
+    const input = row.failedSendWalletInput
+    return input && row.inputs.some(({ txid, vout }) => txid === input.txid && vout === input.vout)
+      ? 'available'
+      : 'wallet-proof-missing'
+  }
+
+  async resolveFailedSend(id: string): Promise<RebalanceTransfer> {
+    return this.serialise(async () => {
+      const row = await this.deps.store.get(id)
+      if (row?.state === 'failed' && row.failedSendResolution) return row
+      const status = row && this.failedSendRecoveryStatus(row)
+      if (!row || this.stopped || !status)
+        throw new Error('Failed-send recovery is unavailable for this transfer. Refresh its status.')
+      if (status === 'wallet-proof-missing' || !row.failedSendWalletInput)
+        throw new Error(
+          'The solver has no wallet record that proves this send stopped before submitting signatures. The source funds remain reserved.',
+        )
+      const observed = await this.deps.source.reconcile(row, true)
+      const check = observed.fundingCheck
+      if (
+        observed.state !== 'unknown' ||
+        observed.fundingTxid !== undefined ||
+        observed.walletForfeitInputVerified !== true ||
+        !check ||
+        check.matchingOutputs !== 0 ||
+        check.sourceInputsFound !== row.inputs.length ||
+        check.sourceInputsUnspent !== row.inputs.length
+      )
+        throw new Error('Current funding evidence prevents resolution. Refresh the transfer status.')
+      const resolved = await this.deps.store.resolveFailedSend(row, {
+        kind: 'arkade-wallet-stopped-before-forfeits',
+        confirmedAt: this.now(),
+        forfeitInput: row.failedSendWalletInput,
+      })
+      if (!resolved) throw new Error('The transfer changed while checking the failed send. Refresh its status.')
+      this.release(id)
+      return resolved
     })
   }
 
@@ -472,6 +547,7 @@ export class RebalanceService {
         poolError = error instanceof Error ? error.message : String(error)
       }
       for (const row of await this.deps.store.active()) {
+        if (row.state === 'needs_reconciliation' && row.error) row.submissionError ??= row.error
         let receiptError: string | undefined
         try {
           const pool = pools.find((pool) => pool.id === row.poolId)
@@ -484,6 +560,8 @@ export class RebalanceService {
             row.state = 'completed'
             row.creditedSats = creditedSats
             delete row.error
+            delete row.submissionError
+            delete row.fundingCheck
             row.updatedAt = this.now()
             await this.deps.store.save(row)
             this.terminalPins.set(row.id, row)
@@ -506,6 +584,8 @@ export class RebalanceService {
               throw new Error('invalid source reconciliation transaction id')
             row.fundingTxid = observed.fundingTxid
             row.state = 'pending'
+            delete row.fundingCheck
+            delete row.submissionError
             if (!receiptError) delete row.error
             await this.deps.store.save({ ...row, updatedAt: this.now() })
             this.holdPending(row)
@@ -515,12 +595,23 @@ export class RebalanceService {
               )
           } else if (observed.state === 'refunded') {
             row.state = 'refunded'
+            delete row.fundingCheck
+            delete row.submissionError
             row.updatedAt = this.now()
             await this.deps.store.save(row)
             this.terminalPins.set(row.id, row)
             this.notice(
               `↩️ *Rebalance refunded*\n${transferLine(row)}\nThe source refund was observed in Arkade; the destination was not credited. Fees may still apply.`,
             )
+          } else if (
+            observed.state === 'unknown' &&
+            observed.fundingCheck &&
+            row.state === 'needs_reconciliation' &&
+            row.deposit.kind === 'onchain'
+          ) {
+            const checkedAt = this.now()
+            row.fundingCheck = { ...observed.fundingCheck, checkedAt }
+            await this.deps.store.save({ ...row, updatedAt: checkedAt })
           } else if (row.error) await this.deps.store.save({ ...row, updatedAt: this.now() })
         } catch (error) {
           const sourceError = error instanceof Error ? error.message : String(error)

@@ -96,6 +96,18 @@ describe('a consumer corridor joins the shipped registry', () => {
     expect([served.has('example-v1'), served.has('example-v2')]).toEqual([true, true])
   })
 
+  it('never serves a withheld version, listed or defaulted', () => {
+    const withheld = new Set(['example-v1'])
+    const base = corridorFor('arkade:BTC->example:BTC', 'EXAMPLE')
+    const injected = { ...base, descriptor: { ...base.descriptor, contractVersions: ['example-v1', 'example-v2'] } }
+    for (const served of [
+      servedContractVersions(null, [injected], withheld),
+      servedContractVersions(['example-v1', 'example-v2'], [], withheld),
+    ]) {
+      expect([served.has('example-v1'), served.has('example-v2')]).toEqual([false, true])
+    }
+  })
+
   it('cannot shadow a built-in env stem either', () => {
     // A duplicate stem darkens a corridor the operator did not name, because
     // `<STEM>_ENABLED=false` would hit both.
@@ -118,6 +130,6 @@ describe('createServices exposes the extension point', () => {
     expect(servicesSource).toContain('const extraCorridors = opts?.corridors ?? []')
     expect(servicesSource).toContain('corridorSetFromDeps({ ...shared, assetRfqMarkets: serving }, extraCorridors)')
     expect(servicesSource).toContain('readerSetFromDeps({ ...shared, assetRfqMarkets: readable }, extraCorridors)')
-    expect(servicesSource).toContain('servedContractVersions(livePolicy.rfqContractVersions, extraCorridors)')
+    expect(servicesSource).toContain('servedContractVersions(livePolicy.rfqContractVersions, extraCorridors, withheld)')
   })
 })
