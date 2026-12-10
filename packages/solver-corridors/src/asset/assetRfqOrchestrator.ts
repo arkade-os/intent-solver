@@ -199,7 +199,8 @@ const carrierTermsMoved = (read: ReceiveCarrierInventory, priced: Extract<Carrie
   read.verified.inputExpiryFloor.kind !== priced.inputExpiryFloor.kind ||
   read.verified.inputExpiryFloor.value !== priced.inputExpiryFloor.value
 
-/** Fill time kept between `valid_until` and the Taxi quote's expiry, which the Taxi enforces at submit. */
+/** Fill time kept between `valid_until` and the Taxi quote's expiry, which the Taxi enforces at submit:
+ * four 5 s round trips (settle's read, the fill request, the post-sign read, the submit) and 10 s of skew. */
 export const CARRIER_FILL_MARGIN_SECONDS = 30
 
 /** The longest a carrier quote may bind this solver's fill inputs. */
