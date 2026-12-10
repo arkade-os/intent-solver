@@ -459,7 +459,11 @@ const fillViaOperator = async (
   const ark = ctx.wallet.arkProvider
   const response = await journalled(graph, () => ark.submitTx(graph.arkTx, graph.checkpoints))
   const deps = { ark, signer: ctx.wallet.identity, serverKey: ctx.wallet.arkServerPublicKey, solverKeys: [solverKey] }
-  await finalizeDirectFill(deps, graph, response, owned)
+  await deadlined(
+    DIRECT_FILL_SEND_TIMEOUT_MS,
+    `the finalize of the fill ${response.arkTxid}`,
+    finalizeDirectFill(deps, graph, response, owned),
+  )
   return response.arkTxid
 }
 
