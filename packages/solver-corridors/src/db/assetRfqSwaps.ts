@@ -637,21 +637,35 @@ export class AssetRfqSwapStore extends BaseSwapStore<AssetRfqSwapRow, AssetRfqSw
 
   /** @see OfferFillStore.revertDirectFill */
   async revertDirectFill(proof: DirectFillParentProof): Promise<DirectFillRevert> {
-    const row = await this.findById(proof.id)
-    if (
-      !row ||
-      row.depositTxid !== proof.depositTxid ||
-      row.depositVout !== proof.depositVout ||
-      row.offerPkScript !== proof.offerPkScript
-    )
-      return 'unneeded'
-    if (await this.revertRejectedSubmit(proof.id)) return 'reverted'
-    if (row.state === 'filling' && row.fillPhase === 'submitting') return 'blocked'
-    if (row.state !== 'stuck' || row.fillTxid !== null) return 'unneeded'
-    // A carrier fill answers through its own adapter, and a successor holding the script keeps it.
-    const carrier = await this.driver.get<Raw>(sql.carrierAttemptById, [proof.id])
-    if (carrier?.carrier_attempt != null || (await this.findLiveByOfferScript(row.offerPkScript))) return 'unneeded'
-    return (await this.repairStuckDirectFill(proof)) ? 'reverted' : 'blocked'
+    let from: AssetRfqSwapState | undefined
+    // One transaction, as `resolveDirectFill` below: the carrier and successor lookups decide the
+    // repair, and the move and its event go together. On D1 `transaction` is a pass-through.
+    const outcome = await this.driver.transaction(async (): Promise<DirectFillRevert> => {
+      const row = await this.findById(proof.id)
+      if (
+        !row ||
+        row.depositTxid !== proof.depositTxid ||
+        row.depositVout !== proof.depositVout ||
+        row.offerPkScript !== proof.offerPkScript
+      )
+        return 'unneeded'
+      // Inline rather than through `revertFilling`, whose announcement would precede this commit.
+      if ((await this.driver.run(sql.revertFilling, [this.now(), proof.id, 'submitting'])).changes === 1) {
+        await this.recordEvent(proof.id, 'filling', 'funded', null)
+        from = 'filling'
+        return 'reverted'
+      }
+      if (row.state === 'filling' && row.fillPhase === 'submitting') return 'blocked'
+      if (row.state !== 'stuck' || row.fillTxid !== null) return 'unneeded'
+      // A carrier fill answers through its own adapter, and a successor holding the script keeps it.
+      const carrier = await this.driver.get<Raw>(sql.carrierAttemptById, [proof.id])
+      if (carrier?.carrier_attempt != null || (await this.findLiveByOfferScript(row.offerPkScript))) return 'unneeded'
+      if (!(await this.repairStuckDirectFill(proof))) return 'blocked'
+      from = 'stuck'
+      return 'reverted'
+    })
+    if (from) announceTransition(this.onTransition, proof.id, from, 'funded')
+    return outcome
   }
 
   /** @see OfferFillStore.repairStuckDirectFill */
@@ -665,7 +679,6 @@ export class AssetRfqSwapStore extends BaseSwapStore<AssetRfqSwapRow, AssetRfqSw
     ])
     if (result.changes !== 1) return false
     await this.recordEvent(proof.id, 'stuck', 'funded', null)
-    announceTransition(this.onTransition, proof.id, 'stuck', 'funded')
     return true
   }
 

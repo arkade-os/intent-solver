@@ -199,9 +199,34 @@ for (const kind of ['public', 'rfq'] as const) {
         const table = kind === 'public' ? 'offer_fill' : 'asset_rfq_swap'
         await driver.run(`UPDATE ${table} SET fill_phase = 'selecting' WHERE id = ?`, [proof.id])
         expect(await store.markSubmitting(proof.id)).toBe(true)
-        vi.spyOn(store, 'revertRejectedSubmit').mockResolvedValue(false)
+        const run = driver.run.bind(driver)
+        const spy = vi
+          .spyOn(driver, 'run')
+          .mockImplementation((sql, params) =>
+            sql.startsWith('UPDATE') ? Promise.resolve({ changes: 0 }) : run(sql, params),
+          )
         expect(await store.revertDirectFill(proof)).toBe('blocked')
-        vi.mocked(store.revertRejectedSubmit).mockRestore()
+        spy.mockRestore()
+      }))
+    it('rolls back the stuck repair when its audit insert fails', () =>
+      fixture(async (store, driver) => {
+        const table = kind === 'public' ? 'offer_fill' : 'asset_rfq_swap'
+        await driver.run(`UPDATE ${table} SET fill_phase = 'selecting' WHERE id = ?`, [proof.id])
+        expect(await store.markSubmitting(proof.id)).toBe(true)
+        await store.fail(proof.id, 'filling', 'lost reply')
+        store.onTransition = vi.fn()
+        const before = await events(driver)
+        const run = driver.run.bind(driver)
+        const spy = vi
+          .spyOn(driver, 'run')
+          .mockImplementation((sql, params) =>
+            sql.startsWith('INSERT INTO') ? Promise.reject(new Error('audit failed')) : run(sql, params),
+          )
+        await expect(store.revertDirectFill(proof)).rejects.toThrow('audit failed')
+        spy.mockRestore()
+        expect(await store.findById(proof.id)).toMatchObject({ state: 'stuck', fillTxid: null })
+        expect(await events(driver)).toEqual(before)
+        expect(store.onTransition).not.toHaveBeenCalled()
       }))
     it('keeps generic stuck lifecycle edges closed', () =>
       fixture(async (store) => {

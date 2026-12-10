@@ -322,12 +322,17 @@ export class OfferFillStore {
   }
 
   private async revertFilling(id: string, phase: FillPhase): Promise<boolean> {
+    if (!(await this.writeRevertFilling(id, phase))) return false
+    announceTransition(this.onTransition, id, 'filling', 'fillable')
+    return true
+  }
+
+  /** The write alone, for the caller that is already in a transaction and announces after it commits. */
+  private async writeRevertFilling(id: string, phase: FillPhase): Promise<boolean> {
     const result = await this.driver.run(sql.revertFilling, [this.now(), id, phase])
-    if (result.changes === 1) {
-      await this.recordEvent(id, 'filling', 'fillable', null)
-      announceTransition(this.onTransition, id, 'filling', 'fillable')
-    }
-    return result.changes === 1
+    if (result.changes !== 1) return false
+    await this.recordEvent(id, 'filling', 'fillable', null)
+    return true
   }
 
   /** The deposit was spent elsewhere — exactly what `lost` already means here.
@@ -356,20 +361,32 @@ export class OfferFillStore {
   /** The one exception to {@link markSubmitting}'s rule, on the journal's durable proof that the
    * latched attempt reached nothing remote. Scoped to its own outpoint and script. */
   async revertDirectFill(proof: DirectFillParentProof): Promise<DirectFillRevert> {
-    const row = await this.findById(proof.id)
-    if (
-      !row ||
-      row.offerTxid !== proof.depositTxid ||
-      row.offerVout !== proof.depositVout ||
-      row.offerPkScript !== proof.offerPkScript
-    )
-      return 'unneeded'
-    if (await this.revertRejectedSubmit(proof.id)) return 'reverted'
-    if (row.state === 'filling' && row.fillPhase === 'submitting') return 'blocked'
-    if (row.state !== 'stuck' || row.fillTxid !== null) return 'unneeded'
-    // Parked for an outcome this proof says never existed; a successor holding the deposit keeps it.
-    if (await this.findLiveByOutpoint(row.offerTxid, row.offerVout)) return 'unneeded'
-    return (await this.repairStuckDirectFill(proof)) ? 'reverted' : 'blocked'
+    let from: OfferFillState | undefined
+    // One transaction, as the outcome resolver below: the successor lookup decides the repair, and
+    // the move and its event go together. On D1, where `transaction` is a pass-through, best effort.
+    const outcome = await this.driver.transaction(async (): Promise<DirectFillRevert> => {
+      const row = await this.findById(proof.id)
+      if (
+        !row ||
+        row.offerTxid !== proof.depositTxid ||
+        row.offerVout !== proof.depositVout ||
+        row.offerPkScript !== proof.offerPkScript
+      )
+        return 'unneeded'
+      if (await this.writeRevertFilling(proof.id, 'submitting')) {
+        from = 'filling'
+        return 'reverted'
+      }
+      if (row.state === 'filling' && row.fillPhase === 'submitting') return 'blocked'
+      if (row.state !== 'stuck' || row.fillTxid !== null) return 'unneeded'
+      // Parked for an outcome this proof says never existed; a successor holding the deposit keeps it.
+      if (await this.findLiveByOutpoint(row.offerTxid, row.offerVout)) return 'unneeded'
+      if (!(await this.repairStuckDirectFill(proof))) return 'blocked'
+      from = 'stuck'
+      return 'reverted'
+    })
+    if (from) announceTransition(this.onTransition, proof.id, from, 'fillable')
+    return outcome
   }
 
   /** The scoped `stuck` edge out: the restart park undone, never a fill outcome. */
@@ -383,7 +400,6 @@ export class OfferFillStore {
     ])
     if (result.changes !== 1) return false
     await this.recordEvent(proof.id, 'stuck', 'fillable', null)
-    announceTransition(this.onTransition, proof.id, 'stuck', 'fillable')
     return true
   }
 
