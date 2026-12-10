@@ -145,6 +145,7 @@ const unspentRecovery = (
   ark: ReturnType<typeof arkHolding>,
   now: () => number,
   onError: (key: string, error: unknown) => void,
+  arkTimeoutMs?: number,
 ) =>
   createDirectFillRecovery({
     attempts,
@@ -156,6 +157,7 @@ const unspentRecovery = (
     serverUnrollScript: unroll,
     now,
     onError,
+    arkTimeoutMs,
   })
 
 describe('durable direct-fill attempts', () => {
@@ -718,6 +720,37 @@ describe('durable direct-fill attempts', () => {
     expect(onError).toHaveBeenCalledOnce()
     // The signing error belonged to the original graph, which is no longer the one being probed.
     expect((await recovery.diagnostics()).attempts[0]?.error).toBeNull()
+  })
+
+  it('starts no second conflict submission while the first POST is still outstanding', async () => {
+    const { db } = database()
+    const pins = createReservationLedger()
+    const store = await DirectFillAttempts.open(db, pins, 'wallet', script, () => 1_000)
+    const ark = arkHolding(await pendingDirected(store))
+    const answer = ark.submitTx.getMockImplementation()!
+    let reply: (() => void) | undefined
+    ark.submitTx.mockImplementation(
+      (raw, checkpoints) =>
+        new Promise((resolve, reject) => {
+          reply = () => void answer(raw, checkpoints).then(resolve, reject)
+        }),
+    )
+    const onError = vi.fn()
+    const recovery = unspentRecovery(store, ark, () => 2_000, onError, 20)
+    await recovery.sweep()
+    expect(ark.submitTx).toHaveBeenCalledOnce()
+    const sent = (await store.list())[0]!
+    expect(sent.phase).toBe('cancelling')
+
+    await recovery.sweep()
+    expect(ark.submitTx).toHaveBeenCalledOnce()
+    expect(onError).toHaveBeenLastCalledWith('offer:row', new Error('arkd submitTx is still outstanding'))
+    expect((await store.list())[0]).toEqual(sent)
+    expect(pins.reserved().size).toBe(1)
+
+    reply!()
+    await recovery.sweep()
+    expect(ark.submitTx).toHaveBeenCalledTimes(2)
   })
 
   it('drops a cached signing error once its attempt is no longer unresolved', async () => {
