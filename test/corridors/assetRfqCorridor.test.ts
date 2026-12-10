@@ -482,7 +482,9 @@ describe('profile.carrier through the corridor', () => {
     const outcome = await corridor.quote(carrierRequest({ mode: 'recycle', quote_id: 'q-1' }), V2)
     expect(outcome.kind).toBe('quote')
     expect(carrierOf(outcome)).toMatchObject({ mode: 'recycle', quote_id: 'q-1', loan_sats: '329', priced_sats: '1' })
-    expect((await store.get('swap-1')).validUntil).toBe(1_040 - CARRIER_FILL_MARGIN_SECONDS)
+    const clamped = 1_040 - CARRIER_FILL_MARGIN_SECONDS
+    expect(outcome.payload).toMatchObject({ valid_until: clamped, profile: { carrier: { expires_at: clamped } } })
+    expect((await store.get('swap-1')).validUntil).toBe(clamped)
   })
 
   it.each([
