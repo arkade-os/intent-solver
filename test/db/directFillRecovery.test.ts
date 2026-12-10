@@ -160,6 +160,17 @@ for (const kind of ['public', 'rfq'] as const) {
         })
         expect(await store.revertDirectFill(proof)).toBe(false)
       }))
+    // The sweep runs beside the corridor's own recovery of this row, which parks it stuck.
+    it('leaves a parent the corridor already parked, and one a later attempt has latched', () =>
+      fixture(async (store, driver) => {
+        const table = kind === 'public' ? 'offer_fill' : 'asset_rfq_swap'
+        await driver.run(`UPDATE ${table} SET fill_phase = 'selecting' WHERE id = ?`, [proof.id])
+        expect(await store.revertDirectFill(proof)).toBe(false)
+        expect(await store.markSubmitting(proof.id)).toBe(true)
+        await store.fail(proof.id, 'filling', 'lost reply')
+        expect(await store.revertDirectFill(proof)).toBe(false)
+        expect(await store.findById(proof.id)).toMatchObject({ state: 'stuck' })
+      }))
     it('keeps generic stuck lifecycle edges closed', () =>
       fixture(async (store) => {
         await store.fail(proof.id, 'filling', 'lost reply')
