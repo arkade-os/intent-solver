@@ -324,22 +324,25 @@ beforeAll(async () => {
   const buyerAddress = await buyer.wallet.getAddress()
   const swapDbPath = join(workdir, 'solver-swaps.sqlite')
   const admin = await AdminStore.open(betterSqliteDriver(swapDbPath))
-  await admin.putMarket({
-    ...DEFAULT_SERVING,
-    symbol: 'ARFQ',
-    base: null,
-    quote: assetId,
-    baseDecimals: 8,
-    quoteDecimals: 0,
-    feedUrl: await feedServer(),
-    pricePath: '/price',
-    toleranceBps: 0,
-    feeBps: 0,
-    sellBase: { min: 1n, max: 1_000_000_000n },
-    buyBase: { min: 1n, max: 1_000_000_000n },
-    enabled: true,
-  })
-  await admin.close()
+  try {
+    await admin.putMarket({
+      ...DEFAULT_SERVING,
+      symbol: 'ARFQ',
+      base: null,
+      quote: assetId,
+      baseDecimals: 8,
+      quoteDecimals: 0,
+      feedUrl: await feedServer(),
+      pricePath: '/price',
+      toleranceBps: 0,
+      feeBps: 0,
+      sellBase: { min: 1n, max: 1_000_000_000n },
+      buyBase: { min: 1n, max: 1_000_000_000n },
+      enabled: true,
+    })
+  } finally {
+    await admin.close()
+  }
   const solverFunding = await arkade.ctx.wallet.send({
     address: solverAddress,
     amount: 40_000,
