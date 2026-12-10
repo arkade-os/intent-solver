@@ -23,7 +23,8 @@
  * minus its 2-byte prefix", and `user` is the cancel path's signer). They come
  * from the client because they ARE the client — the covenant pins the fill's
  * output to that script, which is what makes the swap trustless for it.
- * On a carrier RFQ that script is the Taxi's receive covenant, paying the payee.
+ * On a recycle or recycle_receiver RFQ that script is the Taxi's receive
+ * covenant, paying the payee; a purchase keeps the client's own script.
  */
 
 import { z } from 'zod'
