@@ -28,7 +28,7 @@ import {
 } from './assetRfqTaxiProof.js'
 import { createCarrierConflictCanceller, type CarrierConflictStore } from './assetRfqTaxiCancel.js'
 import { createCarrierFillRebuilder } from './assetRfqTaxiRebuild.js'
-import { normalizeTaxiUrl, type TaxiUrlPolicy } from './taxiUrlGuard.js'
+import { normalizeTaxiUrl, TaxiRateLimitedError, type TaxiUrlPolicy } from './taxiUrlGuard.js'
 
 export interface TaxiCarrierFillComposition {
   /** Only a row naming no Taxi of its own needs it. */
@@ -52,6 +52,17 @@ export interface TaxiCarrierFillComposition {
   serverKey: () => Uint8Array
   now: () => number
   unanswered?: Iterable<string>
+}
+
+/**
+ * The client reports a refusal by its own fetch and a failed response read after the POST under one
+ * code, so only the limiter's own cause proves nothing was sent.
+ */
+const refusedBeforeSending = (error: unknown): boolean => {
+  for (let at: unknown = error, depth = 0; at instanceof Error && depth < 4; at = at.cause, depth += 1) {
+    if (at instanceof TaxiRateLimitedError) return true
+  }
+  return false
 }
 
 /** Keyed on the row's MODE, never on URL equality: a named Taxi spelling `TAXI_URL` is still a payer's input. */
@@ -125,7 +136,12 @@ export const completeTaxiReceiveCarrier = (
             `carrier fill ${row.id} is bound to ${String(attempt.snapshot.provider)}, not ${taxi.provider}`,
           )
         }
-        await taxi.fills.submitFill(request)
+        try {
+          await taxi.fills.submitFill(request)
+        } catch (error) {
+          if (!refusedBeforeSending(error)) throw error
+          throw new CarrierReplayUnsentError(`carrier fill ${row.id} was not replayed: ${messageOf(error)}`)
+        }
       },
       cancel: createCarrierConflictCanceller({
         store: deps.store,

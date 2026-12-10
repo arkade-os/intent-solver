@@ -49,6 +49,7 @@ import {
   completeTaxiReceiveCarrier,
   taxiReceiveCarrierObserverFor,
 } from '@arkade-os/solver-app/ops/assetRfqTaxiAdapter.js'
+import { TaxiRateLimitedError } from '@arkade-os/solver-app/ops/taxiUrlGuard.js'
 import type { CarrierAttempt } from '@arkade-os/solver-corridors/db/carrierAttempt.js'
 
 const seed = (n: number) => new Uint8Array(32).fill(n)
@@ -731,6 +732,60 @@ describe('the carrier fill settle', () => {
     await timesOut('getPendingTxs', cancelling)
     expect((await store.readCarrierAttempt('row'))!.binding!.conflict).toEqual(cancelling.binding!.conflict)
     expect(pins.heldFor('row')).toHaveLength(1)
+    await store.close()
+  })
+
+  it('keeps the replay token for a refusal before the POST, and spends it for a failure after one', async () => {
+    const { store } = await submitted()
+    const replayUnder = async (fetchImpl: typeof fetch) => {
+      vi.stubGlobal('fetch', fetchImpl)
+      try {
+        return await completeTaxiReceiveCarrier({} as never, {
+          taxiUrl: 'https://taxi.example',
+          policy: { isMainnet: false, allowPrivate: true },
+          store,
+          chain: { getVtxos: async () => ({ vtxos: [] }), getVirtualTxs: async () => ({ txs: [] }) } as never,
+          pins: createCarrierPinLedger(),
+          coins: async () => [],
+          reserved: () => new Set(),
+          reserve: () => () => {},
+          wallet: {} as never,
+          identity: solver,
+          operatorUrl: 'http://arkd.invalid',
+          dustSats: 330n,
+          offerHex: () => '00',
+          proceedsAddress: new ArkAddress(SERVER_KEY, solverKey, 'tark').encode(),
+          solverKeys: [me],
+          serverKey: () => SERVER_KEY,
+          now: () => 1_000,
+          unanswered: ['row'],
+        })
+          .reconcile(await store.get('row'))
+          .then(
+            () => undefined,
+            (error: unknown) => error,
+          )
+      } finally {
+        vi.unstubAllGlobals()
+      }
+    }
+    // The limiter lives inside the client's own fetch, so the client wraps it exactly like this.
+    const limited = await replayUnder(async () => {
+      throw new TaxiRateLimitedError('taxi host is rate-limited: taxi.example')
+    })
+    expect(limited).toBeInstanceOf(CarrierReplayUnsentError)
+
+    const lostReply = await replayUnder(
+      async () =>
+        new Response(
+          new ReadableStream({
+            start: (controller) => controller.error(new Error('connection reset while reading the reply')),
+          }),
+          { status: 200 },
+        ),
+    )
+    expect(lostReply).toBeInstanceOf(Error)
+    expect(lostReply).not.toBeInstanceOf(CarrierReplayUnsentError)
     await store.close()
   })
 

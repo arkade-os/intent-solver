@@ -6,6 +6,7 @@ import {
   guardedTaxiFetch,
   normalizeTaxiUrl,
   publicTaxiAddress,
+  TaxiRateLimitedError,
 } from '@arkade-os/solver-app/ops/taxiUrlGuard.js'
 
 const mainnet = { isMainnet: true, allowPrivate: false }
@@ -159,9 +160,13 @@ describe('a guarded Taxi fetch', () => {
     const global = new RateLimiter(2, 60, () => 0)
     const guarded = guardedTaxiFetch(base, new RateLimiter(1, 60, () => 0), { global })
     await guarded('https://a.example.com')
-    await expect(guarded('https://a.example.com')).rejects.toThrow('rate-limited: a.example.com')
+    const perHost = await guarded('https://a.example.com').catch((error: unknown) => error)
+    expect(perHost).toBeInstanceOf(TaxiRateLimitedError)
+    expect(String(perHost)).toContain('rate-limited: a.example.com')
     await guarded('https://b.example.com')
-    await expect(guarded('https://c.example.com')).rejects.toThrow('across every host')
+    const everyHost = await guarded('https://c.example.com').catch((error: unknown) => error)
+    expect(everyHost).toBeInstanceOf(TaxiRateLimitedError)
+    expect(String(everyHost)).toContain('across every host')
     expect(base).toHaveBeenCalledTimes(2)
   })
 })
