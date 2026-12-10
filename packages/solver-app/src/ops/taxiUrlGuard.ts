@@ -134,6 +134,11 @@ export const createPinnedTaxiFetch =
           reject(error instanceof Error ? error : new Error(String(error)))
         }
       })
+      // Node hands a 101 to 'upgrade', never to the callback above, and without a listener settles nothing.
+      outgoing.on('upgrade', (incoming, socket) => {
+        socket.destroy()
+        reject(new Error(`taxi response was a protocol upgrade: HTTP ${incoming.statusCode}`))
+      })
       outgoing.on('error', reject)
       outgoing.end(body)
     })

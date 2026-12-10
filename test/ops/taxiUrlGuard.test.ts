@@ -237,4 +237,25 @@ describe('the pinned Taxi fetch', () => {
       await new Promise<void>((resolve) => server.close(() => resolve()))
     }
   })
+
+  it('rejects a protocol upgrade and closes the socket Node hands over with it', async () => {
+    const { createServer } = await import('node:net')
+    let closed: Promise<unknown> | undefined
+    const server = createServer((socket) => {
+      closed = new Promise((resolve) => socket.once('close', resolve))
+      socket.once('data', () =>
+        socket.write('HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: upgrade\r\n\r\n'),
+      )
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const port = (server.address() as { port: number }).port
+    const pinnedFetch = createPinnedTaxiFetch(async () => ({ address: '127.0.0.1', family: 4 }))
+    try {
+      const sent = pinnedFetch(`http://taxi.example:${port}/v1/fills`, { method: 'POST', body: 'signed' })
+      await expect(sent).rejects.toThrow('protocol upgrade')
+      await closed
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
+  })
 })
