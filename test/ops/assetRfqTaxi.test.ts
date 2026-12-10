@@ -135,6 +135,13 @@ describe('the Taxi quote reader', () => {
     })
   })
 
+  it('asks for a wall-clock recovery minimum on a height-typed deployment', async () => {
+    await reader([]).resolve(request())
+    const expectations = vi.mocked(verifyReceiveQuote).mock.lastCall?.[0].expect
+    expect(expectations?.minRecoveryLocktime).toEqual({ kind: 'time', value: 1n })
+    expect(expectations?.minInputExpiryFloor).toMatchObject({ kind: 'height' })
+  })
+
   it('verifies against the wallet key of the moment, not the one captured when it was built', async () => {
     const rotated = hex.decode('44'.repeat(32))
     let live = serverKey
