@@ -30,9 +30,8 @@ import { poll } from '@arkade-os/solver-core/util/poll.js'
 import { openArkade, SETUP_TIMEOUT_MS, SWAP_TIMEOUT_MS, type E2eArkade } from './support/stack.js'
 
 let taxiUrl = 'http://localhost:8080'
-const relayUrl = process.env.E2E_NOSTR_RELAY_URL ?? 'ws://localhost:7777'
-const solverAdminPort = process.env.SOLVER_E2E_ADMIN_PORT ?? '8788'
-const solverAdmin = `http://127.0.0.1:${solverAdminPort}`
+let relayUrl = 'ws://localhost:7777'
+let solverAdminPort = '8788'
 let arkade: E2eArkade
 let solver: ArkadeContext
 let buyer: ArkadeContext
@@ -297,7 +296,7 @@ const waitForDaemon = async (): Promise<void> => {
   await poll(
     async () => {
       if (daemon.exitCode !== null) throw new Error(`solver exited ${daemon.exitCode}: ${daemonLog}`)
-      const health = await fetch(`${solverAdmin}/api/healthz`).then(
+      const health = await fetch(`http://127.0.0.1:${solverAdminPort}/api/healthz`).then(
         async (response) => (await response.json()) as { ok?: boolean },
         () => null,
       )
@@ -310,6 +309,8 @@ const waitForDaemon = async (): Promise<void> => {
 beforeAll(async () => {
   arkade = await openArkade()
   taxiUrl = process.env.TAXI_URL || taxiUrl
+  relayUrl = process.env.E2E_NOSTR_RELAY_URL ?? relayUrl
+  solverAdminPort = process.env.SOLVER_E2E_ADMIN_PORT ?? solverAdminPort
   const held = (await arkade.ctx.wallet.getBalance()).availableAssets?.find((entry) => BigInt(entry.amount) > 0n)
   if (!held) throw new Error('asset RFQ Taxi E2E requires the asset group to mint ARFQ first')
   assetId = held.assetId
