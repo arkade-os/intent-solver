@@ -622,14 +622,12 @@ describe('durable direct-fill attempts', () => {
     expect(onError.mock.calls[0]![1]).toBeInstanceOf(DirectFillUnfinalizableError)
     expect(ark.getPendingTxs).toHaveBeenCalledOnce()
     expect(ark.submitTx).not.toHaveBeenCalled()
-    expect((await recovery.diagnostics()).attempts[0]?.error).toMatch(/Missing signatures from/)
     clock = 2_000
     await recovery.sweep()
     expect(ark.submitTx).toHaveBeenCalledOnce()
     expect((await store.list())[0]?.phase).toBe('cancelling')
     expect(pins.reserved().size).toBe(1)
     expect(onError).toHaveBeenCalledOnce()
-    expect((await recovery.diagnostics()).attempts[0]?.error).toBeNull()
   })
 
   it('keeps a failed pending lookup fatal, even past the conflict bound', async () => {

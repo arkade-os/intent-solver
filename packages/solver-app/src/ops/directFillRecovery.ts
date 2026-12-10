@@ -57,8 +57,7 @@ export const DIRECT_FILL_ARK_TIMEOUT_MS = 30_000
 
 export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
   const now = deps.now ?? (() => Math.floor(Date.now() / 1000))
-  /** The recheck deadline AND the reason, which outlives the sweep that reported it: @see diagnostics */
-  const unfinalizable = new Map<string, { recheckAt: number; reason: string }>()
+  const unfinalizable = new Map<string, number>()
   const errors = new Map<string, string>()
   let running: Promise<void> | undefined
 
@@ -88,19 +87,16 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
     attempt: DirectFillAttempt,
     expected: readonly DirectFillOutpoint[],
   ): Promise<boolean> => {
-    const pending = unfinalizable.get(attempt.key)
-    if (pending !== undefined && now() < pending.recheckAt) return false
+    const recheckAt = unfinalizable.get(attempt.key)
+    if (recheckAt !== undefined && now() < recheckAt) return false
     try {
       const finalized = await recoverDirectFillGraph(graphDeps, attempt.graph!, expected, attempt.funding)
       unfinalizable.delete(attempt.key)
       return finalized
     } catch (error) {
       if (!(error instanceof DirectFillUnfinalizableError)) throw error
-      if (pending === undefined) deps.onError?.(attempt.key, error)
-      unfinalizable.set(attempt.key, {
-        recheckAt: now() + DIRECT_FILL_UNFINALIZABLE_RECHECK_SECONDS,
-        reason: messageOf(error),
-      })
+      if (recheckAt === undefined) deps.onError?.(attempt.key, error)
+      unfinalizable.set(attempt.key, now() + DIRECT_FILL_UNFINALIZABLE_RECHECK_SECONDS)
       return false
     }
   }
@@ -127,7 +123,6 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
   }
 
   const acknowledge = async (attempt: DirectFillAttempt): Promise<void> => {
-    unfinalizable.delete(attempt.key)
     // Neither sent anything a parent must hear about, beyond the latch it may still hold.
     if (attempt.phase === 'abandoned' || attempt.phase === 'rejected') {
       await revertLatchedParent(attempt)
@@ -175,7 +170,6 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
     if (conflictFinalized)
       return record(attempt, 'cancelled', validateDirectFillGraph(attempt.conflict!, attempt.funding).txid)
     if (attempt.phase === 'cancelling') {
-      unfinalizable.delete(attempt.key)
       await submitDirectFillConflict(graphDeps, attempt.conflict!, attempt.funding)
       return
     }
@@ -213,10 +207,7 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
       attempt.proceedsScript,
     )
     const next: DirectFillAttempt = { ...attempt, phase: 'cancelling', conflict }
-    if (await deps.attempts.change(attempt, next)) {
-      unfinalizable.delete(attempt.key)
-      await submitDirectFillConflict(graphDeps, conflict, attempt.funding)
-    }
+    if (await deps.attempts.change(attempt, next)) await submitDirectFillConflict(graphDeps, conflict, attempt.funding)
   }
 
   return {
@@ -248,7 +239,7 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
           phase: attempt.phase,
           ageSeconds: Math.max(0, now() - attempt.createdAt),
           heldInputs: attempt.funding.length,
-          error: errors.get(attempt.key) ?? unfinalizable.get(attempt.key)?.reason ?? null,
+          error: errors.get(attempt.key) ?? null,
         })),
       }
     },
