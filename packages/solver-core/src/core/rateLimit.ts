@@ -73,6 +73,12 @@ export class RateLimiter {
     return true
   }
 
+  /** Whether `take(key)` would succeed right now, consuming nothing. */
+  peek(key: string): boolean {
+    const window = this.windows.get(key)
+    return !window || this.now() - window.start >= this.windowSeconds || window.count < this.limit
+  }
+
   /** Drop expired windows; if none are expired, drop the oldest half. */
   private prune(now: number): void {
     for (const [key, window] of this.windows) {

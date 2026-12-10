@@ -223,10 +223,12 @@ export const guardedTaxiFetch =
   async (input, init) => {
     const target = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
     const host = stripRootDot(new URL(target).hostname)
-    if (!limiter.take(host)) throw new TaxiRateLimitedError(`taxi host is rate-limited: ${host}`)
+    // Probed before either charge, so a global refusal does not also spend this host's window.
+    if (!limiter.peek(host)) throw new TaxiRateLimitedError(`taxi host is rate-limited: ${host}`)
     if (options.global && !options.global.take('*')) {
       throw new TaxiRateLimitedError('taxi quote reads are rate-limited across every host')
     }
+    if (!limiter.take(host)) throw new TaxiRateLimitedError(`taxi host is rate-limited: ${host}`)
 
     const signal = AbortSignal.timeout(options.timeoutMs ?? TIMEOUT_MS)
     const response = await base(input, { ...init, redirect: 'error', signal })

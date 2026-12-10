@@ -169,6 +169,21 @@ describe('a guarded Taxi fetch', () => {
     expect(String(everyHost)).toContain('across every host')
     expect(base).toHaveBeenCalledTimes(2)
   })
+
+  it('leaves the host budget intact when the global one refuses, so its own window still serves', async () => {
+    const base = vi.fn<typeof fetch>(async () => new Response('{}'))
+    let now = 0
+    // The host window outlasts the global one, so only the global budget turns over below.
+    const global = new RateLimiter(1, 60, () => now)
+    const guarded = guardedTaxiFetch(base, new RateLimiter(2, 600, () => now), { global })
+    await guarded('https://a.example.com')
+    const refused = await guarded('https://a.example.com').catch((error: unknown) => error)
+    expect(String(refused)).toContain('across every host')
+    now = 60
+    const after = await guarded('https://a.example.com').catch((error: unknown) => error)
+    expect(after).toBeInstanceOf(Response)
+    expect(base).toHaveBeenCalledTimes(2)
+  })
 })
 
 describe('the pinned Taxi fetch', () => {
