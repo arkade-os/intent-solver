@@ -411,6 +411,8 @@ export interface TaxiCarrierComposition {
   tipHeight?: () => Promise<number>
   /** SSRF policy for request-named URLs; configured URLs are trusted separately. */
   policy: TaxiUrlPolicy
+  /** Shared with the settle and the replay, so funded reads and POSTs spend one per-host budget. */
+  clientFor?: (url?: string, budget?: TaxiBudget) => TaxiCarrierClient
 }
 
 /** Do not cache the chain tip: a newly mined block can invalidate the expiry floor. */
@@ -479,10 +481,8 @@ export const taxiClientCache = (deps: {
 
 export const taxiReceiveCarrier = async (deps: TaxiCarrierComposition): Promise<TaxiReceiveCarrierReader> =>
   createTaxiReceiveCarrierReader({
-    clientFor: taxiClientCache({
-      configuredUrl: deps.taxiUrl?.trim() || undefined,
-      policy: deps.policy,
-    }),
+    clientFor:
+      deps.clientFor ?? taxiClientCache({ configuredUrl: deps.taxiUrl?.trim() || undefined, policy: deps.policy }),
     trust: await deps.trust(),
     maxServiceFareSats: deps.maxServiceFareSats,
     coins: deps.coins,

@@ -12,6 +12,8 @@ import {
   type CarrierCoin,
   type CarrierOutpoint,
   type CarrierPinLedger,
+  type TaxiBudget,
+  type TaxiCarrierClient,
   type TaxiReceiveCarrierReader,
 } from './assetRfqTaxi.js'
 import {
@@ -52,6 +54,8 @@ export interface TaxiCarrierFillComposition {
   serverKey: () => Uint8Array
   now: () => number
   unanswered?: Iterable<string>
+  /** Shared with the reader, so funded reads and POSTs spend one per-host budget. */
+  clientFor?: (url?: string, budget?: TaxiBudget) => TaxiCarrierClient
 }
 
 /**
@@ -67,10 +71,10 @@ const refusedBeforeSending = (error: unknown): boolean => {
 
 /** Keyed on the row's MODE, never on URL equality: a named Taxi spelling `TAXI_URL` is still a payer's input. */
 export const carrierTaxiFor = (
-  deps: Pick<TaxiCarrierFillComposition, 'taxiUrl' | 'policy'>,
+  deps: Pick<TaxiCarrierFillComposition, 'taxiUrl' | 'policy' | 'clientFor'>,
 ): ((row: AssetRfqSwapRow) => CarrierTaxi) => {
   const configured = deps.taxiUrl?.trim() || undefined
-  const clientFor = taxiClientCache({ configuredUrl: configured, policy: deps.policy })
+  const clientFor = deps.clientFor ?? taxiClientCache({ configuredUrl: configured, policy: deps.policy })
   return (row) => {
     const terms = row.carrierTerms
     if (terms?.mode === 'recycle_receiver') {
@@ -209,9 +213,12 @@ export const taxiReceiveCarrierFor = async (args: {
   const reserved = () => ctx.reservations.reserved()
   const solverKeys = [hex.encode(await ctx.identity.xOnlyPublicKey())]
   const serverKey = () => ctx.wallet.arkServerPublicKey
+  // Built once here: a second cache would hand each host a second per-host fill budget.
+  const clientFor = taxiClientCache({ configuredUrl: args.taxiUrl.trim() || undefined, policy: args.policy })
   const reader = await taxiReceiveCarrier({
     taxiUrl: args.taxiUrl,
     policy: args.policy,
+    clientFor,
     trust: async () => ({
       dustSats: ctx.dustSats,
       vtxoMinAmount: ctx.vtxoMinSats,
@@ -231,6 +238,7 @@ export const taxiReceiveCarrierFor = async (args: {
   return completeTaxiReceiveCarrier(reader, {
     taxiUrl: args.taxiUrl,
     policy: args.policy,
+    clientFor,
     store: args.store,
     chain: ctx.wallet.indexerProvider,
     pins: args.pins,

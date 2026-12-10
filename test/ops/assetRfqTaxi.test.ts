@@ -7,7 +7,12 @@ import { describe, expect, it, vi } from 'vitest'
 import { MultisigTapscript, VtxoScript } from '@arkade-os/sdk'
 import { hex } from '@scure/base'
 import { verifyReceiveQuote } from '@arkade-taxi/client'
-import { carrierCoins, createTaxiReceiveCarrierReader } from '@arkade-os/solver-app/ops/assetRfqTaxi.js'
+import {
+  carrierCoins,
+  createTaxiReceiveCarrierReader,
+  taxiClientCache,
+} from '@arkade-os/solver-app/ops/assetRfqTaxi.js'
+import { carrierTaxiFor } from '@arkade-os/solver-app/ops/assetRfqTaxiAdapter.js'
 
 vi.mock('@arkade-taxi/client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@arkade-taxi/client')>()),
@@ -95,6 +100,19 @@ describe('the coins a carrier fill is offered', () => {
     expect(offered.map(({ txid }) => txid)).toEqual([coin(1).txid])
     expect(offered.map(({ txid }) => txid)).not.toContain(held.txid)
     expect(offered[0]!.script).toBe(hex.encode(tree.pkScript))
+  })
+})
+
+describe('the client a carrier host is reached through', () => {
+  const policy = { isMainnet: false, allowPrivate: true }
+  const named = 'https://payee-taxi.example'
+  const row = { id: 'row', carrierTerms: { mode: 'recycle_receiver', taxiUrl: named, taxiKey: OPERATOR } }
+
+  it('is one per host across the funded read and the POST, with admission kept apart', () => {
+    const clientFor = taxiClientCache({ policy })
+    const funded = clientFor(named, 'fill')
+    expect(carrierTaxiFor({ policy, clientFor })(row as never).fills).toBe(funded)
+    expect(clientFor(named, 'quote')).not.toBe(funded)
   })
 })
 
