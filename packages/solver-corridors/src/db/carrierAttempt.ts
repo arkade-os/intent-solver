@@ -63,11 +63,12 @@ const detachJson = (value: unknown, path: string): JsonValue => {
   if (proto !== Object.prototype && proto !== null) {
     throw new Error(`carrier attempt ${path} is a live instance, not a plain JSON object`)
   }
-  const copy: JsonObject = {}
-  for (const key of Object.keys(value as object).sort()) {
-    copy[key] = detachJson((value as Record<string, unknown>)[key], `${path}.${key}`)
-  }
-  return copy
+  // `copy[key] =` runs the prototype setter for an own `__proto__` key and loses it; `fromEntries` defines it.
+  return Object.fromEntries(
+    Object.keys(value as object)
+      .sort()
+      .map((key) => [key, detachJson((value as Record<string, unknown>)[key], `${path}.${key}`)]),
+  ) as JsonObject
 }
 
 export const detachJsonObject = (value: unknown, field: string): JsonObject => {

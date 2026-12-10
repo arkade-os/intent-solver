@@ -165,4 +165,18 @@ describe('an asset RFQ carrier attempt', () => {
     expect(() => detachJsonObject({ at: new Date() }, 'snapshot')).toThrow('live instance')
     expect(() => detachJsonObject({ n: 2 ** 53 }, 'snapshot')).toThrow('exactly representable')
   })
+
+  it('carries an own __proto__ key through the copy and back out of the store', async () => {
+    const parsed = JSON.parse('{"__proto__":{"evil":1},"quote":"q-1"}') as object
+    const copy = detachJsonObject(parsed, 'snapshot')
+    expect(Object.keys(copy)).toEqual(['__proto__', 'quote'])
+    expect(Object.getPrototypeOf(copy)).toBe(Object.prototype)
+    const store = await AssetRfqSwapStore.open(':memory:', () => 1_000)
+    await filling(store, 'g', recycle)
+    expect(await store.prepareCarrierAttempt('g', parsed)).toBe(true)
+    const stored = await attempt(store, 'g')
+    expect(stored.snapshot).toEqual(copy)
+    expect(await store.bindCarrierAttempt('g', stored, { graph: 'g' })).toBe(true)
+    await store.close()
+  })
 })
