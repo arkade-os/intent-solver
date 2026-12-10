@@ -124,10 +124,12 @@ describe('the Taxi quote reader', () => {
       coin(3, { expiresAtHeight: 1_499 }),
       coin(4, { expiresAtHeight: undefined, expiresAt: new Date(2_000_000 * 1000) }),
     ]
-    const inventory = await reader(coins, [`${coin(2).txid}:0`]).available(request())
+    const { inventory, verified } = await reader(coins, [`${coin(2).txid}:0`]).available(request())
     expect(inventory.get(ASSET)).toBe(7n)
     // One coin left once the reservation, the low expiry and the wrong locktime domain are out.
     expect(inventory.get(null)).toBe(5_000n - 330n)
+    // Answered beside it, so the caller can refuse terms that moved since pricing.
+    expect(verified).toMatchObject({ quoteId: 'q-1', expiresAt: 1_600, inputExpiryFloor: { kind: 'height' } })
   })
 
   it('counts no coin the fill cannot sign, such as one under a rotated-out signer', async () => {
@@ -138,7 +140,7 @@ describe('the Taxi quote reader', () => {
       forfeitTapLeafScript: old.leaves[0]!,
       script: hex.encode(old.pkScript),
     })
-    const inventory = await reader([coin(1), stale]).available(request())
+    const { inventory } = await reader([coin(1), stale]).available(request())
     expect(inventory.get(ASSET)).toBeUndefined()
     expect(inventory.get(null)).toBe(5_000n)
   })

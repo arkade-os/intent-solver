@@ -311,7 +311,9 @@ export const createTaxiReceiveCarrierReader = (deps: TaxiReceiveCarrierDeps): Ta
     verified: async (request) => (await checkedQuote(request)).verified,
 
     available: async (request) => {
-      const floor = (await quoteFor(request)).inputExpiryFloor
+      // Answered beside the inventory: this read verifies the quote again, and may be served new terms.
+      const verified = await quoteFor(request)
+      const floor = verified.inputExpiryFloor
       const coins = await deps.coins()
       // AFTER every await above: a pin taken during one is still a pin.
       const reserved = deps.reserved()
@@ -329,7 +331,7 @@ export const createTaxiReceiveCarrierReader = (deps: TaxiReceiveCarrierDeps): Ta
           if (amount > 0n) inventory.set(held.assetId, (inventory.get(held.assetId) ?? 0n) + amount)
         }
       }
-      return inventory
+      return { inventory, verified }
     },
   }
 }
