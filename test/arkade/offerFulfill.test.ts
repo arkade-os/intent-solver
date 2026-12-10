@@ -155,6 +155,7 @@ describe('fulfillOffer refuses before it spends', () => {
     const reserve = vi.fn(() => () => {})
     const proceeds = new ArkAddress(SERVER, xonly(6), 'tark')
     const db = sqliteExecutor(':memory:')
+    onTestFinished(() => db.close())
     const directFills = await DirectFillAttempts.open(
       db,
       createReservationLedger(),
@@ -184,7 +185,6 @@ describe('fulfillOffer refuses before it spends', () => {
       expect.objectContaining({ txid: paying.txid }),
       expect.objectContaining({ txid: topUp.txid }),
     ])
-    db.close()
   })
 })
 
@@ -371,7 +371,7 @@ describe('a fill whose journal write fails around the send', () => {
         ...(parent ? { parent: { kind: 'offer' as const, id: PARENT_ID } } : {}),
       }),
     )
-    return { error, directFills, db }
+    return { error, directFills }
   }
 
   afterEach(() => {
@@ -382,23 +382,20 @@ describe('a fill whose journal write fails around the send', () => {
   const whenSubmitting = (fault: Fault) => (next: DirectFillAttempt) => (next.phase === 'submitting' ? fault : false)
 
   it('types a write that never reached submitting as provably unsent', async () => {
-    const { error, directFills, db } = await filling(whenSubmitting('uncommitted'))
+    const { error, directFills } = await filling(whenSubmitting('uncommitted'))
     expect(error).toBeInstanceOf(OfferSubmitRejectedError)
     expect((error as OfferSubmitRejectedError).depositSpent).toBe(false)
     expect((error as OfferSubmitRejectedError).spentOutpoints).toEqual([])
     expect((await directFills.read(`standalone:${deposit.txid}:0`))?.phase).toBe('abandoned')
     expect(await directFills.list()).toEqual([])
-    db.close()
   })
 
   it('refuses the unsent write with the walk-back the latched parent can apply', async () => {
     const parent = await latchedParent()
     const { error, directFills } = await filling(whenSubmitting('uncommitted'), parent)
     expect(error).toBeInstanceOf(OfferSubmitRejectedError)
-    // Held open until the parent has recorded the outcome, which the caller does after this returns.
     expect((await directFills.read(`offer:${PARENT_ID}`))?.acknowledged).toBe(false)
     expect(await directFills.list()).toHaveLength(1)
-    // The latch landed, so `selecting`'s walk-back matches no row and only `submitting`'s does.
     expect(await parent.findById(PARENT_ID)).toMatchObject({ state: 'filling', fillPhase: 'submitting' })
     expect(await parent.revertUnsubmitted(PARENT_ID)).toBe(false)
     expect(await parent.revertRejectedSubmit(PARENT_ID)).toBe(true)
@@ -408,7 +405,6 @@ describe('a fill whose journal write fails around the send', () => {
   it('sends a journal row whose write committed and only its read-back failed', async () => {
     const parent = await latchedParent()
     const { error, directFills } = await filling(whenSubmitting('committed'), parent)
-    // arkd's own refusal, naming our coin: proof that the committed row reached the dispatch.
     expect((error as OfferSubmitRejectedError).spentOutpoints).toEqual([`${fundingCoin.txid}:0`])
     expect((await directFills.read(`offer:${PARENT_ID}`))?.phase).toBe('rejected')
   })
@@ -421,7 +417,6 @@ describe('a fill whose journal write fails around the send', () => {
     await vi.advanceTimersByTimeAsync(DIRECT_FILL_SEND_TIMEOUT_MS + 1_000)
     const { error, directFills } = await running
     expect(error).toBeInstanceOf(Error)
-    // Neither no-send type: nothing here proves the POST did not reach arkd.
     expect(error).not.toBeInstanceOf(OfferNotSubmittedError)
     expect(error).not.toBeInstanceOf(OfferSubmitRejectedError)
     const key = `offer:${PARENT_ID}`
@@ -431,12 +426,11 @@ describe('a fill whose journal write fails around the send', () => {
   })
 
   it('keeps the typed rejection when its own journal write commits and then fails', async () => {
-    const { error, directFills, db } = await filling((next) => next.phase === 'rejected' && 'committed')
+    const { error, directFills } = await filling((next) => next.phase === 'rejected' && 'committed')
     expect(error).toBeInstanceOf(OfferSubmitRejectedError)
     expect((error as OfferSubmitRejectedError).depositSpent).toBe(false)
     expect((await directFills.read('standalone:' + `${deposit.txid}:0`))?.phase).toBe('rejected')
     expect(await directFills.list()).toEqual([])
-    db.close()
   })
 })
 
