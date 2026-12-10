@@ -774,6 +774,30 @@ describe('durable direct-fill attempts', () => {
     expect(pins.reserved().size).toBe(1)
   })
 
+  it('gives up a wallet coin read that never answers, leaving the attempt pinned', async () => {
+    const { db } = database()
+    const pins = createReservationLedger()
+    const store = await DirectFillAttempts.open(db, pins, 'wallet', script, () => 1_000)
+    const ark = arkHolding(await pendingDirected(store))
+    const onError = vi.fn()
+    const recovery = createDirectFillRecovery({
+      attempts: store,
+      parent: () => null,
+      chain: { getVtxos: async ({ outpoints }) => ({ vtxos: outpoints }), getVirtualTxs: async () => ({ txs: [] }) },
+      graph: { ark, signer: solver, serverKey, solverKeys: [hex.encode(solverKey)] },
+      coins: () => new Promise<never>(() => {}),
+      serverUnrollScript: unroll,
+      now: () => 2_000,
+      onError,
+      arkTimeoutMs: 20,
+    })
+    await recovery.sweep()
+    expect(onError).toHaveBeenCalledWith('offer:row', new Error('the wallet coin read did not answer within 20ms'))
+    expect(ark.submitTx).not.toHaveBeenCalled()
+    expect((await store.list())[0]?.phase).toBe('submitting')
+    expect(pins.reserved().size).toBe(1)
+  })
+
   it('repairs what needs no network at boot, leaving a submitting row for the cadence', async () => {
     const { db } = database()
     const pins = createReservationLedger()

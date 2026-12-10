@@ -214,7 +214,7 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
       return found.length === 1 && !found[0]!.spentBy && !found[0]!.arkTxId && !found[0]!.settledBy
     })
     if (!unspent) return
-    const live = await deps.coins()
+    const live = await bounded('the wallet coin read', deps.coins())
     const coins = attempt.funding.map((point) => {
       const matching = live.filter((coin) => coin.txid === point.txid && coin.vout === point.vout)
       if (matching.length !== 1) throw new Error(`direct fill ${attempt.key} pinned input unavailable for cancellation`)
