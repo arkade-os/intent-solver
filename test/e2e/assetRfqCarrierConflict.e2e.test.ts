@@ -222,10 +222,16 @@ const cancelByConflict = async (coin: CarrierCoin) => {
     getPendingTxs: (intent) => provider.getPendingTxs(intent),
   }
   const clock = { now: due }
+  let hidden: string | undefined
   const pass = async () =>
     createCarrierConflictCanceller({
       store,
-      chain: indexer,
+      chain: {
+        getVtxos: async (query) => ({
+          vtxos: (await indexer.getVtxos(query)).vtxos.filter((vtxo) => vtxo.txid !== hidden),
+        }),
+        getVirtualTxs: (txids) => indexer.getVirtualTxs(txids),
+      },
       pins,
       ark: () => ark,
       serverUnrollScript: () => arkade.ctx.wallet.serverUnrollScript,
@@ -260,6 +266,18 @@ const cancelByConflict = async (coin: CarrierCoin) => {
   )
   expect(landed.value).toBe(coin.value)
   expect(landed.script.toLowerCase()).toBe(proceedsScript)
+  const { vtxos } = await indexer.getVtxos({ outpoints: [{ txid: coin.txid, vout: coin.vout }] })
+  const spent = vtxos.find((vtxo) => vtxo.txid === coin.txid && vtxo.vout === coin.vout)
+  expect(spent?.arkTxId).toBe(conflict.txid)
+  expect(conflict.checkpoint_txids).toContain(spent?.spentBy)
+
+  hidden = conflict.txid
+  await pass().catch(() => undefined)
+  hidden = undefined
+  expect((await store.readCarrierAttempt(id))!.phase).toBe('cancelling')
+  expect((await store.get(id)).state).toBe('filling')
+  expect(pins.heldFor(id)).toHaveLength(1)
+  expect(arkade.ctx.reservations.reserved().has(pinKey)).toBe(true)
 
   expect(await pass()).toEqual({ status: 'pending' })
   expect((await store.readCarrierAttempt(id))!.phase).toBe('cancelled')
@@ -268,11 +286,6 @@ const cancelByConflict = async (coin: CarrierCoin) => {
   expect(row.failureReason).toContain(conflict.txid)
   expect(pins.heldFor(id)).toEqual([])
   expect(arkade.ctx.reservations.reserved().has(pinKey)).toBe(false)
-
-  const { vtxos } = await indexer.getVtxos({ outpoints: [{ txid: coin.txid, vout: coin.vout }] })
-  const spent = vtxos.find((vtxo) => vtxo.txid === coin.txid && vtxo.vout === coin.vout)
-  expect(spent?.arkTxId).toBe(conflict.txid)
-  expect(conflict.checkpoint_txids).toContain(spent?.spentBy)
   return landed
 }
 

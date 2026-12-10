@@ -112,6 +112,10 @@ export const openArkade = async (): Promise<E2eArkade> => {
   loadE2eEnv()
   const network = e2eNetwork()
   const profile = NETWORKS[network]
+  // The same rule the service applies: no network profile ships an emulator, so
+  // whoever runs this suite supplies one.
+  const emulatorUrl = process.env.EMULATOR_URL
+  if (!emulatorUrl) throw new Error('EMULATOR_URL is not set')
   const ctx = await createArkadeContext({
     mnemonic: required('WALLET_MNEMONIC'),
     operatorUrl: required('ARKADE_OPERATOR_URL'),
@@ -123,11 +127,10 @@ export const openArkade = async (): Promise<E2eArkade> => {
     expectedArkdNetwork: profile.arkdNetwork,
     esploraUrl: process.env.ARKADE_ESPLORA_URL ?? process.env.ESPLORA_URL,
   })
-  // The same rule the service applies: no network profile ships an emulator, so
-  // whoever runs this suite supplies one.
-  const emulatorUrl = process.env.EMULATOR_URL
-  if (!emulatorUrl) throw new Error('EMULATOR_URL is not set')
-  const info = await new RestEmulatorProvider(emulatorUrl).getInfo()
+  const info = await new RestEmulatorProvider(emulatorUrl).getInfo().catch(async (error) => {
+    await ctx.close().catch((cleanup) => console.error('Arkade context did not close after a failed open:', cleanup))
+    throw error
+  })
   const limits = resolveLimits(network)
   return {
     ctx,

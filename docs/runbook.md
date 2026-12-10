@@ -1092,6 +1092,29 @@ What to do:
    unspent pinned input stays locked. Report the row id with what steps 1 and
    2 found.
 
+### An asset RFQ carrier attempt this build cannot read
+
+Logged at boot, once per row:
+
+```
+receive carrier: quarantined asset_rfq_swap row <id>, pinned and never replayed: carrier attempt phase '<phase>' is unknown
+```
+
+The row's `carrier_attempt` names a phase this build does not know, most
+likely one a newer build wrote before a rollback. Its `snapshot.inputs` are
+still read, so every boot pins them again, nothing replays the fill to the
+Taxi, and each sweep of a `filling` row logs `asset rfq <id> failed: carrier
+attempt phase '<phase>' is unknown` and changes nothing.
+
+1. Run the build that wrote that phase, which can read it.
+2. If none can run, do steps 1 and 2 of the procedure above before any edit
+   to the store: record whether, and by what, each outpoint under
+   `snapshot.inputs` is spent on arkd's indexer, then check the deposit.
+3. A spent input costs nothing pinned. An unspent one stays out of coin
+   selection: push nothing, and report the row id with what step 2 found.
+   Changing the row's `state` releases nothing: boot selects these rows by
+   the attempt's phase, not the row's state, and pins their inputs again.
+
 ## Verifying a deployment
 
 ```

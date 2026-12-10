@@ -443,6 +443,7 @@ beforeAll(async () => {
   }
   for (const name of legacyEnvNames(childEnv)) delete childEnv[name]
   const cli = join(process.cwd(), 'packages/solver-app/dist/cli.js')
+  deadline.throwIfAborted()
   daemon = spawn(process.execPath, ['--enable-source-maps', '--experimental-eventsource', cli, 'relay'], {
     cwd: process.cwd(),
     env: childEnv,
