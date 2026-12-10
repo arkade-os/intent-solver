@@ -163,11 +163,8 @@ export interface DirectFillParentProof {
   offerPkScript: string
 }
 
-/**
- * What became of a latch the journal proved was never used. `blocked` is the only answer that
- * keeps the proof: the parent still owes a walk-back the store could not write, so the attempt
- * must stay unacknowledged for a later pass. @see OfferFillStore.revertDirectFill
- */
+/** What became of a latch the journal proved was never used. `blocked` keeps the proof: the
+ * walk-back is still owed, so the attempt stays unacknowledged for a later pass. */
 export type DirectFillRevert = 'reverted' | 'unneeded' | 'blocked'
 
 export class OfferFillStore {
@@ -375,14 +372,12 @@ export class OfferFillStore {
     // The walk-back this row needs is the one that failed, so the proof has to outlive this pass.
     if (row.state === 'filling' && row.fillPhase === 'submitting') return 'blocked'
     if (row.state !== 'stuck' || row.fillTxid !== null) return 'unneeded'
-    // Parked for an outcome this proof says never existed. A successor may hold the deposit by
-    // now, and it keeps it — this row cannot be served either way, so nothing is owed.
+    // Parked for an outcome this proof says never existed; a successor holding the deposit keeps it.
     if (await this.findLiveByOutpoint(row.offerTxid, row.offerVout)) return 'unneeded'
     return (await this.repairStuckDirectFill(proof)) ? 'reverted' : 'blocked'
   }
 
-  /** The scoped `stuck` edge out, on the same proof {@link revertDirectFill} acts on: it is the
-   * restart park being undone, never a fill outcome. */
+  /** The scoped `stuck` edge out: the restart park undone, never a fill outcome. */
   private async repairStuckDirectFill(proof: DirectFillParentProof): Promise<boolean> {
     const result = await this.driver.run(sql.repairStuckDirectFill, [
       this.now(),

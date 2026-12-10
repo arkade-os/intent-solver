@@ -156,16 +156,13 @@ for (const kind of ['public', 'rfq'] as const) {
         expect(await store.revertDirectFill(proof)).toBe('reverted')
         const restored = { state: kind === 'public' ? 'fillable' : 'funded', fillPhase: null }
         expect(await store.findById(proof.id)).toMatchObject(restored)
-        // A retry past a revert that landed: the journal may close its proof.
         expect(await store.revertDirectFill(proof)).toBe('unneeded')
         expect(await store.findById(proof.id)).toMatchObject(restored)
       }))
-    // The sweep runs beside the corridor's own recovery of this row, which parks it stuck.
     it('repairs a parent restart recovery parked, and leaves a later attempt its latch', () =>
       fixture(async (store, driver) => {
         const table = kind === 'public' ? 'offer_fill' : 'asset_rfq_swap'
         await driver.run(`UPDATE ${table} SET fill_phase = 'selecting' WHERE id = ?`, [proof.id])
-        // Never latched by this attempt, so there is nothing of its to hand back.
         expect(await store.revertDirectFill(proof)).toBe('unneeded')
         expect(await store.markSubmitting(proof.id)).toBe(true)
         await store.fail(proof.id, 'filling', 'lost reply')
@@ -191,7 +188,6 @@ for (const kind of ['public', 'rfq'] as const) {
         await store.fail(proof.id, 'filling', 'lost reply')
         if (store instanceof OfferFillStore) await store.insertIntent(intent('later'))
         else await store.insertQuote(quote('later', 'dd'.repeat(32)))
-        // Nothing is owed: this row cannot be served again whatever the proof says.
         expect(await store.revertDirectFill(proof)).toBe('unneeded')
         expect(await store.findById(proof.id)).toMatchObject({ state: 'stuck' })
       }))

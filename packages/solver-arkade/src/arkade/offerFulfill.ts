@@ -63,14 +63,10 @@ import {
   type DirectFillOutpoint,
 } from './directFillGraph.js'
 
-/**
- * How long a journalled graph's dispatch may run before its outcome is UNKNOWN. Deliberately far
- * above any healthy submit: a slow arkd must not be abandoned, while a hang would otherwise hold
- * this invocation — and so the row the sweep skips while it is active — until the process restarts.
- */
+/** How long a journalled graph's dispatch may run before its outcome is UNKNOWN. Far above any
+ * healthy submit, but a hang holds this invocation, and so the row the sweep skips for it. */
 export const DIRECT_FILL_SEND_TIMEOUT_MS = 120_000
-/** The indexer read that settles an already-landed fill. Bounded so a stalled body cannot keep the
- * txid from its caller; the sweep proves finality again anyway. */
+/** Bounded so a stalled body cannot keep a landed fill's txid from its caller. */
 export const DIRECT_FILL_PROBE_TIMEOUT_MS = 30_000
 
 /** The dust carrier output[0] takes when the maker is paid in an ASSET, not sats.
@@ -306,12 +302,11 @@ export const fulfillOffer = async (
     validateDirectFillGraph(graph, [prepared.deposit, ...prepared.funding])
     const submitting: DirectFillAttempt = { ...prepared, phase: 'submitting', graph }
     const committed = await ctx.directFills.change(prepared, submitting).catch(async (error: unknown) => {
-      // A throw cannot say whether the UPDATE landed; only these read-backs of the exact row can.
-      // Already `submitting` means the write committed and only its read-back failed, so this may send.
+      // A throw cannot say whether the UPDATE landed; only these read-backs can. Already
+      // `submitting` means it committed and only the read-back failed, so this may still send.
       if (await landed(ctx, submitting)) return true
       if (!(await landed(ctx, prepared))) throw error
-      // Still `prepared`: nothing was sent, and the parent is latched by now — so it needs the
-      // walk-back that `submitting` has, not `selecting`'s, which would match no row.
+      // Still `prepared`: nothing was sent, and the latch landed, so `selecting`'s matches no row.
       throw new OfferSubmitRejectedError(
         `the fill of ${outpoint} could not be journalled; nothing was submitted`,
         [],
@@ -362,7 +357,6 @@ export const fulfillOffer = async (
       })
     // The journal pins the funding from here, across a restart as well.
     release()
-    // The last await here before `fillOffer`; its own awaits up to the submission are what the journal row covers.
     if (options?.markSubmitting && !(await options.markSubmitting())) {
       throw new OfferNotSubmittedError(
         `another attempt already holds the fill for ${deposit.txid}:${deposit.vout}; nothing was submitted`,
@@ -390,11 +384,8 @@ export const fulfillOffer = async (
         : fillOffer(ctx.wallet, ctx.operatorUrl, binding, {
             ...fill,
             emulator,
-            // No `emulatorPubkey`: that override is 33-byte COMPRESSED and an offer
-            // carries the x-only 32, which cannot be widened — the parity bit is not in
-            // it. It only ever names the client's own key anyway; the covenant here is
-            // rebuilt from the offer's, and a mismatch fails loudly against
-            // `swapPkScript` rather than silently.
+            // No `emulatorPubkey`: that override is 33-byte COMPRESSED, and an offer's
+            // x-only 32 cannot be widened — the parity bit is not in it.
           })
     ).catch(async (error: unknown) => {
       // `resolveDeposit`, inside `fillOffer` nine lines above its only `send()`: nothing was
@@ -489,9 +480,8 @@ const closeRejected = async (ctx: ArkadeContext, sent: DirectFillAttempt): Promi
     .change(sent, rejected)
     .catch(async (error: unknown) => (await landed(ctx, rejected)) || Promise.reject(error))
   if (!committed) return false
-  // A PARENTED row is the only proof that its latch may be handed back, and the caller records
-  // that outcome after this returns: closing the row here would strand it if we stop in between.
-  // The sweep acknowledges it once the parent has it; `prepare` waits for that. @see settleIfFinal
+  // A PARENTED row is the only proof its latch may go back, and the caller records that outcome
+  // after this returns: closing it here strands the parent if we stop in between. @see settleIfFinal
   if (rejected.parent.kind === 'standalone') await ctx.directFills.acknowledge(rejected).catch(() => {})
   return true
 }

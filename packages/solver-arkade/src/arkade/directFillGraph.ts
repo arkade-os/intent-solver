@@ -44,11 +44,8 @@ export interface DirectFillCoin extends DirectFillFunding {
   tapTree: Uint8Array
 }
 
-/**
- * A deadline for one provider call. SDK 0.5.21 bounds only GET and HEAD reads, so a stalled POST —
- * or a response body that never ends — otherwise holds its caller until the process restarts. The
- * SDK exposes no cancellation handle, so the abandoned request still settles on its own.
- */
+/** A deadline for one provider call: SDK 0.5.21 bounds only GET and HEAD reads, so a stalled POST
+ * or an unending body otherwise holds its caller until restart. No cancellation handle exists. */
 export const deadlined = <T>(timeoutMs: number, call: string, work: Promise<T>): Promise<T> => {
   let timer: ReturnType<typeof setTimeout> | undefined
   const deadline = new Promise<never>((_, reject) => {

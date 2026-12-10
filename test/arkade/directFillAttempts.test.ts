@@ -78,8 +78,7 @@ const submitting = async (store: DirectFillAttempts): Promise<DirectFillAttempt>
   return sent
 }
 
-/** No row to hand a latch back to, which is what an absent parent means — not a missing store,
- * which recovery refuses to acknowledge over. */
+/** An absent parent row, not a missing store, which recovery refuses to acknowledge over. */
 const latchless: DirectFillRecoveryDeps['parent'] = () => ({
   recoverDirectFill: vi.fn(),
   cancelDirectFill: vi.fn(),
@@ -220,7 +219,6 @@ describe('durable direct-fill attempts', () => {
       script,
     )
     expect([...other.invalid().values()]).toEqual(['invalid direct fill journal row offer:row'])
-    // And the SAME rows across an arkd signer rotation: the active signer is not what owns them.
     expect(identity('http://arkd.test')).toBe(identity('http://arkd.test'))
     expect(identity('http://arkd.test')).not.toContain(hex.encode(serverKey))
   })
@@ -393,7 +391,6 @@ describe('durable direct-fill attempts', () => {
     vi.mocked(store.list).mockResolvedValue([liveClosed])
     await recovery.sweep()
     expect(parent.revertDirectFill).not.toHaveBeenCalled()
-    // And left open for the next sweep: closing it loses the only proof the latch may go back.
     expect((await store.read(liveClosed.key))?.acknowledged).toBe(false)
     vi.mocked(store.list).mockRestore()
   })
@@ -428,8 +425,6 @@ describe('durable direct-fill attempts', () => {
         field === 'wallet identity' ? 'different' : 'wallet',
         script,
       )
-      // Isolated rather than fatal, and never swept: nothing reads this row, nothing acts on it,
-      // and its inputs stay reserved because an unreadable row cannot prove its coins are free.
       expect(await reopened.list()).toEqual([])
       expect([...reopened.invalid().keys()]).toEqual(['offer:row'])
       expect(pins.reserved().size).toBe(1)
@@ -704,8 +699,6 @@ describe('durable direct-fill attempts', () => {
     expect(onError.mock.calls[0]![1]).toBeInstanceOf(DirectFillUnfinalizableError)
     expect(ark.getPendingTxs).toHaveBeenCalledOnce()
     expect(ark.submitTx).not.toHaveBeenCalled()
-    // Reported once, but still the reason this attempt is unresolved — the sweep returned
-    // normally below the conflict age, and that must not blank the diagnostic.
     expect((await recovery.diagnostics()).attempts[0]?.error).toMatch(/Missing signatures/)
     clock = 2_000
     await recovery.sweep()
@@ -763,7 +756,6 @@ describe('durable direct-fill attempts', () => {
     const recovery = createDirectFillRecovery({
       attempts: store,
       parent: () => null,
-      // The FIRST read of a pass, before any arkd call: a stalled body here held `running` forever.
       chain: { getVtxos: () => new Promise<never>(() => {}), getVirtualTxs: async () => ({ txs: [] }) },
       graph: {
         ark: { getPendingTxs: vi.fn(), submitTx: vi.fn(), finalizeTx: vi.fn() },
@@ -816,7 +808,6 @@ describe('durable direct-fill attempts', () => {
     expect(chain.getVtxos).not.toHaveBeenCalled()
     expect(onError).not.toHaveBeenCalled()
     expect((await store.read('rfq:latched'))?.acknowledged).toBe(true)
-    // Still pinned, still unresolved: only the chain can say what became of it.
     expect((await store.list()).map((attempt) => attempt.phase)).toEqual(['submitting'])
     expect(pins.reserved().size).toBe(1)
   })

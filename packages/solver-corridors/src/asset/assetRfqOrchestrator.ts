@@ -254,8 +254,7 @@ export interface AssetRfqDeps {
   receiveCarrierQuotes?: ReceiveCarrierQuotes
   /** The large-swap approval gate. Absent means no gate. @see ops/approvals.ts */
   approvalGate?: ApprovalCheck
-  /** Durable proof that this row's own attempt reached neither arkd nor the emulator, so it is
-   * still owed its latch back and must not be parked. @see unsentDirectFillProof */
+  /** Durable proof that this row's attempt reached nothing remote. @see unsentDirectFillProof */
   unsentDirectFill?: (proof: DirectFillParentProof) => Promise<boolean>
   onError?: (id: string, error: unknown) => void
   /**
@@ -840,8 +839,7 @@ export class AssetRfqSwapService {
       await this.deps.store.revertUnsubmitted(row.id)
       return
     }
-    // Deferred, not parked: the journal's sweep is what hands this latch back, and `stuck` is a
-    // state the walk-back cannot leave.
+    // Deferred, not parked: `stuck` is a state the journal's walk-back cannot leave.
     if (row.depositTxid !== null && row.depositVout !== null) {
       const proof = {
         id: row.id,

@@ -354,11 +354,9 @@ describe('disabling the EVM send corridor', () => {
       slow.resolve()
       await vi.advanceTimersByTimeAsync(0)
       expect(tickAll).toHaveBeenCalledOnce()
-      // And the arkd backlog runs beside the corridors, never before them, under the stop signal.
       expect(sweep).toHaveBeenCalledWith({ signal: expect.any(AbortSignal) })
     } finally {
-      // Released before the signal: SIGTERM does not unblock the awaited repair, so an assertion
-      // that threw above would otherwise leave cleanup waiting on it for ever.
+      // Released before the signal: SIGTERM does not unblock the awaited repair.
       slow.resolve()
       signals.emit('SIGTERM')
       await vi.advanceTimersByTimeAsync(250)

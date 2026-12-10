@@ -41,13 +41,9 @@ export interface DirectFillAttempt {
 }
 
 /**
- * The journal's wallet identity: WHOSE rows these are, over a CANONICAL endpoint. An operator
- * respelling the same arkd — a default port, a trailing slash, a capitalised host — would
- * otherwise orphan the rows the startup scan has to find, and the wallet never reaches recovery.
- *
- * Deliberately NOT arkd's active signer, which is a property of the endpoint and rotates under a
- * wallet that has not moved: including it orphaned every unresolved attempt the moment arkd
- * deprecated a key. The wallet key and the endpoint are what ownership means here.
+ * The journal's wallet identity: WHOSE rows these are, over a CANONICAL endpoint, since respelling
+ * the same arkd would orphan the rows the startup scan has to find. Deliberately NOT arkd's active
+ * signer, which rotates under a wallet that has not moved.
  */
 export const directFillWalletIdentity = (operatorUrl: string, walletKey: Uint8Array): string => {
   const url = new URL(operatorUrl.trim())
@@ -55,8 +51,7 @@ export const directFillWalletIdentity = (operatorUrl: string, walletKey: Uint8Ar
   return `${endpoint}:${hex.encode(walletKey)}`
 }
 
-/** The journal row one parent owns. Exported so a reader looking a parent up cannot spell it
- * differently from the writer. */
+/** Exported so a reader looking a parent up cannot spell its row differently from the writer. */
 export const directFillKeyOf = (parent: DirectFillParent): string => `${parent.kind}:${parent.id}`
 const keyOf = directFillKeyOf
 // Key order matters and holds: each side is a stored body's JSON.parse, or the object that body was stringified from.
@@ -202,8 +197,7 @@ export class DirectFillAttempts {
 
   async list(): Promise<DirectFillAttempt[]> {
     for (const [key, release] of this.pins) {
-      // The RAW row: only `acknowledged` decides a release, and a damaged row must keep its pin
-      // rather than throw here, where that would hold back every healthy attempt as well.
+      // The RAW row: only `acknowledged` decides a release, and a damaged one must keep its pin.
       const row = await this.db.get<AttemptRow>('SELECT * FROM direct_fill_attempt WHERE id = ?', [key])
       if (!row) throw new Error(`direct fill ${key} pinned journal row vanished`)
       if (row.acknowledged === 1) {
@@ -220,8 +214,7 @@ export class DirectFillAttempts {
         this.damaged.delete(row.id)
         attempts.push(attempt)
       } catch (error) {
-        // ISOLATED, not fatal: one row the validation refuses would otherwise stop every other
-        // attempt from recovering, and stop the wallet from opening at all.
+        // ISOLATED, not fatal: one refused row stopped every other attempt — and the wallet opening.
         this.damaged.set(row.id, error instanceof Error ? error.message : String(error))
         this.pinDamaged(row)
       }
@@ -230,16 +223,12 @@ export class DirectFillAttempts {
     return attempts
   }
 
-  /** What the validation refused, by row id. Their inputs stay reserved: a row nothing can read
-   * is not a row that proves its coins are free. */
+  /** What the validation refused, by row id; its inputs stay reserved. */
   invalid(): ReadonlyMap<string, string> {
     return this.damaged
   }
 
-  /**
-   * Hold a damaged row's inputs anyway. Fails CLOSED when the body cannot even name them: the
-   * alternative is a wallet spending coins an unreadable attempt may have committed.
-   */
+  /** Fails CLOSED when the body cannot name the inputs an unreadable attempt may have committed. */
   private pinDamaged(row: AttemptRow): void {
     if (this.pins.has(row.id)) return
     const funding = (JSON.parse(row.body) as DirectFillAttempt | null)?.funding

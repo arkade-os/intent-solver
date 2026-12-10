@@ -671,7 +671,6 @@ describe('tickAll recovers a row a restart left filling', () => {
     const { store, service, settle, errors } = await crashed('submitting', { unsentDirectFill })
     expect(await service.tickAll()).toBe(0)
     expect(settle).not.toHaveBeenCalled()
-    // `stuck` is a state the journal's walk-back cannot leave, so the park waits for its sweep.
     expect(await store.findById('fill-1')).toMatchObject({ state: 'filling', fillPhase: 'submitting' })
     expect(errors).toEqual([])
     expect(unsentDirectFill).toHaveBeenCalledWith(

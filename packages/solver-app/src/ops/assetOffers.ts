@@ -154,8 +154,7 @@ export interface AssetOfferDeps {
   rfqOwnsLegacyScript?: (offerPkScript: string) => Promise<boolean>
   /** This solver's x-only key, hex. A directed packet naming another taker is skipped. */
   solverPubkey: string
-  /** Durable proof that this row's own attempt reached neither arkd nor the emulator, so it is
-   * still owed its latch back and must not be parked. @see unsentDirectFillProof */
+  /** Durable proof that this row's attempt reached nothing remote. @see unsentDirectFillProof */
   unsentDirectFill?: (proof: DirectFillParentProof) => Promise<boolean>
   onError?: (id: string, error: unknown) => void
   /**
@@ -558,8 +557,7 @@ export class AssetOfferService {
       await this.deps.store.revertUnsubmitted(row.id)
       return
     }
-    // Deferred, not parked: the journal's sweep is what hands this latch back, and `stuck` is a
-    // state the walk-back cannot leave.
+    // Deferred, not parked: `stuck` is a state the journal's walk-back cannot leave.
     if (await this.deps.unsentDirectFill?.(directFillProofOf(row))) return
     const error = new Error('fill outcome unknown after restart; check the offer address')
     this.deps.onError?.(row.id, error)

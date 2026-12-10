@@ -35,11 +35,8 @@ export interface DirectFillParentStore {
   revertDirectFill(proof: DirectFillParentProof): Promise<DirectFillRevert>
 }
 
-/**
- * Whether an exact unacknowledged journal row proves this parent's own attempt reached neither
- * arkd nor the emulator. A parent that reads `submitting` is then owed its latch back, so parking
- * it would make that walk-back impossible. Throws rather than guessing if the journal is unreadable.
- */
+/** Whether an exact unacknowledged row proves nothing remote was reached, so the latch is still
+ * owed back. Throws rather than guess if the journal is unreadable. */
 export const unsentDirectFillProof =
   (attempts: Pick<DirectFillAttempts, 'read'>, kind: 'offer' | 'rfq') =>
   async (proof: DirectFillParentProof): Promise<boolean> => {
@@ -70,8 +67,7 @@ export interface DirectFillRecoveryDeps {
   backoff?: { shouldSkip(key: string): boolean; clear(key: string): void }
 }
 
-/** The two phases whose outcome only the chain can settle; every other one resolves from the
- * journal and the parent store alone. */
+/** The only phases whose outcome needs the chain. */
 const REMOTE_PHASES: readonly DirectFillAttempt['phase'][] = ['submitting', 'cancelling']
 
 export const DIRECT_FILL_CONFLICT_AFTER_SECONDS = 900
@@ -86,9 +82,7 @@ export const DIRECT_FILL_ARK_TIMEOUT_MS = 30_000
 
 export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
   const now = deps.now ?? (() => Math.floor(Date.now() / 1000))
-  // The message beside the recheck time: the sweep returns NORMALLY on an unfinalizable graph
-  // below the conflict age, which clears `errors`, and the attempt would then read unresolved
-  // with no reason at all. Separate from the backoff, which this must not drive. @see diagnostics
+  // The message too: below the conflict age the sweep returns NORMALLY and clears `errors`.
   const unfinalizable = new Map<string, { recheckAt: number; error: string }>()
   const errors = new Map<string, string>()
   let running: Promise<void> | undefined
@@ -103,8 +97,7 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
       finalizeTx: (arkTxid, final) => bounded('arkd finalizeTx', deps.graph.ark.finalizeTx(arkTxid, final)),
     },
   }
-  // The indexer reads come FIRST in a pass, before any arkd call: unbounded, a stalled response
-  // body here held `running` forever, so no later sweep started and shutdown never drained.
+  // FIRST in a pass, before any arkd call: unbounded, a stalled body held `running` for ever.
   const chain: DirectFillChain = {
     getVtxos: (opts) => bounded('the indexer getVtxos', deps.chain.getVtxos(opts)),
     getVirtualTxs: (txids) => bounded('the indexer getVirtualTxs', deps.chain.getVirtualTxs(txids)),
@@ -191,8 +184,7 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
   }
 
   const recover = async (attempt: DirectFillAttempt): Promise<void> => {
-    // FIRST, for a terminal phase as well: a live invocation owns its row and answers its own
-    // parent, so acknowledging its proof here would close the row before the parent has the latch.
+    // Before the terminal phases too: a live invocation answers its own parent first.
     if (deps.attempts.invocationActive(attempt.key)) return
     if (['settled', 'cancelled', 'abandoned', 'rejected'].includes(attempt.phase)) return acknowledge(attempt)
     if (attempt.phase === 'prepared') {
@@ -251,22 +243,13 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
   }
 
   return {
-    /**
-     * `localOnly` resolves every attempt that needs no network — the latch hand-backs and the
-     * outcomes already recorded — and leaves the rest pinned for a later pass. That subset is
-     * what corridor recovery and ingress depend on, and it is bounded by SQLite rather than by
-     * the attempt count times the arkd deadline. @see cli.ts
-     *
-     * `signal` stops the pass starting further attempts, so shutdown waits for the one in flight
-     * — itself bounded by {@link DIRECT_FILL_ARK_TIMEOUT_MS} — and not for the whole backlog.
-     * Whatever it leaves stays pinned for the next boot.
-     */
+    /** `localOnly` is the subset ingress depends on, bounded by SQLite rather than by the attempt
+     * count times the arkd deadline; `signal` stops further attempts starting. @see cli.ts */
     sweep(opts?: { localOnly?: boolean; signal?: AbortSignal }): Promise<void> {
       if (running) return running
       running = (async () => {
         const attempts = await deps.attempts.list()
-        // Reported every pass, not swept: a row the journal cannot read is one only a human can
-        // resolve, and its inputs stay reserved meanwhile.
+        // Reported every pass, never swept: only a human resolves these, and the pins hold meanwhile.
         for (const [id, reason] of deps.attempts.invalid()) {
           errors.set(id, reason)
           deps.onError?.(id, new Error(reason))
@@ -293,7 +276,6 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
       const attempts = await deps.attempts.list()
       const invalid = [...deps.attempts.invalid()].map(([id, error]) => ({ id, error }))
       return {
-        // Counted in: a row nothing can read is the least resolved of all.
         unresolved: attempts.length + invalid.length,
         attempts: attempts.map((attempt) => ({
           id: attempt.key,

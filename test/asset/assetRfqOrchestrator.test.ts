@@ -690,7 +690,6 @@ describe('tick — driving a negotiation', () => {
     await service.tick('swap-1')
     await store.transition('swap-1', 'funded', 'filling', { fill_phase: 'submitting' })
     await service.tick('swap-1')
-    // `stuck` is a state the journal's walk-back cannot leave, so the park waits for its sweep.
     expect(await store.get('swap-1')).toMatchObject({ state: 'filling', fillPhase: 'submitting' })
     expect(unsentDirectFill).toHaveBeenCalledWith(expect.objectContaining({ id: 'swap-1' }))
   })
