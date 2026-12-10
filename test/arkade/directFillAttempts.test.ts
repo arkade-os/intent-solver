@@ -348,6 +348,8 @@ describe('durable direct-fill attempts', () => {
     vi.mocked(store.list).mockResolvedValue([liveClosed])
     await recovery.sweep()
     expect(parent.revertDirectFill).not.toHaveBeenCalled()
+    // And left open for the next sweep: closing it loses the only proof the latch may go back.
+    expect((await store.read(liveClosed.key))?.acknowledged).toBe(false)
     vi.mocked(store.list).mockRestore()
   })
 

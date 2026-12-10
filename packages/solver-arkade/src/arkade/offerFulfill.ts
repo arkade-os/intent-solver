@@ -489,8 +489,10 @@ const closeRejected = async (ctx: ArkadeContext, sent: DirectFillAttempt): Promi
     .change(sent, rejected)
     .catch(async (error: unknown) => (await landed(ctx, rejected)) || Promise.reject(error))
   if (!committed) return false
-  // Proven once durable; the sweep acknowledges what this misses, and `prepare` waits for it.
-  await ctx.directFills.acknowledge(rejected).catch(() => {})
+  // A PARENTED row is the only proof that its latch may be handed back, and the caller records
+  // that outcome after this returns: closing the row here would strand it if we stop in between.
+  // The sweep acknowledges it once the parent has it; `prepare` waits for that. @see settleIfFinal
+  if (rejected.parent.kind === 'standalone') await ctx.directFills.acknowledge(rejected).catch(() => {})
   return true
 }
 
@@ -498,7 +500,9 @@ const abandonUnsent = async (ctx: ArkadeContext, key: string): Promise<void> => 
   const stored = await ctx.directFills.read(key)
   if (stored?.phase !== 'prepared') return
   const abandoned: DirectFillAttempt = { ...stored, phase: 'abandoned' }
-  if (await ctx.directFills.change(stored, abandoned)) await ctx.directFills.acknowledge(abandoned)
+  if ((await ctx.directFills.change(stored, abandoned)) && abandoned.parent.kind === 'standalone') {
+    await ctx.directFills.acknowledge(abandoned)
+  }
 }
 
 /** The emulator's reply returns the txid; the journal settles only on the indexer's word, else the sweep does. */

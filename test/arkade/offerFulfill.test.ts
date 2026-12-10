@@ -393,8 +393,11 @@ describe('a fill whose journal write fails around the send', () => {
 
   it('refuses the unsent write with the walk-back the latched parent can apply', async () => {
     const parent = await latchedParent()
-    const { error } = await filling(whenSubmitting('uncommitted'), parent)
+    const { error, directFills } = await filling(whenSubmitting('uncommitted'), parent)
     expect(error).toBeInstanceOf(OfferSubmitRejectedError)
+    // Held open until the parent has recorded the outcome, which the caller does after this returns.
+    expect((await directFills.read(`offer:${PARENT_ID}`))?.acknowledged).toBe(false)
+    expect(await directFills.list()).toHaveLength(1)
     // The latch landed, so `selecting`'s walk-back matches no row and only `submitting`'s does.
     expect(await parent.findById(PARENT_ID)).toMatchObject({ state: 'filling', fillPhase: 'submitting' })
     expect(await parent.revertUnsubmitted(PARENT_ID)).toBe(false)

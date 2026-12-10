@@ -153,8 +153,10 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
   }
 
   const recover = async (attempt: DirectFillAttempt): Promise<void> => {
-    if (['settled', 'cancelled', 'abandoned', 'rejected'].includes(attempt.phase)) return acknowledge(attempt)
+    // FIRST, for a terminal phase as well: a live invocation owns its row and answers its own
+    // parent, so acknowledging its proof here would close the row before the parent has the latch.
     if (deps.attempts.invocationActive(attempt.key)) return
+    if (['settled', 'cancelled', 'abandoned', 'rejected'].includes(attempt.phase)) return acknowledge(attempt)
     if (attempt.phase === 'prepared') {
       const abandoned: DirectFillAttempt = { ...attempt, phase: 'abandoned' }
       if (await deps.attempts.change(attempt, abandoned)) await acknowledge(abandoned)
