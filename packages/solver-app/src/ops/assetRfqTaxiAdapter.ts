@@ -26,8 +26,10 @@ import {
 import {
   CarrierReplayUnsentError,
   createTaxiReceiveCarrierObserver,
+  type CarrierChainReader,
   type CarrierProofStore,
 } from './assetRfqTaxiProof.js'
+import { deadlined } from '@arkade-os/solver-arkade/arkade/directFillGraph.js'
 import { createCarrierConflictCanceller, type CarrierConflictStore } from './assetRfqTaxiCancel.js'
 import { createCarrierFillRebuilder } from './assetRfqTaxiRebuild.js'
 import { normalizeTaxiUrl, TaxiRateLimitedError, type TaxiUrlPolicy } from './taxiUrlGuard.js'
@@ -56,6 +58,17 @@ export interface TaxiCarrierFillComposition {
   unanswered?: Iterable<string>
   clientFor?: (url?: string, budget?: TaxiBudget) => TaxiCarrierClient
 }
+
+/** SDK 0.5.21 starts its own GET timer only AFTER the origin queue and any Retry-After cooldown, then
+ * retries thrice and pages `getVtxos` to exhaustion, so nothing bounds the call holding the sweep. */
+export const CARRIER_RECONCILE_CHAIN_TIMEOUT_MS = 30_000
+
+/** Per call, not per pass: a timeout REJECTS, so the attempt and its pins survive for the next one. */
+const boundedChain = (chain: CarrierChainReader): CarrierChainReader => ({
+  getVtxos: (opts) => deadlined(CARRIER_RECONCILE_CHAIN_TIMEOUT_MS, 'the indexer getVtxos', chain.getVtxos(opts)),
+  getVirtualTxs: (txids) =>
+    deadlined(CARRIER_RECONCILE_CHAIN_TIMEOUT_MS, 'the indexer getVirtualTxs', chain.getVirtualTxs(txids)),
+})
 
 /** Only the limiter cause proves nothing was sent; the code alone does not. */
 const refusedBeforeSending = (error: unknown): boolean => {
@@ -98,6 +111,7 @@ export const completeTaxiReceiveCarrier = (
   const proceedsScript = ArkAddress.decode(deps.proceedsAddress).pkScript
   const taxiFor = carrierTaxiFor(deps)
   const unanswered = new Set(deps.unanswered)
+  const chain = boundedChain(deps.chain)
   return {
     available: reader.available,
     resolve: reader.resolve,
@@ -124,7 +138,7 @@ export const completeTaxiReceiveCarrier = (
     }),
     ...createTaxiReceiveCarrierObserver({
       store: deps.store,
-      chain: deps.chain,
+      chain,
       pins: deps.pins,
       unanswered,
       resubmit: async (row, attempt) => {
@@ -145,7 +159,7 @@ export const completeTaxiReceiveCarrier = (
       },
       cancel: createCarrierConflictCanceller({
         store: deps.store,
-        chain: deps.chain,
+        chain,
         pins: deps.pins,
         ark: () => deps.wallet.arkProvider,
         serverUnrollScript: () => deps.wallet.serverUnrollScript,
@@ -169,7 +183,7 @@ export const taxiReceiveCarrierObserverFor = async (args: {
   pins: CarrierPinLedger
 }): Promise<Pick<ReceiveCarrierQuotes, 'reconcile'>> => {
   const { ctx } = args
-  const chain = ctx.wallet.indexerProvider
+  const chain = boundedChain(ctx.wallet.indexerProvider)
   const solverKeys = [hex.encode(await ctx.identity.xOnlyPublicKey())]
   const serverKey = () => ctx.wallet.arkServerPublicKey
   const now = () => Math.floor(Date.now() / 1000)

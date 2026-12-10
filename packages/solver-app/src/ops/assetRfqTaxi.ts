@@ -118,8 +118,11 @@ const pricedAt = (pricing: FarePricing, loan: bigint): bigint | undefined => {
   if (pricing.kind === 'flat') return decimal(pricing.units)
   const min = decimal(pricing.minUnits)
   const max = pricing.maxUnits === null ? null : decimal(pricing.maxUnits)
-  if (min === undefined || max === undefined || !Number.isInteger(pricing.bps)) return undefined
-  const fare = (loan * BigInt(pricing.bps)) / 10_000n
+  const bps = pricing.bps
+  // The verifier's own inclusive range: a fare outside it can never be the one it resolves, and a
+  // first match on it would pin an id the verifier then refuses instead of a valid fare behind it.
+  if (min === undefined || max === undefined || !Number.isInteger(bps) || bps < 0 || bps > 10_000) return undefined
+  const fare = (loan * BigInt(bps)) / 10_000n
   const floored = fare < min ? min : fare
   return max !== null && floored > max ? max : floored
 }

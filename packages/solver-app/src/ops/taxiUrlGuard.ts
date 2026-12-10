@@ -75,6 +75,7 @@ const isPrivate = (host: string): boolean => {
   return PRIVATE_SUFFIXES.some((suffix) => bare.endsWith(suffix))
 }
 
+/** Every answer, all of them vetted: a mixed public and private reply is refused whole. */
 export const publicTaxiAddress = async (host: string, resolve: typeof lookup = lookup) => {
   const addresses = await resolve(host, { all: true, order: 'verbatim' })
   if (addresses.length === 0) throw new Error(`taxi DNS returned no addresses for ${host}`)
@@ -83,7 +84,7 @@ export const publicTaxiAddress = async (host: string, resolve: typeof lookup = l
     const canonical = family === 6 ? new URL(`http://[${address}]`).hostname : address
     if (isPrivate(canonical)) throw new Error(`taxi DNS resolved to a private address for ${host}`)
   }
-  return addresses[0]!
+  return addresses
 }
 
 const NULL_BODY_STATUS = new Set([101, 204, 205, 304])
@@ -99,14 +100,17 @@ const headersOf = (raw: IncomingHttpHeaders): Headers => {
 /** Connects to the address `pin` vetted, so a name cannot resolve public for the check and private for
  * the connection. Over node:http(s) because the built-in fetch takes no lookup. */
 export const createPinnedTaxiFetch =
-  (pin: (host: string) => Promise<{ address: string; family: number }> = (host) => publicTaxiAddress(host)) =>
+  (
+    pin: (host: string) => Promise<readonly { address: string; family: number }[]> = (host) => publicTaxiAddress(host),
+  ) =>
   async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
     const target = new Request(input, init)
     const url = new URL(target.url)
     const lookup: LookupFunction = (host, options, callback) => {
       pin(host).then(
-        // Node asks for every address when it races families; the pinned one is the only answer.
-        ({ address, family }) => callback(null, options.all ? [{ address, family }] : address, family),
+        // All of them when Node races families: connection fallback must stay inside the vetted set,
+        // and it precedes the request bytes, so a POST is still written exactly once.
+        (vetted) => callback(null, options.all ? [...vetted] : vetted[0]!.address, vetted[0]!.family),
         (error: unknown) => callback(error instanceof Error ? error : new Error(String(error)), '', 4),
       )
     }
@@ -223,10 +227,12 @@ export const guardedTaxiFetch =
   async (input, init) => {
     const target = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
     const host = stripRootDot(new URL(target).hostname)
-    if (!limiter.take(host)) throw new TaxiRateLimitedError(`taxi host is rate-limited: ${host}`)
+    // Probed before either charge, so a global refusal does not also spend this host's window.
+    if (!limiter.peek(host)) throw new TaxiRateLimitedError(`taxi host is rate-limited: ${host}`)
     if (options.global && !options.global.take('*')) {
       throw new TaxiRateLimitedError('taxi quote reads are rate-limited across every host')
     }
+    if (!limiter.take(host)) throw new TaxiRateLimitedError(`taxi host is rate-limited: ${host}`)
 
     const signal = AbortSignal.timeout(options.timeoutMs ?? TIMEOUT_MS)
     const response = await base(input, { ...init, redirect: 'error', signal })

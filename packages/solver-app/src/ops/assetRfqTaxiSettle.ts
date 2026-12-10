@@ -341,6 +341,13 @@ export const createTaxiReceiveCarrierSettler = (deps: TaxiCarrierSettleDeps): Pi
           `carrier fill ${row.id} pinned an input expiry floor of ${floor.value} and the operator now serves ${current.inputExpiryFloor.value}`,
         )
       }
+      // The covenant is derived from `params` alone, so the SAME quote re-served with a SHORTER
+      // expiry still verifies against the same script and floor. Never latch past that new grant.
+      if (current.expiresAt < validUntil) {
+        throw new Error(
+          `carrier fill ${row.id} is bound until ${validUntil} and the Taxi now serves ${current.expiresAt}`,
+        )
+      }
       // Recheck current coin state, not the pre-boundary selection.
       const live = new Map((await deps.coins()).map((coin) => [outpointKey(coin.txid, coin.vout), coin]))
       for (const { coin } of inputs) {

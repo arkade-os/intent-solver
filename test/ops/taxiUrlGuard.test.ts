@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { lookup } from 'node:dns/promises'
+import type { Socket } from 'node:net'
 import { RateLimiter } from '@arkade-os/solver-core/core/rateLimit.js'
 import {
   createPinnedTaxiFetch,
@@ -88,17 +89,19 @@ describe('the address a Taxi host resolves to', () => {
     )
   })
 
-  it('returns the first answer when every one is public', async () => {
+  it('returns every answer when every one is public, so the connection can fall back', async () => {
     const answers = resolver(
       { address: '93.184.216.34', family: 4 },
       { address: '2606:2800:220:1::1', family: 6 },
       { address: '64:ff9b::5db8:d822', family: 6 },
       { address: '::ffff:8.8.8.8', family: 6 },
     )
-    await expect(publicTaxiAddress('taxi.example.com', answers)).resolves.toEqual({
-      address: '93.184.216.34',
-      family: 4,
-    })
+    await expect(publicTaxiAddress('taxi.example.com', answers)).resolves.toEqual([
+      { address: '93.184.216.34', family: 4 },
+      { address: '2606:2800:220:1::1', family: 6 },
+      { address: '64:ff9b::5db8:d822', family: 6 },
+      { address: '::ffff:8.8.8.8', family: 6 },
+    ])
   })
 })
 
@@ -169,6 +172,21 @@ describe('a guarded Taxi fetch', () => {
     expect(String(everyHost)).toContain('across every host')
     expect(base).toHaveBeenCalledTimes(2)
   })
+
+  it('leaves the host budget intact when the global one refuses, so its own window still serves', async () => {
+    const base = vi.fn<typeof fetch>(async () => new Response('{}'))
+    let now = 0
+    // The host window outlasts the global one, so only the global budget turns over below.
+    const global = new RateLimiter(1, 60, () => now)
+    const guarded = guardedTaxiFetch(base, new RateLimiter(2, 600, () => now), { global })
+    await guarded('https://a.example.com')
+    const refused = await guarded('https://a.example.com').catch((error: unknown) => error)
+    expect(String(refused)).toContain('across every host')
+    now = 60
+    const after = await guarded('https://a.example.com').catch((error: unknown) => error)
+    expect(after).toBeInstanceOf(Response)
+    expect(base).toHaveBeenCalledTimes(2)
+  })
 })
 
 describe('the pinned Taxi fetch', () => {
@@ -188,7 +206,7 @@ describe('the pinned Taxi fetch', () => {
     const pinned: string[] = []
     const pinnedFetch = createPinnedTaxiFetch(async (host) => {
       pinned.push(host)
-      return { address: '127.0.0.1', family: 4 }
+      return [{ address: '127.0.0.1', family: 4 }]
     })
     try {
       const reply = await pinnedFetch(`http://taxi.example:${port}/v1/fills`, { method: 'POST', body: 'signed' })
@@ -211,12 +229,39 @@ describe('the pinned Taxi fetch', () => {
     })
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
     const port = (server.address() as { port: number }).port
-    const pinnedFetch = createPinnedTaxiFetch(async () => ({ address: '127.0.0.1', family: 4 }))
+    const pinnedFetch = createPinnedTaxiFetch(async () => [{ address: '127.0.0.1', family: 4 }])
     try {
       const reply = await pinnedFetch(`http://taxi.example:${port}/v1/info`, {
         headers: { 'accept-encoding': 'gzip' },
       })
       expect(await reply.json()).toEqual({ ok: true })
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
+  })
+
+  it('falls back to the second vetted answer, and still writes the POST exactly once', async () => {
+    const { createServer } = await import('node:http')
+    const bodies: string[] = []
+    const server = createServer((request, response) => {
+      let body = ''
+      request.on('data', (chunk) => (body += chunk))
+      request.on('end', () => {
+        bodies.push(body)
+        response.end('{"ok":true}')
+      })
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const port = (server.address() as { port: number }).port
+    // 192.0.2.1 is TEST-NET-1, so the first answer can only ever fail to connect.
+    const pinnedFetch = createPinnedTaxiFetch(async () => [
+      { address: '192.0.2.1', family: 4 },
+      { address: '127.0.0.1', family: 4 },
+    ])
+    try {
+      const reply = await pinnedFetch(`http://taxi.example:${port}/v1/fills`, { method: 'POST', body: 'signed' })
+      expect(await reply.json()).toEqual({ ok: true })
+      expect(bodies).toEqual(['signed'])
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()))
     }
@@ -235,7 +280,7 @@ describe('the pinned Taxi fetch', () => {
     })
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
     const port = (server.address() as { port: number }).port
-    const pinnedFetch = createPinnedTaxiFetch(async () => ({ address: '127.0.0.1', family: 4 }))
+    const pinnedFetch = createPinnedTaxiFetch(async () => [{ address: '127.0.0.1', family: 4 }])
     try {
       const sent = pinnedFetch(`http://taxi.example:${port}/v1/fills`, { method: 'POST', body: 'signed' })
       await expect(sent).rejects.toThrow('range of 200 to 599')
@@ -246,21 +291,28 @@ describe('the pinned Taxi fetch', () => {
 
   it('rejects a protocol upgrade and closes the socket Node hands over with it', async () => {
     const { createServer } = await import('node:net')
-    let closed: Promise<unknown> | undefined
+    let closed: Promise<void> | undefined
+    let accepted: Socket | undefined
     const server = createServer((socket) => {
-      closed = new Promise((resolve) => socket.once('close', resolve))
+      accepted = socket
+      closed = new Promise<void>((resolve) => socket.once('close', () => resolve()))
       socket.once('data', () =>
         socket.write('HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: upgrade\r\n\r\n'),
       )
     })
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
     const port = (server.address() as { port: number }).port
-    const pinnedFetch = createPinnedTaxiFetch(async () => ({ address: '127.0.0.1', family: 4 }))
+    const pinnedFetch = createPinnedTaxiFetch(async () => [{ address: '127.0.0.1', family: 4 }])
     try {
       const sent = pinnedFetch(`http://taxi.example:${port}/v1/fills`, { method: 'POST', body: 'signed' })
       await expect(sent).rejects.toThrow('protocol upgrade')
-      await closed
+      // Under the test timeout, so a client that leaves the socket open fails here rather than hanging.
+      await expect(
+        Promise.race([closed, new Promise((_, reject) => setTimeout(reject, 1_000, new Error('socket stayed open')))]),
+      ).resolves.toBeUndefined()
     } finally {
+      // After the assertion, so this cleanup can never be what makes the regression pass.
+      accepted?.destroy()
       await new Promise<void>((resolve) => server.close(() => resolve()))
     }
   })
