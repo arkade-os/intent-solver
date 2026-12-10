@@ -5,6 +5,7 @@ import {
   carrierTermsToJson,
   type AssetRfqCarrierTerms,
 } from '@arkade-os/solver-corridors/db/assetRfqSwaps.js'
+import * as sql from '@arkade-os/solver-corridors/db/assetRfqSwaps.sql.js'
 import {
   decodeCarrierAttempt,
   detachJsonObject,
@@ -148,6 +149,29 @@ describe('an asset RFQ carrier attempt', () => {
     expect(await store.refuseUnattemptedCarrierFill('f', 'no attempt')).toBe(false)
     expect(await store.refuseUnattemptedCarrierFill('d', 'no attempt')).toBe(true)
     expect(await store.get('d')).toMatchObject({ state: 'refused', failureReason: 'no attempt' })
+    await store.close()
+  })
+
+  it('leaves a resolved attempt out of the query, not out of the rows it decoded', async () => {
+    const store = await AssetRfqSwapStore.open(':memory:', () => 1_000)
+    const settle = async (id: string, txid: string) => {
+      await store.prepareCarrierAttempt(id, {})
+      await store.bindCarrierAttempt(id, await attempt(store, id), { graph: 'g' })
+      await store.markCarrierAttemptSubmitting(id, await attempt(store, id))
+      await store.settleCarrierAttempt(id, await attempt(store, id), txid)
+    }
+    for (const id of ['d', 'e', 'f', 'g']) await filling(store, id, recycle)
+    await store.prepareCarrierAttempt('d', {})
+    await store.refuseNeverSubmittedCarrierAttempt('d', await attempt(store, 'd'), 'quote expired')
+    await store.prepareCarrierAttempt('e', {})
+    await settle('f', 'ac'.repeat(32))
+    await store.transition('f', 'filling', 'filled', { fill_txid: 'ac'.repeat(32) })
+    await settle('g', 'ad'.repeat(32))
+    const rows = await (
+      store as unknown as { driver: { all: (text: string) => Promise<{ id: string }[]> } }
+    ).driver.all(sql.unresolvedCarrierAttempts)
+    expect(rows.map(({ id }) => id)).toEqual(['e', 'g'])
+    expect((await store.listUnresolvedCarrierAttempts()).map(({ row }) => row.id)).toEqual(['e', 'g'])
     await store.close()
   })
 
