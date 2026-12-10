@@ -94,6 +94,19 @@ jobs:
         run: |
           set -eu
           if [ -n "$FILES" ]; then
+            # A group pinning a Taxi or arkade-regtest checkout cannot run on the leg below: refuse a filter vitest maps to it.
+            filters=$(printf '%s' "$FILES" | tr -s ' \t\n' '\n' | jq -Rsc '
+              split("\n") | map(select(. != "") | ascii_downcase | ltrimstr("./") | ltrimstr("test/e2e") | ltrimstr("/"))')
+            pinned=$(jq -r --argjson filters "$filters" '
+              [.[] | select(.taxiRef or .regtestRef)
+                | select(any(.files[] | ascii_downcase; . as $file | any($filters[]; . as $f | $file | contains($f))))
+                | .name] | join(",")
+            ' .github/e2e-groups.json)
+            if [ -n "$pinned" ]; then
+              echo "the files filter selects a file of group(s) ${pinned}, which pin a stack an ad-hoc leg cannot build"
+              echo "dispatch groups=${pinned} instead"
+              exit 1
+            fi
             # `arkdTimelocks`, not a boolean: the delays step and the assertion
             # both read it, and a missing key would leave the assertion wanting
             # >= 512 from a stack started on the block-typed defaults.
