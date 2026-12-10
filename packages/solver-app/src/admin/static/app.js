@@ -1186,7 +1186,11 @@ const activityView = () => {
       ACTIVITY_SECTIONS.map((key) =>
         h(
           'button',
-          { role: 'tab', 'aria-selected': String(tab === key), onclick: () => ((state.activityTab = key), render()) },
+          {
+            role: 'tab',
+            'aria-selected': String(tab === key),
+            onclick: () => ((state.activityTab = key), route(), render()),
+          },
           labels[key],
           counts[key] === undefined ? null : h('span.count', String(counts[key])),
         ),
@@ -3023,6 +3027,7 @@ const selectPricing = (selection, draft = null) => {
     marketDraft = { ...(pricingMarketForms.get(selection.key) ?? draft ?? (saved ? draftFrom(saved) : blankMarket())) }
     carrierDefaultDraft = pricingOverrides().ASSET_CARRIER_PRICING === 'true'
   } else marketDraft = null
+  route()
   render()
 }
 
@@ -3070,6 +3075,7 @@ const applyPricingDraft = async () => {
     }
     marketDraft = null
     pricingSelection = null
+    route()
     previewRequest++
     await load('pricing')
   }
@@ -3080,6 +3086,7 @@ const discardPricingDraft = () => {
   pricingMarketForms.clear()
   marketDraft = null
   pricingSelection = null
+  route()
   pricingOutcome = null
   previewRequest++
   render()
@@ -3097,6 +3104,7 @@ const removePricingMarket = async (market) => {
     await api(`/api/markets/${encodeURIComponent(market.marketKey)}`, { method: 'DELETE' })
     marketDraft = null
     pricingSelection = null
+    route()
     await load('pricing')
   } catch (error) {
     fail(error)
@@ -3703,19 +3711,24 @@ const openDetail = async (row, reread = false) => {
     if (row.id !== detailWanted || (reread && state.detail?.swap.id !== row.id)) return
     const opening = !state.detail
     state.detail = detail
+    route()
     render()
     if (opening) {
       detailOpener = document.activeElement
       document.querySelector('.dialog.detail')?.focus()
     }
   } catch (error) {
-    if (!reread) fail(error)
+    if (reread) return
+    route(false)
+    fail(error)
   }
 }
 
-const closeDetail = () => {
+/** `push` is false when the hash already dropped the swap: writing it back could drop a row not yet loaded. */
+const closeDetail = (push = true) => {
   state.detail = null
   detailWanted = null
+  if (push) route()
   render()
   if (detailOpener?.isConnected) detailOpener.focus()
 }
@@ -4006,7 +4019,7 @@ const detailDialog = () => {
           h('h2', { id: 'detail-title' }, `${corridorLabel(d.swap.corridor)} · ${sats(d.swap.amountSats)} sat`),
           h('p.mono.faint', d.swap.id),
         ),
-        h('button.icon', { 'aria-label': 'close', title: 'Close (Esc)', onclick: closeDetail }, '✕'),
+        h('button.icon', { 'aria-label': 'close', title: 'Close (Esc)', onclick: () => closeDetail() }, '✕'),
       ),
       h('p.detail-state', phaseChip(d.swap.phase, d.swap.state), ' ', stateWord(d.swap.state, d.raw)),
       h(
@@ -5767,6 +5780,7 @@ const load = async (view) => {
       state.data.markets = markets
       state.data.settings = settings
       state.data.revert = revert
+      pickPricing()
     } else if (view === 'health') {
       const [diagnostics, discovery] = await Promise.all(
         // Not `/api/backends` as well: it runs the same probes, and diagnostics already carries each target.
@@ -5784,12 +5798,52 @@ const load = async (view) => {
   await Promise.all([overviewRead, viewRead, balancesRead])
 }
 
+/** `#page[/tab][?edit=row&swap=id&corridor=c]`: the page, then what is open on it. Never a dialog. */
+const hashParts = () => {
+  const [path, ...query] = location.hash.slice(1).split('?')
+  return { path: path.split('/'), query: new URLSearchParams(query.join('?')) }
+}
+
 const viewFromHash = () => {
-  const view = (location.hash || '#overview').slice(1)
+  const view = hashParts().path[0] || 'overview'
   if (view === 'markets' || view === 'settings') return 'pricing'
   if (view === 'backends' || view === 'diagnostics' || view === 'discovery') return 'health'
   if (ACTIVITY_SECTIONS.includes(view)) return 'activity'
   return Object.hasOwn(BODIES, view) ? view : 'overview'
+}
+
+// An old section link such as `#quotes` opens that tab of the activity page.
+const tabFromHash = () => {
+  const [page, tab] = hashParts().path
+  return ACTIVITY_SECTIONS.find((key) => key === page || (page === 'activity' && key === tab))
+}
+
+// Both, because the only swap read is `/api/swaps/:corridor/:id`: nothing finds an id across corridors.
+const swapFromHash = () => {
+  const { query } = hashParts()
+  const [id, corridor] = [query.get('swap'), query.get('corridor')]
+  return id && corridor ? { id, corridor } : null
+}
+
+const hashFor = (view, tab, edit, swap) => {
+  const query = new URLSearchParams()
+  if (view === 'pricing' && edit) query.set('edit', edit)
+  if (swap) {
+    query.set('swap', swap.id)
+    query.set('corridor', swap.corridor)
+  }
+  const path = view === 'activity' && tab && tab !== 'swaps' ? `activity/${tab}` : view
+  return `#${path}${String(query) && `?${query}`}`
+}
+
+const canonicalHash = () => hashFor(viewFromHash(), tabFromHash(), hashParts().query.get('edit'), swapFromHash())
+
+// pushState, not replaceState: an operator who drills into swaps and hits
+// back expects to land where they were. replaceState made the browser's back
+// button leave the console entirely. `push = false` only corrects a link to something that is gone.
+const route = (push = true) => {
+  const hash = hashFor(state.view, state.activityTab, pricingSelection?.key, state.detail?.swap)
+  if (location.hash !== hash) history[push ? 'pushState' : 'replaceState'](null, '', hash)
 }
 
 const go = (view) => {
@@ -5799,12 +5853,31 @@ const go = (view) => {
   // A result belongs to the view it happened on; carrying it across would have
   // an operator reading a refund's outcome on the settings page.
   state.result = null
-  // pushState, not replaceState: an operator who drills into swaps and hits
-  // back expects to land where they were. replaceState made the browser's back
-  // button leave the console entirely.
-  if (location.hash !== `#${view}`) history.pushState(null, '', `#${view}`)
+  route()
   if (moved) show(view)
   else load(view)
+}
+
+/** The Swap Settings row the hash names, once the rows have loaded. A row this solver no longer has opens nothing. */
+const pickPricing = () => {
+  if (state.view !== 'pricing' || pricingDraft.busy || !state.data.settings || !state.data.markets) return
+  const key = hashParts().query.get('edit')
+  if (key === (pricingSelection?.key ?? null)) return
+  const corridor = state.data.settings.btcRail === false ? null : BTC_CORRIDORS.find((row) => row.key === key)
+  const market = key === null ? null : pricingRows().get(key)
+  if (corridor) selectPricing({ kind: 'corridor', ...corridor })
+  else if (market) selectPricing({ kind: 'market', key }, pricingMarketForms.get(key) ?? draftFrom(market))
+  else if (key === null) selectPricing(null)
+  else route(false)
+}
+
+/** Back, Forward or a pasted link moved the swap; mid-action the pane stays, as it does for Escape. */
+const followSwap = () => {
+  const swap = swapFromHash()
+  if (state.running || swap?.id === state.detail?.swap.id) return
+  state.dialog = null
+  if (swap) void openDetail(swap)
+  else closeDetail(false)
 }
 
 /** Navigation animates and a poll never does; nor under a scrim, which the named `main` would paint over. */
@@ -5872,6 +5945,8 @@ const restartBanner = () => {
 
 const paintStatus = () => {
   if (state.view === 'overview') return render()
+  // A pane opened from a link can land before this read, which carries its explorer bases.
+  if (state.detail && !state.dialog) return render()
   const root = document.getElementById('root')
   const status = root.querySelector('.status')
   if (status) morph(status, statusBar())
@@ -6021,19 +6096,21 @@ const listen = () => {
 // Back/forward and pasted deep links are same-document navigations, so the
 // module never re-runs and the view has to be re-read here. Without this,
 // `#swaps` in the address bar rendered the overview.
-// An old section link such as `#quotes` opens that tab of the activity page.
-const tabFromHash = () => ACTIVITY_SECTIONS.find((key) => location.hash === `#${key}`)
-
 window.addEventListener('hashchange', () => {
+  history.replaceState(null, '', canonicalHash())
   const view = viewFromHash()
-  const tab = tabFromHash()
-  if (tab) state.activityTab = tab
-  if (view === state.view) return tab ? render() : undefined
-  // The same resets as `go`: Back into the wallet must not show an old quote as sendable.
-  if (view === 'wallet') rebalancePanel.loaded = false
-  state.result = null
-  state.view = view
-  show(view)
+  const moved = view !== state.view
+  if (view === 'activity') state.activityTab = tabFromHash() ?? 'swaps'
+  if (moved) {
+    // The same resets as `go`: Back into the wallet must not show an old quote as sendable.
+    if (view === 'wallet') rebalancePanel.loaded = false
+    state.result = null
+    state.view = view
+  }
+  followSwap()
+  if (moved) return show(view)
+  pickPricing()
+  render()
 })
 
 // A menu closes on any click outside it.
@@ -6059,8 +6136,10 @@ window.addEventListener('beforeunload', (event) => {
   event.returnValue = ''
 })
 
+history.replaceState(null, '', canonicalHash())
 state.view = viewFromHash()
 state.activityTab = tabFromHash()
 render()
 load(state.view)
+if (swapFromHash()) void openDetail(swapFromHash())
 listen()
