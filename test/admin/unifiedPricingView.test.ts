@@ -53,6 +53,7 @@ const harness = (answer = { revision: 'r', applied: [] as string[], unapplied: [
     'tip',
     'route',
     'location',
+    'window',
     ...Object.keys(simpleMarket),
     `
     let marketDraft = null, carrierDefaultDraft = false, previewData = null, previewError = null, previewRequest = 0
@@ -62,7 +63,7 @@ const harness = (answer = { revision: 'r', applied: [] as string[], unapplied: [
     const legNode = (leg) => h('span', String(leg))
     ${definitions}
     ${view}
-    return { selectPricing, syncPricingMarket, pricingKnobField, pricingPreviewRequest, applyPricingDraft, pricingDraft,
+    return { selectPricing, syncPricingMarket, pricingKnobField, pricingPreviewRequest, applyPricingDraft, removePricingMarket, pricingDraft,
       stagePricingOverride, removeKnobs: () => state.data.settings.knobs = [],
       setOutcome: value => pricingOutcome = value, outcome: () => pricingOutcome,
       current: () => marketDraft, selection: () => pricingSelection, adoptSavedPair, blankMarket, marketBody,
@@ -73,8 +74,8 @@ const harness = (answer = { revision: 'r', applied: [] as string[], unapplied: [
     PricingDraft,
     { view: 'pricing', data: { markets: { markets }, settings: { knobs: [knob, ...knobs] } } },
     h,
-    async (path: string, options: { body: string }) => {
-      sent.push({ path, body: JSON.parse(options.body) })
+    async (path: string, options: { body?: string }) => {
+      sent.push({ path, body: options.body && JSON.parse(options.body) })
       return answer
     },
     () => {},
@@ -84,6 +85,7 @@ const harness = (answer = { revision: 'r', applied: [] as string[], unapplied: [
       routes++
     },
     location,
+    { confirm: () => true },
     ...Object.values(simpleMarket),
   ) as {
     selectPricing: (selection: unknown, draft?: unknown) => void
@@ -94,6 +96,7 @@ const harness = (answer = { revision: 'r', applied: [] as string[], unapplied: [
       overrides: Record<string, string>
     }
     applyPricingDraft: () => Promise<void>
+    removePricingMarket: (market: unknown) => Promise<void>
     pricingDraft: PricingDraft
     current: () => Record<string, unknown>
     selection: () => Record<string, unknown>
@@ -177,15 +180,17 @@ describe('the unified pricing editor', () => {
   })
 
   it.each([
-    ['stays', '#pricing', 1],
-    ['moves', '#pricing?edit=x', 0],
-  ])('closes the applied row in the link only if the link %s during the apply', async (_, during, routes) => {
+    ['apply', 'stays', '#pricing', 1],
+    ['apply', 'moves', '#pricing?edit=x', 0],
+    ['remove', 'stays', '#pricing', 1],
+    ['remove', 'moves', '#pricing?edit=x', 0],
+  ])('closes the row in the link after %s only if the link %s meanwhile', async (action, _, during, routes) => {
     const ui = harness()
-    ui.pricingDraft.stageOverride('ASSET_CARRIER_PRICING', 'true')
-    const applying = ui.applyPricingDraft()
+    if (action === 'apply') ui.pricingDraft.stageOverride('ASSET_CARRIER_PRICING', 'true')
+    const running = action === 'apply' ? ui.applyPricingDraft() : ui.removePricingMarket(ui.markets[0])
     ui.location.hash = during
-    await applying
-    expect(ui.routes()).toBe(routes)
+    await running
+    expect([ui.routes(), ui.sent.length]).toEqual([routes, 1])
   })
   it('keeps unrelated corridor drafts out of market previews but includes them in corridor previews', () => {
     const ui = harness()

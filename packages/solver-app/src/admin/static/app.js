@@ -3699,10 +3699,14 @@ const healthView = () => {
 
 /** The swap last asked for. A slower read, or a background re-read of any other, is dropped on arrival. */
 let detailWanted = null
+/** Which read of it counts: a double click, or Back then Forward, leaves two reads of one swap in flight. */
+let detailRead = 0
 /** Where focus returns when the pane closes. */
 let detailOpener = null
 
 const openDetail = async (row, reread = false) => {
+  const read = reread ? detailRead : ++detailRead
+  const current = () => read === detailRead && row.id === detailWanted
   if (!reread) detailWanted = row.id
   try {
     // A result belonging to a DIFFERENT swap is dropped rather than carried
@@ -3711,7 +3715,7 @@ const openDetail = async (row, reread = false) => {
     // an answer about another row, hidden, next to buttons that move money.
     if (state.result && state.result.forSwap && state.result.forSwap !== row.id) state.result = null
     const detail = await api(`/api/swaps/${encodeURIComponent(row.corridor)}/${encodeURIComponent(row.id)}`)
-    if (row.id !== detailWanted || (reread && state.detail?.swap.id !== row.id)) return
+    if (!current() || (reread && state.detail?.swap.id !== row.id)) return
     const opening = !state.detail
     state.detail = detail
     route()
@@ -3721,7 +3725,7 @@ const openDetail = async (row, reread = false) => {
       document.querySelector('.dialog.detail')?.focus()
     }
   } catch (error) {
-    if (reread || row.id !== detailWanted) return
+    if (reread || !current()) return
     // A dead link falls back to the page, not to the swap that was open before it.
     detailWanted = null
     if (state.detail) closeDetail(false)

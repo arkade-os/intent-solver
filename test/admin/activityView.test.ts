@@ -377,7 +377,7 @@ const pane = () => {
     running: null as unknown,
     result: null,
   }
-  const reads: Record<string, { resolve: (detail: unknown) => void; reject: (error: Error) => void }> = {}
+  const reads: { id: string; resolve: (detail: unknown) => void; reject: (error: Error) => void }[] = []
   const routes: boolean[] = []
   const failures: string[] = []
   let link: { id: string; corridor: string } | null = null
@@ -389,26 +389,28 @@ const pane = () => {
     'fail',
     'document',
     'swapFromHash',
-    `${code}; return { followSwap }`,
+    `${code}; return { followSwap, openDetail }`,
   )(
     state,
-    (path: string) => new Promise((resolve, reject) => (reads[path.split('/').pop()!] = { resolve, reject })),
+    (path: string) => new Promise((resolve, reject) => reads.push({ id: path.split('/').pop()!, resolve, reject })),
     (push = true) => routes.push(push),
     () => {},
     (error: Error) => failures.push(error.message),
     { activeElement: null, querySelector: () => null },
     () => link,
-  ) as { followSwap: () => void }
+  ) as { followSwap: () => void; openDetail: (row: { id: string; corridor: string }) => Promise<void> }
   const visit = (id: string | null) => {
     link = id ? { id, corridor: 'c' } : null
     ui.followSwap()
   }
-  const answer = async (id: string, found = true) => {
-    if (found) reads[id]!.resolve({ swap: { id, corridor: 'c' } })
-    else reads[id]!.reject(new Error('not_found'))
+  const click = (id: string) => void ui.openDetail({ id, corridor: 'c' })
+  const answer = async (id: string, found = true, nth = -1) => {
+    const read = reads.filter((each) => each.id === id).at(nth)!
+    if (found) read.resolve({ swap: { id, corridor: 'c' } })
+    else read.reject(new Error('not_found'))
     await new Promise((resolve) => setTimeout(resolve))
   }
-  return { state, routes, failures, visit, answer }
+  return { state, routes, failures, visit, click, answer }
 }
 
 describe('the swap a link names', () => {
@@ -423,6 +425,17 @@ describe('the swap a link names', () => {
     await ui.answer('b', false)
     await ui.answer('c')
     expect([ui.state.detail?.swap.id, ui.routes, ui.failures]).toEqual(['c', [true], []])
+  })
+
+  it.each([
+    ['the newer read succeeds first', [1, 0]],
+    ['the older read fails first', [0, 1]],
+  ])('lets only the latest of two reads of one swap decide when %s', async (_, order) => {
+    const ui = pane()
+    ui.click('a')
+    ui.click('a')
+    for (const nth of order) await ui.answer('a', nth === 1, nth)
+    expect([ui.state.detail?.swap.id, ui.routes, ui.failures]).toEqual(['a', [true], []])
   })
 
   it('falls back to the page from a dead link, closing the pane it replaced', async () => {
