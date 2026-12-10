@@ -799,6 +799,18 @@ export class AssetRfqSwapStore extends BaseSwapStore<AssetRfqSwapRow, AssetRfqSw
     return this.refuseCarrierAttempt(id, expected, { ...expected, phase: 'not_submitted' }, reason)
   }
 
+  /**
+   * The ONE exit a latched attempt has without the chain: only for a caller that can prove the
+   * request expired before any POST, which the compare-and-swap on these exact `submitting` bytes
+   * is what makes safe — a competing writer holding them would have to have lost that CAS.
+   */
+  async refuseExpiredCarrierAttempt(id: string, expected: CarrierAttempt, reason: string): Promise<boolean> {
+    if (expected.phase !== 'submitting') {
+      throw new Error(`carrier attempt ${id} is '${expected.phase}', not submitting: it holds no latch to give back`)
+    }
+    return this.refuseCarrierAttempt(id, expected, { ...expected, phase: 'not_submitted' }, reason)
+  }
+
   /** Only for a caller the chain has shown the conflict spend to. */
   async refuseCancelledCarrierAttempt(id: string, expected: CarrierAttempt, reason: string): Promise<boolean> {
     if (expected.phase !== 'cancelling') {

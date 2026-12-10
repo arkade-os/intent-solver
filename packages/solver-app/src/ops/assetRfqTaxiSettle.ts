@@ -40,6 +40,7 @@ export interface CarrierAttemptStore {
   bindCarrierAttempt(id: string, expected: CarrierAttempt, binding: JsonObject): Promise<boolean>
   markCarrierAttemptSubmitting(id: string, expected: CarrierAttempt): Promise<boolean>
   refuseNeverSubmittedCarrierAttempt(id: string, expected: CarrierAttempt, reason: string): Promise<boolean>
+  refuseExpiredCarrierAttempt(id: string, expected: CarrierAttempt, reason: string): Promise<boolean>
   refuseUnattemptedCarrierFill(id: string, reason: string): Promise<boolean>
 }
 
@@ -283,6 +284,7 @@ export const createTaxiReceiveCarrierSettler = (deps: TaxiCarrierSettleDeps): Pi
     let liable = false
     /** Latched but never posted, so there is no reply to wait for and nothing to replay. */
     let expired = false
+    let latched: CarrierAttempt | undefined
     try {
       mayHaveWritten = true
       if (!(await deps.store.prepareCarrierAttempt(row.id, snapshot))) {
@@ -352,6 +354,7 @@ export const createTaxiReceiveCarrierSettler = (deps: TaxiCarrierSettleDeps): Pi
         throw new Error(`carrier fill ${row.id} could not mark itself submitting; nothing has been sent`)
       }
       liable = true
+      latched = { ...bound, phase: 'submitting' }
       // Again, against the PERSISTED deadline: the latch can outlast the check above, and the Taxi
       // can only refuse a fill that has expired by the time it arrives.
       if (deps.now() >= submission.validUntil) {
@@ -361,6 +364,7 @@ export const createTaxiReceiveCarrierSettler = (deps: TaxiCarrierSettleDeps): Pi
       await taxi.fills.submitFill(submission)
     } catch (error) {
       if (mayHaveWritten && !liable) await releaseIfProvenNeverSubmitted(deps, pin, messageOf(error))
+      if (expired && latched) await resolveExpiredNeverSent(deps, pin, latched, messageOf(error))
       if (liable && !expired) deps.unanswered?.add(row.id)
       throw error
     }
@@ -375,6 +379,25 @@ export const createTaxiReceiveCarrierSettler = (deps: TaxiCarrierSettleDeps): Pi
         throw error
       }
     },
+  }
+}
+
+/**
+ * Expired between the latch and the POST. Both callers of `submitFill` refuse an expired request —
+ * this one above, the reply replay on its own deadline — so nothing was sent and the row need not
+ * wait out the conflict bound to get its coins back. A refusal that cannot commit leaves the
+ * attempt exactly as it was, for reconciliation to decide from the chain.
+ */
+const resolveExpiredNeverSent = async (
+  deps: TaxiCarrierSettleDeps,
+  pin: CarrierPin,
+  latched: CarrierAttempt,
+  reason: string,
+): Promise<void> => {
+  try {
+    if (await deps.store.refuseExpiredCarrierAttempt(pin.id, latched, `not filled: ${reason}`)) pin.release()
+  } catch {
+    /* empty */
   }
 }
 

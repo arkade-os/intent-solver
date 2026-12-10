@@ -426,10 +426,12 @@ describe('the carrier fill settle', () => {
     expect(String(outcome)).toContain('expired')
     expect(submitFill).not.toHaveBeenCalled()
     expect(unanswered.size).toBe(0)
-    expect((await store.readCarrierAttempt('row'))?.phase).toBe('submitting')
-    expect(pins.heldFor('row')).toHaveLength(1)
-    // Latched and never sent, so reconciliation must reach the conflict that releases those pins
-    // on its FIRST pass: there is no reply to wait for, and nothing to replay.
+    // Latched but provably never sent, so it resolves as unsent here rather than waiting out the
+    // conflict bound: both POST sites refuse an expired request.
+    expect((await store.readCarrierAttempt('row'))?.phase).toBe('not_submitted')
+    expect((await store.get('row')).state).toBe('refused')
+    expect((await store.history('row')).at(-1)).toMatchObject({ from: 'filling', to: 'refused' })
+    expect(pins.heldFor('row')).toHaveLength(0)
     const cancel = vi.fn(async () => ({ status: 'pending' as const }))
     const resubmit = vi.fn(async () => {})
     const reconcile = createTaxiReceiveCarrierObserver({
@@ -442,7 +444,26 @@ describe('the carrier fill settle', () => {
     }).reconcile
     expect(await reconcile(await store.get('row'))).toEqual({ status: 'pending' })
     expect(resubmit).not.toHaveBeenCalled()
-    expect(cancel).toHaveBeenCalledOnce()
+    expect(cancel).not.toHaveBeenCalled()
+    await store.close()
+  })
+
+  it('keeps an expired fill latched and pinned when its unsent resolution cannot commit', async () => {
+    let late = false
+    const { store, submitFill, pins, unanswered } = await submitted(undefined, undefined, (opened) => {
+      const mark = opened.markCarrierAttemptSubmitting.bind(opened)
+      vi.spyOn(opened, 'markCarrierAttemptSubmitting').mockImplementation(async (id, expected) => {
+        const marked = await mark(id, expected)
+        late = true
+        return marked
+      })
+      vi.spyOn(opened, 'refuseExpiredCarrierAttempt').mockRejectedValue(new Error('refusal write failed'))
+      return { now: () => (late ? 9_000 : 1_000) }
+    })
+    expect(submitFill).not.toHaveBeenCalled()
+    expect((await store.readCarrierAttempt('row'))?.phase).toBe('submitting')
+    expect(pins.heldFor('row')).toHaveLength(1)
+    expect(unanswered.size).toBe(0)
     await store.close()
   })
 
