@@ -97,7 +97,6 @@ const AMBIGUOUS_FILL_CODES: ReadonlySet<string> = new Set([
   'swap_fill_submission_ambiguous',
 ])
 
-/** The Taxi has said to observe this fill rather than resend it, so it is pinned but never replayed. */
 const answeredAmbiguous = (error: unknown): boolean =>
   error instanceof TaxiError && AMBIGUOUS_FILL_CODES.has(error.code)
 
@@ -386,7 +385,6 @@ export const createTaxiReceiveCarrierSettler = (deps: TaxiCarrierSettleDeps): Pi
         const refused = await deps.store
           .refuseUnattemptedCarrierFill(row.id, `not filled: ${messageOf(error)}`)
           .catch(() => false)
-        // The CAS requires no attempt and leaves the row refused, so nothing can still prepare or post.
         if (refused) for (const pin of deps.pins.heldFor(row.id)) pin.release()
         throw error
       }

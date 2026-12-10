@@ -205,7 +205,6 @@ const readCapped = async (body: ReadableStream<Uint8Array> | null): Promise<Uint
   return out
 }
 
-/** Refused before the transport ran, so the request was never sent. */
 export class TaxiRateLimitedError extends Error {
   constructor(message: string) {
     super(message)

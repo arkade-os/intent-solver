@@ -107,7 +107,6 @@ const carrierAttemptToJson = (attempt: CarrierAttempt): Record<string, unknown> 
   }
 }
 
-/** The envelope and its snapshot read, and only the phase did not: the inputs it pinned are known. */
 export class CarrierAttemptPhaseError extends Error {
   constructor(
     readonly snapshot: JsonObject,

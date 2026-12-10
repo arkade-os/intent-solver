@@ -311,7 +311,6 @@ export const createTaxiReceiveCarrierReader = (deps: TaxiReceiveCarrierDeps): Ta
     verified: async (request) => (await checkedQuote(request)).verified,
 
     available: async (request) => {
-      // Answered beside the inventory: this read verifies the quote again, and may be served new terms.
       const verified = await quoteFor(request)
       const floor = verified.inputExpiryFloor
       const coins = await deps.coins()
@@ -413,7 +412,6 @@ export interface TaxiCarrierComposition {
   tipHeight?: () => Promise<number>
   /** SSRF policy for request-named URLs; configured URLs are trusted separately. */
   policy: TaxiUrlPolicy
-  /** Shared with the settle and the replay, so funded reads and POSTs spend one per-host budget. */
   clientFor?: (url?: string, budget?: TaxiBudget) => TaxiCarrierClient
 }
 
@@ -500,7 +498,6 @@ export const taxiReceiveCarrier = async (deps: TaxiCarrierComposition): Promise<
 /** Restore unresolved pins before any tick; liability survives process-local reservations. */
 export const restoreCarrierAttemptPins = async (deps: {
   attempts: () => Promise<readonly CarrierAttemptRecord[]>
-  /** Pinned like any other row, and left out of every replay: only the phase is unreadable. */
   quarantined?: readonly QuarantinedCarrierAttempt[]
   reserve: (outpoints: readonly CarrierOutpoint[]) => ReleaseReservation
   pins: CarrierPinLedger

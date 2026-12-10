@@ -153,8 +153,6 @@ export const refuseCarrierAttempt = `UPDATE asset_rfq_swap SET carrier_attempt =
 export const refuseUnattemptedCarrierFill = `UPDATE asset_rfq_swap SET state = 'refused', failure_reason = ?, updated_at = ?
        WHERE id = ? AND state = 'filling' AND carrier_attempt IS NULL`
 
-/** Unreadable reads as '' so the row is KEPT: an attempt dropped here is a pin never restored. The
- * json_valid guard is part of that — json_extract over malformed text fails the whole query. */
 const attemptPhase = `COALESCE(CASE WHEN json_valid(carrier_attempt)
        THEN json_extract(carrier_attempt, '$.phase') END, '')`
 

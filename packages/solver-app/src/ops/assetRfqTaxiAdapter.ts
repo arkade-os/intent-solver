@@ -54,14 +54,10 @@ export interface TaxiCarrierFillComposition {
   serverKey: () => Uint8Array
   now: () => number
   unanswered?: Iterable<string>
-  /** Shared with the reader, so funded reads and POSTs spend one per-host budget. */
   clientFor?: (url?: string, budget?: TaxiBudget) => TaxiCarrierClient
 }
 
-/**
- * The client reports a refusal by its own fetch and a failed response read after the POST under one
- * code, so only the limiter's own cause proves nothing was sent.
- */
+/** Only the limiter cause proves nothing was sent; the code alone does not. */
 const refusedBeforeSending = (error: unknown): boolean => {
   for (let at: unknown = error, depth = 0; at instanceof Error && depth < 4; at = at.cause, depth += 1) {
     if (at instanceof TaxiRateLimitedError) return true
@@ -213,7 +209,6 @@ export const taxiReceiveCarrierFor = async (args: {
   const reserved = () => ctx.reservations.reserved()
   const solverKeys = [hex.encode(await ctx.identity.xOnlyPublicKey())]
   const serverKey = () => ctx.wallet.arkServerPublicKey
-  // Built once here: a second cache would hand each host a second per-host fill budget.
   const clientFor = taxiClientCache({ configuredUrl: args.taxiUrl.trim() || undefined, policy: args.policy })
   const reader = await taxiReceiveCarrier({
     taxiUrl: args.taxiUrl,
