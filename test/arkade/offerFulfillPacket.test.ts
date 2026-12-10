@@ -14,7 +14,7 @@
  */
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
 import { base64, hex } from '@scure/base'
-import { schnorr } from '@noble/curves/secp256k1.js'
+import { schnorr, secp256k1 } from '@noble/curves/secp256k1.js'
 import {
   fulfillOffer,
   offerInventoryFor,
@@ -38,11 +38,34 @@ const state = vi.hoisted(() => ({
   replyLost: false,
   /** Whether the indexer shows the last accepted fill yet. */
   finalized: true,
+  serverSecret: new Uint8Array(32).fill(0x11),
+  /** What arkd does with a submission: refuse it, or co-sign it with or without its reply arriving. */
+  arkd: 'refuse' as 'refuse' | 'accept' | 'lost',
+  arkdCheckpoints: [] as string[],
+  pending: undefined as { arkTxid: string; finalArkTx: string; signedCheckpointTxs: string[] } | undefined,
+  finalizedCheckpoints: undefined as string[] | undefined,
+  onArkdSubmit: undefined as (() => Promise<void>) | undefined,
+  emulatorSubmits: 0,
 }))
 
 vi.mock('@arkade-os/sdk', async (importOriginal) => {
   const mod = await importOriginal<typeof import('@arkade-os/sdk')>()
-  const SERVER = hex.decode('4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa')
+  const SERVER = schnorr.getPublicKey(state.serverSecret)
+  // arkd signs with its key and with that key tweaked by each input's Arkade Script: (d + h) mod n, d even-y.
+  const N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n
+  const scalar = (bytes: Uint8Array) => BigInt(`0x${hex.encode(bytes)}`)
+  const d = scalar(state.serverSecret)
+  const even = secp256k1.getPublicKey(state.serverSecret, true)[0] === 2 ? d : N - d
+  const tweaked = (script: Uint8Array) =>
+    mod.SingleKey.fromPrivateKey(
+      hex.decode(((even + scalar(mod.arkade.arkadeScriptHash(script))) % N).toString(16).padStart(64, '0')),
+    )
+  const cosign = async (psbt: string, scripts: Uint8Array[]): Promise<string> => {
+    let tx = mod.Transaction.fromPSBT(base64.decode(psbt))
+    for (const key of [mod.SingleKey.fromPrivateKey(state.serverSecret), ...scripts.map(tweaked)])
+      tx = await key.sign(tx)
+    return base64.encode(tx.toPSBT())
+  }
   // The SDK's `fillOffer` builds `RestOperatorProvider`; older SDKs named it `RestArkProvider`.
   class OperatorProvider {
     async getInfo() {
@@ -56,11 +79,35 @@ vi.mock('@arkade-os/sdk', async (importOriginal) => {
         ),
       }
     }
-    async submitTx(arkTx: string): Promise<never> {
+    async submitTx(arkTx: string, checkpoints: string[]) {
       state.arkdTx = arkTx
-      throw new Error('stub arkd refuses every submission')
+      state.arkdCheckpoints = checkpoints
+      await state.onArkdSubmit?.()
+      if (state.arkd === 'refuse') throw new Error('stub arkd refuses every submission')
+      const ark = mod.Transaction.fromPSBT(base64.decode(arkTx))
+      const scripts =
+        mod.Extension.fromTx(ark)
+          .getEmulatorPacket()
+          ?.entries.map((entry) => entry.script) ?? []
+      state.pending = {
+        arkTxid: ark.id,
+        finalArkTx: await cosign(arkTx, scripts),
+        signedCheckpointTxs: await Promise.all(checkpoints.map((checkpoint) => cosign(checkpoint, scripts))),
+      }
+      if (state.arkd === 'lost') throw new Error('accepted fill reply lost')
+      return state.pending
     }
-    async finalizeTx() {}
+    async finalizeTx(_arkTxid: string, checkpoints: string[]) {
+      state.finalizedCheckpoints = checkpoints
+      state.arkTx = state.pending!.finalArkTx
+      state.checkpointTxs = checkpoints
+      for (const raw of [state.arkTx, ...checkpoints])
+        state.prevTxs.set(mod.Transaction.fromPSBT(base64.decode(raw)).id, raw)
+      state.pending = undefined
+    }
+    async getPendingTxs() {
+      return state.pending ? [state.pending] : []
+    }
   }
   return {
     ...mod,
@@ -93,6 +140,7 @@ vi.mock('@arkade-os/sdk', async (importOriginal) => {
     RestEmulatorProvider: class {
       constructor(readonly url: string) {}
       async submitTx(arkTx: string, checkpointTxs: string[]) {
+        state.emulatorSubmits += 1
         if (state.submitError) throw state.submitError
         state.arkTx = arkTx
         state.checkpointTxs = checkpointTxs
@@ -116,15 +164,19 @@ const {
   Extension,
   MultisigTapscript,
   RestIndexerProvider,
+  RestOperatorProvider,
+  SingleKey,
   Transaction,
   VtxoScript,
+  arkade,
   asset,
   scriptFromTapLeafScript,
+  verifyTapscriptSignatures,
 } = await import('@arkade-os/sdk')
-const { fillOffer, offerVtxoScript } = await import('@arkade-os/swap/protocol')
+const { bindingFromOffer, fillOffer, offerVtxoScript } = await import('@arkade-os/swap/protocol')
 type Offer = import('@arkade-os/swap/protocol').Offer
 
-const SERVER_KEY = hex.decode('4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa')
+const SERVER_KEY = schnorr.getPublicKey(state.serverSecret)
 const MAKER_KEY = '71102fc86b5c576c72f411e083cc03eb83d1b55065406ba2a483208dbb5074ab'
 const EMULATOR_KEY = '466d7fcae563e5cb09a0d1870bb580344804617879a14949cf22285f1bae3f27'
 const ASSET_A = `${'aa'.repeat(32)}0000`
@@ -132,6 +184,7 @@ const ASSET_B = `${'bb'.repeat(32)}0000`
 
 const takerKey = schnorr.getPublicKey(new Uint8Array(32).fill(0x7a))
 const identity = { xOnlyPublicKey: async () => takerKey, sign: async (tx: unknown) => tx }
+const signer = SingleKey.fromPrivateKey(new Uint8Array(32).fill(0x7a))
 
 const PROCEEDS = new ArkAddress(SERVER_KEY, hex.decode('22'.repeat(32)), 'tark')
 /** One wallet database per test, so its journal and pins are the ones the test reads back. */
@@ -142,23 +195,40 @@ const journalOn = (reservations = createReservationLedger()) =>
 beforeEach(async () => {
   wallet = { db: sqliteExecutor(':memory:'), reservations: createReservationLedger() }
   directFills = await journalOn(wallet.reservations)
-  Object.assign(state, { arkTx: undefined, checkpointTxs: [], replyLost: false, finalized: true })
+  Object.assign(state, {
+    arkTx: undefined,
+    checkpointTxs: [],
+    replyLost: false,
+    finalized: true,
+    arkd: 'refuse',
+    arkdTx: undefined,
+    arkdCheckpoints: [],
+    pending: undefined,
+    finalizedCheckpoints: undefined,
+    onArkdSubmit: undefined,
+    emulatorSubmits: 0,
+  })
 })
 afterEach(() => wallet.db.close())
 
 /** Only what `fulfillOffer` and the SDK client below it reach for. `spendable`
  * is what the gate would have handed back, which is the half this repo keeps. */
-const ctx = (spendable: unknown[], read: () => Promise<unknown[]> = async () => spendable): ArkadeContext =>
+const ctx = (
+  spendable: unknown[],
+  read: () => Promise<unknown[]> = async () => spendable,
+  key: unknown = identity,
+): ArkadeContext =>
   ({
     wallet: {
-      identity,
+      identity: key,
       arkServerPublicKey: SERVER_KEY,
+      arkProvider: new RestOperatorProvider('http://arkade'),
       indexerProvider: new RestIndexerProvider('http://arkade'),
       getSpendableVtxos: read,
       getAddress: async () => PROCEEDS.encode(),
       getContractManager: async () => null,
     },
-    identity,
+    identity: key,
     operatorUrl: 'http://arkade',
     reservations: wallet.reservations,
     directFills,
@@ -763,6 +833,12 @@ describe('the deposit-gone probe under the latch', () => {
   })
 })
 
+const v2Offer = () =>
+  offerFor(
+    { offerAsset: asset.AssetId.fromString(ASSET_B), taker: takerKey, nonce: new Uint8Array(32).fill(9) },
+    RFQ_ASSET_SWAP_DIRECTED_NONCE_V2,
+  )
+
 describe('a directed deposit', () => {
   const OTHER_TAKER = schnorr.getPublicKey(new Uint8Array(32).fill(0x7b))
   const directed = (taker: Uint8Array) => offerFor({ offerAsset: asset.AssetId.fromString(ASSET_B), taker })
@@ -790,21 +866,12 @@ describe('a directed deposit', () => {
   })
 
   it('submits a single-key nonce fill to arkd, never to the emulator', async () => {
-    state.arkTx = undefined
-    state.arkdTx = undefined
-    vi.mocked(fillOffer).mockClear()
-    const singleKey = offerFor(
-      { offerAsset: asset.AssetId.fromString(ASSET_B), taker: takerKey, nonce: new Uint8Array(32).fill(9) },
-      RFQ_ASSET_SWAP_DIRECTED_NONCE_V2,
-    )
-
     await expect(
-      fulfillOffer(ctx([fundingCoin(80_000)]), 'http://emulator.test', singleKey, deposit()),
+      fulfillOffer(ctx([fundingCoin(80_000)]), 'http://emulator.test', v2Offer(), deposit()),
     ).rejects.toThrow('stub arkd refuses')
 
-    expect(vi.mocked(fillOffer).mock.calls[0]![2]).toMatchObject({ version: RFQ_ASSET_SWAP_DIRECTED_NONCE_V2 })
     expect(state.arkdTx).toBeDefined()
-    expect(state.arkTx).toBeUndefined()
+    expect(state.emulatorSubmits).toBe(0)
   })
 
   it('refuses a deposit quoted for another taker above the latch, sending nothing', async () => {
@@ -823,5 +890,116 @@ describe('a directed deposit', () => {
     expect(markSubmitting).not.toHaveBeenCalled()
     expect(state.arkTx).toBeUndefined()
     expect(spending.reservations.reserved().size).toBe(0)
+  })
+})
+
+describe('a v2 fill, which arkd co-signs itself', () => {
+  const deposit = () => {
+    const coin = { ...mintCoin(60_000), assets: [{ assetId: ASSET_B, amount: 900n }] }
+    state.vtxos = [coin]
+    return { txid: coin.txid, vout: coin.vout, value: coin.value }
+  }
+  const signedByEveryLeafKey = (psbt: string) => {
+    const tx = Transaction.fromPSBT(base64.decode(psbt))
+    for (let i = 0; i < tx.inputsLength; i++) {
+      const leaf = scriptFromTapLeafScript(tx.getInput(i).tapLeafScript![0]!)
+      verifyTapscriptSignatures(
+        tx,
+        i,
+        MultisigTapscript.decode(leaf).params.pubkeys.map((key) => hex.encode(key)),
+      )
+    }
+  }
+
+  it('journals the exact graph as submitting before arkd sees it', async () => {
+    const at = deposit()
+    state.arkd = 'accept'
+    let seen: Awaited<ReturnType<typeof directFills.list>> = []
+    state.onArkdSubmit = async () => {
+      seen = await directFills.list()
+    }
+
+    await fulfillOffer(ctx([fundingCoin(80_000)], undefined, signer), 'http://emulator.test', v2Offer(), at)
+
+    expect(seen).toHaveLength(1)
+    expect(seen[0]).toMatchObject({
+      phase: 'submitting',
+      graph: { arkTx: state.arkdTx, checkpoints: state.arkdCheckpoints },
+    })
+    expect(state.emulatorSubmits).toBe(0)
+  })
+
+  it("submits the graph the SDK's own fillOffer would", async () => {
+    const at = deposit()
+    const coin = fundingCoin(80_000)
+    const context = ctx([coin])
+    await expect(fulfillOffer(context, 'http://emulator.test', v2Offer(), at)).rejects.toThrow('stub arkd refuses')
+    const ours = { arkTx: state.arkdTx, checkpoints: state.arkdCheckpoints }
+
+    await expect(
+      fillOffer(context.wallet, context.operatorUrl, bindingFromOffer(v2Offer(), SERVER_KEY), {
+        fund: [
+          {
+            txid: coin.txid,
+            vout: coin.vout,
+            value: coin.value,
+            tapLeafScript: coin.forfeitTapLeafScript!,
+            tapTree: coin.tapTree,
+            assets: [],
+          },
+        ],
+        fundingOutpoint: { txid: at.txid, vout: at.vout },
+        assetCarrierSats: 330n,
+        emulator: 'http://emulator.test',
+      }),
+    ).rejects.toThrow('stub arkd refuses')
+
+    expect({ arkTx: state.arkdTx, checkpoints: state.arkdCheckpoints }).toEqual(ours)
+  })
+
+  it('finalizes the fill itself, and settles the row once the indexer shows it', async () => {
+    const at = deposit()
+    state.arkd = 'accept'
+    const context = ctx([fundingCoin(80_000)], undefined, signer)
+
+    const txid = await fulfillOffer(context, 'http://emulator.test', v2Offer(), at)
+
+    expect(txid).toBe(Transaction.fromPSBT(base64.decode(state.arkdTx!)).id)
+    signedByEveryLeafKey(state.arkTx!)
+    expect(state.finalizedCheckpoints).toHaveLength(2)
+    state.finalizedCheckpoints!.forEach(signedByEveryLeafKey)
+    expect(await directFills.read(`standalone:${at.txid}:${at.vout}`)).toMatchObject({
+      phase: 'settled',
+      outcomeTxid: txid,
+      acknowledged: true,
+    })
+    expect(context.reservations.reserved().size).toBe(0)
+  })
+
+  it('keeps the pins through a lost reply, and the sweep finalizes what arkd holds', async () => {
+    const at = deposit()
+    state.arkd = 'lost'
+    const context = ctx([fundingCoin(80_000)], undefined, signer)
+
+    await expect(fulfillOffer(context, 'http://emulator.test', v2Offer(), at)).rejects.toThrow(
+      'accepted fill reply lost',
+    )
+    expect((await directFills.list())[0]?.phase).toBe('submitting')
+    expect(context.reservations.reserved().size).toBe(1)
+
+    const recovery = createDirectFillRecovery({
+      attempts: directFills,
+      chain: context.wallet.indexerProvider,
+      parent: () => null,
+      coins: async () => [],
+      serverUnrollScript: {} as never,
+      graph: { ark: context.wallet.arkProvider, signer, serverKey: SERVER_KEY, solverKeys: [hex.encode(takerKey)] },
+    })
+    await recovery.sweep()
+    state.finalizedCheckpoints!.forEach(signedByEveryLeafKey)
+    await recovery.sweep()
+
+    expect(await directFills.list()).toEqual([])
+    expect(context.reservations.reserved().size).toBe(0)
   })
 })

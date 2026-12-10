@@ -26,27 +26,40 @@
  */
 import {
   ArkAddress,
+  MultisigTapscript,
   RestEmulatorProvider,
+  Transaction,
   VtxoScript,
+  scriptFromTapLeafScript,
   selectVirtualCoins,
   selectCoinsWithAsset,
   type ExtendedVirtualCoin,
 } from '@arkade-os/sdk'
+import { buildOfferFillPlan, type BuildOfferFillPlanOpts } from '@arkade-os/swap'
 import {
   ASSET_CARRIER_SATS,
+  ASSET_SWAP_DIRECTED_NONCE_V2,
   bindingFromOffer,
   fillOffer,
   NoSpendableDepositError,
   type FillFunding,
   type Offer,
 } from '@arkade-os/swap/protocol'
-import { hex } from '@scure/base'
+import { base64, hex } from '@scure/base'
 import { type ArkadeContext } from './wallet.js'
 import { outpointKey } from './lockupFunding.js'
 import { offerIsConsistent } from './offerConsistency.js'
 import { depositSpentBy, type DepositSpendProbe } from './depositSpend.js'
+import { operatorHolds } from './cosignerKey.js'
 import type { DirectFillAttempt, DirectFillParent } from './directFillAttempts.js'
-import { assertDirectFillResponse, directFillFinalized, validateDirectFillGraph } from './directFillGraph.js'
+import {
+  assertDirectFillResponse,
+  directFillFinalized,
+  finalizeDirectFill,
+  validateDirectFillGraph,
+  type DirectFillGraph,
+  type DirectFillOutpoint,
+} from './directFillGraph.js'
 
 /** The dust carrier output[0] takes when the maker is paid in an ASSET, not sats.
  * Re-exported from the SDK rather than restated: it is a covenant constant, and a
@@ -199,6 +212,17 @@ export const fulfillOffer = async (
   }
   // Checked against `swapPkScript` HERE: `fillOffer` compares a binding with nothing.
   const binding = bindingFromOffer(offer, serverPubkey)
+  // The SDK's own routing: a leaf naming arkd's key, tweaked, goes to arkd, past any emulator.
+  const viaOperator =
+    binding.version === ASSET_SWAP_DIRECTED_NONCE_V2 ||
+    operatorHolds(
+      hex.encode(binding.emulatorPublicKey),
+      await ctx.wallet.arkProvider.getInfo().catch((error: unknown) => {
+        throw new OfferNotSubmittedError(`arkd's signer keys could not be read; nothing was submitted`, {
+          cause: error,
+        })
+      }),
+    )
 
   // What the covenant obliges output[0] to carry, and the whole reason the
   // emulator will co-sign.
@@ -259,11 +283,8 @@ export const fulfillOffer = async (
   let attempt: DirectFillAttempt | undefined
   let entered = false
   // The journal holds the exact graph before arkd sees it, so a lost reply stays recoverable.
-  const emulator = new RestEmulatorProvider(emulatorUrl)
-  const submitTx = emulator.submitTx.bind(emulator)
-  emulator.submitTx = async (arkTx, checkpoints) => {
+  const journalled: Journalled = async (graph, send) => {
     if (attempt?.phase !== 'prepared') throw new Error(`direct fill of ${outpoint} has no prepared journal row`)
-    const graph = { arkTx, checkpoints }
     validateDirectFillGraph(graph, [attempt.deposit, ...attempt.funding])
     const submitting: DirectFillAttempt = { ...attempt, phase: 'submitting', graph }
     if (!(await ctx.directFills.change(attempt, submitting))) {
@@ -275,10 +296,16 @@ export const fulfillOffer = async (
     }
     attempt = submitting
     entered = true
-    const response = await submitTx(arkTx, checkpoints)
-    assertDirectFillResponse(graph, response)
-    return response
+    return send()
   }
+  const emulator = new RestEmulatorProvider(emulatorUrl)
+  const submitTx = emulator.submitTx.bind(emulator)
+  emulator.submitTx = (arkTx, checkpoints) =>
+    journalled({ arkTx, checkpoints }, async () => {
+      const response = await submitTx(arkTx, checkpoints)
+      assertDirectFillResponse({ arkTx, checkpoints }, response)
+      return response
+    })
   try {
     attempt = await ctx.directFills
       .prepare({
@@ -307,7 +334,7 @@ export const fulfillOffer = async (
         `another attempt already holds the fill for ${deposit.txid}:${deposit.vout}; nothing was submitted`,
       )
     }
-    const txid = await fillOffer(ctx.wallet, ctx.operatorUrl, binding, {
+    const fill = {
       // Inputs 1..n, in this order. Every asset a coin carries is declared, not
       // just the two the swap is about: arkd refuses with ASSET_NOT_FOUND when an
       // input owns an asset the packet does not mention, and selection picks for
@@ -322,13 +349,20 @@ export const fulfillOffer = async (
       })),
       fundingOutpoint: { txid: deposit.txid, vout: deposit.vout },
       assetCarrierSats: carrierSats,
-      emulator,
-      // No `emulatorPubkey`: that override is 33-byte COMPRESSED and an offer
-      // carries the x-only 32, which cannot be widened — the parity bit is not in
-      // it. It only ever names the client's own key anyway; the covenant here is
-      // rebuilt from the offer's, and a mismatch fails loudly against
-      // `swapPkScript` rather than silently.
-    }).catch(async (error: unknown) => {
+    }
+    const txid = await (
+      viaOperator
+        ? fillViaOperator(ctx, binding, fill, journalled, attempt.funding)
+        : fillOffer(ctx.wallet, ctx.operatorUrl, binding, {
+            ...fill,
+            emulator,
+            // No `emulatorPubkey`: that override is 33-byte COMPRESSED and an offer
+            // carries the x-only 32, which cannot be widened — the parity bit is not in
+            // it. It only ever names the client's own key anyway; the covenant here is
+            // rebuilt from the offer's, and a mismatch fails loudly against
+            // `swapPkScript` rather than silently.
+          })
+    ).catch(async (error: unknown) => {
       // `resolveDeposit`, inside `fillOffer` nine lines above its only `send()`: nothing was
       // built, let alone sent. Absence is no proof, so ask the indexer; uncertainty leaves
       // `depositSpent` false and the caller walks the row back.
@@ -373,6 +407,33 @@ export const fulfillOffer = async (
     if (attempt) ctx.directFills.finishInvocation(attempt.key)
     else release()
   }
+}
+
+type Journalled = <T>(graph: DirectFillGraph, send: () => Promise<T>) => Promise<T>
+
+/** `fillOffer`'s arkd submission, rebuilt so the journal records the signed graph before arkd sees it. */
+const fillViaOperator = async (
+  ctx: ArkadeContext,
+  binding: ReturnType<typeof bindingFromOffer>,
+  fill: BuildOfferFillPlanOpts,
+  journalled: Journalled,
+  owned: readonly DirectFillOutpoint[],
+): Promise<string> => {
+  const plan = await buildOfferFillPlan(ctx.wallet, ctx.operatorUrl, binding, fill)
+  const unsigned = Transaction.fromPSBT(base64.decode(plan.arkTx))
+  const solverKey = hex.encode(await ctx.wallet.identity.xOnlyPublicKey())
+  const ours = Array.from({ length: unsigned.inputsLength }, (_, i) => i).filter((i) =>
+    MultisigTapscript.decode(scriptFromTapLeafScript(unsigned.getInput(i).tapLeafScript![0]!)).params.pubkeys.some(
+      (key) => hex.encode(key) === solverKey,
+    ),
+  )
+  const signed = await ctx.wallet.identity.sign(unsigned, ours)
+  const graph = { arkTx: base64.encode(signed.toPSBT()), checkpoints: [...plan.checkpoints] }
+  const ark = ctx.wallet.arkProvider
+  const response = await journalled(graph, () => ark.submitTx(graph.arkTx, graph.checkpoints))
+  const deps = { ark, signer: ctx.wallet.identity, serverKey: ctx.wallet.arkServerPublicKey, solverKeys: [solverKey] }
+  await finalizeDirectFill(deps, graph, response, owned)
+  return response.arkTxid
 }
 
 const unreserved = (ctx: ArkadeContext, coins: ExtendedVirtualCoin[]): ExtendedVirtualCoin[] => {

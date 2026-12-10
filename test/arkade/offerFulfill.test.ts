@@ -43,6 +43,7 @@ const ctx = (over: Record<string, unknown> = {}, extra: Record<string, unknown> 
     dustSats: 330n,
     wallet: {
       arkServerPublicKey: SERVER,
+      arkProvider: { getInfo: async () => ({ signerPubkey: hex.encode(SERVER) }) },
       getVtxos: async () => [],
       getSpendableVtxos: async () => [],
       getAddress: async () => 'tark1nobody',
@@ -196,6 +197,22 @@ describe('which refusals a caller may retry', () => {
       fulfillOffer(pinnedCtx(), 'http://emulator.test', offerWith({ swapPkScript: honest }), deposit),
     )
     expect(error).toBeInstanceOf(OfferNotSubmittedError)
+  })
+
+  it('types an arkd it cannot ask for its signer keys as unsubmitted, before any coin is pinned', async () => {
+    const reserve = vi.fn(() => () => {})
+    const unreachable = ctx(
+      {
+        arkProvider: { getInfo: async () => Promise.reject(new Error('arkd unreachable')) },
+        getSpendableVtxos: async () => [coin],
+      },
+      { reservations: { reserve, reserved: () => new Set<string>() } },
+    )
+    const error = await rejectionOf(
+      fulfillOffer(unreachable, 'http://emulator.test', offerWith({ swapPkScript: honest }), deposit),
+    )
+    expect(error).toBeInstanceOf(OfferNotSubmittedError)
+    expect(reserve).not.toHaveBeenCalled()
   })
 
   it('leaves the § 5.1 abort untyped', async () => {

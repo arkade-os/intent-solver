@@ -1,8 +1,10 @@
 import {
+  arkade,
   assertSubmittedArkTxid,
   asset,
   buildOffchainTx,
   Extension,
+  ExtensionNotFoundError,
   getArkPsbtFields,
   Intent,
   matchServerCheckpoints,
@@ -267,11 +269,31 @@ export const directFillFinalized = async (
   return true
 }
 
-const requiredSigners = (tx: Transaction, index: number, serverKey: Uint8Array): string[] => {
+/** Per Ark input, the keys arkd signs with: its own, and that key tweaked by the input's Arkade Script. */
+const operatorKeysOf = (arkTx: Transaction, serverKey: Uint8Array): ReadonlySet<string>[] => {
+  let entries: readonly { vin: number; script: Uint8Array }[] = []
+  try {
+    entries = Extension.fromTx(arkTx).getEmulatorPacket()?.entries ?? []
+  } catch (error) {
+    if (!(error instanceof ExtensionNotFoundError)) throw error
+  }
+  return Array.from(
+    { length: arkTx.inputsLength },
+    (_, vin) =>
+      new Set([
+        hex.encode(serverKey),
+        ...entries
+          .filter((entry) => entry.vin === vin)
+          .map((entry) => hex.encode(arkade.computeArkadeScriptPublicKey(serverKey, entry.script))),
+      ]),
+  )
+}
+
+const requiredSigners = (tx: Transaction, index: number, operatorKeys: ReadonlySet<string>): string[] => {
   const leaf = tx.getInput(index).tapLeafScript
   if (leaf?.length !== 1) throw new Error('direct fill requires one committed collaborative leaf')
   const signers = MultisigTapscript.decode(scriptFromTapLeafScript(leaf[0]!)).params.pubkeys.map(hex.encode)
-  if (new Set(signers).size !== signers.length || !signers.includes(hex.encode(serverKey))) {
+  if (new Set(signers).size !== signers.length || !signers.some((signer) => operatorKeys.has(signer))) {
     throw new Error('direct fill leaf does not name its server')
   }
   return signers
@@ -297,9 +319,9 @@ export class DirectFillUnfinalizableError extends Error {
   }
 }
 
-const assertFullySigned = (tx: Transaction, serverKey: Uint8Array): void => {
+const assertFullySigned = (tx: Transaction, operatorKeys: (index: number) => ReadonlySet<string>): void => {
   for (let i = 0; i < tx.inputsLength; i++) {
-    const signers = requiredSigners(tx, i, serverKey)
+    const signers = requiredSigners(tx, i, operatorKeys(i))
     const signatures = tx.getInput(i).tapScriptSig ?? []
     if (signatures.some(([data, signature]) => signature.length !== 64 || !signers.includes(hex.encode(data.pubKey)))) {
       throw new Error('direct fill requires only its leaf signers with DEFAULT signatures')
@@ -314,7 +336,8 @@ const assertFullySigned = (tx: Transaction, serverKey: Uint8Array): void => {
   }
 }
 
-const finalizeResponse = async (
+/** Signs every checkpoint whose leaf names a solver key, a directed deposit's included, then finalizes. */
+export const finalizeDirectFill = async (
   deps: DirectFillGraphDeps,
   graph: DirectFillGraph,
   response: Response,
@@ -322,29 +345,28 @@ const finalizeResponse = async (
 ): Promise<void> => {
   assertDirectFillResponse(graph, response)
   if (response.finalArkTx === undefined) throw new Error('direct fill recovery has no signed Ark transaction')
+  const arkTx = parse(graph.arkTx)
+  const operatorKeys = operatorKeysOf(arkTx, deps.serverKey)
   const finalArk = parse(response.finalArkTx)
-  mergeSignatures(finalArk, parse(graph.arkTx))
-  assertFullySigned(finalArk, deps.serverKey)
+  mergeSignatures(finalArk, arkTx)
+  assertFullySigned(finalArk, (i) => operatorKeys[i]!)
   const ownedKeys = new Set(owned.map(key))
+  const locals = graph.checkpoints.map(parse)
   const final: string[] = []
-  for (const { server, local } of matchServerCheckpoints(
-    response.signedCheckpointTxs,
-    graph.checkpoints.map(parse),
-    'direct fill',
-  )) {
+  for (const { server, local } of matchServerCheckpoints(response.signedCheckpointTxs, locals, 'direct fill')) {
+    const keys = operatorKeys[locals.findIndex((tx) => tx.id === local.id)]!
     mergeSignatures(server, local)
-    let signed = server
-    if (ownedKeys.has(key(inputPoint(local, 0)))) {
-      const signers = requiredSigners(local, 0, deps.serverKey)
-      if (signers.length !== 2 || !deps.solverKeys.some((pubkey) => signers.includes(pubkey))) {
-        throw new Error('direct fill checkpoint is not controlled by this solver')
-      }
-      if (!server.getInput(0).tapScriptSig?.some(([data]) => deps.solverKeys.includes(hex.encode(data.pubKey)))) {
-        signed = await deps.signer.sign(server, [0])
-        assertCommitment(signed, local)
-      }
+    const signers = requiredSigners(local, 0, keys)
+    const ours = deps.solverKeys.some((pubkey) => signers.includes(pubkey))
+    if (ownedKeys.has(key(inputPoint(local, 0))) && (signers.length !== 2 || !ours)) {
+      throw new Error('direct fill checkpoint is not controlled by this solver')
     }
-    assertFullySigned(signed, deps.serverKey)
+    let signed = server
+    if (ours && !server.getInput(0).tapScriptSig?.some(([data]) => deps.solverKeys.includes(hex.encode(data.pubKey)))) {
+      signed = await deps.signer.sign(server, [0])
+      assertCommitment(signed, local)
+    }
+    assertFullySigned(signed, () => keys)
     final.push(encode(signed))
   }
   await deps.ark.finalizeTx(response.arkTxid, final)
@@ -360,7 +382,7 @@ export const recoverDirectFillGraph = async (
   const ownedKeys = new Set(owned.map(key))
   const ownedCheckpoints = built.checkpoints.filter((tx) => ownedKeys.has(key(inputPoint(tx, 0))))
   for (const checkpoint of ownedCheckpoints) {
-    const signers = requiredSigners(checkpoint, 0, deps.serverKey)
+    const signers = requiredSigners(checkpoint, 0, new Set([hex.encode(deps.serverKey)]))
     if (signers.length !== 2 || !deps.solverKeys.some((pubkey) => signers.includes(pubkey))) {
       throw new Error('direct fill proof input is not controlled by this solver')
     }
@@ -379,7 +401,7 @@ export const recoverDirectFillGraph = async (
   )
   if (pending.length === 0) return false
   if (pending.length !== 1) throw new Error('direct fill provider returned duplicate pending transactions')
-  await finalizeResponse(deps, graph, pending[0]!, owned)
+  await finalizeDirectFill(deps, graph, pending[0]!, owned)
   return true
 }
 
@@ -472,5 +494,5 @@ export const submitDirectFillConflict = async (
   validateDirectFillGraph(graph, funding)
   if (await recoverDirectFillGraph(deps, graph, funding, funding)) return
   const response = await deps.ark.submitTx(graph.arkTx, [...graph.checkpoints])
-  await finalizeResponse(deps, graph, response, funding)
+  await finalizeDirectFill(deps, graph, response, funding)
 }
