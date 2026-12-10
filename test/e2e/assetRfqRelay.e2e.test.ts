@@ -65,8 +65,6 @@ import {
   type E2eArkade,
 } from './support/stack.js'
 
-const ARKD_URL = process.env.ARKADE_OPERATOR_URL ?? 'http://localhost:7070'
-
 /**
  * Relay addressing identity, DISTINCT from the covenant maker key: the broker
  * delivers every event to every matching subscriber, so sharing one pubkey for
@@ -102,15 +100,15 @@ let broker: WebSocketServer
 let relayUrl: string
 
 /** arkade-regtest's `nostr` profile (strfry), which the `asset` e2e group starts. */
-const nostrRelayUrl = process.env.E2E_NOSTR_RELAY_URL ?? 'ws://localhost:7777'
+const nostrRelayUrl = () => process.env.E2E_NOSTR_RELAY_URL ?? 'ws://localhost:7777'
 const nostrTransport = () =>
-  attesting(nostrRfqTransport({ relays: [nostrRelayUrl], solverPubkey: makerPublicKey }), makerPublicKey)
+  attesting(nostrRfqTransport({ relays: [nostrRelayUrl()], solverPubkey: makerPublicKey }), makerPublicKey)
 
 /** A wallet of its own, so the payer and the payee are not the solver. */
 const party = (): Promise<ArkadeContext> =>
   createArkadeContext({
     mnemonic: generateMnemonic(wordlist, 128),
-    operatorUrl: ARKD_URL,
+    operatorUrl: arkade.ctx.operatorUrl,
     esploraUrl: process.env.ARKADE_ESPLORA_URL?.trim() || process.env.ESPLORA_URL,
     databasePath: join(tempStoreDir(), 'wallet.sqlite'),
     isMainnet: arkade.profile.isMainnet,
@@ -324,7 +322,7 @@ const harness = async (
   if (transport === 'nostr') await sleep(1000 - (Date.now() % 1000))
   const connection =
     transport === 'nostr'
-      ? webSocketRelayConnection(nostrRelayUrl, {
+      ? webSocketRelayConnection(nostrRelayUrl(), {
           codec: nostrCodecForWallet(mnemonic!, arkade.profile.isMainnet, makerPublicKey),
         })
       : webSocketRelayConnection(relayUrl)
@@ -376,7 +374,7 @@ describe('e2e arkade asset RFQ over relay — quote, deposit, fill, both directi
       const maker = await createArkadeContext({
         mnemonic: generateMnemonic(wordlist),
         databasePath: join(dir, `pair-maker-${randomBytes(6).toString('hex')}.sqlite`),
-        operatorUrl: process.env.ARKADE_OPERATOR_URL ?? ARKD_URL,
+        operatorUrl: arkade.ctx.operatorUrl,
         esploraUrl: process.env.ARKADE_ESPLORA_URL ?? process.env.ESPLORA_URL,
         isMainnet: arkade.profile.isMainnet,
         arkadeHrp: arkade.profile.arkadeHrp,
@@ -846,7 +844,7 @@ describe('Alice, Bob and the solver over the regtest Nostr relay', () => {
   it(
     'Alice swaps BTC for an asset, which the solver delivers to Bob',
     async () => {
-      const relay = await fetch(nostrRelayUrl.replace(/^ws/, 'http'), {
+      const relay = await fetch(nostrRelayUrl().replace(/^ws/, 'http'), {
         headers: { accept: 'application/nostr+json' },
         signal: AbortSignal.timeout(5_000),
       })
