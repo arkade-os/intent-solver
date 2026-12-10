@@ -306,8 +306,24 @@ const harness = async (
     supportedContractVersions,
   })
   const readers = createCorridorReaderSet([assetRfqReader(sell, store), assetRfqReader(buy, store)])
+  // One wallet journal outlives every harness store; sweeping another store's attempt here closes it unheard.
+  const directFills = new Proxy(arkade.ctx.directFills, {
+    get: (journal, key) => {
+      if (key !== 'list') {
+        const value = Reflect.get(journal, key)
+        return typeof value === 'function' ? value.bind(journal) : value
+      }
+      return async () => {
+        const attempts = await journal.list()
+        const owned = await Promise.all(
+          attempts.map(async ({ parent }) => parent.kind === 'rfq' && (await store.findById(parent.id)) !== undefined),
+        )
+        return attempts.filter((_, index) => owned[index])
+      }
+    },
+  })
   // The production sweep, so a fill whose reply was lost is recovered rather than left stuck.
-  const recovery = await directFillRecoveryFor(arkade.ctx, (kind) =>
+  const recovery = await directFillRecoveryFor({ ...arkade.ctx, directFills }, (kind) =>
     kind === 'rfq'
       ? {
           recoverDirectFill: (proof, txid) => service.recoverDirectFill(proof, txid),
