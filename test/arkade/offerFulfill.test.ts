@@ -8,7 +8,8 @@
 import { describe, it, expect, vi } from 'vitest'
 import { offerVtxoScript, type Offer } from '@arkade-os/swap/protocol'
 import { schnorr } from '@noble/curves/secp256k1.js'
-import { asset } from '@arkade-os/sdk'
+import { hex } from '@scure/base'
+import { ArkAddress, asset, MultisigTapscript, VtxoScript } from '@arkade-os/sdk'
 import {
   fulfillOffer,
   ASSET_CARRIER_SATS,
@@ -16,7 +17,8 @@ import {
   OfferNotSubmittedError,
 } from '@arkade-os/solver-arkade/arkade/offerFulfill.js'
 import { createReservationLedger } from '@arkade-os/solver-arkade/arkade/reservations.js'
-import type { ArkadeContext } from '@arkade-os/solver-arkade/arkade/wallet.js'
+import { DirectFillAttempts } from '@arkade-os/solver-arkade/arkade/directFillAttempts.js'
+import { sqliteExecutor, type ArkadeContext } from '@arkade-os/solver-arkade/arkade/wallet.js'
 
 const xonly = (fill: number): Uint8Array => schnorr.getPublicKey(new Uint8Array(32).fill(fill))
 const SERVER = xonly(2)
@@ -136,12 +138,21 @@ describe('fulfillOffer refuses before it spends', () => {
   })
 
   it('adds sats for asset change under a higher VTXO minimum', async () => {
-    const paying = { ...coin, value: 330, assets: [{ assetId: ASSET_ID, amount: 1_000n }] }
-    const topUp = { ...coin, txid: 'c'.repeat(64), value: 670 }
+    const tapTree = new VtxoScript([MultisigTapscript.encode({ pubkeys: [xonly(5), SERVER] }).script]).encode()
+    const paying = { ...coin, value: 330, assets: [{ assetId: ASSET_ID, amount: 1_000n }], tapTree }
+    const topUp = { ...coin, txid: 'c'.repeat(64), value: 670, tapTree }
     const reserve = vi.fn(() => () => {})
+    const proceeds = new ArkAddress(SERVER, xonly(6), 'tark')
+    const db = sqliteExecutor(':memory:')
+    const directFills = await DirectFillAttempts.open(
+      db,
+      createReservationLedger(),
+      'test',
+      hex.encode(proceeds.pkScript),
+    )
     const spending = ctx(
-      { getSpendableVtxos: async () => [paying, topUp] },
-      { reservations: { reserve, reserved: () => new Set<string>() } },
+      { getSpendableVtxos: async () => [paying, topUp], getAddress: async () => proceeds.encode() },
+      { reservations: { reserve, reserved: () => new Set<string>() }, directFills },
     )
     const offer = offerWith({ wantAsset: asset.AssetId.fromString(ASSET_ID) })
     offer.swapPkScript = offerVtxoScript(offer, SERVER).pkScript
@@ -162,6 +173,7 @@ describe('fulfillOffer refuses before it spends', () => {
       expect.objectContaining({ txid: paying.txid }),
       expect.objectContaining({ txid: topUp.txid }),
     ])
+    db.close()
   })
 })
 
