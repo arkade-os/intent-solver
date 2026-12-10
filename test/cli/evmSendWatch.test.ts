@@ -328,12 +328,12 @@ describe('disabling the EVM send corridor', () => {
     }
   })
 
-  it('recovers the journal before the corridors, even when that first sweep resolves late', async () => {
+  it('repairs the journal locally before the corridors, even when that repair resolves late', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(1_800_000_000_000)
     const signals = new EventEmitter()
     const slow = deferred()
-    const sweep = vi.fn(() => slow.promise)
+    const sweep = vi.fn((opts?: { localOnly?: boolean }) => (opts?.localOnly ? slow.promise : Promise.resolve()))
     const tickAll = vi.fn(async () => 0)
     const services = {
       config: { corridorEnabled: {}, contractRetentionMs: 0, poolAutoMint: false, offerMarkets: [] },
@@ -349,12 +349,15 @@ describe('disabling the EVM send corridor', () => {
     const watching = watchLoopIn(signals)(services)
     try {
       await vi.advanceTimersByTimeAsync(0)
-      expect(sweep).toHaveBeenCalledOnce()
+      expect(sweep).toHaveBeenCalledExactlyOnceWith({ localOnly: true })
       expect(tickAll).not.toHaveBeenCalled()
       slow.resolve()
       await vi.advanceTimersByTimeAsync(0)
       expect(tickAll).toHaveBeenCalledOnce()
+      expect(sweep).toHaveBeenCalledWith({ signal: expect.any(AbortSignal) })
     } finally {
+      // Released before the signal: SIGTERM does not unblock the awaited repair.
+      slow.resolve()
       signals.emit('SIGTERM')
       await vi.advanceTimersByTimeAsync(250)
       await watching
@@ -417,9 +420,9 @@ describe('disabling the EVM send corridor', () => {
     const watching = watchLoopIn(signals)(services)
     try {
       await vi.advanceTimersByTimeAsync(0)
-      expect(sweep).toHaveBeenCalledOnce()
+      expect(sweep.mock.calls).toEqual([[{ localOnly: true }], [{ signal: expect.any(AbortSignal) }]])
       await vi.advanceTimersByTimeAsync(6000)
-      expect(sweep.mock.calls.length).toBeGreaterThan(1)
+      expect(sweep.mock.calls.length).toBeGreaterThan(2)
     } finally {
       signals.emit('SIGTERM')
       await vi.advanceTimersByTimeAsync(250)

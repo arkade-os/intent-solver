@@ -20,6 +20,7 @@ import {
 } from '@arkade-os/solver-arkade/arkade/directFillAttempts.js'
 import { createReservationLedger } from '@arkade-os/solver-arkade/arkade/reservations.js'
 import { createDirectFillRecovery, type DirectFillRecoveryDeps } from '@arkade-os/solver-app/ops/directFillRecovery.js'
+import type { DirectFillRevert } from '@arkade-os/solver-corridors/db/offerFills.js'
 import { TickErrorTracker } from '@arkade-os/solver-app/ops/tickErrors.js'
 import { DirectFillUnfinalizableError, type DirectFillChain } from '@arkade-os/solver-arkade/arkade/directFillGraph.js'
 
@@ -77,10 +78,22 @@ const submitting = async (store: DirectFillAttempts): Promise<DirectFillAttempt>
   return sent
 }
 
-const recoveryFor = (attempts: DirectFillAttempts, parent: DirectFillRecoveryDeps['parent'] = () => null) =>
+/** An absent parent row, not a missing store, which recovery refuses to acknowledge over. */
+const latchless: DirectFillRecoveryDeps['parent'] = () => ({
+  recoverDirectFill: vi.fn(),
+  cancelDirectFill: vi.fn(),
+  revertDirectFill: async (): Promise<DirectFillRevert> => 'unneeded',
+})
+
+const recoveryFor = (
+  attempts: DirectFillAttempts,
+  parent: DirectFillRecoveryDeps['parent'] = latchless,
+  onError?: DirectFillRecoveryDeps['onError'],
+) =>
   createDirectFillRecovery({
     attempts,
     parent,
+    onError,
     chain: { getVtxos: vi.fn(), getVirtualTxs: vi.fn() },
     graph: {
       ark: { getPendingTxs: vi.fn(), submitTx: vi.fn(), finalizeTx: vi.fn() },
@@ -191,7 +204,7 @@ describe('durable direct-fill attempts', () => {
 
   it('finds its rows again when the operator respells the same arkd endpoint', async () => {
     const { db, path } = database()
-    const identity = (url: string) => directFillWalletIdentity(url, serverKey, solverKey)
+    const identity = (url: string) => directFillWalletIdentity(url, solverKey)
     const store = await DirectFillAttempts.open(db, createReservationLedger(), identity('http://ARKD.test:80/'), script)
     await submitting(store)
     const reopened = sqliteExecutor(path)
@@ -199,9 +212,15 @@ describe('durable direct-fill attempts', () => {
     const pins = createReservationLedger()
     await DirectFillAttempts.open(reopened, pins, identity('http://arkd.test'), script)
     expect(pins.reserved()).toEqual(new Set([`${funding[0]!.txid}:0`]))
-    await expect(
-      DirectFillAttempts.open(reopened, createReservationLedger(), identity('http://arkd.test/other'), script),
-    ).rejects.toThrow('invalid direct fill journal row')
+    const other = await DirectFillAttempts.open(
+      reopened,
+      createReservationLedger(),
+      identity('http://arkd.test/other'),
+      script,
+    )
+    expect([...other.invalid().values()]).toEqual(['invalid direct fill journal row offer:row'])
+    expect(identity('http://arkd.test')).toBe(identity('http://arkd.test'))
+    expect(identity('http://arkd.test')).not.toContain(hex.encode(serverKey))
   })
 
   it('excludes an alternate parent and the same parent from reusing an unresolved deposit', async () => {
@@ -304,7 +323,7 @@ describe('durable direct-fill attempts', () => {
     const parent = {
       recoverDirectFill: vi.fn(),
       cancelDirectFill: vi.fn(),
-      revertDirectFill: vi.fn(async () => true),
+      revertDirectFill: vi.fn(async (): Promise<DirectFillRevert> => 'reverted'),
     }
     await recoveryFor(restarted, () => parent).sweep()
     expect(parent.revertDirectFill).toHaveBeenCalledWith({
@@ -317,6 +336,30 @@ describe('durable direct-fill attempts', () => {
     expect(pins.reserved().size).toBe(0)
   })
 
+  it('keeps the proof, the pins and the error when the parent has not taken its latch back', async () => {
+    const { db } = database()
+    const store = await DirectFillAttempts.open(db, createReservationLedger(), 'wallet', script)
+    await store.prepare(input)
+    const pins = createReservationLedger()
+    const restarted = await DirectFillAttempts.open(db, pins, 'wallet', script)
+    const parent = {
+      recoverDirectFill: vi.fn(),
+      cancelDirectFill: vi.fn(),
+      revertDirectFill: vi.fn(async (): Promise<DirectFillRevert> => 'blocked'),
+    }
+    const onError = vi.fn()
+    const recovery = recoveryFor(restarted, () => parent, onError)
+    await recovery.sweep()
+    const key = `${input.parent.kind}:${input.parent.id}`
+    expect((await restarted.read(key))?.phase).toBe('abandoned')
+    expect((await restarted.read(key))?.acknowledged).toBe(false)
+    expect(pins.reserved().size).toBe(1)
+    expect(onError).toHaveBeenCalledWith(key, new Error(`direct fill ${key} parent has not taken its latch back`))
+    expect((await recovery.diagnostics()).attempts[0]?.error).toBe(
+      `direct fill ${key} parent has not taken its latch back`,
+    )
+  })
+
   it('never hands back a latch a newer attempt holds, nor one its own invocation still owns', async () => {
     const { db } = database()
     const store = await DirectFillAttempts.open(db, createReservationLedger(), 'wallet', script)
@@ -326,7 +369,7 @@ describe('durable direct-fill attempts', () => {
     const parent = {
       recoverDirectFill: vi.fn(),
       cancelDirectFill: vi.fn(),
-      revertDirectFill: vi.fn(async () => true),
+      revertDirectFill: vi.fn(async (): Promise<DirectFillRevert> => 'reverted'),
     }
     const recovery = recoveryFor(store, () => parent)
     // The sweep acts on a list read taken before its awaits, so its row may already be replaced.
@@ -348,6 +391,7 @@ describe('durable direct-fill attempts', () => {
     vi.mocked(store.list).mockResolvedValue([liveClosed])
     await recovery.sweep()
     expect(parent.revertDirectFill).not.toHaveBeenCalled()
+    expect((await store.read(liveClosed.key))?.acknowledged).toBe(false)
     vi.mocked(store.list).mockRestore()
   })
 
@@ -374,16 +418,49 @@ describe('durable direct-fill attempts', () => {
           JSON.stringify({ ...sent, phase: 'settled', outcomeTxid: 'ff'.repeat(32) }),
         ])
       }
-      await expect(
-        DirectFillAttempts.open(
-          db,
-          createReservationLedger(),
-          field === 'wallet identity' ? 'different' : 'wallet',
-          script,
-        ),
-      ).rejects.toThrow()
+      const pins = createReservationLedger()
+      const reopened = await DirectFillAttempts.open(
+        db,
+        pins,
+        field === 'wallet identity' ? 'different' : 'wallet',
+        script,
+      )
+      expect(await reopened.list()).toEqual([])
+      expect([...reopened.invalid().keys()]).toEqual(['offer:row'])
+      expect(pins.reserved().size).toBe(1)
+      await expect(reopened.read('offer:row')).rejects.toThrow()
     },
   )
+
+  it('refuses to open over a row that cannot even name the inputs it holds', async () => {
+    const { db } = database()
+    const store = await DirectFillAttempts.open(db, createReservationLedger(), 'wallet', script)
+    await submitting(store)
+    await db.run('UPDATE direct_fill_attempt SET body = ?', ['{"funding":[]}'])
+    await expect(DirectFillAttempts.open(db, createReservationLedger(), 'wallet', script)).rejects.toThrow(
+      'damaged beyond naming the inputs it holds',
+    )
+  })
+
+  it('sweeps the healthy attempts beside a row the validation refuses, and reports it', async () => {
+    const { db } = database()
+    const store = await DirectFillAttempts.open(db, createReservationLedger(), 'wallet', script)
+    await store.prepare(input)
+    await db.run('UPDATE direct_fill_attempt SET wallet_identity = ?', ['stale'])
+    const second = { ...input, parent: { kind: 'rfq' as const, id: 'healthy' } }
+    const pins = createReservationLedger()
+    const reopened = await DirectFillAttempts.open(db, pins, 'wallet', script)
+    await reopened.prepare({ ...second, deposit: { ...deposit, vout: 7 } })
+    reopened.finishInvocation('rfq:healthy')
+    const onError = vi.fn()
+    await recoveryFor(reopened, undefined, onError).sweep()
+    expect((await reopened.read('rfq:healthy'))?.phase).toBe('abandoned')
+    expect(onError).toHaveBeenCalledWith('offer:row', new Error(`invalid direct fill journal row offer:row`))
+    expect((await recoveryFor(reopened, undefined, onError).diagnostics()).invalid).toEqual([
+      { id: 'offer:row', error: 'invalid direct fill journal row offer:row' },
+    ])
+    expect(pins.reserved().size).toBe(1)
+  })
 
   it('does not acknowledge or release an unresolved attempt', async () => {
     const { db } = database()
@@ -504,7 +581,7 @@ describe('durable direct-fill attempts', () => {
     const parent = {
       recoverDirectFill: vi.fn(async () => true),
       cancelDirectFill: vi.fn(async () => true),
-      revertDirectFill: vi.fn(async () => true),
+      revertDirectFill: vi.fn(async (): Promise<DirectFillRevert> => 'reverted'),
     }
     const deps = {
       chain,
@@ -622,6 +699,7 @@ describe('durable direct-fill attempts', () => {
     expect(onError.mock.calls[0]![1]).toBeInstanceOf(DirectFillUnfinalizableError)
     expect(ark.getPendingTxs).toHaveBeenCalledOnce()
     expect(ark.submitTx).not.toHaveBeenCalled()
+    expect((await recovery.diagnostics()).attempts[0]?.error).toMatch(/Missing signatures/)
     clock = 2_000
     await recovery.sweep()
     expect(ark.submitTx).toHaveBeenCalledOnce()
@@ -666,6 +744,99 @@ describe('durable direct-fill attempts', () => {
     expect(pins.reserved().size).toBe(1)
     await recovery.sweep()
     expect(ark.getPendingTxs).toHaveBeenCalledTimes(2)
+  })
+
+  it('gives up an indexer read that never answers, so the sweep reaches the next row', async () => {
+    const { db } = database()
+    const pins = createReservationLedger()
+    const store = await DirectFillAttempts.open(db, pins, 'wallet', script)
+    await submitting(store)
+    store.finishInvocation('offer:row')
+    const onError = vi.fn()
+    const recovery = createDirectFillRecovery({
+      attempts: store,
+      parent: () => null,
+      chain: { getVtxos: () => new Promise<never>(() => {}), getVirtualTxs: async () => ({ txs: [] }) },
+      graph: {
+        ark: { getPendingTxs: vi.fn(), submitTx: vi.fn(), finalizeTx: vi.fn() },
+        signer: solver,
+        serverKey,
+        solverKeys: [hex.encode(solverKey)],
+      },
+      coins: async () => [],
+      serverUnrollScript: unroll,
+      onError,
+      arkTimeoutMs: 20,
+    })
+    await recovery.sweep()
+    expect(onError).toHaveBeenCalledWith('offer:row', new Error('the indexer getVtxos did not answer within 20ms'))
+    expect((await store.list())[0]?.phase).toBe('submitting')
+    expect(pins.reserved().size).toBe(1)
+  })
+
+  it('repairs what needs no network at boot, leaving a submitting row for the cadence', async () => {
+    const { db } = database()
+    const pins = createReservationLedger()
+    const store = await DirectFillAttempts.open(db, pins, 'wallet', script)
+    await submitting(store)
+    const stale = await store.prepare({
+      ...input,
+      parent: { kind: 'rfq' as const, id: 'latched' },
+      deposit: { ...deposit, vout: 3 },
+    })
+    store.finishInvocation(stale.key)
+    const chain = {
+      getVtxos: vi.fn(() => Promise.reject(new Error('no network at boot'))),
+      getVirtualTxs: vi.fn(),
+    }
+    const onError = vi.fn()
+    const recovery = createDirectFillRecovery({
+      attempts: store,
+      parent: latchless,
+      chain,
+      graph: {
+        ark: { getPendingTxs: vi.fn(), submitTx: vi.fn(), finalizeTx: vi.fn() },
+        signer: solver,
+        serverKey,
+        solverKeys: [hex.encode(solverKey)],
+      },
+      coins: async () => [],
+      serverUnrollScript: unroll,
+      onError,
+    })
+    await recovery.sweep({ localOnly: true })
+    expect(chain.getVtxos).not.toHaveBeenCalled()
+    expect(onError).not.toHaveBeenCalled()
+    expect((await store.read('rfq:latched'))?.acknowledged).toBe(true)
+    expect((await store.list()).map((attempt) => attempt.phase)).toEqual(['submitting'])
+    expect(pins.reserved().size).toBe(1)
+  })
+
+  it('starts no further attempt once shutdown is signalled, and keeps the rest pinned', async () => {
+    const { db } = database()
+    const pins = createReservationLedger()
+    const store = await DirectFillAttempts.open(db, pins, 'wallet', script)
+    const first = await store.prepare(input)
+    store.finishInvocation(first.key)
+    const second = await store.prepare({
+      ...input,
+      parent: { kind: 'rfq' as const, id: 'second' },
+      deposit: { ...deposit, vout: 5 },
+    })
+    store.finishInvocation(second.key)
+    const stopping = new AbortController()
+    const parent = {
+      recoverDirectFill: vi.fn(),
+      cancelDirectFill: vi.fn(),
+      revertDirectFill: vi.fn(async (): Promise<DirectFillRevert> => {
+        stopping.abort()
+        return 'reverted'
+      }),
+    }
+    await recoveryFor(store, () => parent).sweep({ signal: stopping.signal })
+    expect(parent.revertDirectFill).toHaveBeenCalledOnce()
+    expect((await store.list()).map((attempt) => attempt.key)).toEqual(['rfq:second'])
+    expect(pins.reserved().size).toBe(1)
   })
 
   it('does not clean up a prepared attempt while its builder is active', async () => {
@@ -719,6 +890,7 @@ describe('durable direct-fill attempts', () => {
           error: 'parent write lost',
         },
       ],
+      invalid: [],
     })
     await recovery.sweep()
     expect(parent.recoverDirectFill).toHaveBeenCalledTimes(2)
@@ -728,6 +900,6 @@ describe('durable direct-fill attempts', () => {
     )
     expect(pins.reserved().size).toBe(0)
     expect(await store.list()).toEqual([])
-    expect(await recovery.diagnostics()).toEqual({ unresolved: 0, attempts: [] })
+    expect(await recovery.diagnostics()).toEqual({ unresolved: 0, attempts: [], invalid: [] })
   })
 })

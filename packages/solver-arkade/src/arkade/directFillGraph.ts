@@ -44,6 +44,18 @@ export interface DirectFillCoin extends DirectFillFunding {
   tapTree: Uint8Array
 }
 
+/** A deadline for one provider call: SDK 0.5.21 bounds only GET and HEAD reads, so a stalled POST
+ * or an unending body otherwise holds its caller until restart. No cancellation handle exists. */
+export const deadlined = <T>(timeoutMs: number, call: string, work: Promise<T>): Promise<T> => {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${call} did not answer within ${timeoutMs}ms`)), timeoutMs)
+    timer.unref()
+  })
+  void work.catch(() => {})
+  return Promise.race([work, deadline]).finally(() => clearTimeout(timer))
+}
+
 export interface DirectFillChain {
   getVtxos(opts: { outpoints: DirectFillOutpoint[] }): Promise<{
     vtxos: readonly (DirectFillOutpoint & {

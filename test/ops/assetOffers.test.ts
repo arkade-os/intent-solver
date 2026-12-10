@@ -634,10 +634,10 @@ describe('tickAll', () => {
 })
 
 describe('tickAll recovers a row a restart left filling', () => {
-  const crashed = async (phase: 'selecting' | 'submitting' | null) => {
+  const crashed = async (phase: 'selecting' | 'submitting' | null, over: Partial<AssetOfferDeps> = {}) => {
     const settle = vi.fn(async () => '0xfill')
     const errors: { id: string; error: unknown }[] = []
-    const built = await build({ settle, onError: (id, error) => void errors.push({ id, error }) })
+    const built = await build({ settle, onError: (id, error) => void errors.push({ id, error }), ...over })
     await built.service.consider(found)
     // What a crash between the claim and the walk-back leaves; NULL predates the column.
     await built.store.transition('fill-1', 'fillable', 'filling', phase === null ? {} : { fill_phase: phase })
@@ -664,6 +664,18 @@ describe('tickAll recovers a row a restart left filling', () => {
     expect(row).toMatchObject({ state: 'stuck', fillTxid: null })
     expect(row!.failureReason).toMatch(/fill outcome unknown after restart/)
     expect(errors).toHaveLength(1)
+  })
+
+  it('leaves a submitting row for the journal while an unsent attempt owes it the latch', async () => {
+    const unsentDirectFill = vi.fn(async () => true)
+    const { store, service, settle, errors } = await crashed('submitting', { unsentDirectFill })
+    expect(await service.tickAll()).toBe(0)
+    expect(settle).not.toHaveBeenCalled()
+    expect(await store.findById('fill-1')).toMatchObject({ state: 'filling', fillPhase: 'submitting' })
+    expect(errors).toEqual([])
+    expect(unsentDirectFill).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'fill-1', depositTxid: found.txid, depositVout: found.vout }),
+    )
   })
 })
 

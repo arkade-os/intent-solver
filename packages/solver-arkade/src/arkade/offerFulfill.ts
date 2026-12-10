@@ -55,12 +55,18 @@ import { operatorHolds } from './cosignerKey.js'
 import type { DirectFillAttempt, DirectFillParent } from './directFillAttempts.js'
 import {
   assertDirectFillResponse,
+  deadlined,
   directFillFinalized,
   finalizeDirectFill,
   validateDirectFillGraph,
   type DirectFillGraph,
   type DirectFillOutpoint,
 } from './directFillGraph.js'
+
+/** How long a journalled graph's dispatch may run before its outcome is UNKNOWN: far above any healthy submit. */
+export const DIRECT_FILL_SEND_TIMEOUT_MS = 120_000
+/** Bounded so a stalled body cannot keep a landed fill's txid from its caller. */
+export const DIRECT_FILL_PROBE_TIMEOUT_MS = 30_000
 
 /** The dust carrier output[0] takes when the maker is paid in an ASSET, not sats.
  * Re-exported from the SDK rather than restated: it is a covenant constant, and a
@@ -295,11 +301,16 @@ export const fulfillOffer = async (
     validateDirectFillGraph(graph, [prepared.deposit, ...prepared.funding])
     const submitting: DirectFillAttempt = { ...prepared, phase: 'submitting', graph }
     const committed = await ctx.directFills.change(prepared, submitting).catch(async (error: unknown) => {
-      // A row still exactly `prepared` proves the latch never landed, so `send` was never reached.
+      // A throw cannot say whether the UPDATE landed; only these read-backs of the exact row can.
+      if (await landed(ctx, submitting)) return true
       if (!(await landed(ctx, prepared))) throw error
-      throw new OfferNotSubmittedError(`the fill of ${outpoint} could not be journalled; nothing was submitted`, {
-        cause: error,
-      })
+      // Still `prepared`: nothing was sent, and the latch landed, so `selecting`'s matches no row.
+      throw new OfferSubmitRejectedError(
+        `the fill of ${outpoint} could not be journalled; nothing was submitted`,
+        [],
+        false,
+        { cause: error },
+      )
     })
     if (!committed) {
       throw new OfferSubmitRejectedError(
@@ -310,7 +321,7 @@ export const fulfillOffer = async (
     }
     attempt = submitting
     entered = true
-    const reply = await send()
+    const reply = await deadlined(DIRECT_FILL_SEND_TIMEOUT_MS, `the dispatch of the fill of ${outpoint}`, send())
     accepted = true
     return reply
   }
@@ -344,7 +355,6 @@ export const fulfillOffer = async (
       })
     // The journal pins the funding from here, across a restart as well.
     release()
-    // The last await here before `fillOffer`; its own awaits up to the submission are what the journal row covers.
     if (options?.markSubmitting && !(await options.markSubmitting())) {
       throw new OfferNotSubmittedError(
         `another attempt already holds the fill for ${deposit.txid}:${deposit.vout}; nothing was submitted`,
@@ -372,11 +382,8 @@ export const fulfillOffer = async (
         : fillOffer(ctx.wallet, ctx.operatorUrl, binding, {
             ...fill,
             emulator,
-            // No `emulatorPubkey`: that override is 33-byte COMPRESSED and an offer
-            // carries the x-only 32, which cannot be widened — the parity bit is not in
-            // it. It only ever names the client's own key anyway; the covenant here is
-            // rebuilt from the offer's, and a mismatch fails loudly against
-            // `swapPkScript` rather than silently.
+            // No `emulatorPubkey`: that override is 33-byte COMPRESSED, and an offer's
+            // x-only 32 cannot be widened — the parity bit is not in it.
           })
     ).catch(async (error: unknown) => {
       // `resolveDeposit`, inside `fillOffer` nine lines above its only `send()`: nothing was
@@ -471,8 +478,9 @@ const closeRejected = async (ctx: ArkadeContext, sent: DirectFillAttempt): Promi
     .change(sent, rejected)
     .catch(async (error: unknown) => (await landed(ctx, rejected)) || Promise.reject(error))
   if (!committed) return false
-  // Proven once durable; the sweep acknowledges what this misses, and `prepare` waits for it.
-  await ctx.directFills.acknowledge(rejected).catch(() => {})
+  // A PARENTED row is the only proof its latch may go back, and the caller records that after
+  // this returns: closing it here strands the parent if we stop in between.
+  if (rejected.parent.kind === 'standalone') await ctx.directFills.acknowledge(rejected).catch(() => {})
   return true
 }
 
@@ -480,7 +488,9 @@ const abandonUnsent = async (ctx: ArkadeContext, key: string): Promise<void> => 
   const stored = await ctx.directFills.read(key)
   if (stored?.phase !== 'prepared') return
   const abandoned: DirectFillAttempt = { ...stored, phase: 'abandoned' }
-  if (await ctx.directFills.change(stored, abandoned)) await ctx.directFills.acknowledge(abandoned)
+  if ((await ctx.directFills.change(stored, abandoned)) && abandoned.parent.kind === 'standalone') {
+    await ctx.directFills.acknowledge(abandoned)
+  }
 }
 
 /** The emulator's reply returns the txid; the journal settles only on the indexer's word, else the sweep does. */
@@ -488,7 +498,12 @@ const settleIfFinal = async (ctx: ArkadeContext, key: string, txid: string): Pro
   try {
     const sent = await ctx.directFills.read(key)
     if (sent?.phase !== 'submitting' || sent.graph === undefined) return
-    if (!(await directFillFinalized(ctx.wallet.indexerProvider, sent.graph, [sent.deposit, ...sent.funding]))) return
+    const finalized = await deadlined(
+      DIRECT_FILL_PROBE_TIMEOUT_MS,
+      `the finality probe for ${key}`,
+      directFillFinalized(ctx.wallet.indexerProvider, sent.graph, [sent.deposit, ...sent.funding]),
+    )
+    if (!finalized) return
     const settled: DirectFillAttempt = { ...sent, phase: 'settled', outcomeTxid: txid }
     if ((await ctx.directFills.change(sent, settled)) && sent.parent.kind === 'standalone') {
       await ctx.directFills.acknowledge(settled)

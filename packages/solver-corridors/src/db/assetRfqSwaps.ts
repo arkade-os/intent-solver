@@ -41,7 +41,7 @@
  * took and cannot take.
  */
 
-import type { DirectFillParentProof } from './offerFills.js'
+import type { DirectFillParentProof, DirectFillRevert } from './offerFills.js'
 import {
   decodeCarrierAttempt,
   decodeCarrierAttemptOrNull,
@@ -636,7 +636,7 @@ export class AssetRfqSwapStore extends BaseSwapStore<AssetRfqSwapRow, AssetRfqSw
   }
 
   /** @see OfferFillStore.revertDirectFill */
-  async revertDirectFill(proof: DirectFillParentProof): Promise<boolean> {
+  async revertDirectFill(proof: DirectFillParentProof): Promise<DirectFillRevert> {
     const row = await this.findById(proof.id)
     if (
       !row ||
@@ -644,8 +644,29 @@ export class AssetRfqSwapStore extends BaseSwapStore<AssetRfqSwapRow, AssetRfqSw
       row.depositVout !== proof.depositVout ||
       row.offerPkScript !== proof.offerPkScript
     )
-      return false
-    return this.revertRejectedSubmit(proof.id)
+      return 'unneeded'
+    if (await this.revertRejectedSubmit(proof.id)) return 'reverted'
+    if (row.state === 'filling' && row.fillPhase === 'submitting') return 'blocked'
+    if (row.state !== 'stuck' || row.fillTxid !== null) return 'unneeded'
+    // A carrier fill answers through its own adapter, and a successor holding the script keeps it.
+    const carrier = await this.driver.get<Raw>(sql.carrierAttemptById, [proof.id])
+    if (carrier?.carrier_attempt != null || (await this.findLiveByOfferScript(row.offerPkScript))) return 'unneeded'
+    return (await this.repairStuckDirectFill(proof)) ? 'reverted' : 'blocked'
+  }
+
+  /** @see OfferFillStore.repairStuckDirectFill */
+  private async repairStuckDirectFill(proof: DirectFillParentProof): Promise<boolean> {
+    const result = await this.driver.run(sql.repairStuckDirectFill, [
+      this.now(),
+      proof.id,
+      proof.depositTxid,
+      proof.depositVout,
+      proof.offerPkScript,
+    ])
+    if (result.changes !== 1) return false
+    await this.recordEvent(proof.id, 'stuck', 'funded', null)
+    announceTransition(this.onTransition, proof.id, 'stuck', 'funded')
+    return true
   }
 
   async recoverDirectFill(proof: DirectFillParentProof, fillTxid: string): Promise<boolean> {

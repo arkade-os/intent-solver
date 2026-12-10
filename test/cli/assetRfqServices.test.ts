@@ -137,9 +137,9 @@ describe('the four Arkade seams', () => {
     expect(body()).toContain('balance: () => offerInventoryFor(arkade)')
   })
 
-  it('records a journalled rfq fill through the service, and sweeps at boot only in the daemon', () => {
+  it('records a journalled rfq fill through the service, and repairs at boot only in the daemon', () => {
     expect(body()).toContain('recoverDirectFill: (proof, txid) => assetRfqService.recoverDirectFill(proof, txid)')
-    expect(body()).toContain("if (opts?.directFills === 'active') await directFillRecovery.sweep()")
+    expect(body()).toContain("if (opts?.directFills === 'active') await directFillRecovery.sweep({ localOnly: true })")
   })
 
   it('watches ONE outpoint, because a fill spends one input', () => {

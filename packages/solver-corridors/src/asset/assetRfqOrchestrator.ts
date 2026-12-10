@@ -254,6 +254,8 @@ export interface AssetRfqDeps {
   receiveCarrierQuotes?: ReceiveCarrierQuotes
   /** The large-swap approval gate. Absent means no gate. @see ops/approvals.ts */
   approvalGate?: ApprovalCheck
+  /** Durable proof that this row's attempt reached nothing remote. @see unsentDirectFillProof */
+  unsentDirectFill?: (proof: DirectFillParentProof) => Promise<boolean>
   onError?: (id: string, error: unknown) => void
   /**
    * A fill put back to `funded` because the float was pinned or short. EVERY
@@ -836,6 +838,16 @@ export class AssetRfqSwapService {
     if (row.fillPhase === 'selecting') {
       await this.deps.store.revertUnsubmitted(row.id)
       return
+    }
+    // Deferred, not parked: `stuck` is a state the journal's walk-back cannot leave.
+    if (row.depositTxid !== null && row.depositVout !== null) {
+      const proof = {
+        id: row.id,
+        depositTxid: row.depositTxid,
+        depositVout: row.depositVout,
+        offerPkScript: row.offerPkScript,
+      }
+      if (await this.deps.unsentDirectFill?.(proof)) return
     }
     await this.deps.store.fail(row.id, 'filling', 'fill outcome unknown after restart; check the offer address')
   }

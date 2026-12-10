@@ -23,6 +23,7 @@ import {
 } from '@arkade-os/solver-arkade/arkade/offerFulfill.js'
 import { DirectFillAttempts } from '@arkade-os/solver-arkade/arkade/directFillAttempts.js'
 import { createDirectFillRecovery } from '@arkade-os/solver-app/ops/directFillRecovery.js'
+import type { DirectFillParentStore } from '@arkade-os/solver-app/ops/directFillRecovery.js'
 import { createReservationLedger } from '@arkade-os/solver-arkade/arkade/reservations.js'
 import { sqliteExecutor, type ArkadeContext } from '@arkade-os/solver-arkade/arkade/wallet.js'
 import { RFQ_ASSET_SWAP_DIRECTED, RFQ_ASSET_SWAP_DIRECTED_NONCE_V2 } from '@arkade-os/solver-core/core/rfqContract.js'
@@ -216,6 +217,23 @@ beforeEach(async () => {
   })
 })
 afterEach(() => wallet.db.close())
+
+/** A parent that has already taken its latch back, which is what lets the sweep close its row. */
+const walkedBack: DirectFillParentStore = {
+  recoverDirectFill: async () => true,
+  cancelDirectFill: async () => true,
+  revertDirectFill: async () => 'unneeded',
+}
+
+const sweepFor = (context: ArkadeContext, parent: DirectFillParentStore | null) =>
+  createDirectFillRecovery({
+    attempts: directFills,
+    chain: context.wallet.indexerProvider,
+    parent: () => parent,
+    coins: async () => [],
+    serverUnrollScript: {} as never,
+    graph: { ark: {} as never, signer: identity as never, serverKey: SERVER_KEY, solverKeys: [] },
+  }).sweep()
 
 /** Only what `fulfillOffer` and the SDK client below it reach for. `spendable`
  * is what the gate would have handed back, which is the half this repo keeps. */
@@ -589,6 +607,13 @@ describe('the direct-fill journal around a fill', () => {
     const outcome = await fulfillOffer(context, 'http://emulator.test', offer(), at, { parent }).catch((e) => e)
     state.submitError = undefined
     expect(outcome).toMatchObject({ depositSpent: false, spentOutpoints: [`${coin.txid}:${coin.vout}`] })
+    expect(await directFills.read('rfq:row')).toMatchObject({ phase: 'rejected', acknowledged: false })
+    expect(context.reservations.reserved().size).toBe(1)
+
+    const early = await fulfillOffer(context, 'http://emulator.test', offer(), at, { parent }).catch((e) => e)
+    expect(early).toBeInstanceOf(OfferNotSubmittedError)
+
+    await sweepFor(context, walkedBack)
     expect(await directFills.read('rfq:row')).toMatchObject({ phase: 'rejected', acknowledged: true })
     expect(context.reservations.reserved().size).toBe(0)
 
@@ -635,14 +660,7 @@ describe('the direct-fill journal around a fill', () => {
     expect(await directFills.read('rfq:row')).toMatchObject({ phase: 'rejected', acknowledged: false })
     expect(context.reservations.reserved().size).toBe(1)
 
-    await createDirectFillRecovery({
-      attempts: directFills,
-      chain: context.wallet.indexerProvider,
-      parent: () => null,
-      coins: async () => [],
-      serverUnrollScript: {} as never,
-      graph: { ark: {} as never, signer: identity as never, serverKey: SERVER_KEY, solverKeys: [] },
-    }).sweep()
+    await sweepFor(context, walkedBack)
     expect(await directFills.read('rfq:row')).toMatchObject({ phase: 'rejected', acknowledged: true })
     expect(context.reservations.reserved().size).toBe(0)
   })
@@ -1110,10 +1128,14 @@ describe('a fill arkd co-signs itself', () => {
     }
     const outcome = await fulfillOffer(context, 'http://emulator.test', v2Offer(), at, { parent }).catch((e) => e)
     expect(outcome).toMatchObject({ depositSpent: false, spentOutpoints: [`${coin.txid}:${coin.vout}`] })
+    expect(await directFills.read('rfq:row')).toMatchObject({ phase: 'rejected', acknowledged: false })
+    expect(context.reservations.reserved().size).toBe(1)
+
+    state.onArkdSubmit = undefined
+    await sweepFor(context, walkedBack)
     expect(await directFills.read('rfq:row')).toMatchObject({ phase: 'rejected', acknowledged: true })
     expect(context.reservations.reserved().size).toBe(0)
 
-    state.onArkdSubmit = undefined
     state.arkd = 'accept'
     const txid = await fulfillOffer(context, 'http://emulator.test', v2Offer(), at, { parent })
     expect(await directFills.read('rfq:row')).toMatchObject({ phase: 'settled', outcomeTxid: txid })
@@ -1124,8 +1146,11 @@ describe('a fill arkd co-signs itself', () => {
     const coin = fundingCoin(80_000)
     state.arkd = 'accept'
     const context = ctx([coin], undefined, signer)
-    vi.spyOn(context.wallet.arkProvider, 'finalizeTx').mockRejectedValueOnce(arkdRefusal(`${coin.txid}:${coin.vout}`))
+    const refusal = arkdRefusal(`${coin.txid}:${coin.vout}`)
+    const finalizeTx = vi.spyOn(context.wallet.arkProvider, 'finalizeTx').mockRejectedValueOnce(refusal)
     const outcome = await fulfillOffer(context, 'http://emulator.test', v2Offer(), at).catch((e) => e)
+    expect(finalizeTx).toHaveBeenCalled()
+    expect(outcome).toBe(refusal)
     expect(outcome).not.toBeInstanceOf(OfferSubmitRejectedError)
     expect((await directFills.list())[0]?.phase).toBe('submitting')
     expect(context.reservations.reserved().size).toBe(1)

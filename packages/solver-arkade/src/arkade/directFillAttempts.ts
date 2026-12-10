@@ -41,26 +41,37 @@ export interface DirectFillAttempt {
 }
 
 /**
- * The journal's wallet identity, over a CANONICAL endpoint: an operator respelling the same
- * arkd — a default port, a trailing slash, a capitalised host — would otherwise orphan the rows
- * the startup scan has to find, and the wallet never reaches recovery.
+ * The journal's wallet identity: WHOSE rows these are, over a CANONICAL endpoint, since respelling
+ * the same arkd would orphan the rows the startup scan has to find. Deliberately NOT arkd's active
+ * signer, which rotates under a wallet that has not moved.
  */
-export const directFillWalletIdentity = (operatorUrl: string, serverKey: Uint8Array, walletKey: Uint8Array): string => {
+export const directFillWalletIdentity = (operatorUrl: string, walletKey: Uint8Array): string => {
   const url = new URL(operatorUrl.trim())
   const endpoint = `${url.protocol}//${url.host}${url.pathname.replace(/\/+$/, '')}${url.search}`
-  return `${endpoint}:${hex.encode(serverKey)}:${hex.encode(walletKey)}`
+  return `${endpoint}:${hex.encode(walletKey)}`
 }
 
-const keyOf = (parent: DirectFillParent): string => `${parent.kind}:${parent.id}`
+/** Exported so a reader looking a parent up cannot spell its row differently from the writer. */
+export const directFillKeyOf = (parent: DirectFillParent): string => `${parent.kind}:${parent.id}`
+const keyOf = directFillKeyOf
 // Key order matters and holds: each side is a stored body's JSON.parse, or the object that body was stringified from.
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b)
 const TXID = /^[0-9a-f]{64}$/
 const outpointValid = (coin: DirectFillOutpoint): boolean =>
   typeof coin?.txid === 'string' && TXID.test(coin.txid) && Number.isSafeInteger(coin.vout) && coin.vout >= 0
 
+interface AttemptRow {
+  id: string
+  wallet_identity: string
+  deposit: string
+  acknowledged: number
+  body: string
+}
+
 export class DirectFillAttempts {
   private readonly pins = new Map<string, ReleaseReservation>()
   private readonly active = new Set<string>()
+  private readonly damaged = new Map<string, string>()
 
   private constructor(
     private readonly db: SQLExecutor,
@@ -90,13 +101,7 @@ export class DirectFillAttempts {
     return store
   }
 
-  private parse(row: {
-    id: string
-    wallet_identity: string
-    deposit: string
-    acknowledged: number
-    body: string
-  }): DirectFillAttempt {
+  private parse(row: AttemptRow): DirectFillAttempt {
     const attempt = JSON.parse(row.body) as DirectFillAttempt
     if (
       row.wallet_identity !== this.walletIdentity ||
@@ -182,13 +187,7 @@ export class DirectFillAttempts {
   }
 
   async read(key: string): Promise<DirectFillAttempt | undefined> {
-    const row = await this.db.get<{
-      id: string
-      wallet_identity: string
-      deposit: string
-      acknowledged: number
-      body: string
-    }>('SELECT * FROM direct_fill_attempt WHERE id = ?', [key])
+    const row = await this.db.get<AttemptRow>('SELECT * FROM direct_fill_attempt WHERE id = ?', [key])
     if (!row) return undefined
     // Pinned wherever it is read: a prepare that lost its read-back left a durable row unpinned.
     const attempt = this.parse(row)
@@ -198,23 +197,45 @@ export class DirectFillAttempts {
 
   async list(): Promise<DirectFillAttempt[]> {
     for (const [key, release] of this.pins) {
-      const stored = await this.read(key)
-      if (!stored) throw new Error(`direct fill ${key} pinned journal row vanished`)
-      if (stored.acknowledged) {
+      // The RAW row: only `acknowledged` decides a release, and a damaged one must keep its pin.
+      const row = await this.db.get<AttemptRow>('SELECT * FROM direct_fill_attempt WHERE id = ?', [key])
+      if (!row) throw new Error(`direct fill ${key} pinned journal row vanished`)
+      if (row.acknowledged === 1) {
         release()
         this.pins.delete(key)
+        this.damaged.delete(key)
       }
     }
-    const rows = await this.db.all<{
-      id: string
-      wallet_identity: string
-      deposit: string
-      acknowledged: number
-      body: string
-    }>('SELECT * FROM direct_fill_attempt WHERE acknowledged = 0 ORDER BY id')
-    const attempts = rows.map((row) => this.parse(row))
+    const rows = await this.db.all<AttemptRow>('SELECT * FROM direct_fill_attempt WHERE acknowledged = 0 ORDER BY id')
+    const attempts: DirectFillAttempt[] = []
+    for (const row of rows) {
+      try {
+        const attempt = this.parse(row)
+        this.damaged.delete(row.id)
+        attempts.push(attempt)
+      } catch (error) {
+        // ISOLATED, not fatal: one refused row stopped every other attempt — and the wallet opening.
+        this.damaged.set(row.id, error instanceof Error ? error.message : String(error))
+        this.pinDamaged(row)
+      }
+    }
     for (const attempt of attempts) this.pin(attempt)
     return attempts
+  }
+
+  /** What the validation refused, by row id; its inputs stay reserved. */
+  invalid(): ReadonlyMap<string, string> {
+    return this.damaged
+  }
+
+  /** Fails CLOSED when the body cannot name the inputs an unreadable attempt may have committed. */
+  private pinDamaged(row: AttemptRow): void {
+    if (this.pins.has(row.id)) return
+    const funding = (JSON.parse(row.body) as DirectFillAttempt | null)?.funding
+    if (!Array.isArray(funding) || funding.length === 0 || !funding.every(outpointValid)) {
+      throw new Error(`direct fill ${row.id} is damaged beyond naming the inputs it holds`)
+    }
+    this.pins.set(row.id, this.reservations.reserve(funding))
   }
 
   private pin(attempt: DirectFillAttempt): void {

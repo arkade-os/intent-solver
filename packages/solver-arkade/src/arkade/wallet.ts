@@ -392,7 +392,7 @@ export const createArkadeContext = async (config: ArkadeWalletConfig): Promise<A
     const directFills = await DirectFillAttempts.open(
       executor,
       reservations,
-      directFillWalletIdentity(config.operatorUrl, wallet.arkServerPublicKey, await identity.xOnlyPublicKey()),
+      directFillWalletIdentity(config.operatorUrl, await identity.xOnlyPublicKey()),
       hex.encode(ArkAddress.decode(await wallet.getAddress()).pkScript),
     )
     return {

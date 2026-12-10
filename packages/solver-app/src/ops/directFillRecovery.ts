@@ -2,9 +2,15 @@ import { hex } from '@scure/base'
 import { VtxoScript } from '@arkade-os/sdk'
 import { messageOf } from '@arkade-os/solver-core/util/poll.js'
 import type { ArkadeContext } from '@arkade-os/solver-arkade/arkade/wallet.js'
-import type { DirectFillAttempt, DirectFillAttempts } from '@arkade-os/solver-arkade/arkade/directFillAttempts.js'
+import {
+  directFillKeyOf,
+  type DirectFillAttempt,
+  type DirectFillAttempts,
+} from '@arkade-os/solver-arkade/arkade/directFillAttempts.js'
+import type { DirectFillRevert } from '@arkade-os/solver-corridors/db/offerFills.js'
 import {
   buildDirectFillConflict,
+  deadlined,
   directFillFinalized,
   DirectFillUnfinalizableError,
   recoverDirectFillGraph,
@@ -26,8 +32,24 @@ export interface DirectFillParentProof {
 export interface DirectFillParentStore {
   recoverDirectFill(proof: DirectFillParentProof, fillTxid: string): Promise<boolean>
   cancelDirectFill(proof: DirectFillParentProof, conflictTxid: string): Promise<boolean>
-  revertDirectFill(proof: DirectFillParentProof): Promise<boolean>
+  revertDirectFill(proof: DirectFillParentProof): Promise<DirectFillRevert>
 }
+
+/** Whether an exact unacknowledged row proves nothing remote was reached, so the latch is still
+ * owed back. Throws rather than guess if the journal is unreadable. */
+export const unsentDirectFillProof =
+  (attempts: Pick<DirectFillAttempts, 'read'>, kind: 'offer' | 'rfq') =>
+  async (proof: DirectFillParentProof): Promise<boolean> => {
+    const attempt = await attempts.read(directFillKeyOf({ kind, id: proof.id }))
+    return (
+      attempt !== undefined &&
+      !attempt.acknowledged &&
+      ['prepared', 'abandoned', 'rejected'].includes(attempt.phase) &&
+      attempt.deposit.txid === proof.depositTxid &&
+      attempt.deposit.vout === proof.depositVout &&
+      attempt.offerPkScript === proof.offerPkScript
+    )
+  }
 
 export interface DirectFillRecoveryDeps {
   attempts: DirectFillAttempts
@@ -45,6 +67,9 @@ export interface DirectFillRecoveryDeps {
   backoff?: { shouldSkip(key: string): boolean; clear(key: string): void }
 }
 
+/** The only phases whose outcome needs the chain. */
+const REMOTE_PHASES: readonly DirectFillAttempt['phase'][] = ['submitting', 'cancelling']
+
 export const DIRECT_FILL_CONFLICT_AFTER_SECONDS = 900
 export const DIRECT_FILL_UNFINALIZABLE_RECHECK_SECONDS = 60
 /**
@@ -57,28 +82,25 @@ export const DIRECT_FILL_ARK_TIMEOUT_MS = 30_000
 
 export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
   const now = deps.now ?? (() => Math.floor(Date.now() / 1000))
-  const unfinalizable = new Map<string, number>()
+  // The message too: below the conflict age the sweep returns NORMALLY and clears `errors`.
+  const unfinalizable = new Map<string, { recheckAt: number; error: string }>()
   const errors = new Map<string, string>()
   let running: Promise<void> | undefined
 
   const timeoutMs = deps.arkTimeoutMs ?? DIRECT_FILL_ARK_TIMEOUT_MS
-  const deadlined = <T>(call: string, work: Promise<T>): Promise<T> => {
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const deadline = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`arkd ${call} did not answer within ${timeoutMs}ms`)), timeoutMs)
-      timer.unref()
-    })
-    // The SDK exposes no cancellation handle, so the abandoned request still settles on its own.
-    void work.catch(() => {})
-    return Promise.race([work, deadline]).finally(() => clearTimeout(timer))
-  }
+  const bounded = <T>(call: string, work: Promise<T>): Promise<T> => deadlined(timeoutMs, call, work)
   const graphDeps: DirectFillGraphDeps = {
     ...deps.graph,
     ark: {
-      getPendingTxs: (intent) => deadlined('getPendingTxs', deps.graph.ark.getPendingTxs(intent)),
-      submitTx: (arkTx, checkpoints) => deadlined('submitTx', deps.graph.ark.submitTx(arkTx, checkpoints)),
-      finalizeTx: (arkTxid, final) => deadlined('finalizeTx', deps.graph.ark.finalizeTx(arkTxid, final)),
+      getPendingTxs: (intent) => bounded('arkd getPendingTxs', deps.graph.ark.getPendingTxs(intent)),
+      submitTx: (arkTx, checkpoints) => bounded('arkd submitTx', deps.graph.ark.submitTx(arkTx, checkpoints)),
+      finalizeTx: (arkTxid, final) => bounded('arkd finalizeTx', deps.graph.ark.finalizeTx(arkTxid, final)),
     },
+  }
+  // FIRST in a pass, before any arkd call: unbounded, a stalled body held `running` for ever.
+  const chain: DirectFillChain = {
+    getVtxos: (opts) => bounded('the indexer getVtxos', deps.chain.getVtxos(opts)),
+    getVirtualTxs: (txids) => bounded('the indexer getVirtualTxs', deps.chain.getVirtualTxs(txids)),
   }
 
   // A pending graph only another signer can finish is reported once, re-asked once a minute,
@@ -87,16 +109,19 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
     attempt: DirectFillAttempt,
     expected: readonly DirectFillOutpoint[],
   ): Promise<boolean> => {
-    const recheckAt = unfinalizable.get(attempt.key)
-    if (recheckAt !== undefined && now() < recheckAt) return false
+    const pending = unfinalizable.get(attempt.key)
+    if (pending !== undefined && now() < pending.recheckAt) return false
     try {
       const finalized = await recoverDirectFillGraph(graphDeps, attempt.graph!, expected, attempt.funding)
       unfinalizable.delete(attempt.key)
       return finalized
     } catch (error) {
       if (!(error instanceof DirectFillUnfinalizableError)) throw error
-      if (recheckAt === undefined) deps.onError?.(attempt.key, error)
-      unfinalizable.set(attempt.key, now() + DIRECT_FILL_UNFINALIZABLE_RECHECK_SECONDS)
+      if (pending === undefined) deps.onError?.(attempt.key, error)
+      unfinalizable.set(attempt.key, {
+        recheckAt: now() + DIRECT_FILL_UNFINALIZABLE_RECHECK_SECONDS,
+        error: messageOf(error),
+      })
       return false
     }
   }
@@ -115,17 +140,23 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
    * parent's latch, as `prepare` must replace this row to reach `markSubmitting`. A live
    * invocation is still closing its own row and answers its own parent.
    */
-  const revertLatchedParent = async (attempt: DirectFillAttempt): Promise<void> => {
-    if (attempt.parent.kind === 'standalone' || deps.attempts.invocationActive(attempt.key)) return
+  const handBackLatch = async (attempt: DirectFillAttempt): Promise<'done' | 'stale' | 'blocked'> => {
+    if (attempt.parent.kind === 'standalone') return 'done'
+    if (deps.attempts.invocationActive(attempt.key)) return 'stale'
     const stored = await deps.attempts.read(attempt.key)
-    if (stored?.acknowledged !== false || JSON.stringify(stored) !== JSON.stringify(attempt)) return
-    await deps.parent(attempt.parent.kind)?.revertDirectFill(proofOf(attempt))
+    if (stored?.acknowledged !== false || JSON.stringify(stored) !== JSON.stringify(attempt)) return 'stale'
+    const parent = deps.parent(attempt.parent.kind)
+    if (!parent) throw new Error(`direct fill ${attempt.key} parent store unavailable`)
+    return (await parent.revertDirectFill(proofOf(attempt))) === 'blocked' ? 'blocked' : 'done'
   }
 
   const acknowledge = async (attempt: DirectFillAttempt): Promise<void> => {
     // Neither sent anything a parent must hear about, beyond the latch it may still hold.
     if (attempt.phase === 'abandoned' || attempt.phase === 'rejected') {
-      await revertLatchedParent(attempt)
+      // This row is the only proof that latch may go back, so a walk-back that did not land keeps it.
+      const handback = await handBackLatch(attempt)
+      if (handback === 'stale') return
+      if (handback === 'blocked') throw new Error(`direct fill ${attempt.key} parent has not taken its latch back`)
       await deps.attempts.acknowledge(attempt)
       return
     }
@@ -153,8 +184,9 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
   }
 
   const recover = async (attempt: DirectFillAttempt): Promise<void> => {
-    if (['settled', 'cancelled', 'abandoned', 'rejected'].includes(attempt.phase)) return acknowledge(attempt)
+    // Before the terminal phases too: a live invocation answers its own parent first.
     if (deps.attempts.invocationActive(attempt.key)) return
+    if (['settled', 'cancelled', 'abandoned', 'rejected'].includes(attempt.phase)) return acknowledge(attempt)
     if (attempt.phase === 'prepared') {
       const abandoned: DirectFillAttempt = { ...attempt, phase: 'abandoned' }
       if (await deps.attempts.change(attempt, abandoned)) await acknowledge(abandoned)
@@ -162,9 +194,9 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
     }
     const graph = attempt.graph!
     const expected = [attempt.deposit, ...attempt.funding]
-    const originalFinalized = await directFillFinalized(deps.chain, graph, expected)
+    const originalFinalized = await directFillFinalized(chain, graph, expected)
     const conflictFinalized =
-      attempt.conflict !== undefined && (await directFillFinalized(deps.chain, attempt.conflict, attempt.funding))
+      attempt.conflict !== undefined && (await directFillFinalized(chain, attempt.conflict, attempt.funding))
     if (originalFinalized && conflictFinalized) throw new Error(`direct fill ${attempt.key} has contradictory finality`)
     if (originalFinalized) return record(attempt, 'settled', validateDirectFillGraph(graph, expected).txid)
     if (conflictFinalized)
@@ -176,7 +208,7 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
     if (await finalizePending(attempt, expected)) return
     if (now() - attempt.createdAt < (deps.conflictAfterSeconds ?? DIRECT_FILL_CONFLICT_AFTER_SECONDS)) return
 
-    const { vtxos } = await deps.chain.getVtxos({ outpoints: attempt.funding })
+    const { vtxos } = await chain.getVtxos({ outpoints: attempt.funding })
     const unspent = attempt.funding.every((point) => {
       const found = vtxos.filter((coin) => coin.txid === point.txid && coin.vout === point.vout)
       return found.length === 1 && !found[0]!.spentBy && !found[0]!.arkTxId && !found[0]!.settledBy
@@ -211,10 +243,20 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
   }
 
   return {
-    sweep(): Promise<void> {
+    /** `localOnly` is the subset ingress depends on, bounded by SQLite rather than by the attempt
+     * count times the arkd deadline; `signal` stops further attempts starting. @see cli.ts */
+    sweep(opts?: { localOnly?: boolean; signal?: AbortSignal }): Promise<void> {
       if (running) return running
       running = (async () => {
-        for (const attempt of await deps.attempts.list()) {
+        const attempts = await deps.attempts.list()
+        // Reported every pass, never swept: only a human resolves these, and the pins hold meanwhile.
+        for (const [id, reason] of deps.attempts.invalid()) {
+          errors.set(id, reason)
+          deps.onError?.(id, new Error(reason))
+        }
+        for (const attempt of attempts) {
+          if (opts?.signal?.aborted) return
+          if (opts?.localOnly && REMOTE_PHASES.includes(attempt.phase)) continue
           if (deps.backoff?.shouldSkip(attempt.key)) continue
           try {
             await recover(attempt)
@@ -232,15 +274,17 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
     },
     async diagnostics() {
       const attempts = await deps.attempts.list()
+      const invalid = [...deps.attempts.invalid()].map(([id, error]) => ({ id, error }))
       return {
-        unresolved: attempts.length,
+        unresolved: attempts.length + invalid.length,
         attempts: attempts.map((attempt) => ({
           id: attempt.key,
           phase: attempt.phase,
           ageSeconds: Math.max(0, now() - attempt.createdAt),
           heldInputs: attempt.funding.length,
-          error: errors.get(attempt.key) ?? null,
+          error: errors.get(attempt.key) ?? unfinalizable.get(attempt.key)?.error ?? null,
         })),
+        invalid,
       }
     },
   }

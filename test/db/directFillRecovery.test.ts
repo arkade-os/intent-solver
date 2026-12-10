@@ -152,24 +152,53 @@ for (const kind of ['public', 'rfq'] as const) {
           [proof.id],
         )
         expect(await store.markSubmitting(proof.id)).toBe(true)
-        expect(await store.revertDirectFill({ ...proof, depositVout: 1 })).toBe(false)
-        expect(await store.revertDirectFill(proof)).toBe(true)
-        expect(await store.findById(proof.id)).toMatchObject({
-          state: kind === 'public' ? 'fillable' : 'funded',
-          fillPhase: null,
-        })
-        expect(await store.revertDirectFill(proof)).toBe(false)
+        expect(await store.revertDirectFill({ ...proof, depositVout: 1 })).toBe('unneeded')
+        expect(await store.revertDirectFill(proof)).toBe('reverted')
+        const restored = { state: kind === 'public' ? 'fillable' : 'funded', fillPhase: null }
+        expect(await store.findById(proof.id)).toMatchObject(restored)
+        expect(await store.revertDirectFill(proof)).toBe('unneeded')
+        expect(await store.findById(proof.id)).toMatchObject(restored)
       }))
-    // The sweep runs beside the corridor's own recovery of this row, which parks it stuck.
-    it('leaves a parent the corridor already parked, and one a later attempt has latched', () =>
+    it('repairs a parent restart recovery parked, and leaves a later attempt its latch', () =>
       fixture(async (store, driver) => {
         const table = kind === 'public' ? 'offer_fill' : 'asset_rfq_swap'
         await driver.run(`UPDATE ${table} SET fill_phase = 'selecting' WHERE id = ?`, [proof.id])
-        expect(await store.revertDirectFill(proof)).toBe(false)
+        expect(await store.revertDirectFill(proof)).toBe('unneeded')
         expect(await store.markSubmitting(proof.id)).toBe(true)
         await store.fail(proof.id, 'filling', 'lost reply')
-        expect(await store.revertDirectFill(proof)).toBe(false)
+        store.onTransition = vi.fn()
+        expect(await store.revertDirectFill(proof)).toBe('reverted')
+        expect(await store.findById(proof.id)).toMatchObject({
+          state: kind === 'public' ? 'fillable' : 'funded',
+          fillPhase: null,
+          failureReason: null,
+          fillTxid: null,
+        })
+        expect(store.onTransition).toHaveBeenCalledExactlyOnceWith({
+          id: proof.id,
+          from: 'stuck',
+          to: kind === 'public' ? 'fillable' : 'funded',
+        })
+      }))
+    it('leaves a parked parent whose deposit a later row now holds', () =>
+      fixture(async (store, driver) => {
+        const table = kind === 'public' ? 'offer_fill' : 'asset_rfq_swap'
+        await driver.run(`UPDATE ${table} SET fill_phase = 'selecting' WHERE id = ?`, [proof.id])
+        expect(await store.markSubmitting(proof.id)).toBe(true)
+        await store.fail(proof.id, 'filling', 'lost reply')
+        if (store instanceof OfferFillStore) await store.insertIntent(intent('later'))
+        else await store.insertQuote(quote('later', 'dd'.repeat(32)))
+        expect(await store.revertDirectFill(proof)).toBe('unneeded')
         expect(await store.findById(proof.id)).toMatchObject({ state: 'stuck' })
+      }))
+    it('keeps the no-send proof when the walk-back cannot be written', () =>
+      fixture(async (store, driver) => {
+        const table = kind === 'public' ? 'offer_fill' : 'asset_rfq_swap'
+        await driver.run(`UPDATE ${table} SET fill_phase = 'selecting' WHERE id = ?`, [proof.id])
+        expect(await store.markSubmitting(proof.id)).toBe(true)
+        vi.spyOn(store, 'revertRejectedSubmit').mockResolvedValue(false)
+        expect(await store.revertDirectFill(proof)).toBe('blocked')
+        vi.mocked(store.revertRejectedSubmit).mockRestore()
       }))
     it('keeps generic stuck lifecycle edges closed', () =>
       fixture(async (store) => {
