@@ -57,7 +57,11 @@ import {
   offerContractVersionOf,
   type OfferContractVersion,
 } from '@arkade-os/solver-core/core/offerContract.js'
-import { OfferFillStore, type OfferFillRow } from '@arkade-os/solver-corridors/db/offerFills.js'
+import {
+  OfferFillStore,
+  type DirectFillParentProof,
+  type OfferFillRow,
+} from '@arkade-os/solver-corridors/db/offerFills.js'
 
 /** An unordered market. `null` is BTC, matching how the packet omits the field. */
 export interface AssetMarket {
@@ -150,6 +154,9 @@ export interface AssetOfferDeps {
   rfqOwnsLegacyScript?: (offerPkScript: string) => Promise<boolean>
   /** This solver's x-only key, hex. A directed packet naming another taker is skipped. */
   solverPubkey: string
+  /** Durable proof that this row's own attempt reached neither arkd nor the emulator, so it is
+   * still owed its latch back and must not be parked. @see unsentDirectFillProof */
+  unsentDirectFill?: (proof: DirectFillParentProof) => Promise<boolean>
   onError?: (id: string, error: unknown) => void
   /**
    * A fill put back for a later sweep because the float was pinned or short.
@@ -201,6 +208,13 @@ const termsOf = (row: OfferFillRow): OfferFillInput => ({
   wantAmount: row.wantAmount,
   offerAssetId: row.offerAssetId,
   offerAmount: row.offerAmount,
+})
+
+const directFillProofOf = (row: OfferFillRow): DirectFillParentProof => ({
+  id: row.id,
+  depositTxid: row.offerTxid,
+  depositVout: row.offerVout,
+  offerPkScript: row.offerPkScript,
 })
 
 /** Only `fill_txid` records a submission of ours, so this cannot see an earlier
@@ -544,6 +558,9 @@ export class AssetOfferService {
       await this.deps.store.revertUnsubmitted(row.id)
       return
     }
+    // Deferred, not parked: the journal's sweep is what hands this latch back, and `stuck` is a
+    // state the walk-back cannot leave.
+    if (await this.deps.unsentDirectFill?.(directFillProofOf(row))) return
     const error = new Error('fill outcome unknown after restart; check the offer address')
     this.deps.onError?.(row.id, error)
     await this.deps.store.fail(row.id, 'filling', error.message)

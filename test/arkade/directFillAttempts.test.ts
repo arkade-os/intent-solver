@@ -20,6 +20,7 @@ import {
 } from '@arkade-os/solver-arkade/arkade/directFillAttempts.js'
 import { createReservationLedger } from '@arkade-os/solver-arkade/arkade/reservations.js'
 import { createDirectFillRecovery, type DirectFillRecoveryDeps } from '@arkade-os/solver-app/ops/directFillRecovery.js'
+import type { DirectFillRevert } from '@arkade-os/solver-corridors/db/offerFills.js'
 import { TickErrorTracker } from '@arkade-os/solver-app/ops/tickErrors.js'
 import { DirectFillUnfinalizableError, type DirectFillChain } from '@arkade-os/solver-arkade/arkade/directFillGraph.js'
 
@@ -77,10 +78,23 @@ const submitting = async (store: DirectFillAttempts): Promise<DirectFillAttempt>
   return sent
 }
 
-const recoveryFor = (attempts: DirectFillAttempts, parent: DirectFillRecoveryDeps['parent'] = () => null) =>
+/** No row to hand a latch back to, which is what an absent parent means — not a missing store,
+ * which recovery refuses to acknowledge over. */
+const latchless: DirectFillRecoveryDeps['parent'] = () => ({
+  recoverDirectFill: vi.fn(),
+  cancelDirectFill: vi.fn(),
+  revertDirectFill: async (): Promise<DirectFillRevert> => 'unneeded',
+})
+
+const recoveryFor = (
+  attempts: DirectFillAttempts,
+  parent: DirectFillRecoveryDeps['parent'] = latchless,
+  onError?: DirectFillRecoveryDeps['onError'],
+) =>
   createDirectFillRecovery({
     attempts,
     parent,
+    onError,
     chain: { getVtxos: vi.fn(), getVirtualTxs: vi.fn() },
     graph: {
       ark: { getPendingTxs: vi.fn(), submitTx: vi.fn(), finalizeTx: vi.fn() },
@@ -304,7 +318,7 @@ describe('durable direct-fill attempts', () => {
     const parent = {
       recoverDirectFill: vi.fn(),
       cancelDirectFill: vi.fn(),
-      revertDirectFill: vi.fn(async () => true),
+      revertDirectFill: vi.fn(async (): Promise<DirectFillRevert> => 'reverted'),
     }
     await recoveryFor(restarted, () => parent).sweep()
     expect(parent.revertDirectFill).toHaveBeenCalledWith({
@@ -317,6 +331,30 @@ describe('durable direct-fill attempts', () => {
     expect(pins.reserved().size).toBe(0)
   })
 
+  it('keeps the proof, the pins and the error when the parent has not taken its latch back', async () => {
+    const { db } = database()
+    const store = await DirectFillAttempts.open(db, createReservationLedger(), 'wallet', script)
+    await store.prepare(input)
+    const pins = createReservationLedger()
+    const restarted = await DirectFillAttempts.open(db, pins, 'wallet', script)
+    const parent = {
+      recoverDirectFill: vi.fn(),
+      cancelDirectFill: vi.fn(),
+      revertDirectFill: vi.fn(async (): Promise<DirectFillRevert> => 'blocked'),
+    }
+    const onError = vi.fn()
+    const recovery = recoveryFor(restarted, () => parent, onError)
+    await recovery.sweep()
+    const key = `${input.parent.kind}:${input.parent.id}`
+    expect((await restarted.read(key))?.phase).toBe('abandoned')
+    expect((await restarted.read(key))?.acknowledged).toBe(false)
+    expect(pins.reserved().size).toBe(1)
+    expect(onError).toHaveBeenCalledWith(key, new Error(`direct fill ${key} parent has not taken its latch back`))
+    expect((await recovery.diagnostics()).attempts[0]?.error).toBe(
+      `direct fill ${key} parent has not taken its latch back`,
+    )
+  })
+
   it('never hands back a latch a newer attempt holds, nor one its own invocation still owns', async () => {
     const { db } = database()
     const store = await DirectFillAttempts.open(db, createReservationLedger(), 'wallet', script)
@@ -326,7 +364,7 @@ describe('durable direct-fill attempts', () => {
     const parent = {
       recoverDirectFill: vi.fn(),
       cancelDirectFill: vi.fn(),
-      revertDirectFill: vi.fn(async () => true),
+      revertDirectFill: vi.fn(async (): Promise<DirectFillRevert> => 'reverted'),
     }
     const recovery = recoveryFor(store, () => parent)
     // The sweep acts on a list read taken before its awaits, so its row may already be replaced.
@@ -506,7 +544,7 @@ describe('durable direct-fill attempts', () => {
     const parent = {
       recoverDirectFill: vi.fn(async () => true),
       cancelDirectFill: vi.fn(async () => true),
-      revertDirectFill: vi.fn(async () => true),
+      revertDirectFill: vi.fn(async (): Promise<DirectFillRevert> => 'reverted'),
     }
     const deps = {
       chain,

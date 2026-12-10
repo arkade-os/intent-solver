@@ -254,6 +254,9 @@ export interface AssetRfqDeps {
   receiveCarrierQuotes?: ReceiveCarrierQuotes
   /** The large-swap approval gate. Absent means no gate. @see ops/approvals.ts */
   approvalGate?: ApprovalCheck
+  /** Durable proof that this row's own attempt reached neither arkd nor the emulator, so it is
+   * still owed its latch back and must not be parked. @see unsentDirectFillProof */
+  unsentDirectFill?: (proof: DirectFillParentProof) => Promise<boolean>
   onError?: (id: string, error: unknown) => void
   /**
    * A fill put back to `funded` because the float was pinned or short. EVERY
@@ -836,6 +839,17 @@ export class AssetRfqSwapService {
     if (row.fillPhase === 'selecting') {
       await this.deps.store.revertUnsubmitted(row.id)
       return
+    }
+    // Deferred, not parked: the journal's sweep is what hands this latch back, and `stuck` is a
+    // state the walk-back cannot leave.
+    if (row.depositTxid !== null && row.depositVout !== null) {
+      const proof = {
+        id: row.id,
+        depositTxid: row.depositTxid,
+        depositVout: row.depositVout,
+        offerPkScript: row.offerPkScript,
+      }
+      if (await this.deps.unsentDirectFill?.(proof)) return
     }
     await this.deps.store.fail(row.id, 'filling', 'fill outcome unknown after restart; check the offer address')
   }

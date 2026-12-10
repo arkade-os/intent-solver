@@ -147,7 +147,7 @@ import { offerExitDelay, offerScriptFrom, xOnlyPubkey } from '@arkade-os/solver-
 import { quoteCosignerKey } from '@arkade-os/solver-arkade/arkade/cosignerKey.js'
 import { largestOfferOutpoint, liveOfferOutpoints } from '@arkade-os/solver-arkade/arkade/offerOutpoints.js'
 import { quotedOfferHexFor, quotedOfferSettleFor } from '@arkade-os/solver-arkade/arkade/quotedOfferSettle.js'
-import { directFillRecoveryFor } from './directFillRecovery.js'
+import { directFillRecoveryFor, unsentDirectFillProof } from './directFillRecovery.js'
 import { carrierChainTip, createCarrierPinLedger, restoreCarrierAttemptPins } from './assetRfqTaxi.js'
 import { taxiReceiveCarrierFor } from './assetRfqTaxiAdapter.js'
 
@@ -936,6 +936,7 @@ export const createServices = async (
         rfqOwnsLegacyScript: (pkScript) => assetRfqStore.hasLegacyDirectedQuote(pkScript),
         rfqHolds: (pkScript) => assetRfqStore.heldByLiveNegotiation(pkScript),
         solverPubkey: arkadeOps.providerPubkey,
+        unsentDirectFill: unsentDirectFillProof(arkade.directFills, 'offer'),
         onError: (id, error) => log(`offer ${id} failed:`, error instanceof Error ? error.message : String(error)),
         // Not a failure either: nothing was submitted, so the row waits a sweep.
         onDeferred: (id, error) => log(`offer ${id} deferred:`, error instanceof Error ? error.message : String(error)),
@@ -1022,6 +1023,7 @@ export const createServices = async (
     store: assetRfqStore,
     markets: assetRfqMarkets,
     solverPubkey: arkadeOps.providerPubkey,
+    unsentDirectFill: unsentDirectFillProof(arkade.directFills, 'rfq'),
     quoteValiditySeconds: policy.assetQuoteValiditySeconds,
     dustSats: arkade.dustSats,
     minOutputSats: arkade.dustSats > arkade.vtxoMinSats ? arkade.dustSats : arkade.vtxoMinSats,

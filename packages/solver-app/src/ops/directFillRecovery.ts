@@ -2,7 +2,12 @@ import { hex } from '@scure/base'
 import { VtxoScript } from '@arkade-os/sdk'
 import { messageOf } from '@arkade-os/solver-core/util/poll.js'
 import type { ArkadeContext } from '@arkade-os/solver-arkade/arkade/wallet.js'
-import type { DirectFillAttempt, DirectFillAttempts } from '@arkade-os/solver-arkade/arkade/directFillAttempts.js'
+import {
+  directFillKeyOf,
+  type DirectFillAttempt,
+  type DirectFillAttempts,
+} from '@arkade-os/solver-arkade/arkade/directFillAttempts.js'
+import type { DirectFillRevert } from '@arkade-os/solver-corridors/db/offerFills.js'
 import {
   buildDirectFillConflict,
   directFillFinalized,
@@ -26,8 +31,27 @@ export interface DirectFillParentProof {
 export interface DirectFillParentStore {
   recoverDirectFill(proof: DirectFillParentProof, fillTxid: string): Promise<boolean>
   cancelDirectFill(proof: DirectFillParentProof, conflictTxid: string): Promise<boolean>
-  revertDirectFill(proof: DirectFillParentProof): Promise<boolean>
+  revertDirectFill(proof: DirectFillParentProof): Promise<DirectFillRevert>
 }
+
+/**
+ * Whether an exact unacknowledged journal row proves this parent's own attempt reached neither
+ * arkd nor the emulator. A parent that reads `submitting` is then owed its latch back, so parking
+ * it would make that walk-back impossible. Throws rather than guessing if the journal is unreadable.
+ */
+export const unsentDirectFillProof =
+  (attempts: Pick<DirectFillAttempts, 'read'>, kind: 'offer' | 'rfq') =>
+  async (proof: DirectFillParentProof): Promise<boolean> => {
+    const attempt = await attempts.read(directFillKeyOf({ kind, id: proof.id }))
+    return (
+      attempt !== undefined &&
+      !attempt.acknowledged &&
+      ['prepared', 'abandoned', 'rejected'].includes(attempt.phase) &&
+      attempt.deposit.txid === proof.depositTxid &&
+      attempt.deposit.vout === proof.depositVout &&
+      attempt.offerPkScript === proof.offerPkScript
+    )
+  }
 
 export interface DirectFillRecoveryDeps {
   attempts: DirectFillAttempts
@@ -115,17 +139,23 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
    * parent's latch, as `prepare` must replace this row to reach `markSubmitting`. A live
    * invocation is still closing its own row and answers its own parent.
    */
-  const revertLatchedParent = async (attempt: DirectFillAttempt): Promise<void> => {
-    if (attempt.parent.kind === 'standalone' || deps.attempts.invocationActive(attempt.key)) return
+  const handBackLatch = async (attempt: DirectFillAttempt): Promise<'done' | 'stale' | 'blocked'> => {
+    if (attempt.parent.kind === 'standalone') return 'done'
+    if (deps.attempts.invocationActive(attempt.key)) return 'stale'
     const stored = await deps.attempts.read(attempt.key)
-    if (stored?.acknowledged !== false || JSON.stringify(stored) !== JSON.stringify(attempt)) return
-    await deps.parent(attempt.parent.kind)?.revertDirectFill(proofOf(attempt))
+    if (stored?.acknowledged !== false || JSON.stringify(stored) !== JSON.stringify(attempt)) return 'stale'
+    const parent = deps.parent(attempt.parent.kind)
+    if (!parent) throw new Error(`direct fill ${attempt.key} parent store unavailable`)
+    return (await parent.revertDirectFill(proofOf(attempt))) === 'blocked' ? 'blocked' : 'done'
   }
 
   const acknowledge = async (attempt: DirectFillAttempt): Promise<void> => {
     // Neither sent anything a parent must hear about, beyond the latch it may still hold.
     if (attempt.phase === 'abandoned' || attempt.phase === 'rejected') {
-      await revertLatchedParent(attempt)
+      // This row is the only proof that latch may go back, so a walk-back that did not land keeps it.
+      const handback = await handBackLatch(attempt)
+      if (handback === 'stale') return
+      if (handback === 'blocked') throw new Error(`direct fill ${attempt.key} parent has not taken its latch back`)
       await deps.attempts.acknowledge(attempt)
       return
     }

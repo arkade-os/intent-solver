@@ -163,6 +163,13 @@ export interface DirectFillParentProof {
   offerPkScript: string
 }
 
+/**
+ * What became of a latch the journal proved was never used. `blocked` is the only answer that
+ * keeps the proof: the parent still owes a walk-back the store could not write, so the attempt
+ * must stay unacknowledged for a later pass. @see OfferFillStore.revertDirectFill
+ */
+export type DirectFillRevert = 'reverted' | 'unneeded' | 'blocked'
+
 export class OfferFillStore {
   private constructor(
     readonly driver: SqlDriver,
@@ -355,7 +362,7 @@ export class OfferFillStore {
    * given back instead of parking the row for a human. Scoped to the attempt's own outpoint and
    * script, so it cannot undo newer work.
    */
-  async revertDirectFill(proof: DirectFillParentProof): Promise<boolean> {
+  async revertDirectFill(proof: DirectFillParentProof): Promise<DirectFillRevert> {
     const row = await this.findById(proof.id)
     if (
       !row ||
@@ -363,8 +370,31 @@ export class OfferFillStore {
       row.offerVout !== proof.depositVout ||
       row.offerPkScript !== proof.offerPkScript
     )
-      return false
-    return this.revertRejectedSubmit(proof.id)
+      return 'unneeded'
+    if (await this.revertRejectedSubmit(proof.id)) return 'reverted'
+    // The walk-back this row needs is the one that failed, so the proof has to outlive this pass.
+    if (row.state === 'filling' && row.fillPhase === 'submitting') return 'blocked'
+    if (row.state !== 'stuck' || row.fillTxid !== null) return 'unneeded'
+    // Parked for an outcome this proof says never existed. A successor may hold the deposit by
+    // now, and it keeps it — this row cannot be served either way, so nothing is owed.
+    if (await this.findLiveByOutpoint(row.offerTxid, row.offerVout)) return 'unneeded'
+    return (await this.repairStuckDirectFill(proof)) ? 'reverted' : 'blocked'
+  }
+
+  /** The scoped `stuck` edge out, on the same proof {@link revertDirectFill} acts on: it is the
+   * restart park being undone, never a fill outcome. */
+  private async repairStuckDirectFill(proof: DirectFillParentProof): Promise<boolean> {
+    const result = await this.driver.run(sql.repairStuckDirectFill, [
+      this.now(),
+      proof.id,
+      proof.depositTxid,
+      proof.depositVout,
+      proof.offerPkScript,
+    ])
+    if (result.changes !== 1) return false
+    await this.recordEvent(proof.id, 'stuck', 'fillable', null)
+    announceTransition(this.onTransition, proof.id, 'stuck', 'fillable')
+    return true
   }
 
   async recoverDirectFill(proof: DirectFillParentProof, fillTxid: string): Promise<boolean> {

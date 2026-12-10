@@ -51,7 +51,10 @@ export const directFillWalletIdentity = (operatorUrl: string, serverKey: Uint8Ar
   return `${endpoint}:${hex.encode(serverKey)}:${hex.encode(walletKey)}`
 }
 
-const keyOf = (parent: DirectFillParent): string => `${parent.kind}:${parent.id}`
+/** The journal row one parent owns. Exported so a reader looking a parent up cannot spell it
+ * differently from the writer. */
+export const directFillKeyOf = (parent: DirectFillParent): string => `${parent.kind}:${parent.id}`
+const keyOf = directFillKeyOf
 // Key order matters and holds: each side is a stored body's JSON.parse, or the object that body was stringified from.
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b)
 const TXID = /^[0-9a-f]{64}$/
