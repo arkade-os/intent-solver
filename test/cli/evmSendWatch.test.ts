@@ -328,6 +328,43 @@ describe('disabling the EVM send corridor', () => {
     }
   })
 
+  it('keeps sweeping corridors while a direct-fill recovery pass waits on arkd', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1_800_000_000_000)
+    const signals = new EventEmitter()
+    const stalled = deferred()
+    let stall = false
+    const sweep = vi.fn(() => (stall ? stalled.promise : Promise.resolve()))
+    const tickAll = vi.fn(async () => 0)
+    const services = {
+      config: { corridorEnabled: {}, contractRetentionMs: 0, poolAutoMint: false, offerMarkets: [] },
+      policy: { evmCorridors: [], offerMarkets: [] },
+      arkade: { wallet: { getContractManager: async () => ({}) } },
+      readers: [],
+      corridors: [{ descriptor: { pair: 'other' }, tickAll, findRecoverable: async () => [] }],
+      assetRfqMarkets: [],
+      assetOffers: null,
+      assetRfqService: { tickAll: async () => [] },
+      directFillRecovery: { sweep },
+    }
+    const watching = watchLoopIn(signals)(services)
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      expect(tickAll).toHaveBeenCalledOnce()
+      stall = true
+      await vi.advanceTimersByTimeAsync(9_000)
+      expect(sweep.mock.calls.length).toBeGreaterThan(1)
+      expect(tickAll.mock.calls.length).toBeGreaterThan(2)
+    } finally {
+      // Released before the signal: `stop` awaits the pass in flight, which the deadline bounds in
+      // production and this fake does not.
+      stalled.resolve()
+      signals.emit('SIGTERM')
+      await vi.advanceTimersByTimeAsync(250)
+      await watching
+    }
+  })
+
   it('recovers direct fills at startup and on full sweeps with all asset markets disabled', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(1_800_000_000_000)

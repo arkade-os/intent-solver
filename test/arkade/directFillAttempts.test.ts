@@ -642,6 +642,32 @@ describe('durable direct-fill attempts', () => {
     expect((await store.list())[0]?.phase).toBe('submitting')
   })
 
+  it('gives up a pending lookup arkd never answers, so the next sweep still runs', async () => {
+    const { db } = database()
+    const pins = createReservationLedger()
+    const store = await DirectFillAttempts.open(db, pins, 'wallet', script, () => 1_000)
+    const ark = arkHolding(await pendingDirected(store))
+    ark.getPendingTxs.mockImplementation(() => new Promise<never>(() => {}))
+    const onError = vi.fn()
+    const recovery = createDirectFillRecovery({
+      attempts: store,
+      parent: () => null,
+      chain: { getVtxos: async ({ outpoints }) => ({ vtxos: outpoints }), getVirtualTxs: async () => ({ txs: [] }) },
+      graph: { ark, signer: solver, serverKey, solverKeys: [hex.encode(solverKey)] },
+      coins: async () => [],
+      serverUnrollScript: unroll,
+      now: () => 1_100,
+      onError,
+      arkTimeoutMs: 20,
+    })
+    await recovery.sweep()
+    expect(onError).toHaveBeenCalledWith('offer:row', new Error('arkd getPendingTxs did not answer within 20ms'))
+    expect((await store.list())[0]?.phase).toBe('submitting')
+    expect(pins.reserved().size).toBe(1)
+    await recovery.sweep()
+    expect(ark.getPendingTxs).toHaveBeenCalledTimes(2)
+  })
+
   it('does not clean up a prepared attempt while its builder is active', async () => {
     const { db } = database()
     const pins = createReservationLedger()

@@ -38,6 +38,8 @@ export interface DirectFillRecoveryDeps {
   parent: (kind: 'offer' | 'rfq') => DirectFillParentStore | null
   now?: () => number
   conflictAfterSeconds?: number
+  /** @see DIRECT_FILL_ARK_TIMEOUT_MS */
+  arkTimeoutMs?: number
   onError?: (key: string, error: unknown) => void
   /** Per-attempt backoff for an attempt whose recovery keeps failing, such as an unreachable arkd. */
   backoff?: { shouldSkip(key: string): boolean; clear(key: string): void }
@@ -45,12 +47,39 @@ export interface DirectFillRecoveryDeps {
 
 export const DIRECT_FILL_CONFLICT_AFTER_SECONDS = 900
 export const DIRECT_FILL_UNFINALIZABLE_RECHECK_SECONDS = 60
+/**
+ * A deadline for the arkd calls a SWEEP makes, matching the SDK read timeout it applies to GET and
+ * HEAD only: a stalled response body on any of these POSTs holds `running` forever, so no later
+ * sweep starts and shutdown never drains. Safe on the writes too, unlike the live fill path, since
+ * each follows a durable phase and is re-derived from the chain next pass.
+ */
+export const DIRECT_FILL_ARK_TIMEOUT_MS = 30_000
 
 export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
   const now = deps.now ?? (() => Math.floor(Date.now() / 1000))
   const unfinalizable = new Map<string, number>()
   const errors = new Map<string, string>()
   let running: Promise<void> | undefined
+
+  const timeoutMs = deps.arkTimeoutMs ?? DIRECT_FILL_ARK_TIMEOUT_MS
+  const deadlined = <T>(call: string, work: Promise<T>): Promise<T> => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`arkd ${call} did not answer within ${timeoutMs}ms`)), timeoutMs)
+      timer.unref()
+    })
+    // The SDK exposes no cancellation handle, so the abandoned request still settles on its own.
+    void work.catch(() => {})
+    return Promise.race([work, deadline]).finally(() => clearTimeout(timer))
+  }
+  const graphDeps: DirectFillGraphDeps = {
+    ...deps.graph,
+    ark: {
+      getPendingTxs: (intent) => deadlined('getPendingTxs', deps.graph.ark.getPendingTxs(intent)),
+      submitTx: (arkTx, checkpoints) => deadlined('submitTx', deps.graph.ark.submitTx(arkTx, checkpoints)),
+      finalizeTx: (arkTxid, final) => deadlined('finalizeTx', deps.graph.ark.finalizeTx(arkTxid, final)),
+    },
+  }
 
   // A pending graph only another signer can finish is reported once, re-asked once a minute,
   // and must not keep the attempt from its conflict; a failed lookup still rejects.
@@ -61,7 +90,7 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
     const recheckAt = unfinalizable.get(attempt.key)
     if (recheckAt !== undefined && now() < recheckAt) return false
     try {
-      const finalized = await recoverDirectFillGraph(deps.graph, attempt.graph!, expected, attempt.funding)
+      const finalized = await recoverDirectFillGraph(graphDeps, attempt.graph!, expected, attempt.funding)
       unfinalizable.delete(attempt.key)
       return finalized
     } catch (error) {
@@ -141,7 +170,7 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
     if (conflictFinalized)
       return record(attempt, 'cancelled', validateDirectFillGraph(attempt.conflict!, attempt.funding).txid)
     if (attempt.phase === 'cancelling') {
-      await submitDirectFillConflict(deps.graph, attempt.conflict!, attempt.funding)
+      await submitDirectFillConflict(graphDeps, attempt.conflict!, attempt.funding)
       return
     }
     if (await finalizePending(attempt, expected)) return
@@ -173,12 +202,12 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
       return coin
     })
     const conflict = await buildDirectFillConflict(
-      { ...deps.graph, serverUnrollScript: deps.serverUnrollScript },
+      { ...graphDeps, serverUnrollScript: deps.serverUnrollScript },
       coins,
       attempt.proceedsScript,
     )
     const next: DirectFillAttempt = { ...attempt, phase: 'cancelling', conflict }
-    if (await deps.attempts.change(attempt, next)) await submitDirectFillConflict(deps.graph, conflict, attempt.funding)
+    if (await deps.attempts.change(attempt, next)) await submitDirectFillConflict(graphDeps, conflict, attempt.funding)
   }
 
   return {

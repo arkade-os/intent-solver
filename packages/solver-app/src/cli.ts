@@ -243,11 +243,6 @@ const watchSwaps = async (services: Services, startEvmSendSweep: () => void, sig
   // may also start with ASSET_. The service's own `tickAll` covers them all.
   const tickEveryCorridor = async (phase: string): Promise<number> => {
     let ticked = 0
-    try {
-      await services.directFillRecovery?.sweep()
-    } catch (error) {
-      log(`direct fill ${phase} failed:`, error instanceof Error ? error.message : String(error))
-    }
     const assetRfqPairs = new Set(
       services.assetRfqMarkets.flatMap(({ base, quote }) => [
         assetRfqPairFor(base, quote),
@@ -265,6 +260,23 @@ const watchSwaps = async (services: Services, startEvmSendSweep: () => void, sig
     }
     return ticked
   }
+  // ON ITS OWN CADENCE, never in the loop below: a sweep asks arkd about every unresolved fill, and
+  // no corridor tick may queue behind that. Started HERE, because its first pass runs on creation
+  // and the corridors recover against what that pass leaves — a journal row that provably sent
+  // nothing gives its parent's latch back there, and `recoverFilling` parks it stuck otherwise.
+  let booted: Promise<void> | undefined
+  const directFillRecovery = startCadence({
+    intervalMs: FULL_SWEEP_MS,
+    signal,
+    pass: () => {
+      const pass = services.directFillRecovery?.sweep() ?? Promise.resolve()
+      booted ??= pass
+      return pass
+    },
+    onError: (error) => log('direct fill recovery failed:', error instanceof Error ? error.message : String(error)),
+  })
+  // Swallowed, not logged: the cadence reports its own pass, and the corridors recover regardless.
+  await booted?.catch(() => {})
   const recovered = await tickEveryCorridor('recovery')
   startEvmSendSweep()
   log(`recovered ${recovered} swap(s) across ${services.corridors.size} corridor(s); watching`)
@@ -576,11 +588,12 @@ const watchSwaps = async (services: Services, startEvmSendSweep: () => void, sig
   }
 
   /**
-   * The two slow cadences, CONCURRENT with the loop below: a pass can take a
+   * The three slow cadences, CONCURRENT with the loop below: a pass can take a
    * minute, and the hot tick must not wait on it. So a pass can overlap a
    * funding, which is why every float spender in it pins its inputs. @see ops/float.ts
    */
   const cadences = [
+    directFillRecovery,
     startCadence({
       intervalMs: REFUND_SWEEP_MS,
       signal,
