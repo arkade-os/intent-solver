@@ -487,8 +487,7 @@ export class AssetRfqSwapService {
       return { accepted: false, reason: 'price_unavailable', detail: 'the market feed could not be read' }
     }
     const pricedAt = this.now()
-    // A purchase carrier answers to no external clock, so its window is the quote's own and starts
-    // where a generic quote's does. Minted before the feed read, a slow-but-successful one lapsed it.
+    // No external clock, so the window is the quote's own: minted pre-read, a slow one lapsed it.
     const terms =
       carrier.terms?.mode === 'purchase'
         ? { ...carrier.terms, expiresAt: pricedAt + this.deps.quoteValiditySeconds }
@@ -895,8 +894,8 @@ export class AssetRfqSwapService {
     await this.deps.store.fail(row.id, 'filling', 'fill outcome unknown after restart; check the offer address')
   }
 
-  /** The journal's word that this row's own last attempt reached nothing remote, so its pins and
-   * its latch are both still owed back. @see unsentDirectFillProof */
+  /** The journal's word that this row's last attempt reached nothing remote, so its pins and its
+   * latch are both still owed back. @see unsentDirectFillProof */
   private async unsentAttempt(row: AssetRfqSwapRow): Promise<boolean> {
     if (row.depositTxid === null || row.depositVout === null) return false
     const proof = {
@@ -913,9 +912,8 @@ export class AssetRfqSwapService {
     return this.serialise(async () => {
       const before = await this.deps.store.findById(proof.id)
       const recovered = await this.deps.store.recoverDirectFill(proof, fillTxid)
-      // DETACHED, because the boot sweep awaits this call before ingress opens and a stalled feed
-      // would hold the door shut once per recovered row. Drained by `stop`, so the write still
-      // lands before the stores close; a crash loses nothing but the mark, as the docblock allows.
+      // DETACHED: the boot sweep awaits this before ingress, and a stalled feed would hold the door
+      // shut once per row. Drained by `stop`, and a crash loses the mark only — see the docblock.
       if (recovered && before?.state !== 'filled' && before?.fillPriceMantissa === null)
         this.track(this.recordFillMark(before))
       return recovered
