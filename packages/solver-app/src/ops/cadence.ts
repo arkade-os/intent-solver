@@ -10,7 +10,7 @@ export const startCadence = (input: {
   signal: AbortSignal
   pass: () => Promise<void>
   onError: (error: unknown) => void
-}): { stop: () => Promise<void> } => {
+}): { first?: Promise<void>; stop: () => Promise<void> } => {
   let inFlight: Promise<void> | undefined
   const tick = (): void => {
     if (inFlight || input.signal.aborted) return
@@ -28,6 +28,9 @@ export const startCadence = (input: {
   input.signal.addEventListener('abort', clear)
   tick()
   return {
+    // `pass` itself runs a microtask later, so a caller that must act on what the first pass leaves
+    // cannot wait for it by awaiting the call. Already carrying `onError`, so it never rejects.
+    first: inFlight,
     stop: async () => {
       clear()
       input.signal.removeEventListener('abort', clear)

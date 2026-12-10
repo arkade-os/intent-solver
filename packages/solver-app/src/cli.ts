@@ -264,19 +264,15 @@ const watchSwaps = async (services: Services, startEvmSendSweep: () => void, sig
   // no corridor tick may queue behind that. Started HERE, because its first pass runs on creation
   // and the corridors recover against what that pass leaves — a journal row that provably sent
   // nothing gives its parent's latch back there, and `recoverFilling` parks it stuck otherwise.
-  let booted: Promise<void> | undefined
   const directFillRecovery = startCadence({
     intervalMs: FULL_SWEEP_MS,
     signal,
-    pass: () => {
-      const pass = services.directFillRecovery?.sweep() ?? Promise.resolve()
-      booted ??= pass
-      return pass
+    pass: async () => {
+      await services.directFillRecovery?.sweep()
     },
     onError: (error) => log('direct fill recovery failed:', error instanceof Error ? error.message : String(error)),
   })
-  // Swallowed, not logged: the cadence reports its own pass, and the corridors recover regardless.
-  await booted?.catch(() => {})
+  await directFillRecovery.first
   const recovered = await tickEveryCorridor('recovery')
   startEvmSendSweep()
   log(`recovered ${recovered} swap(s) across ${services.corridors.size} corridor(s); watching`)

@@ -328,6 +328,39 @@ describe('disabling the EVM send corridor', () => {
     }
   })
 
+  it('recovers the journal before the corridors, even when that first sweep resolves late', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1_800_000_000_000)
+    const signals = new EventEmitter()
+    const slow = deferred()
+    const sweep = vi.fn(() => slow.promise)
+    const tickAll = vi.fn(async () => 0)
+    const services = {
+      config: { corridorEnabled: {}, contractRetentionMs: 0, poolAutoMint: false, offerMarkets: [] },
+      policy: { evmCorridors: [], offerMarkets: [] },
+      arkade: { wallet: { getContractManager: async () => ({}) } },
+      readers: [],
+      corridors: [{ descriptor: { pair: 'other' }, tickAll, findRecoverable: async () => [] }],
+      assetRfqMarkets: [],
+      assetOffers: null,
+      assetRfqService: { tickAll: async () => [] },
+      directFillRecovery: { sweep },
+    }
+    const watching = watchLoopIn(signals)(services)
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      expect(sweep).toHaveBeenCalledOnce()
+      expect(tickAll).not.toHaveBeenCalled()
+      slow.resolve()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(tickAll).toHaveBeenCalledOnce()
+    } finally {
+      signals.emit('SIGTERM')
+      await vi.advanceTimersByTimeAsync(250)
+      await watching
+    }
+  })
+
   it('keeps sweeping corridors while a direct-fill recovery pass waits on arkd', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(1_800_000_000_000)
