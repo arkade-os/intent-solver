@@ -296,6 +296,7 @@ describe('one activity page', () => {
     expect(harness('#quotes').canonicalHash()).toBe('#activity/quotes')
     expect(harness('#settings?edit=x').canonicalHash()).toBe('#pricing?edit=x')
     expect(harness('#activity?swap=x').swapFromHash()).toBeNull()
+    expect(harness('#pricing?edit=x&swap=y&corridor=z').canonicalHash()).toBe('#pricing?swap=y&corridor=z')
   })
 
   it('opens the Swap Settings row the hash names once the rows land', async () => {
@@ -363,5 +364,95 @@ describe('one activity page', () => {
     const nav = source.slice(source.indexOf('const VIEWS'), source.indexOf('const fail'))
     expect(nav).toContain("['activity', 'activity']")
     for (const view of activitySections) expect(nav).not.toContain(`['${view}',`)
+  })
+})
+
+const pane = () => {
+  const code =
+    source.slice(source.indexOf('let detailWanted'), source.indexOf('/** Shorten an id')) +
+    source.slice(source.indexOf('const followSwap'), source.indexOf('/** Navigation animates'))
+  const state = {
+    detail: null as { swap: { id: string } } | null,
+    dialog: null,
+    running: null as unknown,
+    result: null,
+  }
+  const reads: { id: string; resolve: (detail: unknown) => void; reject: (error: Error) => void }[] = []
+  const routes: boolean[] = []
+  const failures: string[] = []
+  let link: { id: string; corridor: string } | null = null
+  const ui = new Function(
+    'state',
+    'api',
+    'route',
+    'render',
+    'fail',
+    'document',
+    'swapFromHash',
+    `${code}; return { followSwap, openDetail }`,
+  )(
+    state,
+    (path: string) => new Promise((resolve, reject) => reads.push({ id: path.split('/').pop()!, resolve, reject })),
+    (push = true) => routes.push(push),
+    () => {},
+    (error: Error) => failures.push(error.message),
+    { activeElement: null, querySelector: () => null },
+    () => link,
+  ) as { followSwap: () => void; openDetail: (row: { id: string; corridor: string }) => Promise<void> }
+  const visit = (id: string | null) => {
+    link = id ? { id, corridor: 'c' } : null
+    ui.followSwap()
+  }
+  const click = (id: string) => void ui.openDetail({ id, corridor: 'c' })
+  const answer = async (id: string, found = true, nth = -1) => {
+    const read = reads.filter((each) => each.id === id).at(nth)!
+    if (found) read.resolve({ swap: { id, corridor: 'c' } })
+    else read.reject(new Error('not_found'))
+    await new Promise((resolve) => setTimeout(resolve))
+  }
+  return { state, routes, failures, visit, click, answer }
+}
+
+describe('the swap a link names', () => {
+  it('drops a read the link has moved past: it neither opens nor rewrites the link', async () => {
+    const ui = pane()
+    ui.visit('a')
+    ui.visit(null)
+    await ui.answer('a')
+    expect(ui.state.detail).toBeNull()
+    ui.visit('b')
+    ui.visit('c')
+    await ui.answer('b', false)
+    await ui.answer('c')
+    expect([ui.state.detail?.swap.id, ui.routes, ui.failures]).toEqual(['c', [true], []])
+  })
+
+  it.each([
+    ['the newer read succeeds first', [1, 0]],
+    ['the older read fails first', [0, 1]],
+  ])('lets only the latest of two reads of one swap decide when %s', async (_, order) => {
+    const ui = pane()
+    ui.click('a')
+    ui.click('a')
+    for (const nth of order) await ui.answer('a', nth === 1, nth)
+    expect([ui.state.detail?.swap.id, ui.routes, ui.failures]).toEqual(['a', [true], []])
+  })
+
+  it('falls back to the page from a dead link, closing the pane it replaced', async () => {
+    const ui = pane()
+    ui.visit('a')
+    await ui.answer('a')
+    ui.visit('gone')
+    await ui.answer('gone', false)
+    expect([ui.state.detail, ui.routes, ui.failures]).toEqual([null, [true, false], ['not_found']])
+  })
+
+  it('keeps the pane and its link while an action runs', async () => {
+    const ui = pane()
+    ui.visit('a')
+    await ui.answer('a')
+    ui.state.running = { name: 'park-swap', forSwap: 'a' }
+    ui.visit(null)
+    expect([ui.state.detail?.swap.id, ui.routes]).toEqual(['a', [true, true]])
   })
 })
