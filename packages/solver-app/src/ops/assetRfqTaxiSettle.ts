@@ -373,7 +373,11 @@ export const createTaxiReceiveCarrierSettler = (deps: TaxiCarrierSettleDeps): Pi
       try {
         return await settleOnce(row)
       } catch (error) {
-        await deps.store.refuseUnattemptedCarrierFill(row.id, `not filled: ${messageOf(error)}`).catch(() => false)
+        const refused = await deps.store
+          .refuseUnattemptedCarrierFill(row.id, `not filled: ${messageOf(error)}`)
+          .catch(() => false)
+        // The CAS requires no attempt and leaves the row refused, so nothing can still prepare or post.
+        if (refused) for (const pin of deps.pins.heldFor(row.id)) pin.release()
         throw error
       }
     },

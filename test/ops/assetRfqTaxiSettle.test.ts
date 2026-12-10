@@ -633,6 +633,46 @@ describe('the carrier fill settle', () => {
     await store.close()
   })
 
+  /** Prepare fails after the pin is taken, and the cleanup read fails too, so the pin is left behind. */
+  const leakedPin = (opened: AssetRfqSwapStore) => {
+    vi.spyOn(opened, 'prepareCarrierAttempt').mockRejectedValue(new Error('prepare write failed'))
+    vi.spyOn(opened, 'readCarrierAttempt').mockResolvedValueOnce(null).mockRejectedValue(new Error('store read failed'))
+  }
+
+  it('releases the pin it took once the no-attempt refusal proves nothing was sent', async () => {
+    const { store, pins, outcome } = await submitted(undefined, undefined, (opened) => {
+      leakedPin(opened)
+      return {}
+    })
+    expect(String(outcome)).toContain('store read failed')
+    expect((await store.get('row')).state).toBe('refused')
+    expect(pins.heldFor('row')).toHaveLength(0)
+    await store.close()
+  })
+
+  it('keeps the pin when that refusal cannot commit, and releases it on the next sweep', async () => {
+    const { store, pins, outcome } = await submitted(undefined, undefined, (opened) => {
+      leakedPin(opened)
+      vi.spyOn(opened, 'refuseUnattemptedCarrierFill').mockRejectedValueOnce(new Error('refusal write failed'))
+      return {}
+    })
+    expect(String(outcome)).toContain('store read failed')
+    expect((await store.get('row')).state).toBe('filling')
+    expect(pins.heldFor('row')).toHaveLength(1)
+
+    vi.restoreAllMocks()
+    const reconcile = createTaxiReceiveCarrierObserver({
+      store,
+      chain: { getVtxos: async () => ({ vtxos: [] }), getVirtualTxs: async () => ({ txs: [] }) },
+      pins,
+      cancel: async () => ({ status: 'pending' }),
+    }).reconcile
+    expect(await reconcile(await store.get('row'))).toEqual({ status: 'pending' })
+    expect((await store.get('row')).state).toBe('refused')
+    expect(pins.heldFor('row')).toHaveLength(0)
+    await store.close()
+  })
+
   it('bounds each arkd call the conflict makes, keeping the stored bytes and the pin on a timeout', async () => {
     const { store, pins, coin } = await submitted()
     const stalls = { submitTx: false, finalizeTx: false, getPendingTxs: false }

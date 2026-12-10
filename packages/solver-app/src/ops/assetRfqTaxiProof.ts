@@ -298,10 +298,10 @@ const observeWith =
       raised.delete(row.id)
     }
     const attempt = await deps.store.readCarrierAttempt(row.id)
-    // No attempt means no POST; a racing prepare owns and releases its own pin.
     if (attempt === null) {
       const reason = 'not filled: receive-carrier settlement stopped before preparing an attempt'
-      await deps.store.refuseUnattemptedCarrierFill(row.id, reason)
+      // The CAS requires no attempt and leaves the row refused, so nothing can still prepare or post.
+      if (await deps.store.refuseUnattemptedCarrierFill(row.id, reason)) releaseEveryPin(deps.pins, row.id)
       forget()
       return { status: 'pending' }
     }
