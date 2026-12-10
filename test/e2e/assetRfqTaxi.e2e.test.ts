@@ -185,23 +185,27 @@ const readRfqState = async (rfqId: string): Promise<unknown> => {
   }
 }
 
-/** Who signed the deposit (input 0) of the graph the solver bound and posted, on the Ark tx and its checkpoint. */
-const depositSigners = async (rfqId: string): Promise<{ ark: string[]; checkpoint: string[] }> => {
+const boundGraph = async (rfqId: string): Promise<{ ark_tx: string; checkpoints: string[] }> => {
   const db = betterSqliteDriver(join(workdir, 'solver-swaps.sqlite'))
   try {
     const row = await db.get<{ carrier_attempt: string }>(
       'SELECT carrier_attempt FROM asset_rfq_swap WHERE rfq_id = ?',
       [rfqId],
     )
-    const graph = JSON.parse(row!.carrier_attempt).binding.graph as { ark_tx: string; checkpoints: string[] }
-    const keys = (psbt: string, index: number) =>
-      (Transaction.fromPSBT(base64.decode(psbt)).getInput(index).tapScriptSig ?? []).map(([data]) =>
-        hex.encode(data.pubKey),
-      )
-    return { ark: keys(graph.ark_tx, 0), checkpoint: keys(graph.checkpoints[0]!, 0) }
+    return JSON.parse(row!.carrier_attempt).binding.graph
   } finally {
     await db.close()
   }
+}
+
+/** Who signed the deposit (input 0) of the graph the solver bound and posted, on the Ark tx and its checkpoint. */
+const depositSigners = async (rfqId: string): Promise<{ ark: string[]; checkpoint: string[] }> => {
+  const graph = await boundGraph(rfqId)
+  const keys = (psbt: string, index: number) =>
+    (Transaction.fromPSBT(base64.decode(psbt)).getInput(index).tapScriptSig ?? []).map(([data]) =>
+      hex.encode(data.pubKey),
+    )
+  return { ark: keys(graph.ark_tx, 0), checkpoint: keys(graph.checkpoints[0]!, 0) }
 }
 
 const readCarrierEvidence = async (rfqId: string): Promise<unknown> => {
@@ -752,7 +756,9 @@ describe('running solver to Taxi on regtest', () => {
           { attempts: 30, intervalMs: 1_000, whenExhausted: 'solver did not publish the settled RFQ status' },
         )
         expect(status).toMatchObject({ type: 'rfq_status', state: 'settled' })
-        expect(status?.profile['fill_txid']).toMatch(/^[0-9a-f]{64}$/)
+        // Reconciliation settles a carrier fill on the bound Ark tx, not on the receiver's later recycle.
+        const boundArkTxid = Transaction.fromPSBT(base64.decode((await boundGraph(rfqId)).ark_tx)).id
+        expect(status?.profile['fill_txid']).toBe(boundArkTxid)
         expect(new Set(fillBodies).size).toBe(1)
         expect(fillBodies.length).toBeLessThanOrEqual(2)
         expect(acceptedFills).toBe(fillBodies.length)
