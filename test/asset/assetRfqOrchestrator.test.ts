@@ -830,6 +830,42 @@ describe('a fill the float cannot fund yet', () => {
     )
     expect(services).toMatch(/onDeferred:\s*\([^)]*\)\s*=>\s*log\(`asset rfq \$\{\w+\} deferred/)
   })
+
+  it("waits out the journal attempt still holding this row's own pins, rather than refusing", async () => {
+    let pinned = false
+    const unsentDirectFill = vi.fn(async () => pinned)
+    // A pinned coin is out of `available`, exactly as `offerInventoryFor` reads it.
+    const { service, store } = await funded({
+      balance: async () => new Map([[ASSET_A, pinned ? 0n : 10n ** 18n]]),
+      unsentDirectFill,
+    })
+    pinned = true
+    await service.tick('swap-1')
+    expect(await store.get('swap-1')).toMatchObject({ state: 'funded', failureReason: null })
+    expect(unsentDirectFill).toHaveBeenCalledWith({
+      id: 'swap-1',
+      depositTxid: deposit().txid,
+      depositVout: 0,
+      offerPkScript: OFFER_SCRIPT,
+    })
+    pinned = false
+    await service.tick('swap-1')
+    expect(await store.get('swap-1')).toMatchObject({ state: 'filled', fillTxid: 'fa'.repeat(32) })
+  })
+
+  it('refuses the shortage once the journal holds no unsent attempt for the row', async () => {
+    let short = false
+    const { service, store } = await funded({
+      balance: async () => new Map([[ASSET_A, short ? 0n : 10n ** 18n]]),
+      unsentDirectFill: async () => false,
+    })
+    short = true
+    await service.tick('swap-1')
+    expect(await store.get('swap-1')).toMatchObject({
+      state: 'refused',
+      failureReason: 'not filled: insufficient_inventory',
+    })
+  })
 })
 
 describe('tickAll — the periodic pass', () => {

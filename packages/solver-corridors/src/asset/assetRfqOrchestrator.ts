@@ -769,9 +769,10 @@ export class AssetRfqSwapService {
     if (!decision.fill) {
       // Nothing has been submitted, so every refusal here is clean: the row
       // ends `refused` and the client's deposit — which was never ours —
-      // remains its own to reclaim with `cancel`. Except a shortage nothing proved: the read's
-      // own failure is no answer about this row, and `validUntil` above bounds the re-asking.
-      if (available === null && decision.reason === 'insufficient_inventory') return
+      // remains its own to reclaim with `cancel`. Except a shortage nothing proved — a read that
+      // threw, or the journal still holding this row's OWN pins out of it. `validUntil` bounds both.
+      if (decision.reason === 'insufficient_inventory' && (available === null || (await this.unsentAttempt(row))))
+        return
       await this.deps.store.fail(row.id, 'funded', `not filled: ${decision.reason}`)
       return
     }
@@ -885,16 +886,21 @@ export class AssetRfqSwapService {
       return
     }
     // Deferred, not parked: `stuck` is a state the journal's walk-back cannot leave.
-    if (row.depositTxid !== null && row.depositVout !== null) {
-      const proof = {
-        id: row.id,
-        depositTxid: row.depositTxid,
-        depositVout: row.depositVout,
-        offerPkScript: row.offerPkScript,
-      }
-      if (await this.deps.unsentDirectFill?.(proof)) return
-    }
+    if (await this.unsentAttempt(row)) return
     await this.deps.store.fail(row.id, 'filling', 'fill outcome unknown after restart; check the offer address')
+  }
+
+  /** The journal's word that this row's own last attempt reached nothing remote, so its pins and
+   * its latch are both still owed back. @see unsentDirectFillProof */
+  private async unsentAttempt(row: AssetRfqSwapRow): Promise<boolean> {
+    if (row.depositTxid === null || row.depositVout === null) return false
+    const proof = {
+      id: row.id,
+      depositTxid: row.depositTxid,
+      depositVout: row.depositVout,
+      offerPkScript: row.offerPkScript,
+    }
+    return (await this.deps.unsentDirectFill?.(proof)) === true
   }
 
   /** The journal's proof that a fill landed, recorded in the queue the fills run in, with the mark a lost reply skipped. */
