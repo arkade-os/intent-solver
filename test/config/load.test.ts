@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, vi } from 'vitest'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -134,6 +134,34 @@ describe('loadConfig — where the document comes from', () => {
     expect(() => loadConfig({ env: { SOLVER_CONFIG: '/no/such/solver.json' } })).toThrow(
       /SOLVER_CONFIG \/no\/such\/solver\.json: cannot be read/,
     )
+  })
+})
+
+describe('obsolete rebalance recovery config', () => {
+  it('warns without logging the unused URL or credential', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const rebalanceRecovery = { adminUrl: 'https://private.example', readMacaroon: 'sample-credential' }
+    try {
+      loadConfig({
+        env: inline({
+          ...minimalDoc,
+          rails: { ...minimalDoc.rails, arkade: { ...minimalDoc.rails.arkade, rebalanceRecovery } },
+        }),
+      })
+      expect(warn.mock.calls).toEqual([
+        ['rails.arkade.rebalanceRecovery is obsolete and ignored. Remove this block from the solver config.'],
+      ])
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('names leftover admin environment variables without printing their values', () => {
+    const error = errorOf(() =>
+      loadConfig({ env: inline(minimalDoc, { ARKADE_REBALANCE_READ_MACAROON: 'sample-credential' }) }),
+    )
+    expect(error).toContain('ARKADE_REBALANCE_READ_MACAROON')
+    expect(error).not.toContain('sample-credential')
   })
 })
 

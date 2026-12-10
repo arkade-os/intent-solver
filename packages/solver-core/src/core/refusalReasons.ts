@@ -41,6 +41,7 @@ export interface RefusalExplanation {
  */
 type OrchestratorRefusal =
   | 'duplicate_swap'
+  | 'contract_version_unsupported'
   | 'provider_at_capacity'
   | 'insufficient_float'
   | 'invalid_refund_address'
@@ -184,12 +185,18 @@ export const REFUSAL_EXPLANATIONS: Record<RefusalReason, RefusalExplanation> = {
     whatToDo: 'Nothing. The client supplied an address we could not pay.',
   },
   invalid_claim_packet: {
-    meaning: 'The supplied claim packet could not be attached to the Arkade funding transaction.',
-    whatToDo: 'Ask the client for a valid sealed claim packet or have them omit it for a collaborative claim.',
+    meaning:
+      'The supplied claim packet could not be attached to the Arkade funding transaction, or the quote is `unified-htlc-v1`, which takes none.',
+    whatToDo:
+      'Ask the client for a valid sealed claim packet or have them omit it for a collaborative claim. On `unified-htlc-v1` they must omit it.',
+  },
+  contract_version_unsupported: {
+    meaning: 'This corridor cannot quote the requested settlement contracts.',
+    whatToDo: 'Request a contract version that this corridor serves.',
   },
   unsupported_emulator_pubkey: {
     meaning:
-      "The client named a covenant co-signer key that is neither this deployment's default nor one arkd signs for: its current signer, or a deprecated signer before its cutoff. The asset RFQ corridor accepts only the default.",
+      "The client named a covenant co-signer key that is neither this deployment's default nor one arkd signs for: its current signer, or a deprecated signer with no cutoff. A deprecated signer with any cutoff, even a future one, is refused: arkd rejects its inputs once the cutoff passes, which could fall before the refund. The asset RFQ corridor accepts only the default.",
     whatToDo: "Nothing, unless the client named arkd's key: then check that it and this solver use the same arkd.",
   },
   rate_limited: {

@@ -63,7 +63,9 @@
 
 import {
   ArkAddress,
+  ArkadeContractHandler,
   canRecoverOnchain,
+  contractHandlers,
   Estimator,
   VHTLCV2ContractHandler,
   type CreateContractParams,
@@ -88,6 +90,31 @@ import { messageOf } from '@arkade-os/solver-core/util/poll.js'
  * generic selection — the opposite of what registering it is for.
  */
 export const LOCKUP_CONTRACT_TYPE = 'vhtlc-v2'
+const ARKADE_HTLC_CONTRACT_TYPE = 'solver-arkade-htlc'
+export const LOCKUP_CONTRACT_TYPES = [LOCKUP_CONTRACT_TYPE, ARKADE_HTLC_CONTRACT_TYPE]
+
+const unifiedHtlcHandler: typeof ArkadeContractHandler = {
+  ...ArkadeContractHandler,
+  type: ARKADE_HTLC_CONTRACT_TYPE,
+  deriveTapscripts(script) {
+    const path = script.functionByName('refundWithoutReceiver')
+    if (!path) throw new Error('UnifiedHTLC is missing its sender refund leaf')
+    return {
+      forfeitTapLeafScript: path.tapLeafScript,
+      proofTapLeafScript: path.tapLeafScript,
+      tapTree: script.encode(),
+      operatorKeyTweaks: script.operatorKeyTweaks(path),
+    }
+  },
+  assertSpendableNow(script, contract, context) {
+    const refund = script.functionByName('refundWithoutReceiver')?.tapLeafScript
+    const paths = ArkadeContractHandler.getSpendablePaths!(script, contract, context)
+    if (!context.walletDescriptor || !paths.some((path) => path.leaf === refund)) {
+      throw new Error(`UnifiedHTLC ${contract.script} requires its sender and a mature refund locktime`)
+    }
+  },
+}
+if (!contractHandlers.get(ARKADE_HTLC_CONTRACT_TYPE)) contractHandlers.register(unifiedHtlcHandler)
 
 /** Names these rows in an operator's contract listing; carries no behaviour. */
 export const LOCKUP_CONTRACT_LABEL = 'Lightning swap lockup'
@@ -101,9 +128,16 @@ export const LOCKUP_CONTRACT_KIND = 'lnswap-lockup'
  * derived from and the contract that gets stored cannot disagree.
  */
 export const lockupContractRegistration = (script: CovenantSwapScript, address: string): CreateContractParams => {
+  const htlc = script.unifiedHtlc
   return {
-    type: LOCKUP_CONTRACT_TYPE,
-    params: VHTLCV2ContractHandler.serializeParams(script.vhtlcOptions),
+    type: htlc ? ARKADE_HTLC_CONTRACT_TYPE : LOCKUP_CONTRACT_TYPE,
+    params: htlc
+      ? unifiedHtlcHandler.serializeParams({
+          program: htlc.program,
+          args: htlc.args,
+          operatorKey: htlc.keys.operatorKey,
+        })
+      : VHTLCV2ContractHandler.serializeParams(script.vhtlcOptions),
     script: hex.encode(script.pkScript),
     address,
     label: LOCKUP_CONTRACT_LABEL,
@@ -137,9 +171,13 @@ export const registeredLockupDeadlines = (
 ): LockupDeadline[] => {
   const deadlines: LockupDeadline[] = []
   for (const contract of contracts) {
-    if (contract.type !== LOCKUP_CONTRACT_TYPE) continue
+    if (!contract.type || !LOCKUP_CONTRACT_TYPES.includes(contract.type)) continue
     try {
-      const params = VHTLCV2ContractHandler.deserializeParams(contract.params)
+      const params =
+        contract.type === ARKADE_HTLC_CONTRACT_TYPE
+          ? ArkadeContractHandler.deserializeParams(contract.params).args
+          : VHTLCV2ContractHandler.deserializeParams(contract.params)
+      if (!(params.sender instanceof Uint8Array)) throw new Error('missing lockup sender')
       if (hex.encode(params.sender) === solverPubkey) continue
       deadlines.push({
         script: contract.script,

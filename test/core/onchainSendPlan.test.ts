@@ -252,11 +252,21 @@ describe('planOnchainSend: awaiting_claim', () => {
     expect((await run(row('awaiting_claim'), { spend: null }, { now: REFUND_AT })).next).toEqual({ do: 'start_refund' })
   })
 
+  it('waits out the solo refund CSV of a unified HTLC before refunding', async () => {
+    const unified = row('awaiting_claim', { htlcRefundDelay: 17_408 })
+    const early = await run(unified, { spend: null, fundingOutcome: 'confirmed' }, { now: REFUND_AT + 17_407 })
+    expect(early.next).toEqual(WAIT)
+    expect((await run(unified, { spend: null }, { now: REFUND_AT + 17_408 })).next).toEqual({ do: 'start_refund' })
+  })
+
   it('tells a human about a funding still unconfirmed after the alert time', async () => {
     const late = { now: NOW + FUNDING_STUCK_ALERT_SECONDS }
     const { reads, next } = await run(row('awaiting_claim'), { spend: null, fundingOutcome: 'mempool' }, late)
     expect(reads).toEqual(['spend', 'fundingOutcome'])
     expect(next).toMatchObject({ do: 'wait', alert: expect.stringContaining('funding fund unconfirmed 1200s') })
+    const unified = row('awaiting_claim', { htlcRefundDelay: 17_408 })
+    const csv = await run(unified, { spend: null, fundingOutcome: 'mempool' }, late)
+    expect(csv.next).toMatchObject({ alert: expect.stringContaining(`before ${unified.refundLocktime - 17_408} `) })
     expect((await run(row('awaiting_claim'), { spend: null, fundingOutcome: 'confirmed' }, late)).next).toEqual(WAIT)
     expect((await run(row('awaiting_claim'), { spend: null }, { now: late.now - 1 })).reads).toEqual(['spend'])
   })
@@ -331,6 +341,13 @@ describe('planOnchainSend: refunding_onchain', () => {
     expect((await run(row('refunding_onchain'), { spend: { preimage: null } })).next).toEqual(
       fail(ONCHAIN_FOREIGN_SPEND),
     )
+  })
+
+  it('reads a covenant refund as a refund, once it confirms', async () => {
+    const spend = (confirmed: boolean) => ({ spend: { preimage: null, covenantRefund: { txid: 'cr', confirmed } } })
+    expect((await run(row('awaiting_claim'), spend(false))).next).toEqual({ do: 'start_refund' })
+    expect((await run(row('refunding_onchain'), spend(false))).next).toEqual({ do: 'wait' })
+    expect((await run(row('refunding_onchain'), spend(true))).next).toEqual({ do: 'record_refund', txid: 'cr' })
   })
 
   it('retries a refund that could not be sent until the refund locktime, then gives up', () => {

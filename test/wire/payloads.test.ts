@@ -88,6 +88,7 @@ const QUOTE_REFUSALS = [
   'claim_window_too_short',
   'client_claim_window_too_short',
   'cltv_too_large',
+  'contract_version_unsupported',
   'coupled_deadline_unsafe',
   'coupled_invoice_mismatch',
   'deadlines_cannot_be_ordered',

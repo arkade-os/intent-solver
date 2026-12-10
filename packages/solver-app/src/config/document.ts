@@ -147,6 +147,9 @@ const buildSchema = (railNames: readonly string[]) =>
         taxiUrl: str,
         poolAutoMint: bool,
         contractRetentionDays: num,
+        rebalanceRecovery: section({ adminUrl: str, readMacaroon: str }).describe(
+          'Obsolete. Accepted for compatibility with existing config files.',
+        ),
       }),
       lightning: lightning(railNames),
       onchain: section({ esploraUrl: str, chainTipEsploraUrl: str, feeRateRefreshMs: num, feeRateStaleMs: num }),

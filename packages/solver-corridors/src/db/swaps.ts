@@ -22,6 +22,7 @@ import { BaseSwapStore, addColumns, numberOrNull, text, type RawRow, type StoreS
 import * as sql from './swaps.sql.js'
 import { nowSeconds } from '@arkade-os/solver-core/util/poll.js'
 import { UniqueConstraintError } from '@arkade-os/solver-core/core/driver.js'
+import { LOCKTIME_THRESHOLD } from '@arkade-os/solver-core/core/timelocks.js'
 import { LnSendMachine, type LnSendSwapState } from '../machines/lnSend.js'
 
 export type SendSwapState = LnSendSwapState
@@ -99,6 +100,7 @@ export interface SendSwapRow {
   refundPkScript: string | null
   /** Emulator pubkey the refund covenant was built against, hex. Null on legacy rows. */
   emulatorPubkey: string | null
+  contractVersion?: string | null
   /**
    * The client's own refund key, hex x-only pubkey. Present only for rows
    * quoted via the RFQ family after the client-unilateral refund leaf
@@ -135,7 +137,7 @@ export interface SendSwapRow {
    * as one. This tells the OPERATOR what happened, on a row that is on its way
    * to `stuck` where nothing revisits it and they are the retry.
    *
-   * `'pushed'` | `'nothing-at-script'` | `'failed: <reason>'` | null (never ran).
+   * `'pushed'` | `'nothing-at-script'` | `'collateral-assigned-elsewhere'` | `'failed: <reason>'` | null (never ran).
    */
   refundAttempt: string | null
   /**
@@ -243,6 +245,7 @@ const toRow = (raw: Raw): SendSwapRow => ({
   emulatorPubkey: raw.emulator_pubkey === null ? null : String(raw.emulator_pubkey),
   clientRefundPubkey: text(raw.client_refund_pubkey),
   receiverPkScript: text(raw.receiver_pk_script),
+  contractVersion: text(raw.contract_version),
   nonInteractiveParameters:
     raw.non_interactive_parameters === null || raw.non_interactive_parameters === undefined
       ? null
@@ -290,7 +293,8 @@ export interface QuoteRecord {
   pkScript: string
   lockupAddress: string
   refundPkScript?: string
-  emulatorPubkey?: string
+  emulatorPubkey?: string | null
+  contractVersion?: string
   clientRefundPubkey?: string
   receiverPkScript?: string
   /**
@@ -469,7 +473,9 @@ export class SwapStore extends BaseSwapStore<SendSwapRow, SendSwapState> {
       quote.nonInteractiveParameters ? '1' : null,
       quote.quotedRoutingFeeSats ?? null,
       quote.rfqId ?? null,
+      quote.contractVersion ?? null,
       quote.paymentHash,
+      quote.pkScript,
     ])
     // `WHERE NOT EXISTS`, not an index: a lost race is zero changes, never a driver error.
     if (inserted.changes !== 1) throw new UniqueConstraintError('UNIQUE constraint failed: send_swap.payment_hash')
@@ -494,6 +500,17 @@ export class SwapStore extends BaseSwapStore<SendSwapRow, SendSwapState> {
   override async findLiveByPaymentHash(paymentHash: string): Promise<SendSwapRow | null> {
     const raw = await this.driver.get<Raw>(sql.liveByPaymentHash, [paymentHash])
     return raw ? toRow(raw) : null
+  }
+
+  async quoteScriptHistory(
+    paymentHash: string,
+    pkScript: string,
+  ): Promise<{ used: number; blocks: number | null; seconds: number | null }> {
+    const row = await this.driver.get<{ used: number; blocks: number | null; seconds: number | null }>(
+      sql.quoteScriptHistory,
+      [paymentHash, pkScript, paymentHash, LOCKTIME_THRESHOLD, paymentHash, LOCKTIME_THRESHOLD],
+    )
+    return row ?? { used: 0, blocks: null, seconds: null }
   }
 
   /**

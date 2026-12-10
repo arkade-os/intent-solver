@@ -8,7 +8,7 @@
  * delta and no routing budget to add.
  */
 
-import { HOUR, MINUTE, rawDelaySeconds } from './timelocks.js'
+import { HOUR, MINUTE, ceilToGranularity, rawDelaySeconds } from './timelocks.js'
 import type { Limits } from './limits.js'
 
 /** How long a quoted swap stays fundable before it is considered abandoned. */
@@ -144,10 +144,30 @@ export interface OnchainSendAcceptanceParams {
   unilateralClaimDelay: number
   now: number
   minConfirmations?: number
+  /** Quote the L1 leg as `UnifiedHTLC`, whose solver refund is a CSV from the fill's confirmation. */
+  unifiedHtlc?: boolean
 }
 
+/** The solver's solo refund must open first, with room to confirm before the client's solo claim. */
+export const UNIFIED_HTLC_CLAIM_HEADROOM_SECONDS = ceilToGranularity(ONCHAIN_ORDER_MARGIN_SECONDS)
+
+/**
+ * The fill confirms by `htlc_locktime` (funding is refused later than that), so the solo refund is
+ * open by this time whenever it confirmed. Zero delay is the two-leaf HTLC, refundable at its CLTV.
+ */
+export const htlcRefundOpensAt = (row: { htlcLocktime: number; htlcRefundDelay?: number | null }): number =>
+  row.htlcLocktime + (row.htlcRefundDelay ?? 0)
+
 export type OnchainSendAcceptance =
-  | { accept: true; refundLocktime: number; htlcLocktime: number; minConfirmations: number; lockupDeadline: number }
+  | {
+      accept: true
+      refundLocktime: number
+      htlcLocktime: number
+      minConfirmations: number
+      lockupDeadline: number
+      htlcRefundDelay?: number
+      htlcClaimDelay?: number
+    }
   | { accept: false; reason: OnchainSendAcceptanceRefusal }
 
 /** The pure quote-time gate: servable amount, and the deadlines the quote carries. */
@@ -157,12 +177,23 @@ export const evaluateOnchainSendAcceptance = (params: OnchainSendAcceptanceParam
   }
   const minConfirmations = clampMinConfirmations(params.minConfirmations)
   const htlcLocktime = htlcLocktimeFor(minConfirmations, params.now)
+  // The client refuses a solo refund that could open within its claim margin of htlc_locktime.
+  const htlcRefundDelay = params.unifiedHtlc
+    ? ceilToGranularity(htlcLocktime - params.now + ONCHAIN_CLAIM_MARGIN_SECONDS) + ceilToGranularity(1)
+    : undefined
   return {
     accept: true,
-    refundLocktime: onchainRefundLocktimeFor(htlcLocktime, params.unilateralClaimDelay, params.now),
+    refundLocktime: onchainRefundLocktimeFor(
+      htlcRefundOpensAt({ htlcLocktime, htlcRefundDelay }),
+      params.unilateralClaimDelay,
+      params.now,
+    ),
     htlcLocktime,
     minConfirmations,
     lockupDeadline: params.now + DEFAULT_ONCHAIN_LOCKUP_TIMEOUT,
+    ...(htlcRefundDelay === undefined
+      ? {}
+      : { htlcRefundDelay, htlcClaimDelay: htlcRefundDelay + UNIFIED_HTLC_CLAIM_HEADROOM_SECONDS }),
   }
 }
 

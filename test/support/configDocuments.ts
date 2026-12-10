@@ -13,6 +13,7 @@ export const FULL_DOCUMENT = {
       taxiUrl: 'http://localhost:8080',
       poolAutoMint: false,
       contractRetentionDays: 30,
+      rebalanceRecovery: { adminUrl: 'http://localhost:7071', readMacaroon: 'a0b1' },
     },
     lightning: {
       backend: 'lnd',

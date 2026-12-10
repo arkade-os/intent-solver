@@ -23,6 +23,7 @@ import { rfqRefusalPayload } from '@arkade-os/solver-core/core/rfqProtocol.js'
 import { respondToRfqRequest, respondToRfqStatus } from './rfq.js'
 import { reportRfqRefusal, type RfqRefusalObserver } from './refusals.js'
 import type { CorridorReaderSet, CorridorSet } from '@arkade-os/solver-core/core/corridor.js'
+import type { RfqPairScope } from '@arkade-os/solver-core/core/rfqPairs.js'
 
 /** Publish a payload addressed to one recipient — the reply shape both
  * ingress classes share. */
@@ -45,6 +46,8 @@ export interface RelayIngressDeps {
   connection: RelayConnection
   /** The provider's x-only pubkey, hex — the address clients send offers to. */
   providerPubkey: string
+  /** Where CAIP-19 pairs resolve. Absent, every CAIP-19 pair is `unsupported_pair`. */
+  pairScope?: RfqPairScope
   /** Emitted for observability; never throws into the loop. */
   onError?: (context: string, error: unknown) => void
   /**
@@ -103,7 +106,10 @@ export class RelayIngress {
         const rfqId = (event.payload as { rfq_id?: unknown } | null)?.rfq_id
         let outcome
         try {
-          outcome = await respondToRfqRequest(this.deps.corridors, event.payload, { requesterKey: event.author })
+          outcome = await respondToRfqRequest(this.deps.corridors, event.payload, {
+            requesterKey: event.author,
+            pairScope: this.deps.pairScope,
+          })
         } catch (error) {
           this.deps.onError?.('relay quote', error)
           if (typeof rfqId === 'string') {

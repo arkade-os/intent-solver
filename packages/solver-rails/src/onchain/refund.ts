@@ -22,7 +22,10 @@ export interface OnchainSigner {
 }
 
 export interface RefundTxParams {
-  htlc: Pick<OnchainHtlc, 'pkScript' | 'refundScript' | 'refundControlBlock' | 'refundLocktime'>
+  htlc: Pick<OnchainHtlc, 'pkScript' | 'refundScript' | 'refundControlBlock' | 'refundLocktime'> & {
+    /** BIP68 sequence of a CSV refund leaf; absent for the CLTV leaf. */
+    refundSequence?: number
+  }
   fundingTxid: string
   /**
    * The vout `fundingTxid` actually pays the HTLC at — a wallet-funded
@@ -47,6 +50,7 @@ export const addLeafInput = (
   },
   leafScript: Uint8Array,
   controlBlock: Uint8Array,
+  sequence = 0xfffffffd,
 ): void => {
   tx.addInput({
     txid: params.fundingTxid,
@@ -54,7 +58,7 @@ export const addLeafInput = (
     witnessUtxo: { script: params.htlc.pkScript, amount: BigInt(params.fundingValueSats) },
     // RBF-enabled AND non-final: the refund leaf's CHECKLOCKTIMEVERIFY cannot
     // mature without it; the claim leaf has no CLTV, so there it is only policy.
-    sequence: 0xfffffffd,
+    sequence,
     tapLeafScript: [
       [TaprootControlBlock.decode(controlBlock), concatBytes(leafScript, new Uint8Array([LEAF_VERSION]))],
     ],
@@ -78,7 +82,7 @@ export const buildOnchainRefundTx = (params: RefundTxParams): InstanceType<typeo
     allowUnknownInputs: true,
     lockTime: params.htlc.refundLocktime,
   })
-  addLeafInput(tx, params, params.htlc.refundScript, params.htlc.refundControlBlock)
+  addLeafInput(tx, params, params.htlc.refundScript, params.htlc.refundControlBlock, params.htlc.refundSequence)
   tx.addOutput({ script: params.destinationScript, amount: params.payoutAmountSats })
   return tx
 }
