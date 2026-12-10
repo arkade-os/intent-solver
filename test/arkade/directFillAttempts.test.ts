@@ -145,6 +145,7 @@ const unspentRecovery = (
   ark: ReturnType<typeof arkHolding>,
   now: () => number,
   onError: (key: string, error: unknown) => void,
+  arkTimeoutMs?: number,
 ) =>
   createDirectFillRecovery({
     attempts,
@@ -156,6 +157,7 @@ const unspentRecovery = (
     serverUnrollScript: unroll,
     now,
     onError,
+    arkTimeoutMs,
   })
 
 describe('durable direct-fill attempts', () => {
@@ -189,6 +191,16 @@ describe('durable direct-fill attempts', () => {
     expect(pins.reserved().size).toBe(1)
     expect(await store.list()).toEqual([])
     expect(pins.reserved().size).toBe(0)
+  })
+  it('keeps a pin whose row claims acknowledgement in its column but not in its body', async () => {
+    const { db } = database()
+    const pins = createReservationLedger()
+    const store = await DirectFillAttempts.open(db, pins, 'wallet', script)
+    const sent = await submitting(store)
+    await db.run('UPDATE direct_fill_attempt SET acknowledged = 1 WHERE id = ?', [sent.key])
+    expect(await store.list()).toEqual([])
+    expect(pins.reserved()).toEqual(new Set([`${funding[0]!.txid}:0`]))
+    expect(store.invalid().get(sent.key)).toMatch(/invalid direct fill journal row/)
   })
   it('restores exact selected holds from a reopened SQLite file and leaves unrelated inputs usable', async () => {
     const { db, path } = database()
@@ -685,7 +697,79 @@ describe('durable direct-fill attempts', () => {
     expect(pins.reserved()).toEqual(new Set([`${funding[0]!.txid}:0`]))
   })
 
-  it('falls back to its conflict when a pending fill only the emulator can finalize outlives the bound', async () => {
+  it('builds no conflict for an accepted fill whose inputs the indexer already shows spent', async () => {
+    const { db } = database()
+    const pins = createReservationLedger()
+    const store = await DirectFillAttempts.open(db, pins, 'wallet', script, () => 1_000)
+    const ark = arkHolding(await pendingDirected(store))
+    const sent = (await store.list())[0]!
+    const id = (psbt: string) => Transaction.fromPSBT(base64.decode(psbt)).id
+    // What arkd's accepted projection writes before finalization: input markers, no indexed outputs.
+    const marked = [sent.deposit, ...sent.funding].map((point, index) => ({
+      ...point,
+      spentBy: id(sent.graph!.checkpoints[index]!),
+      arkTxId: id(sent.graph!.arkTx),
+    }))
+    const onError = vi.fn()
+    const recovery = createDirectFillRecovery({
+      attempts: store,
+      parent: () => null,
+      chain: {
+        getVtxos: async ({ outpoints }) => ({
+          vtxos: outpoints.flatMap((point) =>
+            marked.filter((coin) => coin.txid === point.txid && coin.vout === point.vout),
+          ),
+        }),
+        getVirtualTxs: async () => ({ txs: [] }),
+      },
+      graph: { ark, signer: solver, serverKey, solverKeys: [hex.encode(solverKey)] },
+      coins: async () =>
+        funding.map((coin) => ({ ...coin, forfeitTapLeafScript: tree.leaves[0]!, tapTree: tree.encode() })),
+      serverUnrollScript: unroll,
+      now: () => 2_000,
+      onError,
+    })
+    await recovery.sweep()
+    expect(ark.submitTx).not.toHaveBeenCalled()
+    expect((await store.list())[0]?.phase).toBe('submitting')
+    expect(pins.reserved().size).toBe(1)
+  })
+
+  it('starts no second finalization while the first POST is still outstanding', async () => {
+    const { db } = database()
+    const pins = createReservationLedger()
+    const store = await DirectFillAttempts.open(db, pins, 'wallet', script)
+    const sent = await submitting(store)
+    const ark = {
+      getPendingTxs: vi.fn(async () => [
+        {
+          arkTxid: fixture.arkTx.id,
+          // Signed over the row's OWN graph: a fresh solver signature conflicts on merge.
+          finalArkTx: encode(await server.sign(Transaction.fromPSBT(base64.decode(graph.arkTx)), [0, 1])),
+          signedCheckpointTxs: await Promise.all(
+            graph.checkpoints.map(async (psbt) =>
+              encode(await server.sign(Transaction.fromPSBT(base64.decode(psbt)), [0])),
+            ),
+          ),
+        },
+      ]),
+      submitTx: vi.fn(),
+      finalizeTx: vi.fn(() => new Promise<void>(() => {})),
+    }
+    const onError = vi.fn()
+    const recovery = unspentRecovery(store, ark as never, () => 1_100, onError, 20)
+    await recovery.sweep()
+    expect(ark.finalizeTx).toHaveBeenCalledOnce()
+    expect(onError).toHaveBeenLastCalledWith('offer:row', new Error('arkd finalizeTx did not answer within 20ms'))
+
+    await recovery.sweep()
+    expect(ark.finalizeTx).toHaveBeenCalledOnce()
+    expect(onError).toHaveBeenLastCalledWith('offer:row', new Error('arkd finalizeTx is still outstanding'))
+    expect((await store.list())[0]).toEqual(sent)
+    expect(pins.reserved().size).toBe(1)
+  })
+
+  it('falls back to its conflict when a pending fill the emulator alone can finalize outlives the bound, its inputs still unspent', async () => {
     const { db } = database()
     const pins = createReservationLedger()
     const store = await DirectFillAttempts.open(db, pins, 'wallet', script, () => 1_000)
@@ -708,6 +792,38 @@ describe('durable direct-fill attempts', () => {
     expect(onError).toHaveBeenCalledOnce()
     // The signing error belonged to the original graph, which is no longer the one being probed.
     expect((await recovery.diagnostics()).attempts[0]?.error).toBeNull()
+  })
+
+  it('starts no second conflict submission while the first POST is still outstanding', async () => {
+    const { db } = database()
+    const pins = createReservationLedger()
+    const store = await DirectFillAttempts.open(db, pins, 'wallet', script, () => 1_000)
+    const ark = arkHolding(await pendingDirected(store))
+    const answer = ark.submitTx.getMockImplementation()!
+    let reply: (() => void) | undefined
+    ark.submitTx.mockImplementation(
+      (raw, checkpoints) =>
+        new Promise((resolve, reject) => {
+          reply = () => void answer(raw, checkpoints).then(resolve, reject)
+        }),
+    )
+    const onError = vi.fn()
+    const recovery = unspentRecovery(store, ark, () => 2_000, onError, 20)
+    await recovery.sweep()
+    expect(ark.submitTx).toHaveBeenCalledOnce()
+    const sent = (await store.list())[0]!
+    expect(sent.phase).toBe('cancelling')
+
+    await recovery.sweep()
+    expect(ark.submitTx).toHaveBeenCalledOnce()
+    expect(onError).toHaveBeenLastCalledWith('offer:row', new Error('arkd submitTx is still outstanding'))
+    expect((await store.list())[0]).toEqual(sent)
+    expect(pins.reserved().size).toBe(1)
+
+    reply!()
+    await new Promise((settled) => setTimeout(settled, 0))
+    await recovery.sweep()
+    expect(ark.submitTx).toHaveBeenCalledTimes(2)
   })
 
   it('drops a cached signing error once its attempt is no longer unresolved', async () => {

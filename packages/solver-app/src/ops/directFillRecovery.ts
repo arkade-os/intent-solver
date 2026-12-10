@@ -89,12 +89,24 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
 
   const timeoutMs = deps.arkTimeoutMs ?? DIRECT_FILL_ARK_TIMEOUT_MS
   const bounded = <T>(call: string, work: Promise<T>): Promise<T> => deadlined(timeoutMs, call, work)
+  /** ONE outstanding POST per write: SDK 0.5.21 cannot cancel one, so a retry would send it twice. */
+  const outstanding = new Set<string>()
+  const write = <T>(call: string, operation: string, send: () => Promise<T>): Promise<T> => {
+    if (outstanding.has(operation)) return Promise.reject(new Error(`${call} is still outstanding`))
+    outstanding.add(operation)
+    const work = Promise.resolve().then(send)
+    const forget = (): void => void outstanding.delete(operation)
+    work.then(forget, forget)
+    return bounded(call, work)
+  }
   const graphDeps: DirectFillGraphDeps = {
     ...deps.graph,
     ark: {
       getPendingTxs: (intent) => bounded('arkd getPendingTxs', deps.graph.ark.getPendingTxs(intent)),
-      submitTx: (arkTx, checkpoints) => bounded('arkd submitTx', deps.graph.ark.submitTx(arkTx, checkpoints)),
-      finalizeTx: (arkTxid, final) => bounded('arkd finalizeTx', deps.graph.ark.finalizeTx(arkTxid, final)),
+      submitTx: (arkTx, checkpoints) =>
+        write('arkd submitTx', `submitTx:${arkTx}`, () => deps.graph.ark.submitTx(arkTx, checkpoints)),
+      finalizeTx: (arkTxid, final) =>
+        write('arkd finalizeTx', `finalizeTx:${arkTxid}`, () => deps.graph.ark.finalizeTx(arkTxid, final)),
     },
   }
   // FIRST in a pass, before any arkd call: unbounded, a stalled body held `running` for ever.

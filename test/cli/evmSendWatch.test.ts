@@ -430,6 +430,64 @@ describe('disabling the EVM send corridor', () => {
     }
   })
 
+  // Both throw after the cadence starts: the first was drained without being aborted, the second
+  // was not drained at all, since the loop's own `finally` had not opened yet.
+  it.each(['corridor recovery', 'the lockup watcher'])('aborts and drains the sweep when %s throws', async (step) => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1_800_000_000_000)
+    const signals = new EventEmitter()
+    const stalled = deferred()
+    let seen: AbortSignal | undefined
+    const sweep = vi.fn((opts?: { localOnly?: boolean; signal?: AbortSignal }) => {
+      if (opts?.localOnly) return Promise.resolve()
+      seen = opts?.signal
+      return stalled.promise
+    })
+    const failing = step === 'corridor recovery'
+    const services = {
+      config: { corridorEnabled: {}, contractRetentionMs: 0, poolAutoMint: false, offerMarkets: [] },
+      policy: { evmCorridors: [], offerMarkets: [] },
+      arkade: { wallet: { getContractManager: async () => ({}) } },
+      readers: [],
+      corridors: failing
+        ? [
+            {
+              descriptor: { pair: 'other' },
+              tickAll: async () => {
+                throw new Error('corridor store gone')
+              },
+              findRecoverable: async () => [],
+            },
+          ]
+        : [],
+      assetRfqMarkets: [],
+      assetOffers: null,
+      assetRfqService: { tickAll: async () => [] },
+      directFillRecovery: { sweep },
+    }
+    const watching = watchLoopIn(signals, {
+      Error,
+      LockupWatcher: class {
+        start() {
+          if (!failing) throw new Error('watcher gone')
+        }
+        sync() {}
+        async stop() {}
+      },
+    })(services)
+    let settled = false
+    const outcome = watching.then(
+      () => ((settled = true), 'resolved'),
+      (error: unknown) => ((settled = true), String(error)),
+    )
+    await vi.advanceTimersByTimeAsync(0)
+    expect(sweep).toHaveBeenCalledTimes(2)
+    expect(seen?.aborted).toBe(true)
+    expect(settled).toBe(false)
+    stalled.resolve()
+    expect(await outcome).toContain(failing ? 'corridor store gone' : 'watcher gone')
+  })
+
   it('stops the corridor quoting without stopping the sweep that watches what it already locked', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(1_800_000_000_000)

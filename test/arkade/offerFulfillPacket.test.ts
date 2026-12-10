@@ -651,21 +651,26 @@ describe('the direct-fill journal around a fill', () => {
     const context = ctx([coin])
     state.submitError = refusing(`${coin.txid}:${coin.vout}`)
     const get = wallet.db.get.bind(wallet.db)
+    let locked = 0
     const failing = vi.spyOn(wallet.db, 'get').mockImplementation(async (sql, params) => {
-      if (sql.startsWith('UPDATE direct_fill_attempt') && params?.[1] === 1) throw new Error('database is locked')
+      if (sql.startsWith('UPDATE direct_fill_attempt') && params?.[1] === 1) {
+        locked++
+        throw new Error('database is locked')
+      }
       return get(sql, params)
     })
-    const outcome = await fulfillOffer(context, 'http://emulator.test', offer(), at, {
-      parent: { kind: 'rfq', id: 'row' },
-    }).catch((error: unknown) => error)
+    // Standalone: only this kind reaches `acknowledge` inside `closeRejected`, so only it can fail there.
+    const outcome = await fulfillOffer(context, 'http://emulator.test', offer(), at).catch((error: unknown) => error)
     state.submitError = undefined
     failing.mockRestore()
+    expect(locked).toBe(1)
     expect(outcome).toBeInstanceOf(OfferSubmitRejectedError)
-    expect(await directFills.read('rfq:row')).toMatchObject({ phase: 'rejected', acknowledged: false })
+    const key = `standalone:${at.txid}:${at.vout}`
+    expect(await directFills.read(key)).toMatchObject({ phase: 'rejected', acknowledged: false })
     expect(context.reservations.reserved().size).toBe(1)
 
-    await sweepFor(context, walkedBack)
-    expect(await directFills.read('rfq:row')).toMatchObject({ phase: 'rejected', acknowledged: true })
+    await sweepFor(context, null)
+    expect(await directFills.read(key)).toMatchObject({ phase: 'rejected', acknowledged: true })
     expect(context.reservations.reserved().size).toBe(0)
   })
 })

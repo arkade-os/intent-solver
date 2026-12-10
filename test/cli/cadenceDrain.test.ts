@@ -14,15 +14,26 @@ const listAt = (): number => {
 }
 
 describe('the watch loop — every cadence it starts is drained', () => {
-  it('drains a cadence started before that list, which a rejecting startup would leave running', () => {
+  /** Only the caller's scope covers a throw from the startup between the cadence and that list. */
+  it('hands a cadence started before that list to the caller, not to a local catch', () => {
     const early = [...cliSource.matchAll(/startCadence\(\{/g)]
       .map((match) => match.index!)
-      .filter((at) => at < listAt())
+      .filter((at) => at > cliSource.indexOf('const watchSwaps =') && at < listAt())
     for (const start of early) {
-      const stopped = cliSource.indexOf('.stop()', start)
-      expect(stopped).toBeGreaterThan(start)
-      expect(stopped).toBeLessThan(listAt())
+      const registered = cliSource.indexOf('recovery.drained(', start)
+      expect(registered).toBeGreaterThan(start)
+      expect(registered).toBeLessThan(listAt())
     }
+  })
+
+  it('aborts the recovery sweep before draining it, on every exit path', () => {
+    const owner = cliSource.indexOf('const watchUntilStopped =')
+    const finallyAt = cliSource.indexOf('} finally {', owner)
+    const aborted = cliSource.indexOf('draining.abort()', finallyAt)
+    const drained = cliSource.indexOf('await Promise.all(drains', finallyAt)
+    expect(aborted).toBeGreaterThan(finallyAt)
+    expect(drained).toBeGreaterThan(aborted)
+    expect(drained).toBeLessThan(cliSource.indexOf('const watchSwaps ='))
   })
 
   it('stops the list from a finally, so a throwing loop drains it too', () => {
