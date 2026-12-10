@@ -891,9 +891,8 @@ to the Arkade server; the client's own interactive claim works either way.
 the Arkade server's own key `X` tweaked by that leaf's covenant, `t(X, fn)`,
 and `X` is the `signerPubkey` the client reads from its own `/v1/info`.
 `profile.emulator_pubkey` MUST be absent: a request naming it is refused
-`unsupported_payload`, `error_code` `unsupported_emulator_pubkey`. arkd has
-signed for `t(X, fn)` since `ArkLabsHQ/arkd#127`, first released in v0.9.27.
-The reference solver does not quote `unified-htlc-v1` against an older arkd. The deprecated
+`unsupported_payload`, `error_code` `unsupported_emulator_pubkey`. arkd signs
+for `t(X, fn)` since `ArkLabsHQ/arkd#127`. The deprecated
 covclaimd signs through the emulator, which cannot sign for `t(X, fn)`. A
 `UnifiedHTLC` claim template for `arkade-os/executor` is to
 replace it as the claim service; until one is registered, a receiving client

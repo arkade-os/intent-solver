@@ -13,7 +13,6 @@ import {
   RFQ_ONCHAIN_SEND_V2,
   RFQ_UNIFIED_HTLC_V1,
   rfqContractEnabled,
-  withheldContractVersions,
 } from '@arkade-os/solver-core/core/rfqContract.js'
 
 describe('RFQ contract versions', () => {
@@ -59,29 +58,4 @@ describe('RFQ contract versions', () => {
     expect(rfqContractEnabled(null, 'custom-v1')).toBe(false)
     expect(rfqContractEnabled(['custom-v1'], RFQ_ASSET_SWAP_DIRECTED)).toBe(false)
   })
-})
-
-describe('withheldContractVersions', () => {
-  it.each(['v0.9.27', '0.9.27', 'v0.9.28', 'v0.9.28-dev', 'v0.10.0', 'v1.0.0'])(
-    'withholds nothing from %s',
-    (version) => {
-      expect(withheldContractVersions(version).size).toBe(0)
-    },
-  )
-
-  it.each(['', 'dev'])('withholds nothing from the unreadable version %j', (version) => {
-    // operators do not always advertise one: mutinynet's /v1/info leaves it empty
-    expect(withheldContractVersions(version).size).toBe(0)
-  })
-
-  it.each(['v0.9.26', 'v0.9.9', 'v0.8.40', 'v0.9.27-rc.7'])(
-    'withholds the covenant-signer versions from %j',
-    (version) => {
-      const withheld = withheldContractVersions(version)
-      expect([...withheld]).toEqual([RFQ_UNIFIED_HTLC_V1, RFQ_ASSET_SWAP_DIRECTED_NONCE_V2])
-      expect(rfqContractEnabled(null, RFQ_UNIFIED_HTLC_V1, withheld)).toBe(false)
-      expect(rfqContractEnabled([RFQ_UNIFIED_HTLC_V1], RFQ_UNIFIED_HTLC_V1, withheld)).toBe(false)
-      expect(rfqContractEnabled(null, RFQ_LIGHTNING_SEND_V2, withheld)).toBe(true)
-    },
-  )
 })

@@ -104,18 +104,15 @@ export interface FlatCorridorDeps {
 export const servedContractVersions = (
   configured: readonly string[] | null,
   extra: readonly Corridor[],
-  withheld?: ReadonlySet<string>,
 ): ReadonlySet<string> =>
   new Set(
-    (
-      configured ?? [
-        ...RFQ_CONTRACT_VERSIONS,
-        ...extra.flatMap((corridor) => [
-          corridor.descriptor.contractVersion,
-          ...(corridor.descriptor.contractVersions ?? []),
-        ]),
-      ]
-    ).filter((version) => !withheld?.has(version)),
+    configured ?? [
+      ...RFQ_CONTRACT_VERSIONS,
+      ...extra.flatMap((corridor) => [
+        corridor.descriptor.contractVersion,
+        ...(corridor.descriptor.contractVersions ?? []),
+      ]),
+    ],
   )
 
 /**
