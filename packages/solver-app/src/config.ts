@@ -1170,7 +1170,6 @@ export const configFromKnobs = (env: Knobs): Config => {
     // deployment's money path at whichever service this repository happened to
     // name — a choice that belongs to whoever runs the solver.
     emulatorUrl: required(env, 'EMULATOR_URL'),
-    // Plaintext to a remote host on mainnet is a quote anyone on the path can rewrite.
     taxiUrl: operatorUrlFromEnv(env, 'TAXI_URL', profile.isMainnet),
     arkade: {
       mnemonic: required(env, 'WALLET_MNEMONIC'),
