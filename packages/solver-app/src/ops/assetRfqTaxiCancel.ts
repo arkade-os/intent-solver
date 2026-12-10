@@ -119,7 +119,12 @@ const storedConflictOf = (
 
 type Evidence = { kind: 'unknown' | 'unspent' | 'fill' | 'conflict' } | { kind: 'stuck'; reason: string }
 
-/** Shared checkpoint ids prove neither fill nor conflict; only an unflagged coin with no spend ids is unspent. */
+/**
+ * A checkpoint is derived from its own input and the unroll script alone, so the fill and its
+ * conflict spend a pinned coin through the SAME checkpoint txid; only `arkTxId` separates them.
+ * Shared-only evidence is therefore undecidable, and is treated as unspent on purpose: resending
+ * the conflict is idempotent and is what finishes one arkd accepted but never finalized.
+ */
 const evidenceOf = async (
   chain: CarrierChainReader,
   pinned: readonly CarrierOutpoint[],

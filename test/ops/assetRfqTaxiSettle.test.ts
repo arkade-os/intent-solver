@@ -9,6 +9,7 @@ import { base64, hex } from '@scure/base'
 import {
   ArkAddress,
   arkade,
+  buildOffchainTx,
   createAssetPacket,
   CSVMultisigTapscript,
   EmulatorPacket,
@@ -594,6 +595,24 @@ describe('the carrier fill settle', () => {
     expect(await reconcile(await store.get('row'))).toEqual({ status: 'settled', txid: finalTx.id })
     expect(pins.heldFor('row')).toHaveLength(0)
     await store.close()
+  })
+
+  it('spends a pinned coin through the same checkpoint the fill does, so only arkTxId separates them', () => {
+    const funding = new VtxoScript([MultisigTapscript.encode({ pubkeys: [solverKey, SERVER_KEY] }).script])
+    const pinned = {
+      txid: '72'.repeat(32),
+      vout: 0,
+      value: 5_000,
+      tapLeafScript: funding.leaves[0]!,
+      tapTree: funding.encode(),
+    }
+    const unroll = CSVMultisigTapscript.encode({ timelock: { type: 'blocks', value: 10n }, pubkeys: [SERVER_KEY] })
+    const spendTo = (script: Uint8Array, amount: bigint) => buildOffchainTx([pinned], [{ script, amount }], unroll)
+    const asFill = spendTo(payTo(0xa1), 4_000n)
+    const asConflict = spendTo(payTo(0xc3), 5_000n)
+    // The premise `evidenceOf` rests on: a shared spentBy is undecidable, so it must not mean "spent".
+    expect(asConflict.checkpoints[0]!.id).toBe(asFill.checkpoints[0]!.id)
+    expect(asConflict.arkTx.id).not.toBe(asFill.arkTx.id)
   })
 
   it('builds no conflict for a pinned input the indexer calls spent without naming a spender', async () => {
