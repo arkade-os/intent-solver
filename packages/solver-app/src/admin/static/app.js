@@ -3014,7 +3014,7 @@ const stagePricingOverride = (key, value) => {
   else pricingDraft.stageOverride(key, value)
 }
 
-const selectPricing = (selection, draft = null) => {
+const selectPricing = (selection, draft = null, push = true) => {
   syncPricingMarket()
   previewRequest++
   previewData = null
@@ -3027,7 +3027,7 @@ const selectPricing = (selection, draft = null) => {
     marketDraft = { ...(pricingMarketForms.get(selection.key) ?? draft ?? (saved ? draftFrom(saved) : blankMarket())) }
     carrierDefaultDraft = pricingOverrides().ASSET_CARRIER_PRICING === 'true'
   } else marketDraft = null
-  route()
+  route(push)
   render()
 }
 
@@ -3062,6 +3062,7 @@ const applyPricingDraft = async () => {
     return render()
   }
   pricingOutcome = null
+  const from = location.hash
   const applying = pricingDraft.apply(api)
   render()
   try {
@@ -3075,7 +3076,8 @@ const applyPricingDraft = async () => {
     }
     marketDraft = null
     pricingSelection = null
-    route()
+    // A row Back moved to meanwhile is left for `load` to open.
+    if (location.hash === from) route()
     previewRequest++
     await load('pricing')
   }
@@ -3101,10 +3103,11 @@ const removePricingMarket = async (market) => {
   )
     return
   try {
+    const from = location.hash
     await api(`/api/markets/${encodeURIComponent(market.marketKey)}`, { method: 'DELETE' })
     marketDraft = null
     pricingSelection = null
-    route()
+    if (location.hash === from) route()
     await load('pricing')
   } catch (error) {
     fail(error)
@@ -3718,7 +3721,10 @@ const openDetail = async (row, reread = false) => {
       document.querySelector('.dialog.detail')?.focus()
     }
   } catch (error) {
-    if (reread) return
+    if (reread || row.id !== detailWanted) return
+    // A dead link falls back to the page, not to the swap that was open before it.
+    detailWanted = null
+    if (state.detail) closeDetail(false)
     route(false)
     fail(error)
   }
@@ -5827,7 +5833,8 @@ const swapFromHash = () => {
 
 const hashFor = (view, tab, edit, swap) => {
   const query = new URLSearchParams()
-  if (view === 'pricing' && edit) query.set('edit', edit)
+  // Never both: the pane never opens from Swap Settings, and two halves restoring at once race.
+  if (view === 'pricing' && edit && !swap) query.set('edit', edit)
   if (swap) {
     query.set('swap', swap.id)
     query.set('corridor', swap.corridor)
@@ -5865,16 +5872,16 @@ const pickPricing = () => {
   if (key === (pricingSelection?.key ?? null)) return
   const corridor = state.data.settings.btcRail === false ? null : BTC_CORRIDORS.find((row) => row.key === key)
   const market = key === null ? null : pricingRows().get(key)
-  if (corridor) selectPricing({ kind: 'corridor', ...corridor })
-  else if (market) selectPricing({ kind: 'market', key }, pricingMarketForms.get(key) ?? draftFrom(market))
-  else if (key === null) selectPricing(null)
-  else route(false)
+  if (corridor) selectPricing({ kind: 'corridor', ...corridor }, null, false)
+  else if (market) selectPricing({ kind: 'market', key }, pricingMarketForms.get(key) ?? draftFrom(market), false)
+  else selectPricing(null, null, false)
 }
 
-/** Back, Forward or a pasted link moved the swap; mid-action the pane stays, as it does for Escape. */
+/** Back, Forward or a pasted link moved the swap. Mid-action the pane and its link stay, as for Escape. */
 const followSwap = () => {
   const swap = swapFromHash()
-  if (state.running || swap?.id === state.detail?.swap.id) return
+  if ((swap?.id ?? null) === detailWanted) return
+  if (state.running) return route()
   state.dialog = null
   if (swap) void openDetail(swap)
   else closeDetail(false)
@@ -6087,7 +6094,7 @@ const listen = () => {
       load(state.view)
     // Re-read the open swap when it moved, or the pane shows a state the table has left.
     const moved = JSON.parse(event.data).changes?.some((change) => change.id === state.detail?.swap.id)
-    if (moved && !state.dialog && !state.running) void openDetail(state.detail.swap)
+    if (moved && !state.dialog && !state.running) void openDetail(state.detail.swap, true)
   })
   // EventSource reconnects on its own; nothing to do but not treat it as fatal.
   source.addEventListener('error', () => {})

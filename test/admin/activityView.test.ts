@@ -296,6 +296,7 @@ describe('one activity page', () => {
     expect(harness('#quotes').canonicalHash()).toBe('#activity/quotes')
     expect(harness('#settings?edit=x').canonicalHash()).toBe('#pricing?edit=x')
     expect(harness('#activity?swap=x').swapFromHash()).toBeNull()
+    expect(harness('#pricing?edit=x&swap=y&corridor=z').canonicalHash()).toBe('#pricing?swap=y&corridor=z')
   })
 
   it('opens the Swap Settings row the hash names once the rows land', async () => {
@@ -363,5 +364,82 @@ describe('one activity page', () => {
     const nav = source.slice(source.indexOf('const VIEWS'), source.indexOf('const fail'))
     expect(nav).toContain("['activity', 'activity']")
     for (const view of activitySections) expect(nav).not.toContain(`['${view}',`)
+  })
+})
+
+const pane = () => {
+  const code =
+    source.slice(source.indexOf('let detailWanted'), source.indexOf('/** Shorten an id')) +
+    source.slice(source.indexOf('const followSwap'), source.indexOf('/** Navigation animates'))
+  const state = {
+    detail: null as { swap: { id: string } } | null,
+    dialog: null,
+    running: null as unknown,
+    result: null,
+  }
+  const reads: Record<string, { resolve: (detail: unknown) => void; reject: (error: Error) => void }> = {}
+  const routes: boolean[] = []
+  const failures: string[] = []
+  let link: { id: string; corridor: string } | null = null
+  const ui = new Function(
+    'state',
+    'api',
+    'route',
+    'render',
+    'fail',
+    'document',
+    'swapFromHash',
+    `${code}; return { followSwap }`,
+  )(
+    state,
+    (path: string) => new Promise((resolve, reject) => (reads[path.split('/').pop()!] = { resolve, reject })),
+    (push = true) => routes.push(push),
+    () => {},
+    (error: Error) => failures.push(error.message),
+    { activeElement: null, querySelector: () => null },
+    () => link,
+  ) as { followSwap: () => void }
+  const visit = (id: string | null) => {
+    link = id ? { id, corridor: 'c' } : null
+    ui.followSwap()
+  }
+  const answer = async (id: string, found = true) => {
+    if (found) reads[id]!.resolve({ swap: { id, corridor: 'c' } })
+    else reads[id]!.reject(new Error('not_found'))
+    await new Promise((resolve) => setTimeout(resolve))
+  }
+  return { state, routes, failures, visit, answer }
+}
+
+describe('the swap a link names', () => {
+  it('drops a read the link has moved past: it neither opens nor rewrites the link', async () => {
+    const ui = pane()
+    ui.visit('a')
+    ui.visit(null)
+    await ui.answer('a')
+    expect(ui.state.detail).toBeNull()
+    ui.visit('b')
+    ui.visit('c')
+    await ui.answer('b', false)
+    await ui.answer('c')
+    expect([ui.state.detail?.swap.id, ui.routes, ui.failures]).toEqual(['c', [true], []])
+  })
+
+  it('falls back to the page from a dead link, closing the pane it replaced', async () => {
+    const ui = pane()
+    ui.visit('a')
+    await ui.answer('a')
+    ui.visit('gone')
+    await ui.answer('gone', false)
+    expect([ui.state.detail, ui.routes, ui.failures]).toEqual([null, [true, false], ['not_found']])
+  })
+
+  it('keeps the pane and its link while an action runs', async () => {
+    const ui = pane()
+    ui.visit('a')
+    await ui.answer('a')
+    ui.state.running = { name: 'park-swap', forSwap: 'a' }
+    ui.visit(null)
+    expect([ui.state.detail?.swap.id, ui.routes]).toEqual(['a', [true, true]])
   })
 })

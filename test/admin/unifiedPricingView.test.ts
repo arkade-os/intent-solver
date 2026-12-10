@@ -41,6 +41,8 @@ const harness = (answer = { revision: 'r', applied: [] as string[], unapplied: [
   const markets = [saved('aa', 'A'), saved('bb', 'B')]
   const knob = { key: 'ASSET_CARRIER_PRICING', value: false, envValue: false, editable: true }
   const sent: unknown[] = []
+  const location = { hash: '#pricing' }
+  let routes = 0
   const built = new Function(
     'PricingDraft',
     'state',
@@ -50,6 +52,7 @@ const harness = (answer = { revision: 'r', applied: [] as string[], unapplied: [
     'load',
     'tip',
     'route',
+    'location',
     ...Object.keys(simpleMarket),
     `
     let marketDraft = null, carrierDefaultDraft = false, previewData = null, previewError = null, previewRequest = 0
@@ -77,7 +80,10 @@ const harness = (answer = { revision: 'r', applied: [] as string[], unapplied: [
     () => {},
     async () => {},
     (text: string) => text,
-    () => {},
+    () => {
+      routes++
+    },
+    location,
     ...Object.values(simpleMarket),
   ) as {
     selectPricing: (selection: unknown, draft?: unknown) => void
@@ -102,7 +108,7 @@ const harness = (answer = { revision: 'r', applied: [] as string[], unapplied: [
     outcome: () => unknown
   }
   const carrierInput = () => built.pricingKnobField(knob, 'carrier', '')[1]!.children[0]!
-  return { ...built, markets, sent, carrierInput }
+  return { ...built, markets, sent, carrierInput, location, routes: () => routes }
 }
 
 describe('the unified pricing editor', () => {
@@ -168,6 +174,18 @@ describe('the unified pricing editor', () => {
     const applying = ui.applyPricingDraft()
     expect(ui.outcome()).toBeNull()
     await applying
+  })
+
+  it.each([
+    ['stays', '#pricing', 1],
+    ['moves', '#pricing?edit=x', 0],
+  ])('closes the applied row in the link only if the link %s during the apply', async (_, during, routes) => {
+    const ui = harness()
+    ui.pricingDraft.stageOverride('ASSET_CARRIER_PRICING', 'true')
+    const applying = ui.applyPricingDraft()
+    ui.location.hash = during
+    await applying
+    expect(ui.routes()).toBe(routes)
   })
   it('keeps unrelated corridor drafts out of market previews but includes them in corridor previews', () => {
     const ui = harness()
