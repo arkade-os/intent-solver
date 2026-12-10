@@ -128,8 +128,7 @@ const evidenceOf = async (
     const seen = vtxos.find((vtxo) => vtxo.txid === coin.txid && vtxo.vout === coin.vout)
     if (seen === undefined) return { kind: 'unknown' }
     const named = [seen.spentBy, seen.arkTxId, seen.settledBy].filter((id): id is string => Boolean(id))
-    // Spent or swept with nobody to attribute it to: not spendable from here, and not evidence of a
-    // conflict either, so the pins stay and the next pass re-reads.
+    // Spent or swept with nobody to attribute it to: no conflict to act on, so the pins stay.
     if (named.length === 0 && (seen.isSpent === true || seen.isSwept === true)) return { kind: 'unknown' }
     for (const id of named) ids.add(id)
   }

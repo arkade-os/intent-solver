@@ -347,16 +347,14 @@ export const createTaxiReceiveCarrierSettler = (deps: TaxiCarrierSettleDeps): Pi
         throw new Error(`carrier fill ${row.id} expired before it was sent, at ${validUntil}`)
       }
       const bound: CarrierAttempt = { phase: 'quoted', snapshot, binding }
-      // Before the CAS, which compares against these bytes: a read after it is one more fallible
-      // step between taking liability and sending.
+      // Before the CAS that compares these bytes: no fallible read between liability and sending.
       const submission = storedFillRequest(row, bound)
       if (!(await deps.store.markCarrierAttemptSubmitting(row.id, bound))) {
         throw new Error(`carrier fill ${row.id} could not mark itself submitting; nothing has been sent`)
       }
       liable = true
       latched = { ...bound, phase: 'submitting' }
-      // Again, against the PERSISTED deadline: the latch can outlast the check above, and the Taxi
-      // can only refuse a fill that has expired by the time it arrives.
+      // Again, on the PERSISTED deadline: the latch write can outlast the check above.
       if (deps.now() >= submission.validUntil) {
         expired = true
         throw new Error(`carrier fill ${row.id} expired before it was sent, at ${submission.validUntil}`)
@@ -383,10 +381,9 @@ export const createTaxiReceiveCarrierSettler = (deps: TaxiCarrierSettleDeps): Pi
 }
 
 /**
- * Expired between the latch and the POST. Both callers of `submitFill` refuse an expired request —
- * this one above, the reply replay on its own deadline — so nothing was sent and the row need not
- * wait out the conflict bound to get its coins back. A refusal that cannot commit leaves the
- * attempt exactly as it was, for reconciliation to decide from the chain.
+ * Expired between the latch and the POST. Both callers of `submitFill` refuse an expired request, so
+ * nothing was sent and the row need not wait out the conflict bound for its coins. A refusal that
+ * cannot commit leaves the attempt as it was, for reconciliation to decide from the chain.
  */
 const resolveExpiredNeverSent = async (
   deps: TaxiCarrierSettleDeps,

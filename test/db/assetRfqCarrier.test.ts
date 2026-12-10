@@ -175,6 +175,23 @@ describe('an asset RFQ carrier attempt', () => {
     await store.close()
   })
 
+  it('keeps a checkpoint whose phase the query cannot read, so no pin is dropped', async () => {
+    const store = await AssetRfqSwapStore.open(':memory:', () => 1_000)
+    await filling(store, 'h', recycle)
+    await store.prepareCarrierAttempt('h', {})
+    const driver = (
+      store as unknown as {
+        driver: {
+          run: (text: string, params: unknown[]) => Promise<unknown>
+          all: (text: string) => Promise<{ id: string }[]>
+        }
+      }
+    ).driver
+    await driver.run(`UPDATE asset_rfq_swap SET carrier_attempt = '{}' WHERE id = ?`, ['h'])
+    expect((await driver.all(sql.unresolvedCarrierAttempts)).map(({ id }) => id)).toEqual(['h'])
+    await store.close()
+  })
+
   it('decodes only the envelope this build wrote', () => {
     const quoted: CarrierAttempt = { phase: 'quoted', snapshot: { b: 1, a: [true, null] }, binding: { q: 'x' } }
     const encoded = encodeCarrierAttempt(quoted)

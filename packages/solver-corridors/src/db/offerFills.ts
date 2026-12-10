@@ -417,8 +417,7 @@ export class OfferFillStore {
     })
     if (typeof moved === 'boolean') return moved
     if (moved.from !== moved.to) announceTransition(this.onTransition, proof.id, moved.from, moved.to)
-    // A delivery this row cannot show, because a later row holds its outpoint. Announced once — the
-    // idempotent return above answers a replayed proof — and only the outcome reporter reads this.
+    // A delivery this row cannot show: a later row holds its outpoint, and only the reporter reads it.
     else if (moved.delivered) announceTransition(this.onTransition, proof.id, moved.from, 'filled')
     return true
   }

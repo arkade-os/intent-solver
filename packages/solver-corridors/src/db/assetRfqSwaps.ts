@@ -707,8 +707,7 @@ export class AssetRfqSwapStore extends BaseSwapStore<AssetRfqSwapRow, AssetRfqSw
     })
     if (typeof moved === 'boolean') return moved
     if (moved.from !== moved.to) announceTransition(this.onTransition, proof.id, moved.from, moved.to)
-    // The same one-time proven delivery the offer store announces: the row stays stuck because a
-    // later negotiation holds its script, not because nothing was delivered.
+    // As the offer store announces it: stuck because a later row holds its script, not undelivered.
     else if (moved.delivered) announceTransition(this.onTransition, proof.id, moved.from, 'filled')
     return true
   }
@@ -803,9 +802,8 @@ export class AssetRfqSwapStore extends BaseSwapStore<AssetRfqSwapRow, AssetRfqSw
   }
 
   /**
-   * The ONE exit a latched attempt has without the chain: only for a caller that can prove the
-   * request expired before any POST, which the compare-and-swap on these exact `submitting` bytes
-   * is what makes safe — a competing writer holding them would have to have lost that CAS.
+   * The ONE exit a latched attempt has without the chain, for a caller that can prove the request
+   * expired before any POST. Safe because the CAS compares these exact `submitting` bytes.
    */
   async refuseExpiredCarrierAttempt(id: string, expected: CarrierAttempt, reason: string): Promise<boolean> {
     if (expected.phase !== 'submitting') {

@@ -196,8 +196,7 @@ const verifiedQuoteFor = async (
         ? { payer: 'receiver' as const, fareId: receiverFareId(info, quote, assetId, deps.trust.dustSats) }
         : {}),
       maxServiceFareSats: deps.maxServiceFareSats,
-      // Unrelated clocks: recovery is wall-clock by the covenant's own rule, while the floor
-      // follows the funding coins' domain. The client rejects any other kind outright.
+      // Wall-clock by the covenant's own rule, unlike the floor; the client rejects any other kind.
       minRecoveryLocktime: { kind: 'time' as const, value: 1n },
       minInputExpiryFloor,
     },
