@@ -114,7 +114,6 @@ export const AssetRfqRequest = z
         /** The client's x-only key: the `cancel` path's `user` signer. */
         maker_public_key: XONLY_HEX,
         emulator_pubkey: EMULATOR_PUBKEY,
-        /** Absent leaves the request and its quote byte-identical. */
         carrier: AssetRfqCarrierField.optional(),
       })
       .strict(),

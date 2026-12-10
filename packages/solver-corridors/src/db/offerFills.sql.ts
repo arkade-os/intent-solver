@@ -56,6 +56,8 @@ export const insertIntent = `INSERT INTO offer_fill (
 
 export const byId = `SELECT * FROM offer_fill WHERE id = ?`
 
+export const tableInfo = `PRAGMA table_info(offer_fill)`
+
 export const liveByOutpoint = `SELECT * FROM offer_fill WHERE offer_txid = ? AND offer_vout = ? AND state IN ('fillable', 'filling', 'filled')`
 
 export const byRfqId = `SELECT * FROM offer_fill WHERE rfq_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1`

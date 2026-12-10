@@ -881,7 +881,9 @@ export const createServices = async (
   const servesOffers = policy.offerMarkets.length > 0 || marketRows.some((row) => row.enabled && row.servesOffer)
   const liveOfferMarkets = offerMarketsFrom(assetMarkets.pricing)
   const recoverOffers = (await arkade.directFills.list()).some((attempt) => attempt.parent.kind === 'offer')
-  const offerStore = servesOffers || recoverOffers ? await OfferFillStore.open(swapFile) : null
+  // Gated on the table, never opened outright: `open` would add DDL to one that never served offers.
+  const openOffers = servesOffers || recoverOffers || (await OfferFillStore.tableExists(swapFile))
+  const offerStore = openOffers ? await OfferFillStore.open(swapFile) : null
   const leg = (assetId: string | null, amount: bigint) =>
     `${amount} ${assetId === null ? 'sats' : (assetSymbols.get(assetId) ?? assetId.slice(0, 8))}`
   // NOT a corridor, so no descriptor: an offer fill has no HTLC, deadline or

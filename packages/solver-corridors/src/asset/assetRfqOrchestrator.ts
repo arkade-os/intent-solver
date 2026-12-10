@@ -476,9 +476,8 @@ export class AssetRfqSwapService {
     // BEFORE the feed read, so an unavailable adapter cannot fall through to the market's free carrier.
     const carrier = prefetched?.carrier ?? (await this.resolveCarrier(request, market, pair.to))
     if (!carrier.ok) return { accepted: false, reason: 'price_unavailable', detail: carrier.detail }
-    const terms = carrier.terms
 
-    const inventoryP = carrierSettled(terms) ? undefined : capture(this.deps.balance())
+    const inventoryP = carrierSettled(carrier.terms) ? undefined : capture(this.deps.balance())
     let feed: Price
     try {
       feed = await this.deps.fetchPrice(market.feedUrl, market.pricePath)
@@ -488,6 +487,10 @@ export class AssetRfqSwapService {
       return { accepted: false, reason: 'price_unavailable', detail: 'the market feed could not be read' }
     }
     const pricedAt = this.now()
+    const terms =
+      carrier.terms?.mode === 'purchase'
+        ? { ...carrier.terms, expiresAt: pricedAt + this.deps.quoteValiditySeconds }
+        : carrier.terms
 
     const resolved = decomposeAssetQuote({
       pair,
@@ -752,20 +755,19 @@ export class AssetRfqSwapService {
       await this.deps.store.fail(row.id, 'funded', 'not filled: receive-carrier adapter unavailable')
       return
     }
+    // BEFORE the float: the sweep releases off this queue, so a later `false` can answer a stale read.
+    const unsent = await this.unsentAttempt(row)
     const [deposit, available] = await Promise.all([
       this.findDeposit(row),
       carrier ? this.carrierFillInventory(row, carrier) : this.deps.balance(),
     ])
-    if (available === null) {
-      await this.deps.store.fail(row.id, 'funded', 'not filled: receive-carrier inventory unavailable')
-      return
-    }
     const decision = evaluateAssetFill({
       toAmount: row.toAmount,
       toAssetId: row.toAssetId,
       fromAmount: row.fromAmount,
       depositedAmount: deposit ? heldOf(deposit, row.fromAssetId) : 0n,
-      available,
+      // Fails CLOSED when the read threw. `inventory` is not nullable, so a `null` proves nothing.
+      available: available ?? new Map(),
       now: this.now(),
       validUntil: row.validUntil,
     })
@@ -773,6 +775,7 @@ export class AssetRfqSwapService {
       // Nothing has been submitted, so every refusal here is clean: the row
       // ends `refused` and the client's deposit — which was never ours —
       // remains its own to reclaim with `cancel`.
+      if (decision.reason === 'insufficient_inventory' && (available === null || unsent)) return
       await this.deps.store.fail(row.id, 'funded', `not filled: ${decision.reason}`)
       return
     }
@@ -886,16 +889,19 @@ export class AssetRfqSwapService {
       return
     }
     // Deferred, not parked: `stuck` is a state the journal's walk-back cannot leave.
-    if (row.depositTxid !== null && row.depositVout !== null) {
-      const proof = {
-        id: row.id,
-        depositTxid: row.depositTxid,
-        depositVout: row.depositVout,
-        offerPkScript: row.offerPkScript,
-      }
-      if (await this.deps.unsentDirectFill?.(proof)) return
-    }
+    if (await this.unsentAttempt(row)) return
     await this.deps.store.fail(row.id, 'filling', 'fill outcome unknown after restart; check the offer address')
+  }
+
+  private async unsentAttempt(row: AssetRfqSwapRow): Promise<boolean> {
+    if (row.depositTxid === null || row.depositVout === null) return false
+    const proof = {
+      id: row.id,
+      depositTxid: row.depositTxid,
+      depositVout: row.depositVout,
+      offerPkScript: row.offerPkScript,
+    }
+    return (await this.deps.unsentDirectFill?.(proof)) === true
   }
 
   /** The journal's proof that a fill landed, recorded in the queue the fills run in, with the mark a lost reply skipped. */
@@ -903,10 +909,16 @@ export class AssetRfqSwapService {
     return this.serialise(async () => {
       const before = await this.deps.store.findById(proof.id)
       const recovered = await this.deps.store.recoverDirectFill(proof, fillTxid)
+      // DETACHED: the boot sweep awaits this before ingress, and a stalled feed held the door per row.
       if (recovered && before?.state !== 'filled' && before?.fillPriceMantissa === null)
-        await this.recordFillMark(before)
+        this.track(this.recordFillMark(before))
       return recovered
     })
+  }
+
+  private track(work: Promise<void>): void {
+    this.ticking.add(work)
+    void work.catch(() => {}).finally(() => this.ticking.delete(work))
   }
 
   /** `priceTerm` is what the amounts net; `publishedSats` is the physical dust `carrier_sats` reports. */

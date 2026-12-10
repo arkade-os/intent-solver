@@ -214,6 +214,22 @@ describe('quote', () => {
     expect(outcome.swap.validUntil).toBe(1_040)
   })
 
+  it('starts a purchase carrier window when pricing completes, not before the feed read', async () => {
+    let at: (seconds: number) => void = () => {}
+    const built = await harness({
+      fetchPrice: async () => {
+        at(1_031)
+        return { mantissa: 100_000n, scale: 0 }
+      },
+    })
+    at = built.tick
+
+    const outcome = await built.service.quote(request({ carrier: { mode: 'purchase' } }))
+    if (!outcome.accepted) throw new Error('expected a quote')
+    expect(outcome.swap.validUntil).toBe(1_061)
+    expect(outcome.swap.carrierTerms).toMatchObject({ mode: 'purchase', expiresAt: 1_061 })
+  })
+
   it('records the input flat fee and output spread in their native units', async () => {
     const { service } = await harness({
       markets: [{ ...MARKET, sellBaseFeeFlat: 300n }],
@@ -830,6 +846,59 @@ describe('a fill the float cannot fund yet', () => {
     )
     expect(services).toMatch(/onDeferred:\s*\([^)]*\)\s*=>\s*log\(`asset rfq \$\{\w+\} deferred/)
   })
+
+  it("waits out the journal attempt still holding this row's own pins, rather than refusing", async () => {
+    let pinned = false
+    const unsentDirectFill = vi.fn(async () => pinned)
+    // A pinned coin is out of `available`, exactly as `offerInventoryFor` reads it.
+    const { service, store } = await funded({
+      balance: async () => new Map([[ASSET_A, pinned ? 0n : 10n ** 18n]]),
+      unsentDirectFill,
+    })
+    pinned = true
+    await service.tick('swap-1')
+    expect(await store.get('swap-1')).toMatchObject({ state: 'funded', failureReason: null })
+    expect(unsentDirectFill).toHaveBeenCalledWith({
+      id: 'swap-1',
+      depositTxid: deposit().txid,
+      depositVout: 0,
+      offerPkScript: OFFER_SCRIPT,
+    })
+    pinned = false
+    await service.tick('swap-1')
+    expect(await store.get('swap-1')).toMatchObject({ state: 'filled', fillTxid: 'fa'.repeat(32) })
+  })
+
+  it('asks the journal BEFORE the float, so a release mid-read cannot strand a stale shortage', async () => {
+    let reads = 0
+    let pinned = true
+    const { service, store } = await funded({
+      balance: async () => {
+        reads += 1
+        if (reads === 1) return new Map([[ASSET_A, 10n ** 18n]])
+        // The sweep acknowledges and releases the pins while this very read is still out.
+        pinned = false
+        return new Map([[ASSET_A, 0n]])
+      },
+      unsentDirectFill: async () => pinned,
+    })
+    await service.tick('swap-1')
+    expect(await store.get('swap-1')).toMatchObject({ state: 'funded', failureReason: null })
+  })
+
+  it('refuses the shortage once the journal holds no unsent attempt for the row', async () => {
+    let short = false
+    const { service, store } = await funded({
+      balance: async () => new Map([[ASSET_A, short ? 0n : 10n ** 18n]]),
+      unsentDirectFill: async () => false,
+    })
+    short = true
+    await service.tick('swap-1')
+    expect(await store.get('swap-1')).toMatchObject({
+      state: 'refused',
+      failureReason: 'not filled: insufficient_inventory',
+    })
+  })
 })
 
 describe('tickAll — the periodic pass', () => {
@@ -1412,12 +1481,47 @@ describe('a direct fill the journal proved after its reply was lost', () => {
 
     expect(await service.recoverDirectFill(proof, 'fb'.repeat(32))).toBe(true)
     expect(await service.recoverDirectFill(proof, 'fb'.repeat(32))).toBe(true)
+    await service.stop()
     expect(await store.get('swap-1')).toMatchObject({
       state: 'filled',
       fillTxid: 'fb'.repeat(32),
       fillPriceMantissa: 90_000n,
     })
     expect(reads).toBe(2)
+  })
+
+  it('returns the durable recovery without waiting for the mark, so a stalled feed cannot hold boot', async () => {
+    let release!: () => void
+    const held = new Promise<void>((resolve) => (release = resolve))
+    let reads = 0
+    const { service, store } = await harness({
+      depositAt: async () => deposit(),
+      fetchPrice: async () => {
+        reads += 1
+        if (reads > 1) await held
+        return { mantissa: reads === 1 ? 100_000n : 90_000n, scale: 0 }
+      },
+      settle: async () => {
+        throw new Error('accepted fill reply lost')
+      },
+    })
+    await service.quote(request())
+    await service.tick('swap-1')
+    await service.tick('swap-1')
+    const proof = { id: 'swap-1', depositTxid: deposit().txid, depositVout: 0, offerPkScript: OFFER_SCRIPT }
+
+    let answered = false
+    const recovered = service.recoverDirectFill(proof, 'fb'.repeat(32)).then((ok) => {
+      answered = true
+      return ok
+    })
+    await vi.waitFor(() => expect(answered).toBe(true))
+    expect(await recovered).toBe(true)
+    expect(await store.get('swap-1')).toMatchObject({ state: 'filled', fillPriceMantissa: null })
+    release()
+    // Drained on shutdown, not dropped: the mark is a store write the stores must outlive.
+    await service.stop()
+    expect((await store.get('swap-1')).fillPriceMantissa).toBe(90_000n)
   })
 })
 
@@ -1643,7 +1747,7 @@ describe('a carrier fill', () => {
     reconcile: vi.fn(async () => ({ status: 'pending' as const })),
     ...over,
   })
-  const funded = async (carrier: ReceiveCarrierQuotes) => {
+  const funded = async (carrier: ReceiveCarrierQuotes, over: Partial<AssetRfqDeps> = {}) => {
     const settle = vi.fn(async () => 'fa'.repeat(32))
     const built = await harness({
       receiveCarrierQuotes: carrier,
@@ -1651,6 +1755,7 @@ describe('a carrier fill', () => {
       settle,
       newId: sequentialIds(),
       deriveOffer: perClientOffer,
+      ...over,
     })
     expect(await built.service.quote(receiverRequest())).toMatchObject({ accepted: true })
     await built.service.tick('swap-1')
@@ -1804,6 +1909,41 @@ describe('a carrier fill', () => {
       failureReason: 'not filled: receive-carrier adapter unavailable',
     })
     expect(reconcile).not.toHaveBeenCalled()
+  })
+
+  it('keeps the row retryable when the inventory read throws, and fills it once the read answers', async () => {
+    let unreadable = true
+    const errors: unknown[] = []
+    const carrier = adapter({
+      // Admission read only, so the quote lands and it is the FILL-time read that fails.
+      available: async (read) => {
+        if (unreadable && !read.admission) throw new Error('the Taxi rate budget refused the read')
+        return { inventory: new Map([[ASSET_A, 10n ** 18n]]), verified: quoteOf() }
+      },
+      settle: vi.fn(async () => ({ status: 'settled' as const, txid: 'fb'.repeat(32) })),
+    })
+    const { service, store } = await funded(carrier, { onError: (_id, error) => void errors.push(error) })
+    await service.tick('swap-1')
+    expect(await store.get('swap-1')).toMatchObject({ state: 'funded', failureReason: null })
+    expect(errors.map((error) => (error as Error).message)).toEqual(['the Taxi rate budget refused the read'])
+    unreadable = false
+    await service.tick('swap-1')
+    expect(await store.get('swap-1')).toMatchObject({ state: 'filled', fillTxid: 'fb'.repeat(32) })
+  })
+
+  it('refuses a row whose inventory never became readable once the quote has lapsed', async () => {
+    const carrier = adapter({
+      available: async (read) => {
+        if (!read.admission) throw new Error('the Taxi rate budget refused the read')
+        return { inventory: new Map([[ASSET_A, 10n ** 18n]]), verified: quoteOf() }
+      },
+    })
+    const { service, store, tick } = await funded(carrier, { onError: () => {} })
+    await service.tick('swap-1')
+    expect((await store.get('swap-1')).state).toBe('funded')
+    tick(1_031)
+    await service.tick('swap-1')
+    expect(await store.get('swap-1')).toMatchObject({ state: 'refused', failureReason: 'not filled: quote_expired' })
   })
 })
 

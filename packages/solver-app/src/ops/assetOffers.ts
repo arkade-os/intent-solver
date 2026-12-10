@@ -59,6 +59,7 @@ import {
 } from '@arkade-os/solver-core/core/offerContract.js'
 import {
   OfferFillStore,
+  RETRIES_EXHAUSTED,
   type DirectFillParentProof,
   type OfferFillRow,
 } from '@arkade-os/solver-corridors/db/offerFills.js'
@@ -541,7 +542,7 @@ export class AssetOfferService {
         const parked = await this.deps.store.fail(
           row.id,
           'filling',
-          unsent ? `${reason}; ${MAX_FILL_DEFERRALS} retries exhausted` : reason,
+          unsent ? `${reason}; ${MAX_FILL_DEFERRALS}${RETRIES_EXHAUSTED}` : reason,
         )
         if (parked) this.deps.onError?.(row.id, error)
       }

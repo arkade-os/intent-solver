@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve, dirname, basename } from 'node:path'
-import { OfferFillStore } from '@arkade-os/solver-corridors/db/offerFills.js'
+import { OfferFillStore, RETRIES_EXHAUSTED } from '@arkade-os/solver-corridors/db/offerFills.js'
 import { AssetRfqSwapStore } from '@arkade-os/solver-corridors/db/assetRfqSwaps.js'
 import { betterSqliteDriver, type SqlDriver } from '@arkade-os/solver-corridors/db/driver.js'
 import { OFFER_CONTRACT_V1 } from '@arkade-os/solver-core/core/offerContract.js'
@@ -183,6 +183,22 @@ for (const kind of ['public', 'rfq'] as const) {
           to: kind === 'public' ? 'fillable' : 'funded',
         })
       }))
+    if (kind === 'public')
+      it('leaves a deliberate retries-exhausted park exhausted, and lets the journal close it', () =>
+        fixture(async (store, driver) => {
+          const parked = `arkd refused the fill: already spent; 40${RETRIES_EXHAUSTED}`
+          await driver.run(`UPDATE offer_fill SET fill_phase = 'selecting' WHERE id = ?`, [proof.id])
+          expect(await store.markSubmitting(proof.id)).toBe(true)
+          await store.fail(proof.id, 'filling', parked)
+          // `unneeded`, not `blocked`, so `handBackLatch` still acknowledges and frees the pins.
+          expect(await store.revertDirectFill(proof)).toBe('unneeded')
+          expect(await store.findById(proof.id)).toMatchObject({
+            state: 'stuck',
+            fillTxid: null,
+            failureReason: parked,
+          })
+        }))
+
     it('leaves a parked parent whose deposit a later row now holds', () =>
       fixture(async (store, driver) => {
         const table = kind === 'public' ? 'offer_fill' : 'asset_rfq_swap'
