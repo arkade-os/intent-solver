@@ -897,12 +897,14 @@ describe('the carrier fill settle', () => {
       await drive
       expect(await store.readCarrierAttempt('row')).toEqual(before)
       expect(pins.heldFor('row')).toHaveLength(1)
-      expect(unanswered.has('row')).toBe(true)
       expect(posted).toEqual([])
     }
     // Unbounded, the same stall never returned at all: the timer is what the reads above raced.
     stall = false
     expect(reads).toHaveLength(2)
+    // The adapter holds the replay token in its OWN set, so only a later pass can show it survived.
+    await full(await store.get('row')).catch(() => undefined)
+    expect(posted).toHaveLength(1)
     await store.close()
   })
 

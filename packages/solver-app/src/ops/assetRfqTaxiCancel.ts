@@ -121,9 +121,9 @@ type Evidence = { kind: 'unknown' | 'unspent' | 'fill' | 'conflict' } | { kind: 
 
 /**
  * A checkpoint is derived from its own input and the unroll script alone, so the fill and its
- * conflict spend a pinned coin through the SAME checkpoint txid; only `arkTxId` separates them.
- * Shared-only evidence is therefore undecidable, and is treated as unspent on purpose: resending
- * the conflict is idempotent and is what finishes one arkd accepted but never finalized.
+ * conflict spend a pinned coin through the SAME checkpoint txid; only `arkTxId` tells them apart.
+ * Shared-only evidence is read as unspent, which resends the conflict: idempotent, and the only
+ * thing here that reaches finalizePending for one arkd accepted but never finalized.
  */
 const evidenceOf = async (
   chain: CarrierChainReader,
