@@ -1,15 +1,28 @@
 [
   {
     "name": "asset",
-    "why": "The only group that mints an asset. An asset coin in the shared float changes what every later sats-only spend can select, so nothing that measures the sats float runs beside it.",
-    "profiles": "emulator",
+    "why": "The only group that mints an asset, and the one running arkade-regtest's Nostr relay for the two-party RFQ. An asset coin in the shared float changes what every later sats-only spend can select, so nothing that measures the sats float runs beside it.",
+    "profiles": "emulator,nostr",
     "files": [
       "assetRfqCorridor.e2e.test.ts",
       "assetOffer.e2e.test.ts",
       "assetLockup.e2e.test.ts",
       "assetDustLockup.e2e.test.ts",
-      "assetRfqRelay.e2e.test.ts"
+      "assetRfqRelay.e2e.test.ts",
+      "assetRfqCarrierConflict.e2e.test.ts"
     ],
+    "mintAsset": true,
+    "lnd": false,
+    "evmChain": false,
+    "arkdTimelocks": "seconds"
+  },
+  {
+    "name": "taxi",
+    "why": "Runs the solver against a funded Taxi 2.0.0 built from ArkLabsHQ/arkade-taxi on arkd v0.9.27, whose signer co-signs asset-swap-directed-nonce-v2 fills itself, so the Taxi runs without an emulator and the other lanes keep their arkd; the emulator stays up only because the solver still requires one for its legacy contracts. A receiver-paid v2 fill, its lost reply and the receiver recycle, on a zero-fee stack so the conservation predicates are exact.",
+    "profiles": "emulator,nostr,taxi",
+    "files": ["assetRfqTaxi.e2e.test.ts"],
+    "regtestRef": "206768d2ca85068d460f6ae8316c8d5d2cf9e8bf",
+    "taxiRef": "334ac8f2ec698f46fe6c9b60b40c23cf15c63c7d",
     "mintAsset": true,
     "lnd": false,
     "evmChain": false,
