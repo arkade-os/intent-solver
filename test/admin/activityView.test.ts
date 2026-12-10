@@ -16,7 +16,8 @@ const harness = (hash = '#activity', failOffers = false, response?: (path: strin
   }
   const renders: unknown[] = []
   let headerUpdates = 0,
-    balanceUpdates = 0
+    balanceUpdates = 0,
+    pricingPicks = 0
   const render = () => renders.push(structuredClone(state))
   const requests: string[] = []
   const api = async (path: string) => {
@@ -35,16 +36,17 @@ const harness = (hash = '#activity', failOffers = false, response?: (path: strin
     'MIN_SEARCH',
     'paintStatus',
     'paintOverviewBalances',
+    'pickPricing',
     `
     ${loading}
-    return { load, viewFromHash }
+    return { load, viewFromHash, tabFromHash, swapFromHash, hashFor, canonicalHash }
   `,
   )(
     state,
     api,
     render,
     { hash },
-    { activity: () => {} },
+    { activity: () => {}, overview: () => {}, pricing: () => {} },
     activitySections,
     3,
     () => {
@@ -54,9 +56,21 @@ const harness = (hash = '#activity', failOffers = false, response?: (path: strin
     () => {
       balanceUpdates++
     },
+    () => {
+      pricingPicks++
+    },
   ) as {
     load: (view: string) => Promise<void>
     viewFromHash: () => string
+    tabFromHash: () => string | undefined
+    swapFromHash: () => { id: string; corridor: string } | null
+    hashFor: (
+      view: string,
+      tab?: string,
+      edit?: string | null,
+      swap?: { id: string; corridor: string } | null,
+    ) => string
+    canonicalHash: () => string
   }
   return {
     ...ui,
@@ -65,6 +79,7 @@ const harness = (hash = '#activity', failOffers = false, response?: (path: strin
     renders,
     headerUpdates: () => headerUpdates,
     balanceUpdates: () => balanceUpdates,
+    pricingPicks: () => pricingPicks,
     recoverOffers: () => {
       failOffers = false
     },
@@ -258,6 +273,36 @@ describe('one activity page', () => {
 
   it.each(['constructor', '__proto__', 'toString'])('opens the overview for the unknown link #%s', (view) => {
     expect(harness(`#${view}`).viewFromHash()).toBe('overview')
+  })
+
+  const swap = { id: '0b6f2c3e-4d1a-4e8b-9c7f-1a2b3c4d5e6f', corridor: 'arkade:BTC->onchain:BTC' }
+  it.each([
+    ['activity', 'quotes', null, swap],
+    ['overview', undefined, null, swap],
+    ['pricing', undefined, `arkade:${'ab'.repeat(34)}/arkade:btc`, null],
+    ['pricing', undefined, 'arkade:BTC->lightning:BTC', null],
+  ] as const)('reads back the %s link it writes for the open tab, row or swap', (view, tab, edit, open) => {
+    const hash = harness().hashFor(view, tab, edit, open)
+    const link = harness(hash)
+    expect([link.viewFromHash(), link.tabFromHash(), link.swapFromHash(), link.canonicalHash()]).toEqual([
+      view,
+      tab,
+      open,
+      hash,
+    ])
+  })
+
+  it('rewrites an old section link in the form it now writes, and opens no swap without its corridor', () => {
+    expect(harness('#quotes').canonicalHash()).toBe('#activity/quotes')
+    expect(harness('#settings?edit=x').canonicalHash()).toBe('#pricing?edit=x')
+    expect(harness('#activity?swap=x').swapFromHash()).toBeNull()
+  })
+
+  it('opens the Swap Settings row the hash names once the rows land', async () => {
+    const ui = harness('#pricing')
+    ui.state.view = 'pricing'
+    await ui.load('pricing')
+    expect(ui.pricingPicks()).toBe(1)
   })
 
   it('keeps successful sections visible and marks a failed section instead of showing stale rows', async () => {

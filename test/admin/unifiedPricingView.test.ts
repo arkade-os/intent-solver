@@ -49,6 +49,7 @@ const harness = (answer = { revision: 'r', applied: [] as string[], unapplied: [
     'render',
     'load',
     'tip',
+    'route',
     ...Object.keys(simpleMarket),
     `
     let marketDraft = null, carrierDefaultDraft = false, previewData = null, previewError = null, previewRequest = 0
@@ -76,6 +77,7 @@ const harness = (answer = { revision: 'r', applied: [] as string[], unapplied: [
     () => {},
     async () => {},
     (text: string) => text,
+    () => {},
     ...Object.values(simpleMarket),
   ) as {
     selectPricing: (selection: unknown, draft?: unknown) => void
