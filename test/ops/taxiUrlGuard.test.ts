@@ -43,10 +43,17 @@ describe('a request-named Taxi URL', () => {
     'http://172.16.0.1',
     'http://192.168.1.1',
     'http://[::1]',
+    'http://[::]',
     'http://[fd00::1]',
     'http://[fe80::1]',
     'http://[::ffff:127.0.0.1]',
+    'http://[::a00:1]',
+    'http://[::100]',
     'http://[64:ff9b::a00:1]',
+    'http://[64:ff9b::100]',
+    'http://[64:ff9b:1::a00:1]',
+    'http://[2002:a00:1::]',
+    'http://[2001::1]',
     'http://taxi',
     'http://taxi.internal',
     'http://taxi.local.',
@@ -68,8 +75,18 @@ describe('the address a Taxi host resolves to', () => {
     await expect(publicTaxiAddress('taxi.example.com', resolver())).rejects.toThrow('no addresses')
   })
 
+  it.each(['64:ff9b::100', '::100'])('refuses %s, whose IPv4 tail is 0.0.1.0', async (address) => {
+    await expect(publicTaxiAddress('taxi.example.com', resolver({ address, family: 6 }))).rejects.toThrow(
+      'private address',
+    )
+  })
+
   it('returns the first answer when every one is public', async () => {
-    const answers = resolver({ address: '93.184.216.34', family: 4 }, { address: '2606:2800:220:1::1', family: 6 })
+    const answers = resolver(
+      { address: '93.184.216.34', family: 4 },
+      { address: '2606:2800:220:1::1', family: 6 },
+      { address: '64:ff9b::5db8:d822', family: 6 },
+    )
     await expect(publicTaxiAddress('taxi.example.com', answers)).resolves.toEqual({
       address: '93.184.216.34',
       family: 4,

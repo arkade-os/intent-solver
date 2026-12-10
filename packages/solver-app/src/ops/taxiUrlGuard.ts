@@ -43,27 +43,25 @@ const isPrivateIPv4 = ([a, b, c, d]: [number, number, number, number]): boolean 
   (a === 198 && (b === 18 || b === 19)) ||
   a >= 224
 
-// Both embed a full IPv4 in the trailing two hextets; other transition layouts are refused below.
-const EMBEDDED_V4_PREFIXES = ['::ffff:', '64:ff9b::']
+// ::/96 (with :: and ::1), ::ffff:0:0/96 and 64:ff9b::/96 end in an IPv4; other transition layouts are refused whole.
+const EMBEDDED_V4_PREFIXES = ['0:0:0:0:0:0:', '0:0:0:0:0:ffff:', '64:ff9b:0:0:0:0:']
 
-const embeddedIPv4 = (rest: string): [number, number, number, number] => {
-  const [hiRaw, loRaw] = rest.split(':')
-  const hi = parseInt(hiRaw ?? '0', 16)
-  const lo = parseInt(loRaw ?? '0', 16)
-  return [hi >> 8, hi & 0xff, lo >> 8, lo & 0xff]
+// WHATWG serializes IPv6 literals lowercase, unpadded and compressed, and never with a dotted tail.
+const expandIPv6 = (bare: string): string[] => {
+  const [head = [], tail] = bare.split('::').map((side) => (side === '' ? [] : side.split(':')))
+  return tail ? [...head, ...Array<string>(8 - head.length - tail.length).fill('0'), ...tail] : head
 }
 
-// WHATWG serializes IPv6 literals in canonical compressed form.
 const isPrivateIPv6 = (bare: string): boolean => {
-  if (bare === '::' || bare === '::1') return true
-  const first = parseInt(bare.startsWith('::') ? '0' : (bare.split(':', 1)[0] ?? '0'), 16)
+  const hextets = expandIPv6(bare)
+  const full = hextets.join(':')
+  const first = parseInt(hextets[0] ?? '0', 16)
   if ((first & 0xfe00) === 0xfc00) return true // fc00::/7
   if ((first & 0xffc0) === 0xfe80) return true // fe80::/10
-  if (/^::[0-9a-f]+:[0-9a-f]+$/.test(bare) && isPrivateIPv4(embeddedIPv4(bare.slice(2)))) return true
-  if (bare.startsWith('64:ff9b:1:') || bare.startsWith('2002:') || /^2001:(?:0:|:)/.test(bare)) return true
-  const prefix = EMBEDDED_V4_PREFIXES.find((p) => bare.startsWith(p))
-  if (!prefix) return false
-  return isPrivateIPv4(embeddedIPv4(bare.slice(prefix.length)))
+  if (full.startsWith('64:ff9b:1:') || full.startsWith('2002:') || full.startsWith('2001:0:')) return true
+  if (!EMBEDDED_V4_PREFIXES.some((prefix) => full.startsWith(prefix))) return false
+  const [hi = 0, lo = 0] = hextets.slice(6).map((hextet) => parseInt(hextet, 16))
+  return isPrivateIPv4([hi >> 8, hi & 0xff, lo >> 8, lo & 0xff])
 }
 
 const isPrivate = (host: string): boolean => {
