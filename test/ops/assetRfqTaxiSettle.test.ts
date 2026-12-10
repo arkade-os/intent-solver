@@ -393,9 +393,23 @@ describe('the carrier fill settle', () => {
     expect(String(outcome)).toContain('expired')
     expect(submitFill).not.toHaveBeenCalled()
     expect(unanswered.size).toBe(0)
-    // Latched and never sent: the pins stay for the conflict, which is what proves the release.
     expect((await store.readCarrierAttempt('row'))?.phase).toBe('submitting')
     expect(pins.heldFor('row')).toHaveLength(1)
+    // Latched and never sent, so reconciliation must reach the conflict that releases those pins
+    // on its FIRST pass: there is no reply to wait for, and nothing to replay.
+    const cancel = vi.fn(async () => ({ status: 'pending' as const }))
+    const resubmit = vi.fn(async () => {})
+    const reconcile = createTaxiReceiveCarrierObserver({
+      store,
+      chain: { getVtxos: async () => ({ vtxos: [] }), getVirtualTxs: async () => ({ txs: [] }) },
+      pins,
+      cancel,
+      resubmit,
+      unanswered,
+    }).reconcile
+    expect(await reconcile(await store.get('row'))).toEqual({ status: 'pending' })
+    expect(resubmit).not.toHaveBeenCalled()
+    expect(cancel).toHaveBeenCalledOnce()
     await store.close()
   })
 
