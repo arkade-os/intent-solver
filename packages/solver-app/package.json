@@ -38,6 +38,6 @@
     "@scure/btc-signer": "2.4.1",
     "hono": "^4.13.0",
     "zod": "^3.24.1",
-    "@arkade-taxi/client": "2.0.0"
+    "@arkade-taxi/client": "0.0.0"
   }
 }

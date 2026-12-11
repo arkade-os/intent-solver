@@ -27,7 +27,7 @@
   },
   "dependencies": {
     "@arkade-os/sdk": "0.5.21",
-    "@arkade-taxi/client": "2.0.0",
+    "@arkade-taxi/client": "0.0.0",
     "@hono/node-server": "^2.1.0",
     "@noble/curves": "^2.2.0",
     "@noble/hashes": "^2.0.0",
@@ -74,9 +74,9 @@
       "@foundry-rs/anvil"
     ],
     "overrides": {
-      "@arkade-taxi/client": "file:packages/solver-app/vendor/carrier/arkade-taxi-client-2.0.0-334ac8f2.tgz",
-      "@arkade-taxi/covenant": "file:packages/solver-app/vendor/carrier/arkade-taxi-covenant-2.0.0-334ac8f2.tgz",
-      "@arkade-taxi/protocol": "file:packages/solver-app/vendor/carrier/arkade-taxi-protocol-2.0.0-334ac8f2.tgz"
+      "@arkade-taxi/client": "file:packages/solver-app/vendor/carrier/arkade-taxi-client-0.0.0-7dd67bbf.tgz",
+      "@arkade-taxi/covenant": "file:packages/solver-app/vendor/carrier/arkade-taxi-covenant-0.0.0-7dd67bbf.tgz",
+      "@arkade-taxi/protocol": "file:packages/solver-app/vendor/carrier/arkade-taxi-protocol-0.0.0-7dd67bbf.tgz"
     }
   }
 }
