@@ -385,6 +385,10 @@ export class AssetRfqSwapService {
    */
   async quote(request: AssetRfqQuoteRequest): Promise<AssetRfqQuoteOutcome> {
     if (request.carrier?.mode !== 'recycle_receiver') return this.serialise(() => this.quoteInner(request))
+    // A carrier this solver cannot serve is refused by the queued turn alone, so an unsupported
+    // payload spends neither a Taxi read nor the requester's allowance.
+    const target = this.carrierTarget(request)
+    if (!target) return this.serialise(() => this.quoteInner(request, null))
     // Read off the queue so a slow payee Taxi stalls only this quote; id and rate first, against retry storms.
     if (await this.deps.store.findByRfqId(request.rfqId)) {
       return { accepted: false, reason: 'duplicate_swap', detail: 'rfq_id already names a negotiation' }
@@ -392,13 +396,13 @@ export class AssetRfqSwapService {
     if (request.requesterKey !== undefined && !this.quoteLimiter.take(request.requesterKey)) {
       return { accepted: false, reason: 'rate_limited' }
     }
-    const prefetched = await this.prefetchCarrier(request)
+    const prefetched = await this.prefetchCarrier(request, target)
     return this.serialise(() => this.quoteInner(request, prefetched))
   }
 
   private async quoteInner(
     request: AssetRfqQuoteRequest,
-    /** `null`: the prefetch ran and declined. `undefined`: there was no prefetch, so no allowance is spent yet. */
+    /** `null`: no Taxi read is coming, and no allowance was spent. `undefined`: no prefetch, so none is spent yet. */
     prefetched?: { carrier: CarrierRead; inventory?: ReceiveCarrierInventory | null } | null,
   ): Promise<AssetRfqQuoteOutcome> {
     const pair = parseAssetPair(request.pair)
@@ -1072,17 +1076,14 @@ export class AssetRfqSwapService {
     }
   }
 
-  /** For a payee-named Taxi only: the carrier read and its inventory, taken outside the queue. */
-  private async prefetchCarrier(
-    request: AssetRfqQuoteRequest,
-  ): Promise<{ carrier: CarrierRead; inventory?: ReceiveCarrierInventory | null } | null> {
+  /** The market and payout leg a payee-named read needs, or `null` where the queued turn refuses the request itself. */
+  private carrierTarget(request: AssetRfqQuoteRequest): { market: AssetRfqMarket; payout: AssetLeg } | null {
     const pair = parseAssetPair(request.pair)
     const market =
       pair &&
       this.markets.find(
         (m) => (pair.from === m.base && pair.to === m.quote) || (pair.from === m.quote && pair.to === m.base),
       )
-    // The queued turn refuses each of these itself.
     if (
       !pair ||
       !market ||
@@ -1091,9 +1092,17 @@ export class AssetRfqSwapService {
       request.contractVersion !== RFQ_ASSET_SWAP_DIRECTED_NONCE_V2
     )
       return null
-    const carrier = await this.resolveCarrier(request, market, pair.to)
+    return { market, payout: pair.to }
+  }
+
+  /** For a payee-named Taxi only: the carrier read and its inventory, taken outside the queue. */
+  private async prefetchCarrier(
+    request: AssetRfqQuoteRequest,
+    target: { market: AssetRfqMarket; payout: AssetLeg },
+  ): Promise<{ carrier: CarrierRead; inventory?: ReceiveCarrierInventory | null }> {
+    const carrier = await this.resolveCarrier(request, target.market, target.payout)
     if (!carrier.ok || !carrierSettled(carrier.terms)) return { carrier }
-    return { carrier, inventory: await this.carrierInventory(request, carrier.terms, pair.to) }
+    return { carrier, inventory: await this.carrierInventory(request, carrier.terms, target.payout) }
   }
 
   private async carrierFillInventory(

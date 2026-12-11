@@ -1644,6 +1644,30 @@ describe('carrier admission', () => {
     expect(await store.findByRfqId(RFQ_ID)).toBeNull()
   })
 
+  it('spends no quote allowance on a carrier direction it cannot serve', async () => {
+    const limiter = new RateLimiter(5, 60, () => 1_000)
+    const { service } = await harness({
+      quoteLimiter: limiter,
+      receiveCarrierQuotes: {
+        settle: vi.fn(),
+        reconcile: vi.fn(),
+        resolve: async () => quoteFor(),
+        available: async () => stock(),
+      },
+    })
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const outcome = await service.quote(
+        receiverRequest({
+          rfqId: attempt.toString(16).repeat(64).slice(0, 64),
+          pair: `arkade:${ASSET_A}->arkade:BTC`,
+          requesterKey: 'peer-1',
+        }),
+      )
+      expect(outcome).toMatchObject({ accepted: false, reason: 'unsupported_payload' })
+    }
+    expect(await service.quote(receiverRequest({ requesterKey: 'peer-1' }))).toMatchObject({ accepted: true })
+  })
+
   it("reads a carrier fill's inventory from the adapter, never the generic balance", async () => {
     const available = vi.fn(async () => stock())
     const balance = vi.fn(async () => new Map())
@@ -1710,14 +1734,13 @@ describe('carrier admission', () => {
     // Parks the queue, so the replace below is queued ahead of the carrier's turn.
     const parker = service.quote(request({ rfqId: 'b'.repeat(64), pair: `arkade:BTC->arkade:${ASSET_B}` }))
     const replacing = service.replaceMarkets([marketB, MARKET])
+    // Queued before this call returns, so its turn is behind the replace above without any latch.
     const quoting = service.quote(receiverRequest({ requesterKey: 'peer-1' }))
-    // Released only once the carrier request has spent its allowance and queued its turn behind the replace.
-    await vi.waitFor(() => expect(take).toHaveBeenCalledTimes(1))
     release()
 
     expect(await quoting).toMatchObject({ accepted: false, reason: 'unsupported_pair' })
     expect(resolve).not.toHaveBeenCalled()
-    expect(take).toHaveBeenCalledTimes(1)
+    expect(take).not.toHaveBeenCalled()
     await Promise.all([parker, replacing])
   })
 
