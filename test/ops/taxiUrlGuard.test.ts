@@ -284,12 +284,19 @@ describe('the pinned Taxi fetch', () => {
     const port = (target.address() as { port: number }).port
     const proxyPort = (proxy.address() as { port: number }).port
     const globalAgent = http.globalAgent
-    http.globalAgent = new http.Agent({ proxyEnv: { HTTP_PROXY: `http://127.0.0.1:${proxyPort}` } })
+    const replacement = new http.Agent({ proxyEnv: { HTTP_PROXY: `http://127.0.0.1:${proxyPort}` } })
+    const connect = vi.spyOn(replacement, 'createConnection')
+    http.globalAgent = replacement
     const pinnedFetch = createPinnedTaxiFetch(async () => [{ address: '127.0.0.1', family: 4 }])
     try {
       const reply = await pinnedFetch(`http://taxi.example:${port}/v1/info`)
       expect(await reply.text()).toBe('direct')
       expect(proxied).toEqual([])
+      expect(connect).not.toHaveBeenCalled()
+      await new Promise((resolve) =>
+        http.get(`http://127.0.0.1:${port}/`, (response) => response.resume().on('end', resolve)),
+      )
+      expect(connect).toHaveBeenCalled()
     } finally {
       http.globalAgent = globalAgent
       await new Promise<void>((resolve) => target.close(() => resolve()))
