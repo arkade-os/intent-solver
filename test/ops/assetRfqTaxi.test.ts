@@ -56,19 +56,23 @@ const reader = (
   reserved: string[] = [],
   live: () => Uint8Array = () => serverKey,
   assetRules: unknown[] = [],
+  budgets: (string | undefined)[] = [],
 ) =>
   createTaxiReceiveCarrierReader({
-    clientFor: () => ({
-      info: async () => ({ operatorKey: OPERATOR, assetRules }) as never,
-      getReceiveQuote: async (quoteId: string) =>
-        ({
-          quoteId,
-          state: 'quoted',
-          inputExpiryFloor: { kind: 'height', value: '1500' },
-          receiverFare: { currency: 'sats', units: '100' },
-        }) as never,
-      submitFill: vi.fn(),
-    }),
+    clientFor: (_url, budget) => {
+      budgets.push(budget)
+      return {
+        info: async () => ({ operatorKey: OPERATOR, assetRules }) as never,
+        getReceiveQuote: async (quoteId: string) =>
+          ({
+            quoteId,
+            state: 'quoted',
+            inputExpiryFloor: { kind: 'height', value: '1500' },
+            receiverFare: { currency: 'sats', units: '100' },
+          }) as never,
+        submitFill: vi.fn(),
+      }
+    },
     trust: {
       dustSats: 330n,
       vtxoMinAmount: 330n,
@@ -124,6 +128,14 @@ describe('the client a carrier host is reached through', () => {
     const funded = clientFor(named, 'fill')
     expect(carrierTaxiFor({ policy, clientFor })(row as never).fills).toBe(funded)
     expect(clientFor(named, 'quote')).not.toBe(funded)
+  })
+
+  it('is asked for by the reader on the POST budget when funded, and on the quote budget on admission', async () => {
+    const budgets: (string | undefined)[] = []
+    const read = reader([coin(1)], [], undefined, [], budgets)
+    await read.available(request({ admission: false }))
+    await read.available(request({ admission: true }))
+    expect(budgets).toEqual(['fill', 'quote'])
   })
 })
 
