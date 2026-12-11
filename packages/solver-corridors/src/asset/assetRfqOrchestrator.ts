@@ -167,8 +167,7 @@ export interface ReceiveCarrierQuotes {
   /** Re-reads the named quote and answers the inventory a carrier fill could spend, net of reservations. */
   available: (request: ReceiveCarrierQuoteRequest) => Promise<ReceiveCarrierInventory>
   settle: (row: AssetRfqSwapRow) => Promise<ReceiveCarrierSettleOutcome>
-  /** Settled only on verified transaction, deposit and quote evidence. Not read-only: an unproven
-   * `submitting` attempt can be replayed to its Taxi or cancelled by a conflict spend. */
+  /** Settles only on verified evidence, but may replay an unproven `submitting` attempt or cancel it by conflict. */
   reconcile: (row: AssetRfqSwapRow) => Promise<ReceiveCarrierReconcileOutcome>
 }
 
@@ -200,15 +199,12 @@ const carrierTermsMoved = (read: ReceiveCarrierInventory, priced: Extract<Carrie
   read.verified.inputExpiryFloor.kind !== priced.inputExpiryFloor.kind ||
   read.verified.inputExpiryFloor.value !== priced.inputExpiryFloor.value
 
-/** Fill time kept between `valid_until` and the Taxi quote's expiry, which the Taxi enforces at submit:
- * four 5 s round trips (settle's read, the fill request, the post-sign read, the submit) and 10 s of skew. */
+/** Fill time kept before the Taxi quote's expiry, enforced at submit: four 5 s round trips and 10 s of skew. */
 export const CARRIER_FILL_MARGIN_SECONDS = 30
 
-/** `@arkade-os/swap` 0.1.23 funds a carrier quote only until `min(valid_until, carrier expires_at,
- * receiver quote expiry) - 30`, so a carrier quote must outlive its funding window by that much. */
+/** swap 0.1.23 funds a carrier quote only until `min(valid_until, carrier expires_at, receiver expiry) - 30`. */
 export const WALLET_CARRIER_MARGIN_SECONDS = 30
 
-/** How long a carrier quote binds, for everything that must cover its whole life rather than the window. */
 export const carrierQuoteLifetimeSeconds = (fundingWindowSeconds: number): number =>
   fundingWindowSeconds + WALLET_CARRIER_MARGIN_SECONDS
 
@@ -245,8 +241,7 @@ export interface AssetRfqDeps {
    * the market for the whole window, so the window is the exposure.
    */
   quoteValiditySeconds: number
-  /** How long a wallet has to fund a CARRIER quote, which binds for this plus
-   * `WALLET_CARRIER_MARGIN_SECONDS` rather than for `quoteValiditySeconds`. */
+  /** A wallet's time to fund a CARRIER quote, which binds for this plus `WALLET_CARRIER_MARGIN_SECONDS`. */
   carrierFundingWindowSeconds: number
   /** The chain's dust floor. A rule, unlike the carrier, which is per market. */
   dustSats: bigint
@@ -390,8 +385,7 @@ export class AssetRfqSwapService {
    */
   async quote(request: AssetRfqQuoteRequest): Promise<AssetRfqQuoteOutcome> {
     if (request.carrier?.mode !== 'recycle_receiver') return this.serialise(() => this.quoteInner(request))
-    // The payee's own Taxi is read before the queue, so a slow one stalls only this quote; its id and
-    // rate are checked first so a retry storm cannot drive that traffic.
+    // Read off the queue so a slow payee Taxi stalls only this quote; id and rate first, against retry storms.
     if (await this.deps.store.findByRfqId(request.rfqId)) {
       return { accepted: false, reason: 'duplicate_swap', detail: 'rfq_id already names a negotiation' }
     }
@@ -463,8 +457,7 @@ export class AssetRfqSwapService {
       }
     }
 
-    // A market `replaceMarkets` added since the prefetch is not one this turn may serve: reading the
-    // payee's Taxi here would put that I/O in the shared queue and spend a second allowance.
+    // A market added since the prefetch: its Taxi read here would block the queue and spend a second allowance.
     if (prefetched === null) {
       return { accepted: false, reason: 'unsupported_pair', detail: 'the market for this pair arrived mid-request' }
     }
@@ -776,8 +769,7 @@ export class AssetRfqSwapService {
     }
     // BEFORE the float: the sweep releases off this queue, so a later `false` can answer a stale read.
     const unsent = await this.unsentAttempt(row).catch((error: unknown) => {
-      // An unreadable journal is an UNKNOWN pin, as `null` is for the inventory read below — never a
-      // reason to hold a row whose quote has lapsed, which `evaluateAssetFill` refuses ahead of any shortage.
+      // An UNKNOWN pin, as `null` is for the inventory read below: never a reason to hold a lapsed quote.
       this.deps.onError?.(row.id, error)
       return null
     })
