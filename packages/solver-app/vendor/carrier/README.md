@@ -10,12 +10,12 @@ own SDK and signs it through the solver's identity, so a second copy would hand 
 
 | Archive                                   | Source                                                           | sha256                                                             | sha512 (lockfile `integrity`)                                                                     |
 | ----------------------------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------- |
-| `arkade-taxi-client-0.0.0-7dd67bbf.tgz`   | ArkLabsHQ/arkade-taxi `7dd67bbfaa5ecd4b50254802940d674c4052a81b` | `43be3fd1f850c74fa1c82819cd5da0544c1868cdcc27040dadf5ec5579b127c0` | `sha512-Tb//RTGVByZz7H26FqROIvCAgPu8YRAdg+gc/nLMMQ+pNWUPmBkxAyNmxu76KmSCNF5hbQ3evefNlHCpRQhafQ==` |
-| `arkade-taxi-covenant-0.0.0-7dd67bbf.tgz` | ArkLabsHQ/arkade-taxi `7dd67bbfaa5ecd4b50254802940d674c4052a81b` | `b3a9749fc60bff2e16b67e3be50064adbd21e26cbbc6d9a8f276e91d09e4a314` | `sha512-jSfhdm6w+AT4e3qf88V4iKvQC0Cg6USqPMJ10hsqafZYN8GeUgfzOvMDIsmI3ywRCh/qi+DlpDSxJECz0625Ag==` |
-| `arkade-taxi-protocol-0.0.0-7dd67bbf.tgz` | ArkLabsHQ/arkade-taxi `7dd67bbfaa5ecd4b50254802940d674c4052a81b` | `799fa2417e9bf3b08567e1ac1304cfa1249aa16a6877466c027019e83dd85dd6` | `sha512-hEtYeJeH8TkgHnerjbRqRQWOTf5kpxv4TEZv5shVO/NY3E/g9CzZs/HggWYoVSHh4oP/5TNVT6m4tMrvO31a5g==` |
+| `arkade-taxi-client-0.0.0-a946f8ff.tgz`   | ArkLabsHQ/arkade-taxi `a946f8ff30802c7d00012383164cffe261b82742` | `43be3fd1f850c74fa1c82819cd5da0544c1868cdcc27040dadf5ec5579b127c0` | `sha512-Tb//RTGVByZz7H26FqROIvCAgPu8YRAdg+gc/nLMMQ+pNWUPmBkxAyNmxu76KmSCNF5hbQ3evefNlHCpRQhafQ==` |
+| `arkade-taxi-covenant-0.0.0-a946f8ff.tgz` | ArkLabsHQ/arkade-taxi `a946f8ff30802c7d00012383164cffe261b82742` | `852a4a0366421c48d0d463ea2e2ecceccc83d6216dc3b7da2d0c7721b768fc30` | `sha512-JrJJRjSMVz/9Iji6IJU/TmxWu/xW4nnQm3igovnMGWsGzFn7q/JuA7Bfk7H7QgqYuSjwrowXg8/bv3QmjYsgJw==` |
+| `arkade-taxi-protocol-0.0.0-a946f8ff.tgz` | ArkLabsHQ/arkade-taxi `a946f8ff30802c7d00012383164cffe261b82742` | `799fa2417e9bf3b08567e1ac1304cfa1249aa16a6877466c027019e83dd85dd6` | `sha512-hEtYeJeH8TkgHnerjbRqRQWOTf5kpxv4TEZv5shVO/NY3E/g9CzZs/HggWYoVSHh4oP/5TNVT6m4tMrvO31a5g==` |
 
-The Taxi commit is ArkLabsHQ/arkade-taxi main at #67, which carries Executor coins' operator key
-tweaks into the lockup. The Taxi has cut no release, so the packages are 0.0.0 and each file name
+The Taxi commit is ArkLabsHQ/arkade-taxi main at #70. It includes #64, which makes a covenant
+reclaim one Taxi-signed submission and so changes the covenant script. The Taxi has cut no release, so the packages are 0.0.0 and each file name
 carries the commit. The wallet (arkade-os/wallet#1058) vendors the same bytes, and its native lane
 fails when the two differ, so re-vendor both together.
 
@@ -30,12 +30,12 @@ Rebuild them from the Taxi commit, on Linux, since gzip records the OS in each a
 
 ```sh
 # in an arkade-taxi checkout
-mkdir out && git archive --format=tar 7dd67bbfaa5ecd4b50254802940d674c4052a81b |
+mkdir out && git archive --format=tar a946f8ff30802c7d00012383164cffe261b82742 |
   docker run --rm -i -v "$PWD/out:/out" node:24.22.2-bookworm bash -euo pipefail -c '
     mkdir /src && cd /src && tar -x && corepack enable
     pnpm install --frozen-lockfile && pnpm -r --filter "@arkade-taxi/client..." build
     for p in client covenant protocol; do (cd packages/$p && pnpm pack --pack-destination /out); done'
-# then add the -7dd67bbf suffix to each file name in out/, compare sha256 with the table,
+# then add the -a946f8ff suffix to each file name in out/, compare sha256 with the table,
 # and copy them into packages/solver-app/vendor/carrier/ of the solver checkout
 ```
 
