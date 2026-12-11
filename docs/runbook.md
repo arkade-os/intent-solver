@@ -1893,9 +1893,11 @@ relay up for the two-party RFQ.
 to itself. To run it, stand that group up as `.github/workflows/e2e.yml` does:
 build `arkade-taxi:regtest` from its `taxiRef`; start arkade-regtest at its
 `regtestRef` with `--env .env.taxi`, `ARKD_SESSION_DURATION=10` and profiles
-`emulator,nostr,taxi`; mint with `scripts/regtest-mint-asset.mjs 1000000 ARFQ`,
-then `scripts/regtest-settle.mjs`; and `pnpm build`, since the test spawns
-`packages/solver-app/dist/cli.js`. Then run `pnpm test:e2e assetRfqTaxi`.
+`emulator,nostr,taxi`; `pnpm build`, because both scripts below import
+`packages/solver-app/dist/config.js` and the test spawns
+`packages/solver-app/dist/cli.js`; then mint with
+`scripts/regtest-mint-asset.mjs 1000000 ARFQ`, then `scripts/regtest-settle.mjs`.
+Then run `pnpm test:e2e assetRfqTaxi`.
 `TAXI_URL` and `TAXI_ADMIN_URL` default to `http://localhost:8080` and `:8081`.
 
 `pnpm test` is `vitest run --exclude test/e2e`, so the unit suite is unaffected
