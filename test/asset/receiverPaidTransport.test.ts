@@ -54,16 +54,11 @@ const assertQuote = (validUntil: number, termsExpireAt: number) =>
   ).assertQuote(quote(validUntil, termsExpireAt))
 
 describe('the fill margin a receiver-paid quote must leave', () => {
-  it('is measured from the carrier terms when they expire before the descriptor', () => {
-    expect(() => assertQuote(1_490, 1_500)).toThrow('less than the fill margin')
+  it("accepts the solver's wire shape, whose carrier expiry equals valid_until", () => {
+    expect(assertQuote(1_570, 1_570)).toMatchObject({ expiresAt: 1_570 })
   })
 
-  it('is measured from the descriptor when it expires first', () => {
-    expect(() => assertQuote(1_590, 1_600)).toThrow('less than the fill margin')
-  })
-
-  it('accepts a quote that leaves exactly the margin against either expiry', () => {
-    expect(assertQuote(1_470, 1_500)).toMatchObject({ expiresAt: 1_500 })
-    expect(assertQuote(1_570, 1_600)).toMatchObject({ expiresAt: 1_600 })
+  it('refuses a quote that leaves the Taxi less than the margin before its quote expires', () => {
+    expect(() => assertQuote(1_571, 1_571)).toThrow('less than the fill margin')
   })
 })

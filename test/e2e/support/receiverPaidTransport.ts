@@ -52,8 +52,7 @@ export const receiverPaidTransport = (
     ) {
       throw new Error('receiver-paid carrier echo changes the promised whole-dust funding')
     }
-    // The earlier of the two: terms that expire before the descriptor are what the fill actually races.
-    if (quote.valid_until > Math.min(descriptor.expiresAt, terms.expiresAt) - CARRIER_FILL_MARGIN_SECONDS) {
+    if (quote.valid_until > descriptor.expiresAt - CARRIER_FILL_MARGIN_SECONDS) {
       throw new Error('receiver-paid quote leaves the Taxi less than the fill margin after funding')
     }
     if (
