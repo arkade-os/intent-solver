@@ -60,6 +60,7 @@ const watchLoopIn = (signals: EventEmitter, overrides: Record<string, unknown> =
     CORRIDORS: [],
     Date,
     AbortController,
+    AbortSignal,
     LockupWatcher: class {
       start() {}
       sync() {}
@@ -228,6 +229,32 @@ describe('the hot loop during a slow refund sweep or lifecycle pass', () => {
     )
     await vi.advanceTimersByTimeAsync(2_000)
     expect(settled).toBe(false)
+    blocked.resolve()
+    expect(String(await watching)).toContain('backend gone')
+  })
+
+  it('aborts the recovery sweep before draining a cadence whose stop is still pending', async () => {
+    const blocked = deferred()
+    let seen: AbortSignal | undefined
+    const sweep = vi.fn((opts?: { localOnly?: boolean; signal?: AbortSignal }) => {
+      if (!opts?.localOnly) seen = opts?.signal
+      return Promise.resolve()
+    })
+    const { services, tickHot, watch } = harness({
+      runFloatLifecycle: async () => {
+        await blocked.promise
+        return { failures: [] }
+      },
+    })
+    tickHot.mockRejectedValueOnce(new Error('backend gone'))
+    let settled = false
+    const watching = watch({ ...services, directFillRecovery: { sweep } }).then(
+      () => (settled = true),
+      (error: unknown) => ((settled = true), error),
+    )
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(settled).toBe(false)
+    expect(seen?.aborted).toBe(true)
     blocked.resolve()
     expect(String(await watching)).toContain('backend gone')
   })

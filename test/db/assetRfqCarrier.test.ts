@@ -252,6 +252,51 @@ describe('an asset RFQ carrier attempt', () => {
     await store.close()
   })
 
+  it('hands a terminal phase to the decoder unless the envelope carries what that phase needs', async () => {
+    const store = await AssetRfqSwapStore.open(':memory:', () => 1_000)
+    for (const id of ['h', 'i']) await filling(store, id, recycle)
+    await store.prepareCarrierAttempt('h', { inputs: [{ txid: 'aa'.repeat(32), vout: 0 }] })
+    const driver = rawDriver(store)
+    const txid = 'ab'.repeat(32)
+    const bound = { graph: 'g' }
+    const malformed = [
+      ['filled', { v: 1, phase: 'settled', snapshot: {} }],
+      ['filled', { v: 1, phase: 'settled', snapshot: {}, binding: bound }],
+      ['refused', { v: 1, phase: 'not_submitted', snapshot: 7 }],
+      ['refused', { v: 1, phase: 'not_submitted', snapshot: {}, binding: 7 }],
+      ['refused', { v: 1, phase: 'not_submitted', snapshot: {}, fill_txid: txid }],
+      ['refused', { v: 1, phase: 'cancelled', snapshot: {} }],
+      ['refused', { v: 1, phase: 'cancelled', snapshot: {}, binding: bound, fill_txid: txid }],
+      ['filled', { v: 1, phase: 'settled', snapshot: {}, binding: bound, fill_txid: txid.toUpperCase() }],
+      ['filled', { v: 1, phase: 'settled', snapshot: {}, binding: bound, fill_txid: 'ab'.repeat(31) }],
+    ] as const
+    for (const [state, envelope] of malformed) {
+      await driver.run(`UPDATE asset_rfq_swap SET state = ?, carrier_attempt = ? WHERE id = ?`, [
+        state,
+        JSON.stringify(envelope),
+        'i',
+      ])
+      expect((await driver.all(sql.unresolvedCarrierAttempts)).map(({ id }) => id)).toContain('i')
+      await expect(store.listUnresolvedCarrierAttempts()).rejects.toThrow('asset_rfq_swap row i')
+    }
+    const resolved = [
+      ['refused', { phase: 'not_submitted', snapshot: {} }],
+      ['refused', { phase: 'not_submitted', snapshot: {}, binding: bound }],
+      ['refused', { phase: 'cancelled', snapshot: {}, binding: bound }],
+      ['filled', { phase: 'settled', snapshot: {}, binding: bound, fillTxid: txid }],
+    ] as const satisfies readonly (readonly [string, CarrierAttempt])[]
+    for (const [state, attempt] of resolved) {
+      await driver.run(`UPDATE asset_rfq_swap SET state = ?, carrier_attempt = ? WHERE id = ?`, [
+        state,
+        encodeCarrierAttempt(attempt),
+        'i',
+      ])
+      expect((await driver.all(sql.unresolvedCarrierAttempts)).map(({ id }) => id)).not.toContain('i')
+      expect((await store.listUnresolvedCarrierAttempts()).records.map(({ row }) => row.id)).toEqual(['h'])
+    }
+    await store.close()
+  })
+
   it('refuses to start on a readable terminal checkpoint its row state contradicts', async () => {
     const store = await AssetRfqSwapStore.open(':memory:', () => 1_000)
     await filling(store, 'i', recycle)
