@@ -219,7 +219,7 @@ const cancelByConflict = async (coin: CarrierCoin) => {
       return answer
     },
     finalizeTx: (txid, checkpoints) => provider.finalizeTx(txid, checkpoints),
-    getPendingTxs: (intent) => provider.getPendingTxs(intent),
+    getPendingTxs: (intent) => (hidden ? Promise.resolve([]) : provider.getPendingTxs(intent)),
   }
   const clock = { now: due }
   let hidden: string | undefined
@@ -272,7 +272,7 @@ const cancelByConflict = async (coin: CarrierCoin) => {
   expect(conflict.checkpoint_txids).toContain(spent?.spentBy)
 
   hidden = conflict.txid
-  await pass().catch(() => undefined)
+  await expect(pass()).rejects.toThrow(`arkd accepted ${conflict.txid} but holds no pending copy of it`)
   hidden = undefined
   expect((await store.readCarrierAttempt(id))!.phase).toBe('cancelling')
   expect((await store.get(id)).state).toBe('filling')
