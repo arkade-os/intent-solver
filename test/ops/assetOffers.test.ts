@@ -817,6 +817,10 @@ describe('tickAll defers a fill the float cannot fund yet', () => {
     expect(deferred).toEqual([])
 
     readable = true
+    expect(await service.tickAll()).toBe(0)
+    expect(deferred.map((entry) => entry.id)).toEqual(['fill-1'])
+    expect(await store.findById('fill-1')).toMatchObject({ state: 'fillable', fillPhase: null })
+
     freeTheFloat()
     expect(await service.tickAll()).toBe(1)
     expect(await store.findById('fill-1')).toMatchObject({ state: 'filled', fillTxid: '0xfill' })

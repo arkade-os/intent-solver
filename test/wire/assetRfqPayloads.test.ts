@@ -236,6 +236,23 @@ describe('assetRfqQuotePayload', () => {
     })
   })
 
+  it('echoes the Taxi expiry when the Taxi quote lapses before the row', () => {
+    const terms = {
+      mode: 'recycle' as const,
+      quoteId: 'q-1',
+      physicalSats: 330n,
+      loanSats: 329n,
+      receiptSats: 1n,
+      serviceFareSats: 4n,
+      pricedSats: 5n,
+      expiresAt: 1_500,
+    }
+    const quote = assetRfqQuotePayload(row({ carrierTerms: terms }), RFQ_ID) as {
+      profile: { carrier: { expires_at: number } }
+    }
+    expect(quote.profile.carrier.expires_at).toBe(1_500)
+  })
+
   it('carries no carrier on a legacy quote, so its profile is unchanged', () => {
     const quote = assetRfqQuotePayload(row(), RFQ_ID) as { profile: Record<string, unknown> }
     expect(Object.keys(quote.profile)).toEqual(['offer_address', 'offer_pk_script'])

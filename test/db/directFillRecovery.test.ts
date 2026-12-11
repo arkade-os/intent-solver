@@ -117,7 +117,6 @@ for (const kind of ['public', 'rfq'] as const) {
         expect(await store.recoverDirectFill(proof, original)).toBe(true)
         expect(await store.recoverDirectFill(proof, original)).toBe(true)
         expect(await store.cancelDirectFill(proof, conflict)).toBe(false)
-        // The delivery is announced once even though the row keeps its stuck state.
         expect(store.onTransition).toHaveBeenCalledExactlyOnceWith({ id: proof.id, from: 'stuck', to: 'filled' })
         expect(await store.findById(proof.id)).toMatchObject({
           state: 'stuck',
