@@ -377,6 +377,20 @@ describe('park — the one lever that stops the sweep', () => {
     await expect(corridor.park('swap-1', '   ')).rejects.toThrow(/reason is required/)
   })
 
+  it('refuses to report a park that a sweep beat to stuck, since that row can still be reopened', async () => {
+    const { corridor, store } = await harness()
+    await corridor.quote(rfqRequest())
+    await store.transition('swap-1', 'quoted', 'funded', { deposit_txid: 'aa'.repeat(32), deposit_vout: 0 })
+    await store.transition('swap-1', 'funded', 'filling', { fill_phase: 'selecting' })
+    const operatorWrite = store.failByOperator.bind(store)
+    vi.spyOn(store, 'failByOperator').mockImplementation(async (id, from, why) => {
+      await store.fail(id, from, 'lost reply')
+      return operatorWrite(id, from, why)
+    })
+    await expect(corridor.park('swap-1', 'operator halted the market')).rejects.toThrow(/not operator-parked/)
+    expect(await store.get('swap-1')).toMatchObject({ state: 'stuck', failureReason: 'lost reply' })
+  })
+
   it('survives the no-send journal proof that repairs an automatic park', async () => {
     const { corridor, store } = await harness()
     await corridor.quote(rfqRequest())

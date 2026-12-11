@@ -48,6 +48,7 @@ import {
 import {
   EXPOSED,
   NON_TERMINAL,
+  OPERATOR_PARK,
   type AssetRfqSwapRow,
   type AssetRfqSwapState,
   type AssetRfqSwapStore,
@@ -207,13 +208,19 @@ export const assetRfqCorridor = (
   tick: (id) => service.tick(id),
   tickAll: async () => (await service.tickAll()).length,
   // Wrapped rather than prefixed before the call, so `parkVia` still validates the operator's raw text.
-  park: (id, reason) =>
-    parkVia(
+  park: async (id, reason) => {
+    const parked = await parkVia(
       { get: (swapId) => store.get(swapId), fail: (swapId, from, why) => store.failByOperator(swapId, from, why) },
       { live: NON_TERMINAL, parked: ASSET_RFQ_PARKED },
       id,
       reason,
-    ),
+    )
+    // A sweep that parked it first left no marker, so a no-send journal proof can still reopen the row.
+    if (parked.state === 'stuck' && !(await store.get(id)).failureReason?.startsWith(OPERATOR_PARK)) {
+      throw new Error(`swap ${id} went stuck on its own before the park was recorded, so it is not operator-parked`)
+    }
+    return parked
+  },
 })
 
 /**
