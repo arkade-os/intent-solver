@@ -62,6 +62,7 @@ const isPrivateIPv6 = (bare: string): boolean => {
   const first = parseInt(hextets[0] ?? '0', 16)
   if ((first & 0xfe00) === 0xfc00) return true // fc00::/7
   if ((first & 0xffc0) === 0xfe80) return true // fe80::/10
+  if ((first & 0xffc0) === 0xfec0) return true // fec0::/10
   if (full.startsWith('64:ff9b:1:') || full.startsWith('2002:') || full.startsWith('2001:0:')) return true
   if (!EMBEDDED_V4_PREFIXES.some((prefix) => full.startsWith(prefix))) return false
   const [hi = 0, lo = 0] = hextets.slice(6).map((hextet) => parseInt(hextet, 16))

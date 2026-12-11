@@ -54,6 +54,8 @@ describe('a request-named Taxi URL', () => {
     'http://[::]',
     'http://[fd00::1]',
     'http://[fe80::1]',
+    'http://[fec0::1]',
+    'http://[feff::1]',
     'http://[::ffff:127.0.0.1]',
     'http://[::a00:1]',
     'http://[::100]',
