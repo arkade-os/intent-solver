@@ -225,7 +225,7 @@ const watchUntilStopped = async (services: Services): Promise<void> => {
             watchSwaps(services, startSweep, controller.signal, {
               signal: draining.signal,
               drained: (drain) => drains.push(drain),
-            }),
+            }).finally(() => draining.abort()),
           signal: controller.signal,
           log,
           onCheckpoint: services.onBalanceCheckpoint,

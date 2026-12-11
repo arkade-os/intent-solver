@@ -437,6 +437,7 @@ describe('disabling the EVM send corridor', () => {
     vi.setSystemTime(1_800_000_000_000)
     const signals = new EventEmitter()
     const stalled = deferred()
+    const checkpoint = deferred()
     let seen: AbortSignal | undefined
     const sweep = vi.fn((opts?: { localOnly?: boolean; signal?: AbortSignal }) => {
       if (opts?.localOnly) return Promise.resolve()
@@ -467,6 +468,11 @@ describe('disabling the EVM send corridor', () => {
     }
     const watching = watchLoopIn(signals, {
       Error,
+      // Parks withBalanceCheckpoints in its own drain, which runs before the outer finally's.
+      recordBalanceCheckpoint: async () => {
+        await checkpoint.promise
+        return { totalSats: '0', decreases: [] }
+      },
       LockupWatcher: class {
         start() {
           if (!failing) throw new Error('watcher gone')
@@ -483,6 +489,9 @@ describe('disabling the EVM send corridor', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(sweep).toHaveBeenCalledTimes(2)
     expect(seen?.aborted).toBe(true)
+    expect(settled).toBe(false)
+    checkpoint.resolve()
+    await vi.advanceTimersByTimeAsync(0)
     expect(settled).toBe(false)
     stalled.resolve()
     expect(await outcome).toContain(failing ? 'corridor store gone' : 'watcher gone')
