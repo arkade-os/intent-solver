@@ -1668,6 +1668,37 @@ describe('carrier admission', () => {
     expect(await service.quote(receiverRequest({ requesterKey: 'peer-1' }))).toMatchObject({ accepted: true })
   })
 
+  it('refuses a quote once stopped, and finishes a prefetch admitted before the drain', async () => {
+    let release!: () => void
+    const parked = new Promise<void>((resolve) => (release = resolve))
+    const { service, store } = await harness({
+      receiveCarrierQuotes: {
+        settle: vi.fn(),
+        reconcile: vi.fn(),
+        resolve: async () => {
+          await parked
+          return quoteFor()
+        },
+        available: async () => stock(),
+      },
+    })
+    const quoting = service.quote(receiverRequest())
+    let stopped = false
+    const stopping = service.stop().then(() => {
+      stopped = true
+    })
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(stopped).toBe(false)
+    release()
+    expect(await quoting).toMatchObject({ accepted: true })
+    await stopping
+    expect(await service.quote(receiverRequest({ rfqId: 'c'.repeat(64) }))).toMatchObject({
+      accepted: false,
+      reason: 'price_unavailable',
+    })
+    expect(await store.findByRfqId('c'.repeat(64))).toBeNull()
+  })
+
   it("reads a carrier fill's inventory from the adapter, never the generic balance", async () => {
     const available = vi.fn(async () => stock())
     const balance = vi.fn(async () => new Map())

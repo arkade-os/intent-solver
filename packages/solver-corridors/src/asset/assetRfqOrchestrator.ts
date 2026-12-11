@@ -384,6 +384,23 @@ export class AssetRfqSwapService {
    * touching the network, and only then is a price fetched.
    */
   async quote(request: AssetRfqQuoteRequest): Promise<AssetRfqQuoteOutcome> {
+    // Joined by `stop()` like a tick: a payee-named prefetch resumes off the queue, and the stores
+    // close as that drain resolves. Nothing new is admitted behind it.
+    if (this.stopping) return { accepted: false, reason: 'price_unavailable', detail: 'the solver is stopping' }
+    const work = this.quoted(request)
+    const joined = work.then(
+      () => undefined,
+      () => undefined,
+    )
+    this.ticking.add(joined)
+    try {
+      return await work
+    } finally {
+      this.ticking.delete(joined)
+    }
+  }
+
+  private async quoted(request: AssetRfqQuoteRequest): Promise<AssetRfqQuoteOutcome> {
     if (request.carrier?.mode !== 'recycle_receiver') return this.serialise(() => this.quoteInner(request))
     // A carrier this solver cannot serve is refused by the queued turn alone, so an unsupported
     // payload spends neither a Taxi read nor the requester's allowance.
