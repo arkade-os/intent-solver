@@ -9,14 +9,14 @@ own SDK and signs it through the solver's identity, so a second copy would hand 
 
 | Archive                                   | Source                                                           | sha256                                                             | sha512 (lockfile `integrity`)                                                                     |
 | ----------------------------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------- |
-| `arkade-taxi-client-2.0.0-334ac8f2.tgz`   | ArkLabsHQ/arkade-taxi `334ac8f2ec698f46fe6c9b60b40c23cf15c63c7d` | `21782cf6ef2ff839e3e0d95849892c6216b973604c67c8e0b7fb824d96a6862d` | `sha512-TVyVZK0CfX5yeIyeR7F4mqAq2tkNQSFTADksnfydjG9Mc7qjNgnxQnpyQ1+IQUC5KSPtBekWVAbI57/l5/uh/Q==` |
-| `arkade-taxi-covenant-2.0.0-334ac8f2.tgz` | ArkLabsHQ/arkade-taxi `334ac8f2ec698f46fe6c9b60b40c23cf15c63c7d` | `437eed14e376a47106b41f12c4f687ba86d86a15059e959b9d62c4f0d962b748` | `sha512-aD2txKWhzjojoFcEF1rZ2AKtrzKWRBBq5aj1QgfNxP6B9DlgoDm8B/bT+CDCLnozYoY3MGjFOueqGQ6RIwDiCg==` |
-| `arkade-taxi-protocol-2.0.0-334ac8f2.tgz` | ArkLabsHQ/arkade-taxi `334ac8f2ec698f46fe6c9b60b40c23cf15c63c7d` | `48127e997af1fad1156c268f943b05e199bd1af922c473def57a06bb2cd6b2a6` | `sha512-KfB4emEXHogGnzsr77OizxnpjfZ92+QsbDNACnf0oRWiDUGvZT4Q0a/ByXx960sigPcPUyeEsEvAobrEHAcFsQ==` |
+| `arkade-taxi-client-0.0.0-7dd67bbf.tgz`   | ArkLabsHQ/arkade-taxi `7dd67bbfaa5ecd4b50254802940d674c4052a81b` | `43be3fd1f850c74fa1c82819cd5da0544c1868cdcc27040dadf5ec5579b127c0` | `sha512-Tb//RTGVByZz7H26FqROIvCAgPu8YRAdg+gc/nLMMQ+pNWUPmBkxAyNmxu76KmSCNF5hbQ3evefNlHCpRQhafQ==` |
+| `arkade-taxi-covenant-0.0.0-7dd67bbf.tgz` | ArkLabsHQ/arkade-taxi `7dd67bbfaa5ecd4b50254802940d674c4052a81b` | `b3a9749fc60bff2e16b67e3be50064adbd21e26cbbc6d9a8f276e91d09e4a314` | `sha512-jSfhdm6w+AT4e3qf88V4iKvQC0Cg6USqPMJ10hsqafZYN8GeUgfzOvMDIsmI3ywRCh/qi+DlpDSxJECz0625Ag==` |
+| `arkade-taxi-protocol-0.0.0-7dd67bbf.tgz` | ArkLabsHQ/arkade-taxi `7dd67bbfaa5ecd4b50254802940d674c4052a81b` | `799fa2417e9bf3b08567e1ac1304cfa1249aa16a6877466c027019e83dd85dd6` | `sha512-hEtYeJeH8TkgHnerjbRqRQWOTf5kpxv4TEZv5shVO/NY3E/g9CzZs/HggWYoVSHh4oP/5TNVT6m4tMrvO31a5g==` |
 
-The Taxi commit is the head of ArkLabsHQ/arkade-taxi#56 (`feat/native-signer`), which cuts 2.0.0 on
-arkd's native signer. These archives are provisional: once #56 merges they are rebuilt from its
-merge commit and swapped in, with the file names, the overrides and this table following. The Taxi
-repository has no tags.
+The Taxi commit is ArkLabsHQ/arkade-taxi main at #67, which carries Executor coins' operator key
+tweaks into the lockup. The Taxi has cut no release, so the packages are 0.0.0 and each file name
+carries the commit. The wallet (arkade-os/wallet#1058) vendors the same bytes, and its native lane
+fails when the two differ, so re-vendor both together.
 
 Check an archive:
 
@@ -25,15 +25,16 @@ sha256sum packages/solver-app/vendor/carrier/*.tgz
 for f in packages/solver-app/vendor/carrier/*.tgz; do echo "$f sha512-$(openssl dgst -sha512 -binary "$f" | openssl base64 -A)"; done   # compare with pnpm-lock.yaml
 ```
 
-Rebuild them from the Taxi commit:
+Rebuild them from the Taxi commit, on Linux, since gzip records the OS in each archive's header:
 
 ```sh
-git checkout 334ac8f2ec698f46fe6c9b60b40c23cf15c63c7d
-rm -rf packages/*/dist   # the library builds do not clean, so an older dist would be packed
-pnpm install --frozen-lockfile && pnpm -r build
-OUT=$(mktemp -d)   # absolute: each pack runs from inside its own package
-for p in client covenant protocol; do (cd packages/$p && pnpm pack --pack-destination "$OUT"); done
-# then add the -334ac8f2 suffix to each file name in $OUT, compare sha256 with the table,
+# in an arkade-taxi checkout
+mkdir out && git archive --format=tar 7dd67bbfaa5ecd4b50254802940d674c4052a81b |
+  docker run --rm -i -v "$PWD/out:/out" node:24.22.2-bookworm bash -euo pipefail -c '
+    mkdir /src && cd /src && tar -x && corepack enable
+    pnpm install --frozen-lockfile && pnpm -r --filter "@arkade-taxi/client..." build
+    for p in client covenant protocol; do (cd packages/$p && pnpm pack --pack-destination /out); done'
+# then add the -7dd67bbf suffix to each file name in out/, compare sha256 with the table,
 # and copy them into packages/solver-app/vendor/carrier/ of the solver checkout
 ```
 
