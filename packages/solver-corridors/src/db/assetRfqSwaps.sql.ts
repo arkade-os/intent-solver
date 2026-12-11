@@ -153,14 +153,29 @@ export const refuseCarrierAttempt = `UPDATE asset_rfq_swap SET carrier_attempt =
 export const refuseUnattemptedCarrierFill = `UPDATE asset_rfq_swap SET state = 'refused', failure_reason = ?, updated_at = ?
        WHERE id = ? AND state = 'filling' AND carrier_attempt IS NULL`
 
-const attemptPhase = `COALESCE(CASE WHEN json_valid(carrier_attempt)
-       THEN json_extract(carrier_attempt, '$.phase') END, '')`
-
-const attemptIsThisVersion = `CASE WHEN json_valid(carrier_attempt)
-       THEN json_type(carrier_attempt, '$.v') = 'integer' AND json_extract(carrier_attempt, '$.v') = 1 END`
+/**
+ * Every field the decoder demands of that phase, so an envelope it would refuse is
+ * never dropped here instead: boot must see it. One `json_valid` guard for the lot,
+ * since each `json_extract` below throws on text that is not JSON.
+ * @see db/carrierAttempt.ts — `assertBinding`, `assertFillTxid`, `detachJsonObject`
+ */
+const attemptIsResolved = `CASE WHEN json_valid(carrier_attempt) THEN
+       json_type(carrier_attempt, '$.v') = 'integer' AND json_extract(carrier_attempt, '$.v') = 1
+       AND json_type(carrier_attempt, '$.snapshot') = 'object'
+       AND CASE json_extract(carrier_attempt, '$.phase')
+       WHEN 'not_submitted' THEN state = 'refused'
+       AND COALESCE(json_type(carrier_attempt, '$.binding'), 'object') = 'object'
+       AND json_type(carrier_attempt, '$.fill_txid') IS NULL
+       WHEN 'cancelled' THEN state = 'refused'
+       AND json_type(carrier_attempt, '$.binding') = 'object'
+       AND json_type(carrier_attempt, '$.fill_txid') IS NULL
+       WHEN 'settled' THEN state = 'filled'
+       AND json_type(carrier_attempt, '$.binding') = 'object'
+       AND json_type(carrier_attempt, '$.fill_txid') = 'text'
+       AND length(json_extract(carrier_attempt, '$.fill_txid')) = 64
+       AND json_extract(carrier_attempt, '$.fill_txid') NOT GLOB '*[^0-9a-f]*'
+       ELSE 0 END END`
 
 export const unresolvedCarrierAttempts = `SELECT * FROM asset_rfq_swap WHERE carrier_attempt IS NOT NULL
-       AND NOT COALESCE(${attemptIsThisVersion}
-       AND ((${attemptPhase} IN ('not_submitted', 'cancelled') AND state = 'refused')
-       OR (${attemptPhase} = 'settled' AND state = 'filled')), 0)
+       AND NOT COALESCE(${attemptIsResolved}, 0)
        ORDER BY created_at ASC, id ASC`
