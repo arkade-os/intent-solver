@@ -253,16 +253,19 @@ describe('the pinned Taxi fetch', () => {
     })
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
     const port = (server.address() as { port: number }).port
-    // 192.0.2.1 is TEST-NET-1, so the first answer can only ever fail to connect.
     const pinnedFetch = createPinnedTaxiFetch(async () => [
-      { address: '192.0.2.1', family: 4 },
+      { address: '127.0.0.2', family: 4 },
       { address: '127.0.0.1', family: 4 },
     ])
+    const { getDefaultAutoSelectFamily, setDefaultAutoSelectFamily } = await import('node:net')
+    const processDefault = getDefaultAutoSelectFamily()
+    setDefaultAutoSelectFamily(false)
     try {
       const reply = await pinnedFetch(`http://taxi.example:${port}/v1/fills`, { method: 'POST', body: 'signed' })
       expect(await reply.json()).toEqual({ ok: true })
       expect(bodies).toEqual(['signed'])
     } finally {
+      setDefaultAutoSelectFamily(processDefault)
       await new Promise<void>((resolve) => server.close(() => resolve()))
     }
   })

@@ -122,6 +122,7 @@ export const createPinnedTaxiFetch =
         // node:http never decodes, and these bytes become the `Response` as they arrive.
         headers: { ...Object.fromEntries(target.headers), 'accept-encoding': 'identity' },
         lookup,
+        autoSelectFamily: true,
         signal: target.signal,
       }
       const outgoing = send(url, options, (incoming) => {
@@ -228,7 +229,7 @@ export const guardedTaxiFetch =
     const target = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
     const host = stripRootDot(new URL(target).hostname)
     // Probed before either charge, so a global refusal does not also spend this host's window.
-    if (!limiter.peek(host)) throw new TaxiRateLimitedError(`taxi host is rate-limited: ${host}`)
+    if (!limiter.hasRoom(host)) throw new TaxiRateLimitedError(`taxi host is rate-limited: ${host}`)
     if (options.global && !options.global.take('*')) {
       throw new TaxiRateLimitedError('taxi quote reads are rate-limited across every host')
     }
