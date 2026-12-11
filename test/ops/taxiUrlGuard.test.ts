@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { lookup } from 'node:dns/promises'
-import type { Socket } from 'node:net'
+import { createConnection, type Socket } from 'node:net'
 import { RateLimiter } from '@arkade-os/solver-core/core/rateLimit.js'
 import {
   createPinnedTaxiFetch,
@@ -271,7 +271,7 @@ describe('the pinned Taxi fetch', () => {
     }
   })
 
-  it('connects directly even when the global agent is set to proxy', async () => {
+  it('connects directly even when the global agent, and any new agent of its class, proxies', async () => {
     const http = (await import('node:http')).default
     const target = http.createServer((_request, response) => response.end('direct'))
     const proxied: string[] = []
@@ -283,20 +283,22 @@ describe('the pinned Taxi fetch', () => {
     await new Promise<void>((resolve) => proxy.listen(0, '127.0.0.1', resolve))
     const port = (target.address() as { port: number }).port
     const proxyPort = (proxy.address() as { port: number }).port
+    class Proxying extends http.Agent {
+      override createConnection() {
+        return createConnection({ host: '127.0.0.1', port: proxyPort })
+      }
+    }
     const globalAgent = http.globalAgent
-    const replacement = new http.Agent({ proxyEnv: { HTTP_PROXY: `http://127.0.0.1:${proxyPort}` } })
-    const connect = vi.spyOn(replacement, 'createConnection')
-    http.globalAgent = replacement
+    http.globalAgent = new Proxying()
     const pinnedFetch = createPinnedTaxiFetch(async () => [{ address: '127.0.0.1', family: 4 }])
     try {
       const reply = await pinnedFetch(`http://taxi.example:${port}/v1/info`)
       expect(await reply.text()).toBe('direct')
       expect(proxied).toEqual([])
-      expect(connect).not.toHaveBeenCalled()
       await new Promise((resolve) =>
         http.get(`http://127.0.0.1:${port}/`, (response) => response.resume().on('end', resolve)),
       )
-      expect(connect).toHaveBeenCalled()
+      expect(proxied).toEqual(['/'])
     } finally {
       http.globalAgent = globalAgent
       await new Promise<void>((resolve) => target.close(() => resolve()))

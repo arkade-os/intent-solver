@@ -1,8 +1,8 @@
 // SSRF hygiene for a Taxi URL a request names: stricter than operatorUrlFromEnv, which trusts what the operator typed.
 
 import { lookup } from 'node:dns/promises'
-import { request as httpRequest, type IncomingHttpHeaders } from 'node:http'
-import { request as httpsRequest } from 'node:https'
+import { Agent as HttpAgent, request as httpRequest, type IncomingHttpHeaders } from 'node:http'
+import { Agent as HttpsAgent, request as httpsRequest } from 'node:https'
 import type { LookupFunction } from 'node:net'
 import { Readable } from 'node:stream'
 import { RateLimiter } from '@arkade-os/solver-core/core/rateLimit.js'
@@ -121,15 +121,16 @@ export const createPinnedTaxiFetch =
     }
     const body = target.body === null ? undefined : Buffer.from(await target.arrayBuffer())
     return new Promise<Response>((settle, reject) => {
-      const send = url.protocol === 'https:' ? httpsRequest : httpRequest
+      const secure = url.protocol === 'https:'
+      const send = secure ? httpsRequest : httpRequest
       const options = {
         method: target.method,
         // node:http never decodes, and these bytes become the `Response` as they arrive.
         headers: { ...Object.fromEntries(target.headers), 'accept-encoding': 'identity' },
         lookup,
         autoSelectFamily: true,
-        // A proxying global agent would tunnel by name and never connect to the pinned address.
-        agent: false,
+        // Not `agent: false`, which builds a new agent of the global agent's class: a proxying one tunnels by name.
+        agent: secure ? new HttpsAgent() : new HttpAgent(),
         signal: target.signal,
       }
       const outgoing = send(url, options, (incoming) => {
