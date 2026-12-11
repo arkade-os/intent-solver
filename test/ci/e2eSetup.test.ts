@@ -1,9 +1,10 @@
 import { describe, it, expect, vi } from 'vitest'
-import { openArkadeBefore, type E2eArkade } from '../e2e/support/stack.js'
+import { openArkadeBefore, shutdownHarness, type E2eArkade } from '../e2e/support/stack.js'
 
 /**
- * The setup guard an e2e `beforeAll` depends on, tested under `test/` rather than `test/e2e/` —
- * like `e2eGroups.test.ts` — so the merge gate runs it without standing a stack up.
+ * The suite-lifecycle guards an e2e `beforeAll` and `afterAll` depend on, tested under `test/`
+ * rather than `test/e2e/` — like `e2eGroups.test.ts` — so the merge gate runs them without
+ * standing a stack up.
  */
 describe('a context opened against a setup deadline', () => {
   const context = () => {
@@ -22,5 +23,29 @@ describe('a context opened against a setup deadline', () => {
     const expired = AbortSignal.abort(new Error('setup gave up'))
     await expect(openArkadeBefore(expired, async () => opened)).rejects.toThrow('setup gave up')
     expect(close).toHaveBeenCalledOnce()
+  })
+})
+
+describe('a corridor harness torn down', () => {
+  it('closes the store only once ingress has stopped and the service has drained', async () => {
+    const order: string[] = []
+    let drained = false
+    await shutdownHarness({
+      ingress: { stop: async () => void order.push('ingress') },
+      service: {
+        stop: async () => {
+          await Promise.resolve()
+          drained = true
+          order.push('service')
+        },
+      },
+      store: {
+        close: async () => {
+          expect(drained, 'a detached recovery read would land on closed SQLite').toBe(true)
+          order.push('store')
+        },
+      },
+    })
+    expect(order).toEqual(['ingress', 'service', 'store'])
   })
 })

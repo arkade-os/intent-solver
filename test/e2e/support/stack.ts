@@ -161,6 +161,23 @@ export const openArkadeBefore = async (
 }
 
 /**
+ * Tear a corridor harness down in the one order that is safe.
+ *
+ * Recovery can start a detached read whose journal is already empty, so a final poll does not
+ * establish that cleanup is safe. Stopping ingress refuses new work, the service's own drain waits
+ * for what is already running, and only then can the store close under it.
+ */
+export const shutdownHarness = async (parts: {
+  ingress: { stop(): Promise<void> }
+  service: { stop(): Promise<void> }
+  store: { close(): Promise<void> }
+}): Promise<void> => {
+  await parts.ingress.stop()
+  await parts.service.stop()
+  await parts.store.close()
+}
+
+/**
  * Refuse to start a swap the wallet cannot pay for, with the fix in the message.
  *
  * A regtest Arkade wallet goes unspendable on its own over time — vtxos age
