@@ -899,6 +899,48 @@ describe('a fill the float cannot fund yet', () => {
       failureReason: 'not filled: insufficient_inventory',
     })
   })
+
+  const unreadableJournal = async () => {
+    throw new Error('the direct-fill journal could not be read')
+  }
+
+  it('refuses a lapsed quote the journal could not be read for', async () => {
+    const errors: unknown[] = []
+    const { service, store, tick } = await funded({
+      unsentDirectFill: unreadableJournal,
+      onError: (_id, error) => void errors.push(error),
+    })
+    tick(1_031)
+    await service.tick('swap-1')
+    expect(await store.get('swap-1')).toMatchObject({ state: 'refused', failureReason: 'not filled: quote_expired' })
+    expect(errors.map((error) => (error as Error).message)).toEqual(['the direct-fill journal could not be read'])
+  })
+
+  it('spends nothing against a journal it could not read, and reports why', async () => {
+    const errors: unknown[] = []
+    const { service, store, settled } = await funded({
+      unsentDirectFill: unreadableJournal,
+      onError: (_id, error) => void errors.push(error),
+    })
+    await service.tick('swap-1')
+    expect(settled).toEqual([])
+    expect(await store.get('swap-1')).toMatchObject({ state: 'funded', failureReason: null })
+    expect(errors.map((error) => (error as Error).message)).toEqual(['the direct-fill journal could not be read'])
+  })
+
+  it('defers a shortage while the journal is unreadable, rather than refusing on a pin it cannot see', async () => {
+    let short = false
+    const errors: unknown[] = []
+    const { service, store } = await funded({
+      balance: async () => new Map([[ASSET_A, short ? 0n : 10n ** 18n]]),
+      unsentDirectFill: unreadableJournal,
+      onError: (_id, error) => void errors.push(error),
+    })
+    short = true
+    await service.tick('swap-1')
+    expect(await store.get('swap-1')).toMatchObject({ state: 'funded', failureReason: null })
+    expect(errors.map((error) => (error as Error).message)).toEqual(['the direct-fill journal could not be read'])
+  })
 })
 
 describe('tickAll — the periodic pass', () => {

@@ -757,7 +757,12 @@ export class AssetRfqSwapService {
       return
     }
     // BEFORE the float: the sweep releases off this queue, so a later `false` can answer a stale read.
-    const unsent = await this.unsentAttempt(row)
+    const unsent = await this.unsentAttempt(row).catch((error: unknown) => {
+      // An unreadable journal is an UNKNOWN pin, as `null` is for the inventory read below — never a
+      // reason to hold a row whose quote has lapsed, which `evaluateAssetFill` refuses ahead of any shortage.
+      this.deps.onError?.(row.id, error)
+      return null
+    })
     const [deposit, available] = await Promise.all([
       this.findDeposit(row),
       carrier ? this.carrierFillInventory(row, carrier) : this.deps.balance(),
@@ -776,10 +781,12 @@ export class AssetRfqSwapService {
       // Nothing has been submitted, so every refusal here is clean: the row
       // ends `refused` and the client's deposit — which was never ours —
       // remains its own to reclaim with `cancel`.
-      if (decision.reason === 'insufficient_inventory' && (available === null || unsent)) return
+      if (decision.reason === 'insufficient_inventory' && (available === null || unsent !== false)) return
       await this.deps.store.fail(row.id, 'funded', `not filled: ${decision.reason}`)
       return
     }
+    // Nothing is spent against a journal that could not be read, and `validUntil` ends the waiting.
+    if (unsent === null) return
 
     // AFTER the fill decision, BEFORE the CAS. The TO leg is what the solver pays,
     // and `decision.fill` is false past `validUntil`, so a hold still terminates.
