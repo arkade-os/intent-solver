@@ -377,7 +377,20 @@ export const createTaxiReceiveCarrierSettler = (deps: TaxiCarrierSettleDeps): Pi
       }
       await taxi.fills.submitFill(submission)
     } catch (error) {
-      if (mayHaveWritten && !liable) await releaseIfProvenNeverSubmitted(deps, pin, messageOf(error))
+      if (mayHaveWritten && !liable) {
+        // A readback that cannot complete proves nothing was sent, so the pin stays held — and the
+        // failure that brought us here is still the one the caller has to act on.
+        const cleanup = await releaseIfProvenNeverSubmitted(deps, pin, messageOf(error)).then(
+          () => null,
+          (failure: unknown) => ({ failure }),
+        )
+        if (cleanup) {
+          throw new AggregateError(
+            [error, cleanup.failure],
+            `${messageOf(error)}; its cleanup read also failed: ${messageOf(cleanup.failure)}`,
+          )
+        }
+      }
       if (expired && latched) await resolveExpiredNeverSent(deps, pin, latched, messageOf(error))
       if (liable && !expired && !answeredAmbiguous(error)) deps.unanswered?.add(row.id)
       throw error
