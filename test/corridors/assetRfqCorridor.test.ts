@@ -391,6 +391,25 @@ describe('park — the one lever that stops the sweep', () => {
     expect(await store.get('swap-1')).toMatchObject({ state: 'stuck', failureReason: 'lost reply' })
   })
 
+  it('reports a park its own write recorded, even once recovery has rewritten the reason', async () => {
+    const { corridor, store } = await harness()
+    await corridor.quote(rfqRequest())
+    await store.transition('swap-1', 'quoted', 'funded', { deposit_txid: 'aa'.repeat(32), deposit_vout: 0 })
+    await store.transition('swap-1', 'funded', 'filling', { fill_phase: 'selecting' })
+    const operatorWrite = store.failByOperator.bind(store)
+    const read = store.get.bind(store)
+    let written = false
+    vi.spyOn(store, 'failByOperator').mockImplementation(async (id, from, why) => {
+      written = await operatorWrite(id, from, why)
+      return written
+    })
+    vi.spyOn(store, 'get').mockImplementation(async (id) => {
+      const row = await read(id)
+      return written ? { ...row, failureReason: 'direct fill recovered as bb after swap-2 took its offer script' } : row
+    })
+    await expect(corridor.park('swap-1', 'operator halted the market')).resolves.toEqual({ state: 'stuck' })
+  })
+
   it('survives the no-send journal proof that repairs an automatic park', async () => {
     const { corridor, store } = await harness()
     await corridor.quote(rfqRequest())
