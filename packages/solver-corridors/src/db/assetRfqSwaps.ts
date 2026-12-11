@@ -90,6 +90,16 @@ export interface AssetRfqCarrierTerms {
 
 export const NON_TERMINAL: readonly AssetRfqSwapState[] = AssetRfqMachine.live
 export const EXPOSED: readonly AssetRfqSwapState[] = AssetRfqMachine.exposed
+
+/** `stuck` under this prefix is a DECISION, not an unknown outcome. @see AssetRfqSwapStore.failByOperator */
+export const OPERATOR_PARK = 'operator park: '
+
+const withoutOperatorPark = (reason: string): string => {
+  let bare = reason
+  while (bare.startsWith(OPERATOR_PARK)) bare = bare.slice(OPERATOR_PARK.length)
+  return bare
+}
+
 const LEGACY_DIRECTED_QUOTE = sql.legacyDirectedQuote(RFQ_ASSET_SWAP_DIRECTED)
 
 /**
@@ -671,6 +681,8 @@ export class AssetRfqSwapStore extends BaseSwapStore<AssetRfqSwapRow, AssetRfqSw
       }
       if (row.state === 'filling' && row.fillPhase === 'submitting') return 'blocked'
       if (row.state !== 'stuck' || row.fillTxid !== null) return 'unneeded'
+      // A decision, not an outcome this proof disproves. `unneeded` so the attempt is still acknowledged.
+      if (row.failureReason?.startsWith(OPERATOR_PARK)) return 'unneeded'
       // A carrier fill answers through its own adapter, and a successor holding the script keeps it.
       const carrier = await this.driver.get<Raw>(sql.carrierAttemptById, [proof.id])
       if (carrier?.carrier_attempt != null || (await this.findLiveByOfferScript(row.offerPkScript))) return 'unneeded'
@@ -690,6 +702,8 @@ export class AssetRfqSwapStore extends BaseSwapStore<AssetRfqSwapRow, AssetRfqSw
       proof.depositTxid,
       proof.depositVout,
       proof.offerPkScript,
+      OPERATOR_PARK.length,
+      OPERATOR_PARK,
     ])
     if (result.changes !== 1) return false
     await this.recordEvent(proof.id, 'stuck', 'funded', null)
@@ -761,6 +775,16 @@ export class AssetRfqSwapStore extends BaseSwapStore<AssetRfqSwapRow, AssetRfqSw
   }
 
   override async fail(id: string, from: AssetRfqSwapState, reason: string): Promise<boolean> {
+    return this.failWith(id, from, withoutOperatorPark(reason))
+  }
+
+  /** Marked so the direct-fill journal cannot walk it back. The marker's only writer: `fail` strips
+   * it, so neither free operator text nor an error message can impersonate the other kind of park. */
+  async failByOperator(id: string, from: AssetRfqSwapState, reason: string): Promise<boolean> {
+    return this.failWith(id, from, `${OPERATOR_PARK}${withoutOperatorPark(reason)}`)
+  }
+
+  private async failWith(id: string, from: AssetRfqSwapState, reason: string): Promise<boolean> {
     if (!NON_TERMINAL.includes(from)) {
       throw new Error(`fail() cannot act on ${from}: it is terminal, so there is nothing left to fail`)
     }

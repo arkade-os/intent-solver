@@ -206,7 +206,14 @@ export const assetRfqCorridor = (
   quote: (payload, options) => respondToAssetRfqRequest(service, descriptor.pair, payload, options),
   tick: (id) => service.tick(id),
   tickAll: async () => (await service.tickAll()).length,
-  park: (id, reason) => parkVia(store, { live: NON_TERMINAL, parked: ASSET_RFQ_PARKED }, id, reason),
+  // Wrapped rather than prefixed before the call, so `parkVia` still validates the operator's raw text.
+  park: (id, reason) =>
+    parkVia(
+      { get: (swapId) => store.get(swapId), fail: (swapId, from, why) => store.failByOperator(swapId, from, why) },
+      { live: NON_TERMINAL, parked: ASSET_RFQ_PARKED },
+      id,
+      reason,
+    ),
 })
 
 /**

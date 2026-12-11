@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve, dirname, basename } from 'node:path'
 import { OfferFillStore, RETRIES_EXHAUSTED } from '@arkade-os/solver-corridors/db/offerFills.js'
-import { AssetRfqSwapStore } from '@arkade-os/solver-corridors/db/assetRfqSwaps.js'
+import { AssetRfqSwapStore, OPERATOR_PARK } from '@arkade-os/solver-corridors/db/assetRfqSwaps.js'
 import { betterSqliteDriver, type SqlDriver } from '@arkade-os/solver-corridors/db/driver.js'
 import { OFFER_CONTRACT_V1 } from '@arkade-os/solver-core/core/offerContract.js'
 
@@ -198,6 +198,75 @@ for (const kind of ['public', 'rfq'] as const) {
             failureReason: parked,
           })
         }))
+    if (kind === 'rfq')
+      describe('an operator park, which no no-send proof may walk back', () => {
+        const parked = async (store: AssetRfqSwapStore, driver: SqlDriver, reason: string) => {
+          await driver.run(`UPDATE asset_rfq_swap SET fill_phase = 'selecting' WHERE id = ?`, [proof.id])
+          expect(await store.markSubmitting(proof.id)).toBe(true)
+          expect(await store.failByOperator(proof.id, 'filling', reason)).toBe(true)
+        }
+
+        it('keeps the row stuck under the operator reason, and still frees the attempt', () =>
+          fixture(async (store, driver) => {
+            await parked(store as AssetRfqSwapStore, driver, 'halted by treasury')
+            expect(await store.revertDirectFill(proof)).toBe('unneeded')
+            expect(await store.findById(proof.id)).toMatchObject({
+              state: 'stuck',
+              fillTxid: null,
+              failureReason: `${OPERATOR_PARK}halted by treasury`,
+            })
+          }))
+
+        it('refuses the repair under the lock even where the read missed the marker', () =>
+          fixture(async (store, driver) => {
+            await parked(store as AssetRfqSwapStore, driver, 'halted by treasury')
+            const stale = await store.findById(proof.id)
+            const spy = vi.spyOn(store, 'findById').mockResolvedValue({ ...stale!, failureReason: 'lost reply' })
+            expect(await store.revertDirectFill(proof)).toBe('blocked')
+            spy.mockRestore()
+            expect(await store.findById(proof.id)).toMatchObject({
+              state: 'stuck',
+              failureReason: stale!.failureReason,
+            })
+          }))
+
+        it('cannot be forged by an automatic reason wearing the marker', () =>
+          fixture(async (store, driver) => {
+            await driver.run(`UPDATE asset_rfq_swap SET fill_phase = 'selecting' WHERE id = ?`, [proof.id])
+            expect(await store.markSubmitting(proof.id)).toBe(true)
+            await store.fail(proof.id, 'filling', `${OPERATOR_PARK}arkd said ${OPERATOR_PARK}no`)
+            expect(await store.findById(proof.id)).toMatchObject({
+              failureReason: `arkd said ${OPERATOR_PARK}no`,
+            })
+            expect(await store.revertDirectFill(proof)).toBe('reverted')
+            expect(await store.findById(proof.id)).toMatchObject({ state: 'funded', failureReason: null })
+          }))
+
+        it('marks an operator reason that already wears the marker exactly once', () =>
+          fixture(async (store, driver) => {
+            await parked(store as AssetRfqSwapStore, driver, `${OPERATOR_PARK}halted`)
+            expect(await store.findById(proof.id)).toMatchObject({ failureReason: `${OPERATOR_PARK}halted` })
+            expect(await store.revertDirectFill(proof)).toBe('unneeded')
+          }))
+
+        // The park stops the sweep driving the row; it never hides what the in-flight attempt did.
+        it('still records a fill that landed on the parked row', () =>
+          fixture(async (store, driver) => {
+            await parked(store as AssetRfqSwapStore, driver, 'halted by treasury')
+            expect(await store.recoverDirectFill(proof, original)).toBe(true)
+            expect(await store.findById(proof.id)).toMatchObject({ state: 'filled', fillTxid: original })
+          }))
+
+        it('still records a confirmed conflict against the parked row', () =>
+          fixture(async (store, driver) => {
+            await parked(store as AssetRfqSwapStore, driver, 'halted by treasury')
+            expect(await store.cancelDirectFill(proof, conflict)).toBe(true)
+            expect(await store.findById(proof.id)).toMatchObject({
+              state: 'refused',
+              failureReason: `direct fill cancelled by confirmed conflict ${conflict}`,
+            })
+          }))
+      })
 
     it('leaves a parked parent whose deposit a later row now holds', () =>
       fixture(async (store, driver) => {
