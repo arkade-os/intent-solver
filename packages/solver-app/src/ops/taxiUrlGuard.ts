@@ -9,7 +9,6 @@ import { RateLimiter } from '@arkade-os/solver-core/core/rateLimit.js'
 
 export interface TaxiUrlPolicy {
   isMainnet: boolean
-  /** TAXI_RECEIVER_ALLOW_PRIVATE — read at the composition root, never here. */
   allowPrivate: boolean
 }
 
@@ -102,8 +101,7 @@ const headersOf = (raw: IncomingHttpHeaders): Headers => {
   return headers
 }
 
-/** Connects to the address `pin` vetted, so a name cannot resolve public for the check and private for
- * the connection. Over node:http(s) because the built-in fetch takes no lookup. */
+/** Connects to the address `pin` vetted, closing DNS rebinding; node:http(s) since built-in fetch takes no lookup. */
 export const createPinnedTaxiFetch =
   (
     pin: (host: string) => Promise<readonly { address: string; family: number }[]> = (host) => publicTaxiAddress(host),
@@ -230,7 +228,6 @@ export const guardedTaxiFetch =
   (
     base: typeof fetch,
     limiter: RateLimiter,
-    /** `global` is one budget across every host, spent only once the host's own allowed the request. */
     options: { timeoutMs?: number; global?: RateLimiter } = {},
   ): typeof fetch =>
   async (input, init) => {

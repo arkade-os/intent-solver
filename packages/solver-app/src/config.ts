@@ -333,7 +333,6 @@ export interface Config {
    * seconds".
    */
   assetQuoteValiditySeconds: number
-  /** A wallet's seconds to fund a CARRIER quote, which binds for this plus swap 0.1.23's own 30 s. */
   assetCarrierFundingWindowSeconds: number
   /**
    * Whether `lightning:BTC->arkade:BTC` may be served when the solver's own

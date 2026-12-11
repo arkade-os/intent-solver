@@ -1088,6 +1088,12 @@ outcome explains. `failure_reason` says which:
 The deadline falls 900 to 930 seconds after the attempt's `valid_until`, which
 is never more than 30 seconds past the row's own.
 
+Reconciliation judges only an attempt the indexer shows whole. If the indexer
+returns no record for a pinned input, or reports one spent or swept without
+naming its spender, the row stays in `filling` with every pin held, even when
+another input already shows a foreign spender. Each pass checks again, and the
+row moves once the indexer returns every input.
+
 What holds after that:
 
 - **Nothing retries the row and nothing releases its pins.** The attempt stays
