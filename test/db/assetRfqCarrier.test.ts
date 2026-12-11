@@ -228,6 +228,45 @@ describe('an asset RFQ carrier attempt', () => {
     await store.close()
   })
 
+  it('hands a terminal phase to the decoder unless the envelope is one this build wrote', async () => {
+    const store = await AssetRfqSwapStore.open(':memory:', () => 1_000)
+    for (const id of ['h', 'i']) await filling(store, id, recycle)
+    await store.prepareCarrierAttempt('h', { inputs: [{ txid: 'aa'.repeat(32), vout: 0 }] })
+    const driver = rawDriver(store)
+    const foreign = [
+      ['filling', { v: 2, phase: 'cancelled', snapshot: {} }],
+      ['refused', { v: 2, phase: 'cancelled', snapshot: {} }],
+      ['filled', { v: 2, phase: 'settled', snapshot: {} }],
+      ['refused', { phase: 'cancelled', snapshot: {} }],
+      ['refused', { v: true, phase: 'cancelled', snapshot: {} }],
+    ] as const
+    for (const [state, envelope] of foreign) {
+      await driver.run(`UPDATE asset_rfq_swap SET state = ?, carrier_attempt = ? WHERE id = ?`, [
+        state,
+        JSON.stringify(envelope),
+        'i',
+      ])
+      expect((await driver.all(sql.unresolvedCarrierAttempts)).map(({ id }) => id)).toContain('i')
+      await expect(store.listUnresolvedCarrierAttempts()).rejects.toThrow('asset_rfq_swap row i')
+    }
+    await store.close()
+  })
+
+  it('refuses to start on a readable terminal checkpoint its row state contradicts', async () => {
+    const store = await AssetRfqSwapStore.open(':memory:', () => 1_000)
+    await filling(store, 'i', recycle)
+    const pinned = [{ txid: 'bb'.repeat(32), vout: 1 }]
+    await store.prepareCarrierAttempt('i', { inputs: pinned })
+    await rawDriver(store).run(`UPDATE asset_rfq_swap SET carrier_attempt = ? WHERE id = ?`, [
+      encodeCarrierAttempt({ phase: 'cancelled', snapshot: { inputs: pinned }, binding: { graph: 'g' } }),
+      'i',
+    ])
+    await expect(store.listUnresolvedCarrierAttempts()).rejects.toThrow(
+      /row i is 'filling' under a 'cancelled' carrier attempt/,
+    )
+    await store.close()
+  })
+
   it('quarantines a phase no string coercion survives, beside the inputs it still names', async () => {
     const store = await AssetRfqSwapStore.open(':memory:', () => 1_000)
     await filling(store, 'h', recycle)

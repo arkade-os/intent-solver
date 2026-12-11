@@ -156,7 +156,11 @@ export const refuseUnattemptedCarrierFill = `UPDATE asset_rfq_swap SET state = '
 const attemptPhase = `COALESCE(CASE WHEN json_valid(carrier_attempt)
        THEN json_extract(carrier_attempt, '$.phase') END, '')`
 
+const attemptIsThisVersion = `CASE WHEN json_valid(carrier_attempt)
+       THEN json_type(carrier_attempt, '$.v') = 'integer' AND json_extract(carrier_attempt, '$.v') = 1 END`
+
 export const unresolvedCarrierAttempts = `SELECT * FROM asset_rfq_swap WHERE carrier_attempt IS NOT NULL
-       AND ${attemptPhase} NOT IN ('not_submitted', 'cancelled')
-       AND NOT (${attemptPhase} = 'settled' AND state = 'filled')
+       AND NOT COALESCE(${attemptIsThisVersion}
+       AND ((${attemptPhase} IN ('not_submitted', 'cancelled') AND state = 'refused')
+       OR (${attemptPhase} = 'settled' AND state = 'filled')), 0)
        ORDER BY created_at ASC, id ASC`
