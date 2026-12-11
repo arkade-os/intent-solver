@@ -253,9 +253,13 @@ describe('the hot loop during a slow refund sweep or lifecycle pass', () => {
       (error: unknown) => ((settled = true), error),
     )
     await vi.advanceTimersByTimeAsync(2_000)
-    expect(settled).toBe(false)
-    expect(seen?.aborted).toBe(true)
-    blocked.resolve()
+    try {
+      expect(settled).toBe(false)
+      expect(seen?.aborted).toBe(true)
+    } finally {
+      blocked.resolve()
+      await watching
+    }
     expect(String(await watching)).toContain('backend gone')
   })
 
