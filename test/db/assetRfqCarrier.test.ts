@@ -269,6 +269,8 @@ describe('an asset RFQ carrier attempt', () => {
       ['refused', { v: 1, phase: 'cancelled', snapshot: {}, binding: bound, fill_txid: txid }],
       ['filled', { v: 1, phase: 'settled', snapshot: {}, binding: bound, fill_txid: txid.toUpperCase() }],
       ['filled', { v: 1, phase: 'settled', snapshot: {}, binding: bound, fill_txid: 'ab'.repeat(31) }],
+      ['filled', { v: 1, phase: 'settled', snapshot: {}, binding: bound, fill_txid: 'ab'.repeat(31) + '\u0000x' }],
+      ['filled', { v: 1, phase: 'settled', snapshot: {}, binding: bound, fill_txid: txid + '\u0000x' }],
     ] as const
     for (const [state, envelope] of malformed) {
       await driver.run(`UPDATE asset_rfq_swap SET state = ?, carrier_attempt = ? WHERE id = ?`, [

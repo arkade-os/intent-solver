@@ -172,6 +172,7 @@ const attemptIsResolved = `CASE WHEN json_valid(carrier_attempt) THEN
        AND json_type(carrier_attempt, '$.binding') = 'object'
        AND json_type(carrier_attempt, '$.fill_txid') = 'text'
        AND length(json_extract(carrier_attempt, '$.fill_txid')) = 64
+       AND length(CAST(json_extract(carrier_attempt, '$.fill_txid') AS BLOB)) = 64
        AND json_extract(carrier_attempt, '$.fill_txid') NOT GLOB '*[^0-9a-f]*'
        ELSE 0 END END`
 
