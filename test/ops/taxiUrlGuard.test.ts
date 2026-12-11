@@ -295,8 +295,8 @@ describe('the pinned Taxi fetch', () => {
       const reply = await pinnedFetch(`http://taxi.example:${port}/v1/info`)
       expect(await reply.text()).toBe('direct')
       expect(proxied).toEqual([])
-      await new Promise((resolve) =>
-        http.get(`http://127.0.0.1:${port}/`, (response) => response.resume().on('end', resolve)),
+      await new Promise((resolve, reject) =>
+        http.get(`http://127.0.0.1:${port}/`, (response) => response.resume().on('end', resolve)).on('error', reject),
       )
       expect(proxied).toEqual(['/'])
     } finally {
