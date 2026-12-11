@@ -1932,6 +1932,31 @@ describe('a carrier fill', () => {
     expect((await store.get('swap-1')).state).toBe('funded')
   })
 
+  it('sweeps nothing once stopped, and finishes a sweep admitted before the drain', async () => {
+    const carrier = adapter()
+    const { service, store } = await funded(carrier)
+    let release!: () => void
+    const held = new Promise<void>((resolve) => (release = resolve))
+    const list = vi.spyOn(store, 'listNonTerminal')
+    list.mockImplementationOnce(async () => {
+      await held
+      return []
+    })
+    const swept = service.tickAll()
+    let stopped = false
+    const stopping = service.stop().then(() => {
+      stopped = true
+    })
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(stopped).toBe(false)
+    release()
+    await Promise.all([swept, stopping])
+    expect(await service.tickAll()).toEqual([])
+    // Never read a second time: the sweep after the drain is refused before it can drive a row.
+    expect(list).toHaveBeenCalledOnce()
+    expect(carrier.settle).not.toHaveBeenCalled()
+  })
+
   const withoutQuotes = (store: AssetRfqSwapStore, over: Partial<AssetRfqDeps> = {}) =>
     new AssetRfqSwapService({
       store,

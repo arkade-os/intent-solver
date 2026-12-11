@@ -704,8 +704,9 @@ export class AssetRfqSwapService {
    * One row's failure is isolated from the rest: an indexer blip on the first
    * negotiation must not stop the second from being driven.
    */
-  tickAll(): Promise<string[]> {
-    return this.serialise(async () => {
+  async tickAll(): Promise<string[]> {
+    if (this.stopping) return []
+    const work = this.serialise(async () => {
       const driven: string[] = []
       for (const row of await this.deps.store.listNonTerminal()) {
         // SCHEDULED, not driven: its Taxi work runs off this queue and may still fail.
@@ -723,6 +724,18 @@ export class AssetRfqSwapService {
       }
       return driven
     })
+    // Joined like a single tick, so a sweep already admitted finishes before `stop()` returns and
+    // the caller closes the stores. The outcome is the caller's; this copy only has to settle.
+    const joined = work.then(
+      () => undefined,
+      () => undefined,
+    )
+    this.ticking.add(joined)
+    try {
+      return await work
+    } finally {
+      this.ticking.delete(joined)
+    }
   }
 
   /** Awaiting the client's deposit, until `valid_until`. */
