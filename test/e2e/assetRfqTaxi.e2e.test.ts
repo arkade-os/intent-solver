@@ -27,7 +27,7 @@ import { DEFAULT_SERVING } from '@arkade-os/solver-core/core/assetMarketConfig.j
 import { betterSqliteDriver } from '@arkade-os/solver-db/driver.js'
 import { NETWORKS } from '@arkade-os/solver-core/core/networks.js'
 import { GiveUp, messageOf, poll } from '@arkade-os/solver-core/util/poll.js'
-import { openArkade, SETUP_TIMEOUT_MS, SWAP_TIMEOUT_MS, type E2eArkade } from './support/stack.js'
+import { openArkadeBefore, SETUP_TIMEOUT_MS, SWAP_TIMEOUT_MS, type E2eArkade } from './support/stack.js'
 
 let taxiUrl = 'http://localhost:8080'
 let relayUrl = 'ws://localhost:7777'
@@ -327,7 +327,7 @@ const waitForDaemon = async (): Promise<void> => {
 beforeAll(async () => {
   // vitest abandons a timed-out hook without stopping it: setup gives up first, leaving the PATCH its own 5s.
   const deadline = AbortSignal.timeout(SETUP_TIMEOUT_MS - 10_000)
-  arkade = await openArkade()
+  arkade = await openArkadeBefore(deadline)
   taxiUrl = process.env.TAXI_URL || taxiUrl
   relayUrl = process.env.E2E_NOSTR_RELAY_URL ?? relayUrl
   solverAdminPort = process.env.SOLVER_E2E_ADMIN_PORT ?? solverAdminPort

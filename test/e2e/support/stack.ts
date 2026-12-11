@@ -144,6 +144,23 @@ export const openArkade = async (): Promise<E2eArkade> => {
 }
 
 /**
+ * Open a context a setup deadline still has time for.
+ *
+ * Vitest stops waiting for a timed-out hook but does not stop the hook, so a context that lands
+ * after teardown ran would be held by nothing and closed by nobody. One that arrives late closes
+ * itself here, before any caller can publish it to suite state.
+ */
+export const openArkadeBefore = async (
+  deadline: AbortSignal,
+  open: () => Promise<E2eArkade> = openArkade,
+): Promise<E2eArkade> => {
+  const opened = await open()
+  if (!deadline.aborted) return opened
+  await opened.close().catch((error: unknown) => console.error('late Arkade context did not close:', error))
+  throw deadline.reason
+}
+
+/**
  * Refuse to start a swap the wallet cannot pay for, with the fix in the message.
  *
  * A regtest Arkade wallet goes unspendable on its own over time — vtxos age
