@@ -1063,13 +1063,16 @@ A carrier quote binds for `offers.carrierFundingWindowSeconds` plus the 30
 seconds `@arkade-os/swap` 0.1.23 keeps for the wallet, and a recycle mode is
 clamped another 30 seconds short of the Taxi quote's own expiry for the fill.
 So the Taxi's `quoteTtlSeconds` must exceed that window plus 60 seconds, plus
-latency. The Taxi default of 60 leaves nothing at all.
+latency, for the full window, and 60 seconds plus latency for any window at
+all. A Taxi policy saved before the Taxi's 180-second default may still say
+60, which leaves nothing.
 
 Fix it on the **Taxi**, in its operator console under _Quote lifetime
-(seconds)_, or lower `ASSET_CARRIER_FUNDING_WINDOW_SECONDS` here to fit the
-Taxi you have. A Taxi that merely caps the window below the configured value
-still quotes — clients carry their own `quoteTtlFloorSeconds` — so this
-refusal means no window at all, never just a short one.
+(seconds)_. Lowering `ASSET_CARRIER_FUNDING_WINDOW_SECONDS` here cannot clear
+this refusal, because those 60 seconds come off the Taxi quote, not off the
+window. A Taxi that merely caps the window below the configured value still
+quotes — clients carry their own `quoteTtlFloorSeconds` — so this refusal
+means no window at all, never just a short one.
 
 ### An asset RFQ row parked by its Taxi carrier
 
