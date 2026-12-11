@@ -112,7 +112,8 @@ export class CarrierAttemptPhaseError extends Error {
     readonly snapshot: JsonObject,
     phase: unknown,
   ) {
-    super(`carrier attempt phase '${String(phase)}' is unknown`)
+    const named = typeof phase === 'string' ? `'${phase}'` : `of type ${phase === null ? 'null' : typeof phase}`
+    super(`carrier attempt phase ${named} is unknown`)
     this.name = 'CarrierAttemptPhaseError'
   }
 }

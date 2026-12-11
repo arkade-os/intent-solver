@@ -228,6 +228,24 @@ describe('an asset RFQ carrier attempt', () => {
     await store.close()
   })
 
+  it('quarantines a phase no string coercion survives, beside the inputs it still names', async () => {
+    const store = await AssetRfqSwapStore.open(':memory:', () => 1_000)
+    await filling(store, 'h', recycle)
+    const pinned = [{ txid: 'bb'.repeat(32), vout: 1 }]
+    await store.prepareCarrierAttempt('h', { inputs: pinned })
+    await rawDriver(store).run(`UPDATE asset_rfq_swap SET carrier_attempt = ? WHERE id = ?`, [
+      JSON.stringify({ v: 1, phase: { toString: 0 }, snapshot: { inputs: pinned } }),
+      'h',
+    ])
+    const unresolved = await store.listUnresolvedCarrierAttempts()
+    expect(unresolved.records).toEqual([])
+    expect(unresolved.quarantined).toEqual([
+      { id: 'h', snapshot: { inputs: pinned }, reason: expect.stringContaining('object') },
+    ])
+    await expect(store.readCarrierAttempt('h')).rejects.toThrow('object')
+    await store.close()
+  })
+
   it('decodes only the envelope this build wrote', () => {
     const quoted: CarrierAttempt = { phase: 'quoted', snapshot: { b: 1, a: [true, null] }, binding: { q: 'x' } }
     const encoded = encodeCarrierAttempt(quoted)
