@@ -493,6 +493,9 @@
         },
         "quoteValiditySeconds": {
           "type": "number"
+        },
+        "carrierFundingWindowSeconds": {
+          "type": "number"
         }
       },
       "additionalProperties": false

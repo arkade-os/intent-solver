@@ -78,6 +78,7 @@ export const PATHS: readonly Row[] = [
   ['offers.chargeCarrier', 'OFFER_CHARGE_CARRIER'],
   ['offers.carrierPricing', 'ASSET_CARRIER_PRICING'],
   ['offers.quoteValiditySeconds', 'ASSET_QUOTE_VALIDITY_SECONDS'],
+  ['offers.carrierFundingWindowSeconds', 'ASSET_CARRIER_FUNDING_WINDOW_SECONDS'],
   ['relay.url', 'RELAY_URL'],
   ['relay.protocol', 'RELAY_PROTOCOL'],
   ['relay.healthPath', 'RELAY_HEALTH_PATH'],

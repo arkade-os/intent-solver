@@ -116,7 +116,8 @@
     "maxFillAmount": "500000000",
     "chargeCarrier": false,
     "carrierPricing": false,
-    "quoteValiditySeconds": 30
+    "quoteValiditySeconds": 30,
+    "carrierFundingWindowSeconds": 60
   },
   "rfq": {
     "contractVersions": [

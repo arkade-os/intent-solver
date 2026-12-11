@@ -124,6 +124,7 @@ const CONFIG_KEYS = [
   // console market row those tests do not write.
   'ASSET_MARKETS',
   'ASSET_QUOTE_VALIDITY_SECONDS',
+  'ASSET_CARRIER_FUNDING_WINDOW_SECONDS',
   'ASSET_USDA_TO_BTC_ENABLED',
   'ASSET_USDA_FROM_BTC_ENABLED',
   'ASSET_USDA_APPROVAL_THRESHOLD',
@@ -1160,6 +1161,24 @@ describe('ASSET_MARKETS', () => {
     expect(() => configFromKnobs(process.env)).toThrow(/ASSET_QUOTE_VALIDITY_SECONDS/)
     process.env.ASSET_QUOTE_VALIDITY_SECONDS = '901'
     expect(() => configFromKnobs(process.env)).toThrow(/ASSET_QUOTE_VALIDITY_SECONDS/)
+  })
+})
+
+describe('ASSET_CARRIER_FUNDING_WINDOW_SECONDS', () => {
+  it('defaults to a window a wallet can actually fund', () => {
+    expect(configFromKnobs(process.env).assetCarrierFundingWindowSeconds).toBe(60)
+  })
+
+  it('takes an operator window inside the permitted range', () => {
+    process.env.ASSET_CARRIER_FUNDING_WINDOW_SECONDS = '120'
+    expect(configFromKnobs(process.env).assetCarrierFundingWindowSeconds).toBe(120)
+  })
+
+  it('refuses a window below the floor, and one no Taxi quote could cover', () => {
+    process.env.ASSET_CARRIER_FUNDING_WINDOW_SECONDS = '9'
+    expect(() => configFromKnobs(process.env)).toThrow(/ASSET_CARRIER_FUNDING_WINDOW_SECONDS/)
+    process.env.ASSET_CARRIER_FUNDING_WINDOW_SECONDS = '841'
+    expect(() => configFromKnobs(process.env)).toThrow(/ASSET_CARRIER_FUNDING_WINDOW_SECONDS/)
   })
 })
 

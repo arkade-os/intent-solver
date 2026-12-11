@@ -136,7 +136,11 @@ import {
   NON_TERMINAL as ASSET_RFQ_NON_TERMINAL,
   EXPOSED as ASSET_RFQ_EXPOSED,
 } from '@arkade-os/solver-corridors/db/assetRfqSwaps.js'
-import { AssetRfqSwapService, type AssetRfqMarket } from '@arkade-os/solver-corridors/asset/assetRfqOrchestrator.js'
+import {
+  AssetRfqSwapService,
+  type AssetRfqMarket,
+  carrierQuoteLifetimeSeconds,
+} from '@arkade-os/solver-corridors/asset/assetRfqOrchestrator.js'
 import type { ReadableAssetRfqMarket } from '@arkade-os/solver-corridors/corridors/assetRfq.js'
 import {
   assetRfqMarketsFrom,
@@ -1023,7 +1027,8 @@ export const createServices = async (
       store: assetRfqStore,
       taxiUrl: config.taxiUrl,
       policy: { isMainnet: config.arkade.isMainnet, allowPrivate },
-      quoteValiditySeconds: policy.assetQuoteValiditySeconds,
+      // The admission slack must cover the carrier quote's whole life, not the plain quote window.
+      quoteValiditySeconds: carrierQuoteLifetimeSeconds(policy.assetCarrierFundingWindowSeconds),
       // Uncached, unlike the shared tip: a new block can move the input expiry floor.
       tipHeight: carrierChainTip(createEsploraClient(resolveOnchainEsploraUrl(config, config.chainTipEsploraUrl)))
         .height,
@@ -1045,6 +1050,7 @@ export const createServices = async (
     solverPubkey: arkadeOps.providerPubkey,
     unsentDirectFill: unsentDirectFillProof(arkade.directFills, 'rfq'),
     quoteValiditySeconds: policy.assetQuoteValiditySeconds,
+    carrierFundingWindowSeconds: policy.assetCarrierFundingWindowSeconds,
     dustSats: arkade.dustSats,
     minOutputSats: arkade.dustSats > arkade.vtxoMinSats ? arkade.dustSats : arkade.vtxoMinSats,
     deriveOffer: offerScriptFrom(assetRfqDerivation),

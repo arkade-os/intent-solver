@@ -168,6 +168,14 @@ describe('the four Arkade seams', () => {
 
   it('binds the quote window to the configured one rather than a literal', () => {
     expect(body()).toContain('quoteValiditySeconds: policy.assetQuoteValiditySeconds')
+    expect(body()).toContain('carrierFundingWindowSeconds: policy.assetCarrierFundingWindowSeconds')
+  })
+
+  it('sizes the carrier admission slack by the carrier quote lifetime, not the plain window', () => {
+    // Fed the plain window, the slack would admit an input expiring inside the carrier quote.
+    expect(body()).toContain(
+      'quoteValiditySeconds: carrierQuoteLifetimeSeconds(policy.assetCarrierFundingWindowSeconds)',
+    )
   })
 })
 

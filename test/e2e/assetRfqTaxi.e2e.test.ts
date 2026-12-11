@@ -46,6 +46,10 @@ let buyerBefore: { sats: number; assets: bigint }
 let solverBefore: { sats: number; assets: bigint }
 let taxiBefore: { sats: bigint; assets: string[] }
 let originalTaxiRules: Record<string, unknown>[] | undefined
+let originalTaxiQuoteTtl: number | undefined
+
+/** Must exceed `ASSET_CARRIER_FUNDING_WINDOW_SECONDS` + 60 plus latency; the Taxi default of 60 leaves no window. */
+const TAXI_QUOTE_TTL_SECONDS = 180
 let forwardedTaxiUrl = ''
 const fillBodies: string[] = []
 let acceptedFills = 0
@@ -69,11 +73,11 @@ type TaxiRuleWire = {
 
 const adminUrl = () => process.env.TAXI_ADMIN_URL || 'http://localhost:8081'
 
-const patchTaxiRules = async (rules: Record<string, unknown>[]): Promise<void> => {
+const patchTaxiRules = async (rules: Record<string, unknown>[], quoteTtlSeconds?: number): Promise<void> => {
   const response = await fetch(`${adminUrl()}/admin/api/policy`, {
     method: 'PATCH',
     headers: { 'content-type': 'application/json', 'x-taxi-operator': 'intent-solver-e2e' },
-    body: JSON.stringify({ assetRules: rules }),
+    body: JSON.stringify({ assetRules: rules, ...(quoteTtlSeconds === undefined ? {} : { quoteTtlSeconds }) }),
     signal: AbortSignal.timeout(5_000),
   })
   if (!response.ok) throw new Error(`Taxi policy update returned HTTP ${response.status}: ${await response.text()}`)
@@ -95,8 +99,9 @@ const policyRulesForPatch = (rules: TaxiRuleWire[]): Record<string, unknown>[] =
 const ensureTaxiAssetTerms = async (id: string, deadline: AbortSignal): Promise<void> => {
   const response = await fetch(`${adminUrl()}/admin/api/policy`, { signal: deadline })
   if (!response.ok) throw new Error(`Taxi policy read returned HTTP ${response.status}`)
-  const policy = (await response.json()) as { assetRules: TaxiRuleWire[] }
+  const policy = (await response.json()) as { assetRules: TaxiRuleWire[]; quoteTtlSeconds?: number }
   originalTaxiRules = policyRulesForPatch(policy.assetRules)
+  originalTaxiQuoteTtl = policy.quoteTtlSeconds
   const wire = assetWire(id)
   const assetRuleId = { txid: hex.encode(wire.txid), groupIndex: wire.groupIndex }
   const preserved = policy.assetRules.filter(
@@ -107,16 +112,19 @@ const ensureTaxiAssetTerms = async (id: string, deadline: AbortSignal): Promise<
       rule.assetId.groupIndex !== assetRuleId.groupIndex,
   )
   deadline.throwIfAborted()
-  await patchTaxiRules([
-    ...policyRulesForPatch(preserved),
-    {
-      assetId: assetRuleId,
-      enabled: true,
-      claim: 'recycle',
-      maxTopupSats: null,
-      fares: [{ id: 'sats', currency: { kind: 'sats' }, pricing: { kind: 'flat', units: '0' } }],
-    },
-  ])
+  await patchTaxiRules(
+    [
+      ...policyRulesForPatch(preserved),
+      {
+        assetId: assetRuleId,
+        enabled: true,
+        claim: 'recycle',
+        maxTopupSats: null,
+        fares: [{ id: 'sats', currency: { kind: 'sats' }, pricing: { kind: 'flat', units: '0' } }],
+      },
+    ],
+    TAXI_QUOTE_TTL_SECONDS,
+  )
 }
 
 const assetWire = (id: string) => {
@@ -484,7 +492,7 @@ afterAll(async () => {
     }
   }
   const rules = originalTaxiRules
-  if (rules) await attempt(() => patchTaxiRules(rules))
+  if (rules) await attempt(() => patchTaxiRules(rules, originalTaxiQuoteTtl))
   const daemonStopped = await attempt(stopDaemon)
   const partiesClosed = await Promise.all([buyer, solver].map((party) => attempt(() => party?.close())))
   await attempt(() => arkade?.close())

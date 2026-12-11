@@ -61,6 +61,8 @@ export interface TaxiReceiveCarrierDeps {
   solverKeys: readonly string[]
   /** Read live, as the fill's selection reads it: arkd's key can rotate in-process. */
   serverKey: () => Uint8Array
+  /** Only `carrierAdmissionSlack` reads this, so it is the CARRIER quote's whole
+   * lifetime (`carrierQuoteLifetimeSeconds`), not the plain quote window. */
   quoteValiditySeconds: number
   /** Required on a height-typed deployment: the clock cannot anchor a height. */
   tipHeight?: () => Promise<number>

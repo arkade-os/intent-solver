@@ -169,6 +169,7 @@ const buildSchema = (railNames: readonly string[]) =>
       chargeCarrier: bool,
       carrierPricing: bool,
       quoteValiditySeconds: num,
+      carrierFundingWindowSeconds: num,
     }),
     rfq: section({
       contractVersions: rfqContractVersions,
