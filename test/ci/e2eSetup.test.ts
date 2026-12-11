@@ -1,11 +1,8 @@
 import { describe, it, expect, vi } from 'vitest'
 import { openArkadeBefore, shutdownHarness, type E2eArkade } from '../e2e/support/stack.js'
 
-/**
- * The suite-lifecycle guards an e2e `beforeAll` and `afterAll` depend on, tested under `test/`
- * rather than `test/e2e/` — like `e2eGroups.test.ts` — so the merge gate runs them without
- * standing a stack up.
- */
+// The suite-lifecycle guards an e2e `beforeAll` and `afterAll` depend on, under `test/` like
+// `e2eGroups.test.ts` so the merge gate covers them without a stack.
 describe('a context opened against a setup deadline', () => {
   const context = () => {
     const close = vi.fn(async () => undefined)

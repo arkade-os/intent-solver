@@ -1,7 +1,5 @@
-/**
- * The wallet-side echo check the receiver-paid E2E wraps its transport in. Unit-tested
- * here rather than in `test/e2e`, which the merge gate does not run.
- */
+// The wallet-side echo check the receiver-paid E2E wraps its transport in; here, not in
+// `test/e2e`, which the merge gate does not run.
 import { describe, expect, it } from 'vitest'
 import type { RfqQuote } from '@arkade-os/swap/protocol'
 import { receiverPaidTransport } from '../e2e/support/receiverPaidTransport.js'

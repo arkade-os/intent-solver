@@ -384,8 +384,8 @@ export class AssetRfqSwapService {
    * touching the network, and only then is a price fetched.
    */
   async quote(request: AssetRfqQuoteRequest): Promise<AssetRfqQuoteOutcome> {
-    // Joined by `stop()` like a tick: a payee-named prefetch resumes off the queue, and the stores
-    // close as that drain resolves. Nothing new is admitted behind it.
+    // Joined by `stop()` like a tick: a payee-named prefetch resumes off the queue, and nothing
+    // new is admitted behind that drain.
     if (this.stopping) return { accepted: false, reason: 'price_unavailable', detail: 'the solver is stopping' }
     const work = this.quoted(request)
     const joined = work.then(
@@ -402,8 +402,7 @@ export class AssetRfqSwapService {
 
   private async quoted(request: AssetRfqQuoteRequest): Promise<AssetRfqQuoteOutcome> {
     if (request.carrier?.mode !== 'recycle_receiver') return this.serialise(() => this.quoteInner(request))
-    // A carrier this solver cannot serve is refused by the queued turn alone, so an unsupported
-    // payload spends neither a Taxi read nor the requester's allowance.
+    // Refused by the queued turn alone: an unsupported payload spends no Taxi read and no allowance.
     const target = this.carrierTarget(request)
     if (!target) return this.serialise(() => this.quoteInner(request, null))
     // Read off the queue so a slow payee Taxi stalls only this quote; id and rate first, against retry storms.
@@ -741,8 +740,6 @@ export class AssetRfqSwapService {
       }
       return driven
     })
-    // Joined like a single tick, so a sweep already admitted finishes before `stop()` returns and
-    // the caller closes the stores. The outcome is the caller's; this copy only has to settle.
     const joined = work.then(
       () => undefined,
       () => undefined,
@@ -1125,7 +1122,6 @@ export class AssetRfqSwapService {
     return { market, payout: pair.to }
   }
 
-  /** For a payee-named Taxi only: the carrier read and its inventory, taken outside the queue. */
   private async prefetchCarrier(
     request: AssetRfqQuoteRequest,
     target: { market: AssetRfqMarket; payout: AssetLeg },

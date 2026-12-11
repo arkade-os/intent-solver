@@ -144,11 +144,8 @@ export const openArkade = async (): Promise<E2eArkade> => {
 }
 
 /**
- * Open a context a setup deadline still has time for.
- *
  * Vitest stops waiting for a timed-out hook but does not stop the hook, so a context that lands
- * after teardown ran would be held by nothing and closed by nobody. One that arrives late closes
- * itself here, before any caller can publish it to suite state.
+ * after teardown ran is held by nothing: a late one closes itself rather than reach the caller.
  */
 export const openArkadeBefore = async (
   deadline: AbortSignal,
@@ -161,11 +158,8 @@ export const openArkadeBefore = async (
 }
 
 /**
- * Tear a corridor harness down in the one order that is safe.
- *
- * Recovery can start a detached read whose journal is already empty, so a final poll does not
- * establish that cleanup is safe. Stopping ingress refuses new work, the service's own drain waits
- * for what is already running, and only then can the store close under it.
+ * Recovery can start a detached read whose journal is already empty, so no poll proves cleanup is
+ * safe: ingress stops, the service drains what is running, and only then can the store close.
  */
 export const shutdownHarness = async (parts: {
   ingress: { stop(): Promise<void> }
