@@ -608,7 +608,10 @@ requires a new version identifier.
   asset fare comes out of the delivery, so the payee nets `to_amount` less that
   fare. A client wanting an exact net payout requests exact-out with `amount`
   raised by that fare. An asset fare not below `to_amount` is refused as
-  `pricing_unavailable`.
+  `pricing_unavailable`. The quote publishes no top-level `carrier_sats`, not
+  even the dust: the physical amount appears only as
+  `profile.carrier.physical_sats`, and swap 0.1.23 refuses a `recycle_receiver`
+  quote that carries `carrier_sats` at all.
 - The Arkade asset corridor serves `amount_side: "to"` as well as `"from"`.
   Exact-out resolves `from_amount` to the LEAST input whose exact-in payout
   reaches the requested `to_amount`, so the two sides share one rounding
