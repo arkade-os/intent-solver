@@ -570,8 +570,10 @@ requires a new version identifier.
   (the solver fronts it at output 0). That priced amount is
   `profile.carrier.priced_sats` when the quote echoes one (below) and
   `carrier_sats` otherwise; on a `recycle` it is the receipt plus the service
-  fare, not the dust. A client aiming at a target payout adds the priced
-  amount to the input it asks to be quoted on. Absent means nothing is netted, but an
+  fare, not the dust. A client aiming at a target payout requests it
+  exact-out; exact-in from a BTC deposit, it adds the priced amount to the BTC
+  it asks to be quoted on. An asset deposit needs no adjustment, since the
+  priced amount comes back inside `to_amount`. Absent means nothing is netted, but an
   asset deposit still needs its carrier: swap 0.1.23 then sends 330 sats. A
   solver publishes the dust or nothing here, and swap 0.1.23 refuses an
   asset-deposit quote whose `carrier_sats` exceeds the larger of the dust and
@@ -583,11 +585,11 @@ requires a new version identifier.
 - An asset-payout `rfq_request` MAY name how that carrier is paid, in
   `profile.carrier`; absent, the request and its quote are unchanged. The
   modes are `{ "mode": "purchase" }` (the solver buys the dust, priced into
-  the amounts), `{ "mode": "recycle", "quote_id" }` (a Taxi quote splits the
-  dust into a returnable loan and a priced receipt) and
-  `{ "mode": "recycle_receiver", "quote_id", "taxi_url", "taxi_key" }` (the
-  payee's own Taxi loans the whole dust at no price; `taxi_key` is that Taxi's
-  x-only operator key). Unknown modes and fields are `unsupported_payload`, as
+  the amounts), `{ "mode": "recycle", "quote_id": "<Taxi quote id>" }` (a Taxi
+  quote splits the dust into a returnable loan and a priced receipt) and
+  `{ "mode": "recycle_receiver", "quote_id": "<Taxi quote id>", "taxi_url": "https://taxi.example.com", "taxi_key": "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798" }`
+  (the payee's own Taxi loans the whole dust at no price; `taxi_key` is that
+  Taxi's x-only operator key, 64 lowercase hex characters). Unknown modes and fields are `unsupported_payload`, as
   is a mode on a BTC payout or on a two-asset pair, and a recycle on any
   `contract_version` but `asset-swap-directed-nonce-v2`, whose `fulfill` leaf
   arkd co-signs itself. A recycle needs a solver with a Taxi configured;
