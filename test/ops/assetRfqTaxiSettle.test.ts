@@ -516,9 +516,17 @@ describe('the carrier fill settle', () => {
     const cancelling = (await store.readCarrierAttempt('row'))!
     expect(cancelling.phase).toBe('cancelling')
     // A pass-through transaction: the phase is durable, only its event insert failed.
-    vi.spyOn(store, 'refuseCancelledCarrierAttempt').mockRejectedValueOnce(new Error('event insert failed'))
-    vi.spyOn(store, 'readCarrierAttempt').mockResolvedValueOnce({ ...cancelling, phase: 'cancelled' })
+    const { driver } = store as unknown as {
+      driver: { transaction: (work: () => Promise<unknown>) => Promise<unknown> }
+    }
+    vi.spyOn(driver, 'transaction').mockImplementationOnce((work) => work())
+    vi.spyOn(store as unknown as { recordEvent: () => Promise<void> }, 'recordEvent').mockRejectedValueOnce(
+      new Error('event insert failed'),
+    )
     await expect(cancel(await store.get('row'), cancelling)).rejects.toThrow('event insert failed')
+    expect((await store.readCarrierAttempt('row'))?.phase).toBe('cancelled')
+    expect((await store.get('row')).state).toBe('refused')
+    expect((await store.history('row')).at(-1)).toMatchObject({ to: 'filling' })
     expect(pins.heldFor('row')).toHaveLength(0)
     vi.restoreAllMocks()
     await store.close()
