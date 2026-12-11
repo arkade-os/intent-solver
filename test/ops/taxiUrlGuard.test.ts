@@ -269,6 +269,32 @@ describe('the pinned Taxi fetch', () => {
     }
   })
 
+  it('connects directly even when the global agent is set to proxy', async () => {
+    const http = (await import('node:http')).default
+    const target = http.createServer((_request, response) => response.end('direct'))
+    const proxied: string[] = []
+    const proxy = http.createServer((request, response) => {
+      proxied.push(request.url ?? '')
+      response.end('proxied')
+    })
+    await new Promise<void>((resolve) => target.listen(0, '127.0.0.1', resolve))
+    await new Promise<void>((resolve) => proxy.listen(0, '127.0.0.1', resolve))
+    const port = (target.address() as { port: number }).port
+    const proxyPort = (proxy.address() as { port: number }).port
+    const globalAgent = http.globalAgent
+    http.globalAgent = new http.Agent({ proxyEnv: { HTTP_PROXY: `http://127.0.0.1:${proxyPort}` } })
+    const pinnedFetch = createPinnedTaxiFetch(async () => [{ address: '127.0.0.1', family: 4 }])
+    try {
+      const reply = await pinnedFetch(`http://taxi.example:${port}/v1/info`)
+      expect(await reply.text()).toBe('direct')
+      expect(proxied).toEqual([])
+    } finally {
+      http.globalAgent = globalAgent
+      await new Promise<void>((resolve) => target.close(() => resolve()))
+      await new Promise<void>((resolve) => proxy.close(() => resolve()))
+    }
+  })
+
   it('falls back to the second vetted answer, and still writes the POST exactly once', async () => {
     const { createServer } = await import('node:http')
     const bodies: string[] = []

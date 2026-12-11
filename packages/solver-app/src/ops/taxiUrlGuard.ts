@@ -127,6 +127,8 @@ export const createPinnedTaxiFetch =
         headers: { ...Object.fromEntries(target.headers), 'accept-encoding': 'identity' },
         lookup,
         autoSelectFamily: true,
+        // A proxying global agent would tunnel by name and never connect to the pinned address.
+        agent: false,
         signal: target.signal,
       }
       const outgoing = send(url, options, (incoming) => {
