@@ -2,8 +2,9 @@
 
 The root `package.json` overrides resolve these names to the archives here until the Taxi publishes
 them. A frozen install refuses any archive whose bytes differ from the `integrity` in
-`pnpm-lock.yaml`, which is the sha512 below. Each pins `@arkade-os/sdk` 0.5.21 exactly, the npm
-release the workspace pins, so one SDK copy is linked. The client parses each fill graph with its
+`pnpm-lock.yaml`, which is the sha512 below. The client and covenant pin `@arkade-os/sdk` 0.5.21
+exactly, the npm release the workspace pins, so one SDK copy is linked; the protocol has no
+dependencies. The client parses each fill graph with its
 own SDK and signs it through the solver's identity, so a second copy would hand one copy's
 `Transaction` to the other's signer.
 
