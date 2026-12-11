@@ -375,6 +375,30 @@ describe('park — the one lever that stops the sweep', () => {
     await corridor.quote(rfqRequest())
     await expect(corridor.park('swap-1', '   ')).rejects.toThrow(/reason is required/)
   })
+
+  it('survives the no-send journal proof that repairs an automatic park', async () => {
+    const { corridor, store } = await harness()
+    await corridor.quote(rfqRequest())
+    const deposit = 'aa'.repeat(32)
+    await store.transition('swap-1', 'quoted', 'funded', { deposit_txid: deposit, deposit_vout: 0 })
+    await store.transition('swap-1', 'funded', 'filling', { fill_phase: 'selecting' })
+    expect(await store.markSubmitting('swap-1')).toBe(true)
+    const reason = 'operator halted the market'
+    expect(await corridor.park('swap-1', reason)).toEqual({ state: 'stuck' })
+
+    const { offerPkScript } = await store.get('swap-1')
+    const revert = await store.revertDirectFill({
+      id: 'swap-1',
+      depositTxid: deposit,
+      depositVout: 0,
+      offerPkScript,
+    })
+    // `unneeded`, not `blocked`, so the recovery still acknowledges the attempt and frees its pins.
+    expect(revert).toBe('unneeded')
+    const row = await store.findById('swap-1')
+    expect(row).toMatchObject({ state: 'stuck', fillTxid: null })
+    expect(row?.failureReason).toContain(reason)
+  })
 })
 
 describe('the read half', () => {
