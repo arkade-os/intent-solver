@@ -334,6 +334,12 @@ export interface Config {
    */
   assetQuoteValiditySeconds: number
   /**
+   * How long a wallet has to fund a CARRIER quote, in seconds. Separate from
+   * `assetQuoteValiditySeconds`: a carrier quote binds for this plus the 30 s
+   * swap 0.1.23 keeps for itself, so this is what the client actually gets.
+   */
+  assetCarrierFundingWindowSeconds: number
+  /**
    * Whether `lightning:BTC->arkade:BTC` may be served when the solver's own
    * solo recourse opens AFTER the incoming htlc's `E` — the unilateral-gap window.
    *
@@ -1097,6 +1103,7 @@ export const configFromKnobs = (env: Knobs): Config => {
     // which `createServices` joins to these.
     assetRfqTokens: parseAssetRfqTokens(env.ASSET_MARKETS, (name) => env[name]),
     assetQuoteValiditySeconds: intFromEnv(env, 'ASSET_QUOTE_VALIDITY_SECONDS', 30, 5, 900),
+    assetCarrierFundingWindowSeconds: intFromEnv(env, 'ASSET_CARRIER_FUNDING_WINDOW_SECONDS', 60, 10, 840),
     swapDbPath: swapDbPath(env),
     allowUndrainedOnchainReceive: env.ALLOW_UNDRAINED_ONCHAIN_RECEIVE?.trim() === 'true',
     poolAutoMint: poolAutoMintFromEnv(env),

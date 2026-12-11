@@ -65,6 +65,7 @@ const harness = async (
     markets,
     solverPubkey: 'e'.repeat(64),
     quoteValiditySeconds: 30,
+    carrierFundingWindowSeconds: 60,
     dustSats: options.dustSats ?? 0n,
     now: () => clock,
     fetchPrice: async () => ({ mantissa: 100_000n, scale: 0 }),
@@ -476,16 +477,17 @@ describe('profile.carrier through the corridor', () => {
       receipt_sats: '0',
       service_fare_sats: '0',
       priced_sats: '330',
-      expires_at: 1_030,
+      expires_at: 1_090,
     })
   })
 
   it('echoes the pinned recycle split and holds the fill margin back from its expiry', async () => {
-    const { corridor, store } = await harness(undefined, { dustSats: 330n, carrier: { expiresAt: 1_040 } })
+    // 1_100 rather than the configured window, so the Taxi expiry is still what clamps.
+    const { corridor, store } = await harness(undefined, { dustSats: 330n, carrier: { expiresAt: 1_100 } })
     const outcome = await corridor.quote(carrierRequest({ mode: 'recycle', quote_id: 'q-1' }), V2)
     expect(outcome.kind).toBe('quote')
     expect(carrierOf(outcome)).toMatchObject({ mode: 'recycle', quote_id: 'q-1', loan_sats: '329', priced_sats: '1' })
-    const clamped = 1_040 - CARRIER_FILL_MARGIN_SECONDS
+    const clamped = 1_100 - CARRIER_FILL_MARGIN_SECONDS
     expect(outcome.payload).toMatchObject({ valid_until: clamped, profile: { carrier: { expires_at: clamped } } })
     expect((await store.get('swap-1')).validUntil).toBe(clamped)
   })

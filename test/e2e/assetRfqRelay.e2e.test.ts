@@ -291,6 +291,7 @@ const harness = async (
     markets,
     solverPubkey: makerPublicKey,
     quoteValiditySeconds: 600,
+    carrierFundingWindowSeconds: 60,
     dustSats: arkade.ctx.dustSats,
     minOutputSats: arkade.ctx.dustSats > arkade.ctx.vtxoMinSats ? arkade.ctx.dustSats : arkade.ctx.vtxoMinSats,
     deriveOffer: offerScriptFrom(derivation()),

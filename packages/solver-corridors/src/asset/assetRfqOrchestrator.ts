@@ -204,6 +204,14 @@ const carrierTermsMoved = (read: ReceiveCarrierInventory, priced: Extract<Carrie
  * four 5 s round trips (settle's read, the fill request, the post-sign read, the submit) and 10 s of skew. */
 export const CARRIER_FILL_MARGIN_SECONDS = 30
 
+/** `@arkade-os/swap` 0.1.23 funds a carrier quote only until `min(valid_until, carrier expires_at,
+ * receiver quote expiry) - 30`, so a carrier quote must outlive its funding window by that much. */
+export const WALLET_CARRIER_MARGIN_SECONDS = 30
+
+/** How long a carrier quote binds, for everything that must cover its whole life rather than the window. */
+export const carrierQuoteLifetimeSeconds = (fundingWindowSeconds: number): number =>
+  fundingWindowSeconds + WALLET_CARRIER_MARGIN_SECONDS
+
 /** The longest a carrier quote may bind this solver's fill inputs. */
 export const MAX_ASSET_QUOTE_VALIDITY_SECONDS = 900
 
@@ -237,6 +245,9 @@ export interface AssetRfqDeps {
    * the market for the whole window, so the window is the exposure.
    */
   quoteValiditySeconds: number
+  /** How long a wallet has to fund a CARRIER quote, which binds for this plus
+   * `WALLET_CARRIER_MARGIN_SECONDS` rather than for `quoteValiditySeconds`. */
+  carrierFundingWindowSeconds: number
   /** The chain's dust floor. A rule, unlike the carrier, which is per market. */
   dustSats: bigint
   /** arkd's smallest fundable output, `max(dust, vtxoMin)`. */
@@ -357,6 +368,10 @@ export class AssetRfqSwapService {
     this.quoteLimiter = deps.quoteLimiter ?? new RateLimiter(QUOTE_RATE_LIMIT, QUOTE_RATE_WINDOW_SECONDS, this.now)
     this.newId = deps.newId ?? (() => crypto.randomUUID())
     this.markets = deps.markets
+  }
+
+  private carrierLifetime(): number {
+    return carrierQuoteLifetimeSeconds(this.deps.carrierFundingWindowSeconds)
   }
 
   /** Swap the live serve list. In-flight rows keep the terms already recorded. */
@@ -490,7 +505,7 @@ export class AssetRfqSwapService {
     const pricedAt = this.now()
     const terms =
       carrier.terms?.mode === 'purchase'
-        ? { ...carrier.terms, expiresAt: pricedAt + this.deps.quoteValiditySeconds }
+        ? { ...carrier.terms, expiresAt: pricedAt + this.carrierLifetime() }
         : carrier.terms
 
     const resolved = decomposeAssetQuote({
@@ -543,14 +558,17 @@ export class AssetRfqSwapService {
       terms === undefined
         ? undefined
         : Math.min(
-            pricedAt + this.deps.quoteValiditySeconds,
+            pricedAt + this.carrierLifetime(),
             terms.expiresAt - (carrierSettled(terms) ? CARRIER_FILL_MARGIN_SECONDS : 0),
           )
-    if (carrierUntil !== undefined && carrierUntil <= this.now()) {
+    // A window shorter than configured still quotes; none at all cannot, as the wallet would refuse it too.
+    if (carrierUntil !== undefined && carrierUntil - WALLET_CARRIER_MARGIN_SECONDS <= this.now()) {
       return {
         accepted: false,
         reason: 'price_unavailable',
-        detail: 'the carrier quote expires too soon to fill after funding',
+        detail: carrierSettled(terms)
+          ? "the Taxi's quote lifetime (quoteTtlSeconds) leaves a wallet no window to fund this carrier quote in"
+          : 'the carrier quote expires too soon to fund',
       }
     }
 
@@ -939,7 +957,7 @@ export class AssetRfqSwapService {
     if (carrier === undefined) return { ok: true, priceTerm: market.carrierSats, publishedSats: market.carrierSats }
     const dust = this.deps.dustSats
     if (carrier.mode === 'purchase') {
-      const expiresAt = this.now() + this.deps.quoteValiditySeconds
+      const expiresAt = this.now() + this.carrierLifetime()
       const terms = { mode: 'purchase' as const, physicalSats: dust, loanSats: 0n, receiptSats: 0n }
       return {
         ok: true,

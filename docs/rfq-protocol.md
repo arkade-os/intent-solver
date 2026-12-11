@@ -602,6 +602,15 @@ requires a new version identifier.
   than `valid_until`.
   A recycle quote's `valid_until` also stops 30 seconds short of the Taxi
   quote's expiry, the time a fill needs after the deposit lands.
+  A carrier quote binds for `offers.carrierFundingWindowSeconds` **plus 30
+  seconds**, not for `offers.quoteValiditySeconds`: `@arkade-os/swap` 0.1.23
+  funds one only until `min(valid_until, profile.carrier.expires_at, the
+receiver quote's expiry) - 30`, so the last 30 seconds are the client's and
+  the configured window is what it actually gets. A recycle mode therefore
+  needs the Taxi's `quoteTtlSeconds` to exceed that window plus 60 seconds
+  (both margins) plus latency; a Taxi leaving no window at all is refused as
+  `pricing_unavailable`. A Taxi that merely caps the window shorter than
+  configured is still quoted — clients carry their own `quoteTtlFloorSeconds`.
 - On `recycle_receiver`, `to_amount` is what the solver delivers into the
   payee's Taxi receive covenant. The receiver fare in the payee's Taxi quote is
   the payee's to pay its Taxi at claim and is not netted into this quote: an
