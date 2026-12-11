@@ -885,8 +885,11 @@ export class AssetRfqSwapStore extends BaseSwapStore<AssetRfqSwapRow, AssetRfqSw
         quarantined.push({ id, snapshot: cause.snapshot, reason: cause.message })
         continue
       }
-      if (attempt.phase === 'not_submitted' || attempt.phase === 'cancelled') continue
       const row = toRow(raw)
+      if (attempt.phase === 'not_submitted' || attempt.phase === 'cancelled') {
+        if (row.state === 'refused') continue
+        throw new Error(`asset_rfq_swap row ${id} is '${row.state}' under a '${attempt.phase}' carrier attempt`)
+      }
       if (attempt.phase === 'settled' && row.state === 'filled') continue
       records.push({ row, attempt })
     }
