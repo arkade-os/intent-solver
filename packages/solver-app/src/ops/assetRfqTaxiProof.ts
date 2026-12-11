@@ -351,7 +351,6 @@ const observeWith =
       return deps.cancel(row, attempt)
     }
     if (!(await deps.store.settleCarrierAttempt(row.id, attempt, proof.txid))) return { status: 'pending' }
-    // Release only after proving the spend of these reserved coins.
     releaseEveryPin(deps.pins, row.id)
     forget()
     return { status: 'settled', txid: proof.txid }

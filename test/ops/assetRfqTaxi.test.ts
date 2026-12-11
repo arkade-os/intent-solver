@@ -137,7 +137,6 @@ describe('the Taxi quote reader', () => {
     ]
     const { inventory, verified } = await reader(coins, [`${coin(2).txid}:0`]).available(request())
     expect(inventory.get(ASSET)).toBe(7n)
-    // One coin left once the reservation, the low expiry and the wrong locktime domain are out.
     expect(inventory.get(null)).toBe(5_000n - 330n)
     // Answered beside it, so the caller can refuse terms that moved since pricing.
     expect(verified).toMatchObject({ quoteId: 'q-1', expiresAt: 1_600, inputExpiryFloor: { kind: 'height' } })

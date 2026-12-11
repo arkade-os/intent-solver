@@ -150,7 +150,6 @@ const valueSpentBy = (checkpoint: Transaction, label: string): bigint => {
   return amount
 }
 
-/** Share the flow calculation and caller-selected deposit index with reconciliation. */
 export const solverSatsFlow = (
   finalTx: Transaction,
   checkpoints: readonly Transaction[],

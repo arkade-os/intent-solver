@@ -428,7 +428,7 @@ const releaseIfProvenNeverSubmitted = async (
   if (current === null) return pin.release()
   // not_submitted is durable proof of a terminal CAS from prepared or quoted.
   if (current.phase === 'not_submitted') return pin.release()
-  // Anything past `quoted` may have been submitted, and keeps its pin for good.
+  // Anything past `quoted` may have been submitted, so its pin waits for the observer's proof.
   if (current.phase !== 'prepared' && current.phase !== 'quoted') return
   // Only the caller that WINS the terminal CAS may release, and only its own.
   await refuseNeverSubmitted(deps.store, pin.id, current, `not filled: ${reason}`, () => pin.release())

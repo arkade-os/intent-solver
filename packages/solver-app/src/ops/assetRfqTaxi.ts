@@ -498,8 +498,6 @@ export const taxiReceiveCarrier = async (deps: TaxiCarrierComposition): Promise<
     tipHeight: deps.tipHeight,
   })
 
-/** Caller-scoped ownership prevents a losing CAS from releasing the winner's coins. */
-
 /** Restore unresolved pins before any tick; liability survives process-local reservations. */
 export const restoreCarrierAttemptPins = async (deps: {
   attempts: () => Promise<readonly CarrierAttemptRecord[]>

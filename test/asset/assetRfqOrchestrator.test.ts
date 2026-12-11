@@ -2166,7 +2166,6 @@ describe('the wallet funding window on a carrier quote', () => {
   })
 
   it('refuses a plain recycle at the Taxi default quote lifetime of 60s', async () => {
-    // The symptom of I557: at the Taxi's default `quoteTtlSeconds` of 60 there is no window at all.
     const split = quoteFor({ expiresAt: 1_060, loanSats: 300n, receiptSats: 30n })
     const { outcome } = await quoted(
       { carrierFundingWindowSeconds: 60, receiveCarrierQuotes: adapterFor(split) },
