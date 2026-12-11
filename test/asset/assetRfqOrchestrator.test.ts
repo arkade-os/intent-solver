@@ -1644,6 +1644,61 @@ describe('carrier admission', () => {
     expect(await store.findByRfqId(RFQ_ID)).toBeNull()
   })
 
+  it('spends no quote allowance on a carrier direction it cannot serve', async () => {
+    const limiter = new RateLimiter(5, 60, () => 1_000)
+    const { service } = await harness({
+      quoteLimiter: limiter,
+      receiveCarrierQuotes: {
+        settle: vi.fn(),
+        reconcile: vi.fn(),
+        resolve: async () => quoteFor(),
+        available: async () => stock(),
+      },
+    })
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const outcome = await service.quote(
+        receiverRequest({
+          rfqId: attempt.toString(16).repeat(64).slice(0, 64),
+          pair: `arkade:${ASSET_A}->arkade:BTC`,
+          requesterKey: 'peer-1',
+        }),
+      )
+      expect(outcome).toMatchObject({ accepted: false, reason: 'unsupported_payload' })
+    }
+    expect(await service.quote(receiverRequest({ requesterKey: 'peer-1' }))).toMatchObject({ accepted: true })
+  })
+
+  it('refuses a quote once stopped, and finishes a prefetch admitted before the drain', async () => {
+    let release!: () => void
+    const parked = new Promise<void>((resolve) => (release = resolve))
+    const { service, store } = await harness({
+      receiveCarrierQuotes: {
+        settle: vi.fn(),
+        reconcile: vi.fn(),
+        resolve: async () => {
+          await parked
+          return quoteFor()
+        },
+        available: async () => stock(),
+      },
+    })
+    const quoting = service.quote(receiverRequest())
+    let stopped = false
+    const stopping = service.stop().then(() => {
+      stopped = true
+    })
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(stopped).toBe(false)
+    release()
+    expect(await quoting).toMatchObject({ accepted: true })
+    await stopping
+    expect(await service.quote(receiverRequest({ rfqId: 'c'.repeat(64) }))).toMatchObject({
+      accepted: false,
+      reason: 'price_unavailable',
+    })
+    expect(await store.findByRfqId('c'.repeat(64))).toBeNull()
+  })
+
   it("reads a carrier fill's inventory from the adapter, never the generic balance", async () => {
     const available = vi.fn(async () => stock())
     const balance = vi.fn(async () => new Map())
@@ -1710,14 +1765,13 @@ describe('carrier admission', () => {
     // Parks the queue, so the replace below is queued ahead of the carrier's turn.
     const parker = service.quote(request({ rfqId: 'b'.repeat(64), pair: `arkade:BTC->arkade:${ASSET_B}` }))
     const replacing = service.replaceMarkets([marketB, MARKET])
+    // Queued before this call returns, so its turn is behind the replace above without any latch.
     const quoting = service.quote(receiverRequest({ requesterKey: 'peer-1' }))
-    // Released only once the carrier request has spent its allowance and queued its turn behind the replace.
-    await vi.waitFor(() => expect(take).toHaveBeenCalledTimes(1))
     release()
 
     expect(await quoting).toMatchObject({ accepted: false, reason: 'unsupported_pair' })
     expect(resolve).not.toHaveBeenCalled()
-    expect(take).toHaveBeenCalledTimes(1)
+    expect(take).not.toHaveBeenCalled()
     await Promise.all([parker, replacing])
   })
 
@@ -1907,6 +1961,31 @@ describe('a carrier fill', () => {
     await service.tick('swap-1')
     expect(carrier.settle).not.toHaveBeenCalled()
     expect((await store.get('swap-1')).state).toBe('funded')
+  })
+
+  it('sweeps nothing once stopped, and finishes a sweep admitted before the drain', async () => {
+    const carrier = adapter()
+    const { service, store } = await funded(carrier)
+    let release!: () => void
+    const held = new Promise<void>((resolve) => (release = resolve))
+    const list = vi.spyOn(store, 'listNonTerminal')
+    list.mockImplementationOnce(async () => {
+      await held
+      return []
+    })
+    const swept = service.tickAll()
+    let stopped = false
+    const stopping = service.stop().then(() => {
+      stopped = true
+    })
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(stopped).toBe(false)
+    release()
+    await Promise.all([swept, stopping])
+    expect(await service.tickAll()).toEqual([])
+    // Never read a second time: the sweep after the drain is refused before it can drive a row.
+    expect(list).toHaveBeenCalledOnce()
+    expect(carrier.settle).not.toHaveBeenCalled()
   })
 
   const withoutQuotes = (store: AssetRfqSwapStore, over: Partial<AssetRfqDeps> = {}) =>

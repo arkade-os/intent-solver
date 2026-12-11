@@ -31,6 +31,7 @@ const ipv4Octets = (host: string): [number, number, number, number] | null => {
 }
 
 // Non-public IPv4; 192.0.0.9 and .10 are globally reachable protocol exceptions.
+// The three bare /24s are RFC 5737's documentation ranges, which resolve nowhere a Taxi can answer from.
 const isPrivateIPv4 = ([a, b, c, d]: [number, number, number, number]): boolean =>
   a === 0 ||
   a === 10 ||
@@ -40,7 +41,10 @@ const isPrivateIPv4 = ([a, b, c, d]: [number, number, number, number]): boolean 
   (a === 172 && b >= 16 && b <= 31) ||
   (a === 192 && b === 168) ||
   (a === 192 && b === 0 && c === 0 && d !== 9 && d !== 10) ||
+  (a === 192 && b === 0 && c === 2) ||
   (a === 198 && (b === 18 || b === 19)) ||
+  (a === 198 && b === 51 && c === 100) ||
+  (a === 203 && b === 0 && c === 113) ||
   a >= 224
 
 // ::/96 (with :: and ::1), ::ffff:0:0/96 and 64:ff9b::/96 end in an IPv4; other transition layouts are refused whole.

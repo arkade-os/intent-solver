@@ -386,11 +386,22 @@ describe('direct fill committed graph recovery', () => {
     const graph = await buildDirectFillConflict(context, inputs, proceeds)
     const built = validateDirectFillConflict(graph, inputs, proceeds)
     expect(built.arkTx.getOutput(0)).toMatchObject({ amount: 10_000n, script: ownTree.pkScript })
+    // Against the fixture's own amounts: the builder and the validator share `conflictPacket`, so
+    // they agree on whatever it computes, correct or not.
     expect(
       Extension.fromTx(built.arkTx)
         .getAssetPacket()!
-        .groups.map((group) => group.assetId?.toString()),
-    ).toEqual([assetA, assetB])
+        .groups.flatMap((group) =>
+          group.outputs.map((entry) => ({
+            assetId: group.assetId?.toString(),
+            vout: entry.vout,
+            amount: BigInt(entry.amount),
+          })),
+        ),
+    ).toEqual([
+      { assetId: assetA, vout: 0, amount: 9n },
+      { assetId: assetB, vout: 0, amount: 3n },
+    ])
     expect(() => validateDirectFillConflict(graph, inputs, hex.encode(foreignTree.pkScript))).toThrow('proceeds script')
     expect(() =>
       validateDirectFillConflict(

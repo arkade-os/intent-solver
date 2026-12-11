@@ -60,6 +60,7 @@ import {
   assertArkadeSpendable,
   openArkade,
   SETUP_TIMEOUT_MS,
+  shutdownHarness,
   SWAP_TIMEOUT_MS,
   tempStoreDir,
   type E2eArkade,
@@ -272,10 +273,10 @@ const waitForWalletBalance = (
   )
 
 interface Harness {
-  ingress: RelayIngress
   store: AssetRfqSwapStore
   pairSell: string
   tickAll: () => Promise<void>
+  shutdown: () => Promise<void>
 }
 
 /** Both asset directions behind ONE relay ingress, as a deployment serves them. */
@@ -346,13 +347,13 @@ const harness = async (
   const ingress = new RelayIngress({ corridors, readers, connection, providerPubkey: makerPublicKey })
   await ingress.start()
   return {
-    ingress,
     store,
     pairSell: sell.pair,
     tickAll: async () => {
       await service.tickAll()
       await recovery.sweep()
     },
+    shutdown: () => shutdownHarness({ ingress, service, store }),
   }
 }
 
@@ -407,7 +408,7 @@ describe('e2e arkade asset RFQ over relay — quote, deposit, fill, both directi
         const issued = await maker.wallet.assetManager.issue({ amount: 10_000n })
         const otherAsset = issued.assetId
         await waitForWalletBalance(maker, (_sats, assets) => assets.get(otherAsset) === 10_000n)
-        const { ingress, store, tickAll } = await harness({
+        const { store, tickAll, shutdown } = await harness({
           base: otherAsset,
           baseDecimals: 0,
           feeBps: 0,
@@ -469,8 +470,7 @@ describe('e2e arkade asset RFQ over relay — quote, deposit, fill, both directi
           })
         } finally {
           await transport.close()
-          await ingress.stop()
-          await store.close()
+          await shutdown()
         }
       } finally {
         await new Promise<void>((resolve) => pairFeed.server.close(() => resolve()))
@@ -483,7 +483,7 @@ describe('e2e arkade asset RFQ over relay — quote, deposit, fill, both directi
   it(
     'settles two identical BTC->asset swaps over the relay with distinct deposits',
     async () => {
-      const { ingress, store, tickAll } = await harness()
+      const { store, tickAll, shutdown } = await harness()
       const transport = requestTransport()
       const amount = depositSats(20_000)
       const wantAsset = asset.AssetId.fromString(assetId)
@@ -535,8 +535,7 @@ describe('e2e arkade asset RFQ over relay — quote, deposit, fill, both directi
         expect(second.fillTxid).not.toBe(first.fillTxid)
       } finally {
         await transport.close()
-        await store.close()
-        await ingress.stop()
+        await shutdown()
       }
     },
     SWAP_TIMEOUT_MS,
@@ -548,7 +547,7 @@ describe('e2e arkade asset RFQ over relay — quote, deposit, fill, both directi
       // The payout must clear taproot dust (330 sats): arkd refuses a smaller
       // output 0, so the corridor refuses to quote one (`resolveAssetQuote`'s
       // dust floor) and these amounts stay an order of magnitude above it.
-      const { ingress, store, tickAll } = await harness()
+      const { store, tickAll, shutdown } = await harness()
       try {
         const transport = requestTransport()
         // Bound to `assetId`: the balance this asserts must be the asset the
@@ -600,8 +599,7 @@ describe('e2e arkade asset RFQ over relay — quote, deposit, fill, both directi
         expect(status).toMatchObject({ type: 'rfq_status', state: 'settled' })
         expect(status?.profile['fill_txid']).toBe(filled.fillTxid)
       } finally {
-        await store.close()
-        await ingress.stop()
+        await shutdown()
       }
     },
     SWAP_TIMEOUT_MS,
@@ -613,7 +611,7 @@ describe('e2e arkade asset RFQ over relay — quote, deposit, fill, both directi
       // `amountSide: 'to'` threw in the client until @arkade-os/swap 0.0.20
       // (ts-sdk#931), so this path has only ever been proven against the
       // corridor's own API, never through a real caller.
-      const { ingress, store, tickAll } = await harness()
+      const { store, tickAll, shutdown } = await harness()
       try {
         const transport = requestTransport()
 
@@ -659,8 +657,7 @@ describe('e2e arkade asset RFQ over relay — quote, deposit, fill, both directi
         expect((await driveTo(tickAll, store, sellId, 'funded')).depositTxid).toBe(sellTxid)
         expect((await driveTo(tickAll, store, sellId, 'filled')).toAmount).toBe(wantSats)
       } finally {
-        await store.close()
-        await ingress.stop()
+        await shutdown()
       }
     },
     SWAP_TIMEOUT_MS,
@@ -671,7 +668,7 @@ describe('e2e arkade asset RFQ over relay — quote, deposit, fill, both directi
     async () => {
       // The client rejects a published carrier above the operator's dust minimum.
       const published = arkade.ctx.dustSats
-      const { ingress, store, tickAll } = await harness({ carrierSats: published })
+      const { store, tickAll, shutdown } = await harness({ carrierSats: published })
       try {
         const transport = requestTransport()
 
@@ -713,8 +710,7 @@ describe('e2e arkade asset RFQ over relay — quote, deposit, fill, both directi
         expect(btc.carrierSats).toBe(0n)
         await transport.close()
       } finally {
-        await store.close()
-        await ingress.stop()
+        await shutdown()
       }
     },
     SWAP_TIMEOUT_MS,
@@ -723,7 +719,7 @@ describe('e2e arkade asset RFQ over relay — quote, deposit, fill, both directi
   // A live quote per combination: only a real payout off a real arkd proves the
   // configured spread reached pricing rather than being dropped on the way in.
   const payoutsFor = async (over: Partial<AssetRfqMarket>) => {
-    const { ingress, store } = await harness(over)
+    const { store, shutdown } = await harness(over)
     try {
       const transport = requestTransport()
       const sell = await requestSwap(arkade.ctx.wallet, transport, {
@@ -739,8 +735,7 @@ describe('e2e arkade asset RFQ over relay — quote, deposit, fill, both directi
       await transport.close()
       return { sell: BigInt(sell.quote.to_amount), buy: BigInt(buy.quote.to_amount) }
     } finally {
-      await store.close()
-      await ingress.stop()
+      await shutdown()
     }
   }
 
@@ -775,7 +770,7 @@ describe('e2e arkade asset RFQ over relay — quote, deposit, fill, both directi
   it(
     'refuses an asset request with an empty profile over the relay, in the closed vocabulary',
     async () => {
-      const { ingress, store, pairSell } = await harness()
+      const { store, pairSell, shutdown } = await harness()
       try {
         const transport = requestTransport()
         const rfqId = randomBytes(32).toString('hex')
@@ -802,8 +797,7 @@ describe('e2e arkade asset RFQ over relay — quote, deposit, fill, both directi
         expect(BigInt(tiny.quote.to_amount)).toBeGreaterThan(arkade.ctx.dustSats)
         await transport.close()
       } finally {
-        await store.close()
-        await ingress.stop()
+        await shutdown()
       }
     },
     SWAP_TIMEOUT_MS,
@@ -815,7 +809,7 @@ describe('e2e arkade asset RFQ over relay — quote, deposit, fill, both directi
       // Quote validity is a harness constant (600s) here, so the lapse path is
       // not reachable from this test and is covered by
       // `assetRfqCorridor.e2e.test.ts`. This asserts the relay status face.
-      const { ingress, store, tickAll } = await harness({}, new Set([RFQ_ASSET_SWAP_DIRECTED]))
+      const { store, tickAll, shutdown } = await harness({}, new Set([RFQ_ASSET_SWAP_DIRECTED]))
       try {
         const transport = requestTransport()
         const amount = depositSats(4_000)
@@ -849,8 +843,7 @@ describe('e2e arkade asset RFQ over relay — quote, deposit, fill, both directi
         await statusTransport.close()
         expect(status).toMatchObject({ type: 'rfq_status', state: 'settled' })
       } finally {
-        await store.close()
-        await ingress.stop()
+        await shutdown()
       }
     },
     SWAP_TIMEOUT_MS,
@@ -866,10 +859,9 @@ describe('Alice, Bob and the solver over the regtest Nostr relay', () => {
         signal: AbortSignal.timeout(5_000),
       })
       if (!relay.ok) throw new Error(`regtest Nostr relay is unavailable: HTTP ${relay.status}`)
-      const { ingress, store, tickAll } = await harness({}, undefined, 'nostr')
+      const { store, tickAll, shutdown } = await harness({}, undefined, 'nostr')
       onTestFinished(async () => {
-        await store.close()
-        await ingress.stop()
+        await shutdown()
       })
       const alice = await party()
       onTestFinished(() => alice.close())

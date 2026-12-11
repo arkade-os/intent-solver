@@ -44,6 +44,12 @@ describe('a request-named Taxi URL', () => {
     'http://169.254.169.254',
     'http://172.16.0.1',
     'http://192.168.1.1',
+    'http://192.0.2.0',
+    'http://192.0.2.255',
+    'http://198.51.100.0',
+    'http://198.51.100.255',
+    'http://203.0.113.0',
+    'http://203.0.113.255',
     'http://[::1]',
     'http://[::]',
     'http://[fd00::1]',
@@ -66,6 +72,13 @@ describe('a request-named Taxi URL', () => {
   it('admits a private host only when the composition root allows it', () => {
     expect(normalizeTaxiUrl('http://taxi:3000', { isMainnet: false, allowPrivate: true })).toBe('http://taxi:3000')
   })
+
+  it.each(['192.0.1.255', '192.0.3.0', '198.51.99.255', '198.51.101.0', '203.0.112.255', '203.0.114.0'])(
+    'admits %s, a public address next to a documentation range',
+    (address) => {
+      expect(normalizeTaxiUrl(`http://${address}`, regtest)).toBe(`http://${address}`)
+    },
+  )
 })
 
 describe('the address a Taxi host resolves to', () => {
@@ -81,6 +94,22 @@ describe('the address a Taxi host resolves to', () => {
     await expect(publicTaxiAddress('taxi.example.com', resolver({ address, family: 6 }))).rejects.toThrow(
       'private address',
     )
+  })
+
+  it.each([
+    ['192.0.2.0', '192.0.1.255'],
+    ['192.0.2.255', '192.0.3.0'],
+    ['198.51.100.0', '198.51.99.255'],
+    ['198.51.100.255', '198.51.101.0'],
+    ['203.0.113.0', '203.0.112.255'],
+    ['203.0.113.255', '203.0.114.0'],
+  ])('refuses the documentation address %s and keeps the adjacent %s', async (refused, admitted) => {
+    await expect(publicTaxiAddress('taxi.example.com', resolver({ address: refused, family: 4 }))).rejects.toThrow(
+      'private address',
+    )
+    await expect(publicTaxiAddress('taxi.example.com', resolver({ address: admitted, family: 4 }))).resolves.toEqual([
+      { address: admitted, family: 4 },
+    ])
   })
 
   it.each(['::ffff:10.0.0.1', '::10.0.0.1'])('refuses %s, an answer with a dotted IPv4 tail', async (address) => {
@@ -306,14 +335,21 @@ describe('the pinned Taxi fetch', () => {
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
     const port = (server.address() as { port: number }).port
     const pinnedFetch = createPinnedTaxiFetch(async () => [{ address: '127.0.0.1', family: 4 }])
+    let stall: NodeJS.Timeout | undefined
+    // Raced rather than awaited bare: vitest abandons a timed-out test without unwinding it, so a
+    // request that never settles would leave the `finally` below unrun and the server listening.
+    const stalled = new Promise<never>((_, reject) => {
+      stall = setTimeout(reject, 1_000, new Error('upgrade request never settled'))
+    })
     try {
       const sent = pinnedFetch(`http://taxi.example:${port}/v1/fills`, { method: 'POST', body: 'signed' })
-      await expect(sent).rejects.toThrow('protocol upgrade')
+      await expect(Promise.race([sent, stalled])).rejects.toThrow('protocol upgrade')
       // Under the test timeout, so a client that leaves the socket open fails here rather than hanging.
       await expect(
         Promise.race([closed, new Promise((_, reject) => setTimeout(reject, 1_000, new Error('socket stayed open')))]),
       ).resolves.toBeUndefined()
     } finally {
+      clearTimeout(stall)
       // After the assertion, so this cleanup can never be what makes the regression pass.
       accepted?.destroy()
       await new Promise<void>((resolve) => server.close(() => resolve()))

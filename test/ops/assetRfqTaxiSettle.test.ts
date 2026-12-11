@@ -443,6 +443,30 @@ describe('the carrier fill settle', () => {
     await store.close()
   })
 
+  it('still reports the rebuild failure when the cleanup read fails too, and keeps the pin', async () => {
+    let reads = 0
+    const { store, submitFill, pins, outcome } = await submitted(undefined, undefined, (opened) => {
+      const read = opened.readCarrierAttempt.bind(opened)
+      vi.spyOn(opened, 'readCarrierAttempt').mockImplementation(async (id) => {
+        if (++reads > 1) throw new Error('cleanup read failed')
+        return read(id)
+      })
+      return {
+        fill: {
+          rebuild: async () => {
+            throw new Error('rebuild failed')
+          },
+          sign: carrierFillSigner(solver),
+        },
+      }
+    })
+    expect(submitFill).not.toHaveBeenCalled()
+    expect(String(outcome)).toContain('rebuild failed')
+    expect((outcome as AggregateError).errors).toEqual([new Error('rebuild failed'), new Error('cleanup read failed')])
+    expect(pins.heldFor('row')).toHaveLength(1)
+    expect((await store.get('row')).state).toBe('filling')
+  })
+
   it('sends the fill when a store read fails after the latch: the CAS is the last fallible step', async () => {
     let reads = 0
     const { store, submitFill, pins, unanswered } = await submitted(undefined, undefined, (opened) => {

@@ -143,6 +143,33 @@ export const openArkade = async (): Promise<E2eArkade> => {
   }
 }
 
+// Vitest stops waiting for a timed-out hook but does not stop it, so a late context, held by
+// nothing once teardown has run, closes itself instead of reaching the caller.
+export const openArkadeBefore = async (
+  deadline: AbortSignal,
+  open: () => Promise<E2eArkade> = openArkade,
+): Promise<E2eArkade> => {
+  const opened = await open()
+  if (!deadline.aborted) return opened
+  await opened.close().catch((error: unknown) => console.error('late Arkade context did not close:', error))
+  throw deadline.reason
+}
+
+// Recovery's detached read can outlive an empty journal, so no poll proves cleanup is safe:
+// ingress stops, the service drains, and only then can the store close under it.
+export const shutdownHarness = async (parts: {
+  ingress: { stop(): Promise<void> }
+  service: { stop(): Promise<void> }
+  store: { close(): Promise<void> }
+}): Promise<void> => {
+  try {
+    await parts.ingress.stop()
+    await parts.service.stop()
+  } finally {
+    await parts.store.close()
+  }
+}
+
 /**
  * Refuse to start a swap the wallet cannot pay for, with the fix in the message.
  *
