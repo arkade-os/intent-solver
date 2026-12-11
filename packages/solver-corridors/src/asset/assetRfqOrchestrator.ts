@@ -167,7 +167,8 @@ export interface ReceiveCarrierQuotes {
   /** Re-reads the named quote and answers the inventory a carrier fill could spend, net of reservations. */
   available: (request: ReceiveCarrierQuoteRequest) => Promise<ReceiveCarrierInventory>
   settle: (row: AssetRfqSwapRow) => Promise<ReceiveCarrierSettleOutcome>
-  /** Read-only observation: settled only on verified transaction, deposit and quote evidence. */
+  /** Settled only on verified transaction, deposit and quote evidence. Not read-only: an unproven
+   * `submitting` attempt can be replayed to its Taxi or cancelled by a conflict spend. */
   reconcile: (row: AssetRfqSwapRow) => Promise<ReceiveCarrierReconcileOutcome>
 }
 
