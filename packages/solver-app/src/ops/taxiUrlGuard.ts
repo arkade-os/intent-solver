@@ -122,6 +122,7 @@ export const createPinnedTaxiFetch =
         // node:http never decodes, and these bytes become the `Response` as they arrive.
         headers: { ...Object.fromEntries(target.headers), 'accept-encoding': 'identity' },
         lookup,
+        autoSelectFamily: true,
         signal: target.signal,
       }
       const outgoing = send(url, options, (incoming) => {
