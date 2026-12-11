@@ -43,6 +43,9 @@ export interface CarrierConflictStore {
 
 export type CarrierConflictArk = Pick<ArkProvider, 'submitTx' | 'finalizeTx' | 'getPendingTxs'>
 
+/** Bounds one arkd write and keeps it the only outstanding one for its `operation`. */
+type CarrierConflictWrite = <T>(call: string, operation: string, send: () => Promise<T>) => Promise<T>
+
 export interface CarrierConflictDeps {
   store: CarrierConflictStore
   chain: CarrierChainReader
@@ -55,6 +58,8 @@ export interface CarrierConflictDeps {
   serverKey: () => Uint8Array
   now: () => number
 }
+
+type ConflictDeps = CarrierConflictDeps & { write: CarrierConflictWrite }
 
 const PENDING: ReceiveCarrierReconcileOutcome = { status: 'pending' }
 
@@ -207,7 +212,7 @@ const buildConflict = async (
 }
 
 const finalizeWith = async (
-  deps: CarrierConflictDeps,
+  deps: ConflictDeps,
   conflict: StoredConflict,
   serverCheckpoints: string[],
   label: string,
@@ -216,15 +221,13 @@ const finalizeWith = async (
   const final = await Promise.all(
     matched.map(async ({ server }) => base64.encode((await deps.signer.sign(server, [0])).toPSBT())),
   )
-  await deadlined(
-    CARRIER_CANCEL_ARK_TIMEOUT_MS,
-    `${label}: the finalize of conflict ${conflict.txid}`,
+  await deps.write(`${label}: the finalize of conflict ${conflict.txid}`, `finalizeTx:${conflict.txid}`, () =>
     deps.ark().finalizeTx(conflict.txid, final),
   )
 }
 
 /** Accepted inputs are spent; recover server-signed checkpoints via getPendingTxs to resume finalize. */
-const finalizePending = async (deps: CarrierConflictDeps, conflict: StoredConflict, label: string) => {
+const finalizePending = async (deps: ConflictDeps, conflict: StoredConflict, label: string) => {
   const message: Intent.GetPendingTxMessage = { type: 'get-pending-tx', expire_at: 0 }
   const proof = await deps.signer.sign(
     Intent.create(
@@ -233,6 +236,8 @@ const finalizePending = async (deps: CarrierConflictDeps, conflict: StoredConfli
     ),
     Array.from({ length: conflict.checkpoints.length + 1 }, (_, i) => i),
   )
+  // Bounded but NOT guarded: re-asking a lookup cannot land twice, and a finalize that only
+  // another signer can resume must not be held back by one arkd never answered.
   const held = await deadlined(
     CARRIER_CANCEL_ARK_TIMEOUT_MS,
     `${label}: the pending lookup for conflict ${conflict.txid}`,
@@ -247,12 +252,10 @@ const finalizePending = async (deps: CarrierConflictDeps, conflict: StoredConfli
   return PENDING
 }
 
-const submitStored = async (deps: CarrierConflictDeps, conflict: StoredConflict, label: string) => {
+const submitStored = async (deps: ConflictDeps, conflict: StoredConflict, label: string) => {
   let submitted: Awaited<ReturnType<CarrierConflictArk['submitTx']>>
   try {
-    submitted = await deadlined(
-      CARRIER_CANCEL_ARK_TIMEOUT_MS,
-      `${label}: the submit of conflict ${conflict.txid}`,
+    submitted = await deps.write(`${label}: the submit of conflict ${conflict.txid}`, `submitTx:${conflict.txid}`, () =>
       deps.ark().submitTx(conflict.arkTxPsbt, [...conflict.checkpointPsbts]),
     )
   } catch (error) {
@@ -275,9 +278,20 @@ const finalizedOnChain = async (chain: CarrierChainReader, conflict: StoredConfl
   return vtxos.some((vtxo) => vtxo.txid === conflict.txid && vtxo.vout === 0)
 }
 
-export const createCarrierConflictCanceller =
-  (deps: CarrierConflictDeps) =>
-  async (row: AssetRfqSwapRow, attempt: CarrierAttempt): Promise<ReceiveCarrierReconcileOutcome> => {
+export const createCarrierConflictCanceller = (config: CarrierConflictDeps) => {
+  // ONE outstanding POST per write, across passes: SDK 0.5.21 cannot cancel one, so a deadline
+  // that returns leaves it open and a retry would send the same bytes twice.
+  const outstanding = new Set<string>()
+  const write: CarrierConflictWrite = (call, operation, start) => {
+    if (outstanding.has(operation)) return Promise.reject(new Error(`${call} is still outstanding`))
+    outstanding.add(operation)
+    const work = Promise.resolve().then(start)
+    const forget = (): void => void outstanding.delete(operation)
+    work.then(forget, forget)
+    return deadlined(CARRIER_CANCEL_ARK_TIMEOUT_MS, call, work)
+  }
+  const deps: ConflictDeps = { ...config, write }
+  return async (row: AssetRfqSwapRow, attempt: CarrierAttempt): Promise<ReceiveCarrierReconcileOutcome> => {
     const label = `carrier conflict ${row.id}`
     const pinned = decodeCarrierAttemptInputs(attempt.snapshot, row.id)
     const fillIds = carrierFillIds(attempt, label)
@@ -318,3 +332,4 @@ export const createCarrierConflictCanceller =
     if (seen.kind === 'fill' || seen.kind === 'unknown') return PENDING
     return finalizePending(deps, conflict, label)
   }
+}

@@ -795,34 +795,37 @@ describe('the carrier fill settle', () => {
     let duplicate = false
     const stalled = <T>(at: keyof typeof stalls, answer: () => T): Promise<T> =>
       stalls[at] ? new Promise<T>(() => {}) : Promise.resolve(answer())
-    const cancel = createCarrierConflictCanceller({
-      store,
-      // Only the pinned coin is indexed, so the conflict output never proves finalize.
-      chain: {
-        getVtxos: async ({ outpoints }) => ({
-          vtxos: outpoints.filter((point) => point.txid === coin.txid).map((point) => ({ ...point })),
-        }),
-        getVirtualTxs: async () => ({ txs: [] }),
-      },
-      pins,
-      ark: () => ({
-        submitTx: (arkTx: string, checkpoints: string[]) =>
-          stalled('submitTx', () => {
-            const tx = Transaction.fromPSBT(base64.decode(arkTx))
-            if (duplicate) throw new Error(`duplicated offchain tx ${tx.id}`)
-            return { arkTxid: tx.id, signedCheckpointTxs: checkpoints } as never
+    // One per call: a canceller refuses a second POST while its first is outstanding, which these
+    // stalls never answer, and the bounding asserted here is per call rather than per canceller.
+    const canceller = () =>
+      createCarrierConflictCanceller({
+        store,
+        // Only the pinned coin is indexed, so the conflict output never proves finalize.
+        chain: {
+          getVtxos: async ({ outpoints }) => ({
+            vtxos: outpoints.filter((point) => point.txid === coin.txid).map((point) => ({ ...point })),
           }),
-        finalizeTx: () => stalled('finalizeTx', () => undefined),
-        getPendingTxs: () => stalled('getPendingTxs', () => [] as never),
-      }),
-      serverUnrollScript: () =>
-        CSVMultisigTapscript.encode({ timelock: { type: 'blocks', value: 10n }, pubkeys: [SERVER_KEY] }),
-      signer: solver,
-      coins: async () => [coin],
-      solverKeys: [me],
-      serverKey: () => SERVER_KEY,
-      now: () => 100_000,
-    })
+          getVirtualTxs: async () => ({ txs: [] }),
+        },
+        pins,
+        ark: () => ({
+          submitTx: (arkTx: string, checkpoints: string[]) =>
+            stalled('submitTx', () => {
+              const tx = Transaction.fromPSBT(base64.decode(arkTx))
+              if (duplicate) throw new Error(`duplicated offchain tx ${tx.id}`)
+              return { arkTxid: tx.id, signedCheckpointTxs: checkpoints } as never
+            }),
+          finalizeTx: () => stalled('finalizeTx', () => undefined),
+          getPendingTxs: () => stalled('getPendingTxs', () => [] as never),
+        }),
+        serverUnrollScript: () =>
+          CSVMultisigTapscript.encode({ timelock: { type: 'blocks', value: 10n }, pubkeys: [SERVER_KEY] }),
+        signer: solver,
+        coins: async () => [coin],
+        solverKeys: [me],
+        serverKey: () => SERVER_KEY,
+        now: () => 100_000,
+      })
     vi.useFakeTimers()
     onTestFinished(() => {
       vi.useRealTimers()
@@ -830,7 +833,7 @@ describe('the carrier fill settle', () => {
     const timesOut = async (at: keyof typeof stalls, attempt: CarrierAttempt) => {
       stalls[at] = true
       // Asserted before the clock moves, so the rejection is never momentarily unhandled.
-      const drive = expect(cancel(await store.get('row'), attempt)).rejects.toThrow('did not answer within')
+      const drive = expect(canceller()(await store.get('row'), attempt)).rejects.toThrow('did not answer within')
       await vi.advanceTimersByTimeAsync(CARRIER_CANCEL_ARK_TIMEOUT_MS)
       await drive
       stalls[at] = false
@@ -847,6 +850,121 @@ describe('the carrier fill settle', () => {
     await timesOut('getPendingTxs', cancelling)
     expect((await store.readCarrierAttempt('row'))!.binding!.conflict).toEqual(cancelling.binding!.conflict)
     expect(pins.heldFor('row')).toHaveLength(1)
+    await store.close()
+  })
+
+  it('starts no second conflict POST while the first is still outstanding, and resends once it settles', async () => {
+    const { store, pins, coin } = await submitted()
+    const calls = { submitTx: 0, finalizeTx: 0, getPendingTxs: 0 }
+    const replies: (() => void)[] = []
+    let stall: keyof typeof calls | 'none' = 'none'
+    let duplicate = false
+    let finalizeFails = false
+    let indexed = false
+    // A stalled call is parked rather than dropped, so the pass after it settles can resend.
+    const answered = <T>(at: keyof typeof calls, answer: () => T): Promise<T> => {
+      calls[at] += 1
+      const settle = (resolve: (value: T) => void, reject: (error: unknown) => void): void => {
+        try {
+          resolve(answer())
+        } catch (error) {
+          reject(error)
+        }
+      }
+      return new Promise<T>((resolve, reject) => {
+        if (stall === at) replies.push(() => settle(resolve, reject))
+        else settle(resolve, reject)
+      })
+    }
+    const cancel = createCarrierConflictCanceller({
+      store,
+      chain: {
+        getVtxos: async ({ outpoints }) => ({
+          vtxos: outpoints.filter((point) => indexed || point.txid === coin.txid).map((point) => ({ ...point })),
+        }),
+        getVirtualTxs: async () => ({ txs: [] }),
+      },
+      pins,
+      ark: () => ({
+        submitTx: (arkTx: string, checkpoints: string[]) =>
+          answered('submitTx', () => {
+            const tx = Transaction.fromPSBT(base64.decode(arkTx))
+            if (duplicate) throw new Error(`duplicated offchain tx ${tx.id}`)
+            return { arkTxid: tx.id, signedCheckpointTxs: checkpoints } as never
+          }),
+        finalizeTx: () =>
+          answered('finalizeTx', () => {
+            if (finalizeFails) throw new Error('arkd closed the connection')
+          }),
+        getPendingTxs: () => answered('getPendingTxs', () => [] as never),
+      }),
+      serverUnrollScript: () =>
+        CSVMultisigTapscript.encode({ timelock: { type: 'blocks', value: 10n }, pubkeys: [SERVER_KEY] }),
+      signer: solver,
+      coins: async () => [coin],
+      solverKeys: [me],
+      serverKey: () => SERVER_KEY,
+      now: () => 100_000,
+    })
+    vi.useFakeTimers()
+    onTestFinished(() => {
+      vi.useRealTimers()
+    })
+    const timesOut = async (at: keyof typeof calls, attempt: CarrierAttempt) => {
+      stall = at
+      const drive = expect(cancel(await store.get('row'), attempt)).rejects.toThrow('did not answer within')
+      await vi.advanceTimersByTimeAsync(CARRIER_CANCEL_ARK_TIMEOUT_MS)
+      await drive
+      stall = 'none'
+    }
+    const answers = async () => {
+      replies.shift()!()
+      await vi.advanceTimersByTimeAsync(0)
+    }
+
+    await timesOut('submitTx', (await store.readCarrierAttempt('row'))!)
+    const cancelling = (await store.readCarrierAttempt('row'))!
+    expect(cancelling.phase).toBe('cancelling')
+    expect(calls.submitTx).toBe(1)
+
+    const blocked = async (at: keyof typeof calls) => {
+      const sent = calls[at]
+      await expect(cancel(await store.get('row'), cancelling)).rejects.toThrow('is still outstanding')
+      expect(calls[at]).toBe(sent)
+    }
+    await blocked('submitTx')
+    expect((await store.readCarrierAttempt('row'))!.binding!.conflict).toEqual(cancelling.binding!.conflict)
+    expect(pins.heldFor('row')).toHaveLength(1)
+
+    await answers()
+    expect(await cancel(await store.get('row'), cancelling)).toEqual({ status: 'pending' })
+    expect(calls.submitTx).toBe(2)
+
+    await timesOut('finalizeTx', cancelling)
+    expect(calls.finalizeTx).toBe(2)
+    await blocked('finalizeTx')
+    // The parked write fails, so the guard is proven to clear on rejection as well as on an answer.
+    finalizeFails = true
+    await answers()
+    await expect(cancel(await store.get('row'), cancelling)).rejects.toThrow('arkd closed the connection')
+    expect(calls.finalizeTx).toBe(3)
+    finalizeFails = false
+
+    // The lookup is a READ: it stays re-askable while an earlier one is outstanding, as the
+    // finalize it recovers may be resumable only by another signer.
+    duplicate = true
+    await timesOut('getPendingTxs', cancelling)
+    expect(calls.getPendingTxs).toBe(1)
+    await expect(cancel(await store.get('row'), cancelling)).rejects.toThrow('holds no pending copy')
+    expect(calls.getPendingTxs).toBe(2)
+
+    duplicate = false
+    await timesOut('submitTx', cancelling)
+    // An outstanding submit stops no evidence read: the conflict is now indexed, so the row is refused.
+    indexed = true
+    expect(await cancel(await store.get('row'), cancelling)).toEqual({ status: 'pending' })
+    expect((await store.readCarrierAttempt('row'))!.phase).toBe('cancelled')
+    expect(pins.heldFor('row')).toHaveLength(0)
     await store.close()
   })
 
