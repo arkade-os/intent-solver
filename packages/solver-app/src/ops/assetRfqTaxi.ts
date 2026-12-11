@@ -424,7 +424,6 @@ export interface TaxiCarrierComposition {
 export const carrierChainTip = (client: EsploraClient): ChainTipProvider => esploraChainTip(client, { cacheMs: 0 })
 
 export const TAXI_QUOTE_RATE_LIMIT = 20
-/** Funded fills use at most six requests per host. */
 export const TAXI_FILL_RATE_LIMIT = 60
 /** Shared by every named host, so fresh subdomains cannot multiply it: ten receiver-paid quotes a minute, 4 reads each. */
 export const TAXI_QUOTE_GLOBAL_RATE_LIMIT = 40
