@@ -2244,7 +2244,7 @@ describe('the wallet funding window on a carrier quote', () => {
     expect(walletDeadline(assetRfqQuotePayload(outcome.swap, RFQ_ID)) - 1_000).toBe(60)
   })
 
-  it('refuses a plain recycle at the Taxi default quote lifetime of 60s', async () => {
+  it('refuses a plain recycle at a Taxi quote lifetime of 60s', async () => {
     const split = quoteFor({ expiresAt: 1_060, loanSats: 300n, receiptSats: 30n })
     const { outcome } = await quoted(
       { carrierFundingWindowSeconds: 60, receiveCarrierQuotes: adapterFor(split) },
