@@ -48,7 +48,7 @@ let taxiBefore: { sats: bigint; assets: string[] }
 let originalTaxiRules: Record<string, unknown>[] | undefined
 let originalTaxiQuoteTtl: number | undefined
 
-/** Must exceed `ASSET_CARRIER_FUNDING_WINDOW_SECONDS` + 60 plus latency; the Taxi default of 60 leaves no window. */
+/** Must exceed `ASSET_CARRIER_FUNDING_WINDOW_SECONDS` + 60 plus latency; a policy saved at the old 60 leaves no window. */
 const TAXI_QUOTE_TTL_SECONDS = 180
 let forwardedTaxiUrl = ''
 const fillBodies: string[] = []
