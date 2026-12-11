@@ -335,14 +335,21 @@ describe('the pinned Taxi fetch', () => {
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
     const port = (server.address() as { port: number }).port
     const pinnedFetch = createPinnedTaxiFetch(async () => [{ address: '127.0.0.1', family: 4 }])
+    let stall: NodeJS.Timeout | undefined
+    // Raced rather than awaited bare: vitest abandons a timed-out test without unwinding it, so a
+    // request that never settles would leave the `finally` below unrun and the server listening.
+    const stalled = new Promise<never>((_, reject) => {
+      stall = setTimeout(reject, 1_000, new Error('upgrade request never settled'))
+    })
     try {
       const sent = pinnedFetch(`http://taxi.example:${port}/v1/fills`, { method: 'POST', body: 'signed' })
-      await expect(sent).rejects.toThrow('protocol upgrade')
+      await expect(Promise.race([sent, stalled])).rejects.toThrow('protocol upgrade')
       // Under the test timeout, so a client that leaves the socket open fails here rather than hanging.
       await expect(
         Promise.race([closed, new Promise((_, reject) => setTimeout(reject, 1_000, new Error('socket stayed open')))]),
       ).resolves.toBeUndefined()
     } finally {
+      clearTimeout(stall)
       // After the assertion, so this cleanup can never be what makes the regression pass.
       accepted?.destroy()
       await new Promise<void>((resolve) => server.close(() => resolve()))
