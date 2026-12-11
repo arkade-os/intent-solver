@@ -73,8 +73,7 @@ export class RateLimiter {
     return true
   }
 
-  /** Whether `take(key)` would succeed right now, consuming nothing. */
-  peek(key: string): boolean {
+  hasRoom(key: string): boolean {
     const window = this.windows.get(key)
     return !window || this.now() - window.start >= this.windowSeconds || window.count < this.limit
   }
