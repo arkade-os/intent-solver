@@ -21,7 +21,7 @@ import {
 } from '@arkade-os/solver-arkade/arkade/offerFulfill.js'
 import { approvalGateFor } from '@arkade-os/solver-app/ops/approvals.js'
 import type { SwapApprovalRequest } from '@arkade-os/solver-app/admin/db.js'
-import { OfferFillStore } from '@arkade-os/solver-corridors/db/offerFills.js'
+import { OfferFillStore, type DirectFillParentProof } from '@arkade-os/solver-corridors/db/offerFills.js'
 import { AssetRfqSwapStore } from '@arkade-os/solver-corridors/db/assetRfqSwaps.js'
 import { betterSqliteDriver } from '@arkade-os/solver-db/driver.js'
 import { priceFrom } from '@arkade-os/solver-core/core/priceFeed.js'
@@ -682,17 +682,45 @@ describe('tickAll recovers a row a restart left filling', () => {
     )
   })
 
-  it('isolates an unreadable journal probe to the offer it asked about', async () => {
-    const unsentDirectFill = vi.fn(async (): Promise<boolean> => {
-      throw new Error('invalid direct fill journal row offer:fill-1')
+  it('defers every row an unreadable journal probe touches, and still fills the ones it reads', async () => {
+    const unsentDirectFill = vi.fn(async (proof: DirectFillParentProof): Promise<boolean> => {
+      if (proof.id === 'fill-3') return false
+      throw new Error(`invalid direct fill journal row offer:${proof.id}`)
     })
     const { store, service, settle, errors } = await crashed('submitting', { unsentDirectFill })
     expect(await service.consider({ ...found, txid: 'b'.repeat(64) })).toEqual({ fill: true, id: 'fill-2' })
+    expect(await service.consider({ ...found, txid: 'c'.repeat(64) })).toEqual({ fill: true, id: 'fill-3' })
+    const claims = vi.spyOn(store, 'transition')
+
     expect(await service.tickAll()).toBe(1)
     expect(settle).toHaveBeenCalledTimes(1)
     expect(await store.findById('fill-1')).toMatchObject({ state: 'filling', fillPhase: 'submitting' })
-    expect(await store.findById('fill-2')).toMatchObject({ state: 'filled', fillTxid: '0xfill' })
-    expect(errors).toHaveLength(1)
+    expect(await store.findById('fill-2')).toMatchObject({ state: 'fillable', fillPhase: null, failureReason: null })
+    expect(await store.findById('fill-3')).toMatchObject({ state: 'filled', fillTxid: '0xfill' })
+    expect(claims.mock.calls.filter(([id]) => id === 'fill-2')).toEqual([])
+    expect(errors.map((entry) => entry.id)).toEqual(['fill-1', 'fill-2'])
+  })
+
+  it('parks a submitting row the journal owes nothing, reporting it once', async () => {
+    const unsentDirectFill = vi.fn(async () => false)
+    const { store, service, errors } = await crashed('submitting', { unsentDirectFill })
+    expect(await service.tickAll()).toBe(0)
+    const row = await store.findById('fill-1')
+    expect(row).toMatchObject({ state: 'stuck', fillTxid: null })
+    expect(row!.failureReason).toMatch(/fill outcome unknown after restart/)
+    expect(errors.map((entry) => entry.id)).toEqual(['fill-1'])
+  })
+
+  it('stays silent when the journal resolved the row before the park could write', async () => {
+    const unsentDirectFill = vi.fn(async () => false)
+    const { store, service, errors } = await crashed('submitting', { unsentDirectFill })
+    unsentDirectFill.mockImplementationOnce(async () => {
+      await store.transition('fill-1', 'filling', 'filled', { fill_txid: '0xjournal' })
+      return false
+    })
+    expect(await service.tickAll()).toBe(0)
+    expect(await store.findById('fill-1')).toMatchObject({ state: 'filled', fillTxid: '0xjournal' })
+    expect(errors).toEqual([])
   })
 })
 
@@ -773,6 +801,25 @@ describe('tickAll defers a fill the float cannot fund yet', () => {
     expect(await store.findById('fill-1')).toMatchObject({ state: 'fillable', fillPhase: null })
     expect(errors).toEqual([])
     expect(deferred).toEqual([])
+  })
+
+  it('reports an unreadable journal every sweep without spending the budget', async () => {
+    let readable = false
+    const unsentDirectFill = vi.fn(async () => {
+      if (!readable) throw new Error('invalid direct fill journal row offer:fill-1')
+      return false
+    })
+    const { store, service, settle, errors, deferred, freeTheFloat } = await pinned({ unsentDirectFill })
+    for (let sweep = 0; sweep <= MAX_FILL_DEFERRALS; sweep += 1) expect(await service.tickAll()).toBe(0)
+    expect(settle).not.toHaveBeenCalled()
+    expect(await store.findById('fill-1')).toMatchObject({ state: 'fillable', fillPhase: null })
+    expect(errors.map((entry) => entry.id)).toEqual(Array(MAX_FILL_DEFERRALS + 1).fill('fill-1'))
+    expect(deferred).toEqual([])
+
+    readable = true
+    freeTheFloat()
+    expect(await service.tickAll()).toBe(1)
+    expect(await store.findById('fill-1')).toMatchObject({ state: 'filled', fillTxid: '0xfill' })
   })
 
   it('budgets each row on its own, so one exhausting does not spend another`s', async () => {

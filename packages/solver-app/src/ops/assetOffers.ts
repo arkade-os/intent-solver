@@ -503,8 +503,12 @@ export class AssetOfferService {
         await this.deps.store.fail(row.id, 'fillable', `price_out_of_tolerance; ${amountsOf(terms)}`)
         continue
       }
-      // A WAIT, not a retry: `prepare` refuses while the journal owes this row its latch. Unreadable falls through.
-      if (await this.deps.unsentDirectFill?.(directFillProofOf(row)).catch(() => false)) continue
+      // A WAIT, not a retry: `prepare` refuses while the journal owes this row its latch. Unreadable defers too.
+      const owed = await this.deps.unsentDirectFill?.(directFillProofOf(row)).catch((error: unknown) => {
+        this.deps.onError?.(row.id, error)
+        return true
+      })
+      if (owed) continue
       // AFTER the price decision, BEFORE the CAS. The solver pays the WANT leg.
       // A hold needs no deadline here: the row stays `fillable` and nothing is spent.
       if (!(await askApprovalFor(this.deps.approvalGate, row.id, { assetId: row.wantAssetId, amount: row.wantAmount })))
@@ -566,8 +570,8 @@ export class AssetOfferService {
     })
     if (unsent) return
     const error = new Error('fill outcome unknown after restart; check the offer address')
-    this.deps.onError?.(row.id, error)
-    await this.deps.store.fail(row.id, 'filling', error.message)
+    const parked = await this.deps.store.fail(row.id, 'filling', error.message)
+    if (parked) this.deps.onError?.(row.id, error)
   }
 
   async close(): Promise<void> {
