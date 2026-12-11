@@ -1025,7 +1025,6 @@ describe('the carrier fill settle', () => {
       expect(pins.heldFor('row')).toHaveLength(1)
       expect(posted).toEqual([])
     }
-    // Unbounded, the same stall never returned at all: the timer is what the reads above raced.
     stall = false
     expect(reads).toHaveLength(2)
     // The adapter holds the replay token in its OWN set, so only a later pass can show it survived.
