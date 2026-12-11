@@ -283,8 +283,7 @@ const watchSwaps = async (
     .catch((error: unknown) =>
       log('direct fill recovery failed:', error instanceof Error ? error.message : String(error)),
     )
-  // Aborted at the top of this function's own `finally`, which the caller's abort is too late
-  // for: that `finally` drains the cadences below, and a stop that stays pending holds it open.
+  // Aborted before this function's `finally` drains the cadences; the caller's abort comes after.
   const exiting = new AbortController()
   const sweeping = AbortSignal.any([recovery.signal, exiting.signal])
   const directFillRecovery = startCadence({
@@ -698,7 +697,6 @@ const watchSwaps = async (
       }
     }
   } finally {
-    // FIRST, before the drain below: recovery's own cadence is still armed on the loop signal.
     exiting.abort()
     // On a throwing exit too: the caller closes the stores a pass in flight still reads.
     await Promise.all(cadences.map((cadence) => cadence.stop()))

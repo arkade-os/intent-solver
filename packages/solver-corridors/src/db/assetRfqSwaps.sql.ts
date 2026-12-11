@@ -157,9 +157,9 @@ export const refuseUnattemptedCarrierFill = `UPDATE asset_rfq_swap SET state = '
        WHERE id = ? AND state = 'filling' AND carrier_attempt IS NULL`
 
 /**
- * Every field the decoder demands of that phase, so an envelope it would refuse is
- * never dropped here instead: boot must see it. One `json_valid` guard for the lot,
- * since each `json_extract` below throws on text that is not JSON.
+ * The fields the decoder requires of each phase, so boot sees a terminal envelope it would
+ * refuse; unknown keys and unsafe numbers are not mirrored. One `json_valid` guard for the
+ * lot, since each `json_extract` below throws on text that is not JSON.
  * @see db/carrierAttempt.ts — `assertBinding`, `assertFillTxid`, `detachJsonObject`
  */
 const attemptIsResolved = `CASE WHEN json_valid(carrier_attempt) THEN
