@@ -1880,12 +1880,17 @@ internally anyway.
 ```bash
 # steps 1-5 of the LND walkthrough above (stack + lightning profile, cert/macaroon
 # extraction, fund AND SETTLE the Arkade wallet), then:
-pnpm test:e2e --exclude '**/assetRfqTaxi.e2e.test.ts'
+pnpm test:e2e --exclude '**/asset*.e2e.test.ts'
 ```
 
-`assetRfqTaxi.e2e.test.ts` needs a minted asset and a funded Taxi, which that
-stack lacks, so the command above leaves it out. To run it, stand up the
-`taxi` group of `.github/e2e-groups.json` as `.github/workflows/e2e.yml` does:
+Every `asset*.e2e.test.ts` needs an asset this stack never mints — in
+`assetRfqCarrierConflict.e2e.test.ts` the setup says so and stops — so the
+command above leaves them all out. Run those as the `asset` group of
+`.github/e2e-groups.json`, which mints `ARFQ` and brings arkade-regtest's Nostr
+relay up for the two-party RFQ.
+
+`assetRfqTaxi.e2e.test.ts` needs a funded Taxi besides, so it has a `taxi` group
+to itself. To run it, stand that group up as `.github/workflows/e2e.yml` does:
 build `arkade-taxi:regtest` from its `taxiRef`; start arkade-regtest at its
 `regtestRef` with `--env .env.taxi`, `ARKD_SESSION_DURATION=10` and profiles
 `emulator,nostr,taxi`; mint with `scripts/regtest-mint-asset.mjs 1000000 ARFQ`,
