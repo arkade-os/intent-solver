@@ -172,9 +172,13 @@ export const shutdownHarness = async (parts: {
   service: { stop(): Promise<void> }
   store: { close(): Promise<void> }
 }): Promise<void> => {
-  await parts.ingress.stop()
-  await parts.service.stop()
-  await parts.store.close()
+  try {
+    await parts.ingress.stop()
+    await parts.service.stop()
+  } finally {
+    // The native handle goes even when a step above throws, which the old close-first order did by luck.
+    await parts.store.close()
+  }
 }
 
 /**

@@ -48,4 +48,20 @@ describe('a corridor harness torn down', () => {
     })
     expect(order).toEqual(['ingress', 'service', 'store'])
   })
+
+  it('closes the store even when stopping ingress throws', async () => {
+    const close = vi.fn(async () => undefined)
+    await expect(
+      shutdownHarness({
+        ingress: {
+          stop: async () => {
+            throw new Error('ingress did not stop')
+          },
+        },
+        service: { stop: async () => undefined },
+        store: { close },
+      }),
+    ).rejects.toThrow('ingress did not stop')
+    expect(close).toHaveBeenCalledOnce()
+  })
 })
