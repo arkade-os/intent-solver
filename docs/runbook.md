@@ -1093,8 +1093,9 @@ What holds after that:
 - **Nothing retries the row and nothing releases its pins.** The attempt stays
   in `carrier_attempt`, so every boot pins its inputs again and logs
   `receive carrier: re-pinned the inputs of N unresolved attempt(s)`. A pinned
-  input that is already spent costs nothing. An unspent one stays out of coin
-  selection.
+  input that is already spent costs nothing. An unspent one stays out of the
+  daemon's coin selection while it runs. CLI sends do not see the pins, so do
+  not send from the daemon's wallet until every unresolved attempt resolves.
 - **The console shows these rows but has no action for them.** While the row's
   asset market still serves RFQ, the swaps list shows it, and its detail shows
   `failure_reason` and, under _raw row_, the deposit outpoint and carrier
