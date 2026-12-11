@@ -477,7 +477,7 @@ export class AssetRfqSwapService {
       }
     }
 
-    // A market added since the prefetch: its Taxi read here would block the queue and spend a second allowance.
+    // A market added since the eligibility read: refused, rather than read from Taxi inside the queue.
     if (prefetched === null) {
       return { accepted: false, reason: 'unsupported_pair', detail: 'the market for this pair arrived mid-request' }
     }

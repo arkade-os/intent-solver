@@ -378,7 +378,7 @@ export const createTaxiReceiveCarrierSettler = (deps: TaxiCarrierSettleDeps): Pi
       await taxi.fills.submitFill(submission)
     } catch (error) {
       if (mayHaveWritten && !liable) {
-        // A readback that cannot complete proves nothing was sent, so the pin stays held — and the
+        // Cleanup that cannot finish proves nothing either way, so the pin keeps its inputs and the
         // failure that brought us here is still the one the caller has to act on.
         const cleanup = await releaseIfProvenNeverSubmitted(deps, pin, messageOf(error)).then(
           () => null,
@@ -387,7 +387,7 @@ export const createTaxiReceiveCarrierSettler = (deps: TaxiCarrierSettleDeps): Pi
         if (cleanup) {
           throw new AggregateError(
             [error, cleanup.failure],
-            `${messageOf(error)}; its cleanup read also failed: ${messageOf(cleanup.failure)}`,
+            `${messageOf(error)}; its cleanup also failed: ${messageOf(cleanup.failure)}`,
           )
         }
       }

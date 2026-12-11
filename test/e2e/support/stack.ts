@@ -143,10 +143,8 @@ export const openArkade = async (): Promise<E2eArkade> => {
   }
 }
 
-/**
- * Vitest stops waiting for a timed-out hook but does not stop the hook, so a context that lands
- * after teardown ran is held by nothing: a late one closes itself rather than reach the caller.
- */
+// Vitest stops waiting for a timed-out hook but does not stop it, so a late context, held by
+// nothing once teardown has run, closes itself instead of reaching the caller.
 export const openArkadeBefore = async (
   deadline: AbortSignal,
   open: () => Promise<E2eArkade> = openArkade,
@@ -157,10 +155,8 @@ export const openArkadeBefore = async (
   throw deadline.reason
 }
 
-/**
- * Recovery can start a detached read whose journal is already empty, so no poll proves cleanup is
- * safe: ingress stops, the service drains what is running, and only then can the store close.
- */
+// Recovery's detached read can outlive an empty journal, so no poll proves cleanup is safe:
+// ingress stops, the service drains, and only then can the store close under it.
 export const shutdownHarness = async (parts: {
   ingress: { stop(): Promise<void> }
   service: { stop(): Promise<void> }
@@ -170,7 +166,6 @@ export const shutdownHarness = async (parts: {
     await parts.ingress.stop()
     await parts.service.stop()
   } finally {
-    // The native handle goes even when a step above throws, which the old close-first order did by luck.
     await parts.store.close()
   }
 }
