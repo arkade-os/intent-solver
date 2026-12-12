@@ -65,6 +65,10 @@ describe('a request-named Taxi URL', () => {
     'http://[2002:a00:1::]',
     'http://[2001::1]',
     'http://[2001:2::1]',
+    'http://[2001:1::1]',
+    'http://[2001:3::1]',
+    'http://[2001:10::1]',
+    'http://[2001:1ff::1]',
     'http://[2001:db8::1]',
     'http://[3fff::1]',
     'http://[3fff:fff::1]',
@@ -88,7 +92,7 @@ describe('a request-named Taxi URL', () => {
     },
   )
 
-  it.each(['2606:4700:4700::1111', '3fff:1000::1'])('admits the global unicast host %s', (address) => {
+  it.each(['2606:4700:4700::1111', '3fff:1000::1', '2001:200::1'])('admits the global unicast host %s', (address) => {
     expect(normalizeTaxiUrl(`http://[${address}]`, regtest)).toBe(`http://[${address}]`)
   })
 })
@@ -126,7 +130,7 @@ describe('the address a Taxi host resolves to', () => {
 
   it.each([
     ['2001:db8::1', '2606:4700:4700::1111'],
-    ['2001:2::1', '2001:3::1'],
+    ['2001:1ff::1', '2001:200::1'],
     ['3fff::1', '3fff:1000::1'],
     ['ff02::1', '2a00:1450:4001::1'],
     ['4000::1', '2001:4860:4860::8888'],
