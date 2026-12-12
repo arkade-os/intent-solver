@@ -19,11 +19,12 @@ declare const timelockClock: unique symbol
 export type TimelockHeight = number & { readonly [timelockClock]: true }
 export const asTimelockHeight = (height: number | bigint): TimelockHeight => Number(height) as TimelockHeight
 
-/** One chain call: a destination and calldata. Every call is ERC-20, so none carries native value. */
+/** Only a payable ERC20Swap lock can carry native claim gas. */
 export interface EvmCall {
-  /** The `ERC20Swap` deployment, 20 bytes. */
+  /** The swap or token contract, 20 bytes. */
   to: Uint8Array
   data: Uint8Array
+  value?: bigint
 }
 
 /**
@@ -149,13 +150,13 @@ export interface EvmHtlcBackend {
   allowance(token: Uint8Array, owner: Uint8Array): Promise<bigint>
   /**
    * Every call the lock needs, in order — approval included. The LAST is always
-   * the lock itself.
+   * the lock itself. A positive claimGasWei requires the signer to be lock.refundAddress.
    *
    * Returning a LIST rather than doing the broadcasting keeps this module free
    * of the nonce source and the signer, and keeps the decision about how many
    * transactions a lock costs in one readable place.
    */
-  lockCalls(lock: Erc20SwapLock, currentAllowance: bigint): readonly EvmCall[]
+  lockCalls(lock: Erc20SwapLock, currentAllowance: bigint, claimGasWei?: bigint): readonly EvmCall[]
   /** Calldata to claim it with a revealed preimage. Caller must be `claimAddress`. */
   claimCall(preimage: Uint8Array, lock: Erc20SwapLock): EvmCall
   /** Calldata to refund it after the timelock. Caller must be `refundAddress`. */

@@ -39,6 +39,7 @@ const COLUMNS = `
   receiver_pk_script            TEXT NOT NULL,
   non_interactive_parameters TEXT,
   payout_pubkey                 TEXT NOT NULL,
+  solver_gas_sats               INTEGER,
   preimage                      TEXT,
   fund_ark_txid                 TEXT,
   refund_ark_txid               TEXT,
@@ -64,3 +65,6 @@ CREATE TABLE IF NOT EXISTS receive_evm_swap_event (
 );
 CREATE INDEX IF NOT EXISTS idx_receive_evm_swap_event_swap ON receive_evm_swap_event(swap_id);
 `
+
+export const columnInfo = 'PRAGMA table_info(receive_evm_swap)'
+export const addGasSats = 'ALTER TABLE receive_evm_swap ADD COLUMN solver_gas_sats INTEGER'

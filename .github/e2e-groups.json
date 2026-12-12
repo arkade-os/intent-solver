@@ -114,6 +114,7 @@
       "evmErc20Swap.e2e.test.ts",
       "evmQuote.e2e.test.ts",
       "evmSendSwap.e2e.test.ts",
+      "evmGas.e2e.test.ts",
       "evmReceiverFunding.e2e.test.ts",
       "evmReceiveSwap.e2e.test.ts",
       "priceFeed.e2e.test.ts"

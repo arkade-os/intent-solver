@@ -1376,6 +1376,7 @@ export const createServices = async (
     // see. @see evm/nonce.ts
     const broadcast = createEvmBroadcaster({
       rpc,
+      contractAddress: evmChain.contractAddress,
       privateKey: evmChain.privateKey,
       chainId: evmChain.chainId,
       nonces: nonceSourceFor(rpc),
@@ -1405,7 +1406,7 @@ export const createServices = async (
               ? [
                   [
                     c.token.address,
-                    { token: c.token, market, limits: c.limits, tokenLimits: c.tokenLimits, fee: c.fee },
+                    { token: c.token, market, limits: c.limits, tokenLimits: c.tokenLimits, fee: c.fee, gas: c.gas },
                   ] as const,
                 ]
               : []
@@ -1422,6 +1423,7 @@ export const createServices = async (
       })) ?? null
     evmSendService = new EvmSendSwapService({
       quoteLimiter,
+      gasRiskBudgetSats: evmChain.gasRiskBudgetSats,
       store: evmSendStore,
       claimCollateral: claimCollateral('evm'),
       evm,

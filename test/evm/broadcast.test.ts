@@ -6,11 +6,26 @@
  */
 
 import { describe, it, expect, vi } from 'vitest'
+import { hex } from '@scure/base'
+import { decodeSignedTransaction, type Eip1559Fields } from '@arkade-os/solver-rails-evm/evm/transaction.js'
+import { encodeLockPrepayMinerfee } from '@arkade-os/solver-rails-evm/evm/erc20Swap.js'
 import { createEvmBroadcaster, nonceSourceFor } from '@arkade-os/solver-rails-evm/evm/broadcast.js'
 import { createNonceSource } from '@arkade-os/solver-rails-evm/evm/nonce.js'
 
 const KEY = Uint8Array.from(Buffer.from('11'.repeat(32), 'hex'))
 const CALL = { to: Uint8Array.from(Buffer.from('22'.repeat(20), 'hex')), data: Uint8Array.from([1, 2, 3, 4]) }
+const payable = () => ({
+  to: CALL.to.slice(),
+  data: encodeLockPrepayMinerfee({
+    preimageHash: new Uint8Array(32).fill(1),
+    amount: 100n,
+    tokenAddress: new Uint8Array(20).fill(2),
+    claimAddress: new Uint8Array(20).fill(3),
+    refundAddress: new Uint8Array(20).fill(4),
+    timelock: 123n,
+  }),
+  value: 300_000_000_000_000n,
+})
 
 const rpcFake = (over: Record<string, unknown> = {}) =>
   vi.fn(async (method: string) => {
@@ -38,6 +53,49 @@ const deps = (over: Partial<Parameters<typeof createEvmBroadcaster>[0]> = {}) =>
 })
 
 describe('createEvmBroadcaster', () => {
+  it('signs the validated payable lock exactly and leaves ordinary calls at zero', async () => {
+    const fake = rpcFake()
+    const sent: Eip1559Fields[] = []
+    const rpc = async (method: string, params: readonly unknown[]) => {
+      if (method === 'eth_sendRawTransaction')
+        sent.push(decodeSignedTransaction(hex.decode(String(params[0]).slice(2))).fields)
+      return fake(method)
+    }
+    const broadcast = createEvmBroadcaster(deps({ rpc, contractAddress: CALL.to }))
+    const lock = payable()
+    const pending = broadcast(lock)
+    lock.to.fill(0)
+    lock.data.fill(0)
+    lock.value = 1n
+    await pending
+    await broadcast(CALL)
+    expect(sent).toMatchObject([payable(), { ...CALL, value: 0n }])
+  })
+
+  it('rejects native value without a complete payable lock at the configured deployment', async () => {
+    const rpc = rpcFake()
+    const lock = payable()
+    const sign = createEvmBroadcaster(deps({ rpc, contractAddress: CALL.to }))
+    const badPadding = lock.data.slice()
+    badPadding[4 + 2 * 32] = 1
+    for (const bad of [
+      { ...lock, to: new Uint8Array(20) },
+      { ...lock, to: new Uint8Array(20).fill(0x33) },
+      { ...lock, data: CALL.data },
+      { ...lock, data: lock.data.slice(0, -1) },
+      { ...lock, data: badPadding },
+      { ...lock, value: -1n },
+      { ...lock, value: 1n << 256n },
+    ])
+      await expect(sign(bad)).rejects.toThrow(/payable lock/)
+    await expect(createEvmBroadcaster(deps({ rpc }))(lock)).rejects.toThrow(/payable lock/)
+    const zero = new Uint8Array(20)
+    await expect(createEvmBroadcaster(deps({ rpc, contractAddress: zero }))({ ...lock, to: zero })).rejects.toThrow(
+      /payable lock/,
+    )
+    expect(rpc).not.toHaveBeenCalled()
+  })
+
   it('signs and sends, returning the hash the node gave', async () => {
     const broadcast = createEvmBroadcaster(deps())
     expect(await broadcast(CALL)).toBe('0xdeadbeef')

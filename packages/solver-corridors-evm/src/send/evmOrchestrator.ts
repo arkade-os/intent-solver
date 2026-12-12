@@ -18,7 +18,12 @@
 
 import { planEvmSend, type EvmSendAction, type EvmSendObservation } from '@arkade-os/solver-core/core/evmSendPlan.js'
 import { blocksForDuration, type EvmBlockCadence } from '@arkade-os/solver-rails-evm/evm/blockTime.js'
-import type { EvmSendQuoteRecord, EvmSendSwapRow, EvmSendSwapStore } from '../db/evmSendSwaps.js'
+import {
+  GasRiskBudgetExceeded,
+  type EvmSendQuoteRecord,
+  type EvmSendSwapRow,
+  type EvmSendSwapStore,
+} from '../db/evmSendSwaps.js'
 import { sendLockFromRow } from '../evm/lockFromRow.js'
 import {
   EvmClaimVerificationError,
@@ -44,7 +49,7 @@ import { QUOTE_RATE_LIMIT, QUOTE_RATE_WINDOW_SECONDS, RateLimiter } from '@arkad
 import type { Limits } from '@arkade-os/solver-core/core/limits.js'
 import { askApproval, type ApprovalCheck } from '@arkade-os/solver-core/core/approvalGate.js'
 import { payoutSatsFor, type Fee } from '@arkade-os/solver-core/core/corridorPolicy.js'
-import type { EvmMarket, EvmToken } from '@arkade-os/solver-core/core/evmCorridorConfig.js'
+import type { EvmGasCharge, EvmMarket, EvmToken } from '@arkade-os/solver-core/core/evmCorridorConfig.js'
 import type { FetchPrice } from '@arkade-os/solver-core/price/feed.js'
 import { convertAmount } from '@arkade-os/solver-core/core/priceFeed.js'
 import {
@@ -75,6 +80,7 @@ export type EvmBroadcaster = (call: EvmCall) => Promise<string>
 
 export interface EvmSendServiceDeps {
   store: EvmSendSwapStore
+  gasRiskBudgetSats?: number
   evm: EvmHtlcBackend
   broadcast: EvmBroadcaster
   /** Optional external funding of the SAME quoted HTLC; never provider-status settlement. */
@@ -178,6 +184,7 @@ export interface EvmSendMarket {
    */
   tokenLimits?: { minUnits: bigint; maxUnits: bigint }
   fee: Fee
+  gas?: EvmGasCharge
 }
 
 /** What a client asks for on `arkade:BTC->ethereum:<token>`. */
@@ -556,6 +563,22 @@ export class EvmSendSwapService {
           const collateral = await this.eligibleCollateral(current, await this.deps.timelockHeight())
           if (totalValue(collateral) < current.amountSats) return false
           if (this.now() >= current.validUntil) return true
+          const stipend =
+            current.claimGasWei !== undefined && /^[1-9]\d{0,77}$/.test(current.claimGasWei)
+              ? BigInt(current.claimGasWei)
+              : 0n
+          if (
+            current.claimGasWei !== undefined &&
+            (stipend === 0n ||
+              stipend >= 1n << 256n ||
+              this.deps.payoutFunding !== undefined ||
+              hex.encode(this.deps.lockFor(current).refundAddress) !== hex.encode(this.deps.solverEvmAddress))
+          ) {
+            await store.transition(current.id, current.state, 'refused', {
+              failure_reason: 'claim gas funding unavailable',
+            })
+            return false
+          }
           if (this.deps.payoutFunding !== undefined) {
             payoutFundingBinding(this.deps.payoutFunding.identity, current, this.deps.lockFor(current))
           }
@@ -575,9 +598,17 @@ export class EvmSendSwapService {
           }
           const lock = this.deps.lockFor(current)
           const allowance = await this.deps.evm.allowance(lock.tokenAddress, this.deps.solverEvmAddress)
-          const calls = this.deps.evm.lockCalls(lock, allowance)
+          const calls = stipend
+            ? this.deps.evm.lockCalls(lock, allowance, stipend)
+            : this.deps.evm.lockCalls(lock, allowance)
           if (calls.length === 0) {
             throw new Error(`lockCalls returned no calls for swap ${current.id}; the lock call is never optional`)
+          }
+          if (calls.some((call, index) => (call.value ?? 0n) !== (index === calls.length - 1 ? stipend : 0n))) {
+            await store.transition(current.id, 'locking_evm', 'refused', {
+              failure_reason: 'unexpected native value in lock sequence',
+            })
+            return false
           }
           // A refused swap can still have paid approval gas before the final coverage check.
           for (const approve of calls.slice(0, -1)) await this.deps.broadcast(approve)
@@ -768,6 +799,15 @@ export class EvmSendSwapService {
     const served = this.deps.markets.get(request.tokenAddress.toLowerCase())
     if (served === undefined) return { accepted: false, reason: 'unsupported_token' }
     const { token, market, limits, fee } = served
+    const stipend = served.gas?.claimGasWei
+    if (
+      stipend !== undefined &&
+      (stipend <= 0n ||
+        stipend >= 1n << 256n ||
+        this.deps.payoutFunding !== undefined ||
+        this.deps.gasRiskBudgetSats === undefined)
+    )
+      return { accepted: false, reason: 'execution_unavailable' }
 
     const refundPkScript = arkadeAddressPkScript(request.refundAddress, arkade.hrp, null)
     if (refundPkScript === null) return { accepted: false, reason: 'invalid_refund_address' }
@@ -884,6 +924,8 @@ export class EvmSendSwapService {
         amountSats: request.amountSats,
         payoutSats,
         evmAmount: evmAmount.toString(),
+        ...(served.gas && { solverGasSats: served.gas.feeSats }),
+        ...(stipend !== undefined && { claimGasWei: stipend.toString() }),
         tokenAddress: token.address,
         evmContractAddress: chain.contractAddress,
         evmChainId: chain.chainId,
@@ -960,10 +1002,11 @@ export class EvmSendSwapService {
             return { accepted: false, reason: 'execution_unavailable' }
           }
         }
-        const swap = await store.insertQuote(candidate)
+        const swap = await store.insertQuote(candidate, this.deps.gasRiskBudgetSats)
         preparedBinding = undefined
         return { accepted: true, swap }
       } catch (error) {
+        if (error instanceof GasRiskBudgetExceeded) return { accepted: false, reason: 'provider_at_capacity' }
         if (error instanceof UniqueConstraintError) {
           return { accepted: false, reason: 'duplicate_swap' }
         }

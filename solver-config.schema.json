@@ -165,10 +165,26 @@
                 "type": "string",
                 "pattern": "^\\d+$"
               },
+              "claimGasLimit": {
+                "description": "decimal string",
+                "type": "string",
+                "pattern": "^\\d+$"
+              },
               "maxFeePerGasCeiling": {
                 "description": "decimal string",
                 "type": "string",
                 "pattern": "^\\d+$"
+              },
+              "gasTokenSats": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "gasRiskBudgetSats": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991,
+                "description": "Limits admission of new EVM sends in sats. Recovery continues and actual gas spending may exceed this amount."
               },
               "feeHeadroomSeconds": {
                 "type": "number"

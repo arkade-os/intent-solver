@@ -1049,6 +1049,8 @@ export const configFromKnobs = (env: Knobs): Config => {
     )
   }
 
+  const evmChain = loadEvmChainConfig(env)
+  const evmTokens = parseEvmTokens(env.EVM_TOKENS)
   return {
     network: raw,
     profile,
@@ -1059,11 +1061,11 @@ export const configFromKnobs = (env: Knobs): Config => {
     onchainFeeRateRefreshMs,
     onchainFeeRateStaleMs,
     corridorEnabled,
-    evmCorridors: evmCorridorPolicies(parseEvmTokens(env.EVM_TOKENS), limits, (name) => env[name]),
+    evmCorridors: evmCorridorPolicies(evmTokens, limits, (name) => env[name], evmChain),
     // Loaded here rather than at first quote so a token whose price cannot be
     // resolved stops the deployment instead of advertising a pair it will then
     // refuse every request against.
-    evmMarkets: evmMarkets(parseEvmTokens(env.EVM_TOKENS), (name) => env[name]),
+    evmMarkets: evmMarkets(evmTokens, (name) => env[name]),
     offerMarkets,
     offerMinFillAmount,
     offerMaxFillAmount,
@@ -1134,7 +1136,7 @@ export const configFromKnobs = (env: Knobs): Config => {
       .map((relay) => relay.trim())
       .filter(Boolean),
     latencyDiagnostics: env.SOLVER_LATENCY_DIAGNOSTICS === '1',
-    evmChain: loadEvmChainConfig(env),
+    evmChain,
     configPaths: new Map(),
     lightningRailBlock: null,
     /** `off` (default) | `manual` | `auto`. See docs/rfq-protocol.md § 3. */

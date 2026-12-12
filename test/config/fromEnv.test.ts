@@ -92,6 +92,8 @@ const FULL_ENV: Record<string, string> = {
   EVM_TIMELOCK_SLOWEST_SECONDS_PER_BLOCK: '1',
   EVM_GAS_LIMIT: '300000',
   EVM_MAX_FEE_PER_GAS_CEILING: '5000000000',
+  EVM_GAS_TOKEN_SATS: '3000001',
+  EVM_GAS_RISK_BUDGET_SATS: '100000',
   EVM_FEE_HEADROOM_SECONDS: '600',
   EVM_ORDER_MARGIN_SECONDS: '7200',
   EVM_QUOTE_VALIDITY_SECONDS: '60',
@@ -155,6 +157,77 @@ const asKnobs = (env: Record<string, string>) =>
   )
 
 describe('envToDocument round-trips', () => {
+  it('adds gas exactly once, rounding up after pricing the whole operation', () => {
+    const config = loadedFrom(envToDocument(FULL_ENV, []))
+    expect(config.evmChain?.gasTokenSats).toBe(3_000_001)
+    expect(config.evmChain?.gasRiskBudgetSats).toBe(100_000)
+    expect(config.evmCorridors).toMatchObject([
+      {
+        direction: 'send',
+        gas: { feeSats: 18001 },
+        fee: { bps: 10, flatSats: 18006 },
+      },
+      { direction: 'receive', gas: { feeSats: 4501 }, fee: { bps: 0, flatSats: 4501 } },
+    ])
+  })
+
+  it('keeps the existing flat fee without a native token rate', () => {
+    const env = { ...FULL_ENV, EVM_GAS_TOKEN_SATS: undefined, EVM_GAS_RISK_BUDGET_SATS: undefined }
+    const config = loadedFrom(envToDocument(env, []))
+    expect(config.evmChain?.gasRiskBudgetSats).toBeUndefined()
+    expect(config.evmCorridors[0]?.gas).toBeUndefined()
+    expect(config.evmCorridors[0]?.fee).toEqual({ bps: 10, flatSats: 5 })
+  })
+
+  it('rounds the combined send gas and client allowance once and leaves receive unchanged', () => {
+    const config = loadedFrom(envToDocument({ ...FULL_ENV, EVM_CLAIM_GAS_LIMIT: '100000' }, []))
+    expect(config.evmChain?.claimGasLimit).toBe(100_000n)
+    expect(config.evmCorridors[0]?.gas).toEqual({ feeSats: 19501, claimGasWei: 500_000_000_000_000n })
+    expect(config.evmCorridors[0]?.fee).toEqual({ bps: 10, flatSats: 19506 })
+    expect(config.evmCorridors[1]?.gas).toEqual({ feeSats: 4501 })
+    expect(config.evmCorridors[1]?.fee).toEqual({ bps: 0, flatSats: 4501 })
+  })
+
+  it.each(['0', '-1', '0.5', '300001'])('refuses claimGasLimit %s', (limit) => {
+    const env = { ...FULL_ENV, EVM_CLAIM_GAS_LIMIT: limit }
+    expect(() => loadedFrom(envToDocument(env, []))).toThrow(/claimGasLimit/)
+  })
+
+  it('accepts a claim allowance at the per-call ceiling', () => {
+    const env = { ...FULL_ENV, EVM_CLAIM_GAS_LIMIT: FULL_ENV.EVM_GAS_LIMIT }
+    expect(loadedFrom(envToDocument(env, [])).evmCorridors[0]?.gas?.claimGasWei).toBe(1_500_000_000_000_000n)
+  })
+
+  it.each(['EVM_GAS_TOKEN_SATS', 'EVM_GAS_RISK_BUDGET_SATS'])('requires %s for client claim gas', (missing) => {
+    const env = { ...FULL_ENV, EVM_CLAIM_GAS_LIMIT: '100000', [missing]: undefined }
+    expect(() => loadedFrom(envToDocument(env, []))).toThrow(/requires .*gas(Token|RiskBudget)Sats/)
+  })
+
+  it.each(['0', '-1', '0.5', '9007199254740992'])('refuses gasTokenSats %s', (rate) => {
+    expect(() => loadedFrom(envToDocument({ ...FULL_ENV, EVM_GAS_TOKEN_SATS: rate }, []))).toThrow(/gasTokenSats/)
+  })
+
+  it.each(['0', '-1', '0.5', '9007199254740992'])('refuses gasRiskBudgetSats %s', (budget) => {
+    const env = { ...FULL_ENV, EVM_GAS_RISK_BUDGET_SATS: budget }
+    expect(() => loadedFrom(envToDocument(env, []))).toThrow(/gasRiskBudgetSats/)
+  })
+
+  it('requires a gas rate when a send gas budget is set', () => {
+    const env = { ...FULL_ENV, EVM_GAS_TOKEN_SATS: undefined }
+    expect(() => loadedFrom(envToDocument(env, []))).toThrow(/requires .*gasTokenSats|requires EVM_GAS_TOKEN_SATS/)
+  })
+
+  it('can price gas without setting a send gas budget', () => {
+    const config = loadedFrom(envToDocument({ ...FULL_ENV, EVM_GAS_RISK_BUDGET_SATS: undefined }, []))
+    expect(config.evmChain?.gasRiskBudgetSats).toBeUndefined()
+    expect(config.evmCorridors[0]?.fee.flatSats).toBe(18006)
+  })
+
+  it('refuses an unsafe total fee', () => {
+    const env = { ...FULL_ENV, EVM_MAX_FEE_PER_GAS_CEILING: '100000000000000000000000' }
+    expect(() => loadedFrom(envToDocument(env, []))).toThrow(/safe integer/)
+  })
+
   it('every setting the environment can carry', () => {
     const doc = envToDocument(FULL_ENV, [])
     expect(withoutDocumentFields(loadedFrom(doc))).toEqual(withoutDocumentFields(configFromKnobs(asKnobs(FULL_ENV))))

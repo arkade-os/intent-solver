@@ -49,6 +49,7 @@ export interface EvmReceiveSwapRow {
   amountSats: number
   /** `amountSats` after this corridor's fee, fixed AT QUOTE TIME. */
   payoutSats: number
+  solverGasSats?: number
   /** What the CLIENT locks, in the token's own base units. TEXT - 256-bit. */
   evmAmount: string
   tokenAddress: string
@@ -104,6 +105,7 @@ const toRow = (raw: Raw): EvmReceiveSwapRow => ({
   ...commonFields(raw),
   state: String(raw.state) as EvmReceiveSwapState,
   payoutPubkey: String(raw.payout_pubkey),
+  ...(raw.solver_gas_sats == null ? {} : { solverGasSats: Number(raw.solver_gas_sats) }),
   fundArkTxid: text(raw.fund_ark_txid),
 })
 
@@ -156,10 +158,14 @@ export class EvmReceiveSwapStore extends EvmSwapStore<EvmReceiveSwapRow, EvmRece
   static async open(driver: SqlDriver | string, now: () => number = nowSeconds): Promise<EvmReceiveSwapStore> {
     const store = new EvmReceiveSwapStore(typeof driver === 'string' ? betterSqliteDriver(driver) : driver, now)
     await store.driver.exec(sql.SCHEMA)
+    await store.driver.transaction(async () => {
+      const columns = await store.driver.all<{ name: string }>(sql.columnInfo)
+      if (!columns.some(({ name }) => name === 'solver_gas_sats')) await store.driver.exec(sql.addGasSats)
+    })
     return store
   }
 
   async insertQuote(quote: EvmReceiveQuoteRecord): Promise<EvmReceiveSwapRow> {
-    return this.insert(quote, { payout_pubkey: quote.payoutPubkey })
+    return this.insert(quote, { payout_pubkey: quote.payoutPubkey, solver_gas_sats: quote.solverGasSats ?? null })
   }
 }

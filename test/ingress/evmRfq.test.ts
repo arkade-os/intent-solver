@@ -97,6 +97,27 @@ const receiveRequest = (over: Record<string, unknown> = {}, profile: Record<stri
 })
 
 describe('the send handler', () => {
+  it('quotes a single refundable input and refuses requests for a separate gas payment', async () => {
+    const quote = vi.fn().mockResolvedValue({
+      accepted: true,
+      swap: row({
+        solverGasSats: 4800,
+        evmAmount: '47100000',
+        payoutSats: 94_200,
+        evmContractAddress: 'de'.repeat(20),
+      }),
+    })
+    expect((await ask(sendRequest({}, { max_prepaid_gas_sats: 4800 }), quote)).kind).toBe('invalid')
+    expect(quote).not.toHaveBeenCalled()
+    const { payload } = await ask(sendRequest(), quote)
+    expect(payload).toMatchObject({
+      from_amount: 100_000,
+      to_amount: '47100000',
+      profile: { solver_gas_sats: 4800, evm_contract_address: '0x' + 'de'.repeat(20) },
+    })
+    expect(payload).not.toHaveProperty('profile.gas_address')
+  })
+
   it('quotes, and answers in the pair that was asked for', async () => {
     const quote = vi.fn().mockResolvedValue({ accepted: true, swap: row() })
     const outcome = await ask(sendRequest(), quote)

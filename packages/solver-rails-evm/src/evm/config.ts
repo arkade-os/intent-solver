@@ -74,6 +74,7 @@ export interface EvmChainConfig {
    * a retry.
    */
   gasLimit: bigint
+  claimGasLimit?: bigint
   /**
    * The fee-per-gas this deployment refuses to price above.
    *
@@ -82,6 +83,8 @@ export interface EvmChainConfig {
    * claim is a reason to act.
    */
   maxFeeCeilingPerGas: bigint
+  gasTokenSats?: number
+  gasRiskBudgetSats?: number
   /** How long a transaction must stay viable unmined, seconds. */
   headroomSeconds: number
   /**
@@ -144,6 +147,9 @@ const numberFrom = (env: Env, name: string, min: number): number =>
 
 const intFrom = (env: Env, name: string, min: number): number =>
   boundedFrom(env, name, min, Number.isInteger, 'an integer')
+
+const optionalSats = (env: Env, name: string): number | undefined =>
+  env[name] === undefined ? undefined : boundedFrom(env, name, 1, Number.isSafeInteger, 'a safe integer')
 
 /**
  * An integer knob WITH a default, and a ceiling as well as a floor. Set-but-empty
@@ -216,6 +222,10 @@ const bigintFrom = (env: Env, name: string): bigint => {
  * because the missing half is always a safety knob.
  */
 export const loadEvmChainConfig = (env: Env): EvmChainConfig | null => {
+  if (env.EVM_CLAIM_GAS_LIMIT !== undefined && !env.EVM_GAS_RISK_BUDGET_SATS?.trim())
+    throw new Error('EVM_CLAIM_GAS_LIMIT requires EVM_GAS_RISK_BUDGET_SATS')
+  if (env.EVM_GAS_RISK_BUDGET_SATS !== undefined && !env.EVM_GAS_TOKEN_SATS?.trim())
+    throw new Error('EVM_GAS_RISK_BUDGET_SATS requires EVM_GAS_TOKEN_SATS')
   if (!env.EVM_RPC_URL?.trim()) return null
 
   // `Number.MIN_VALUE` is the SENTINEL FOR "POSITIVE", not a plausible bound:
@@ -247,6 +257,11 @@ export const loadEvmChainConfig = (env: Env): EvmChainConfig | null => {
         }
   if (timelockCadence !== null) assertCadence(timelockCadence)
 
+  const gasLimit = bigintFrom(env, 'EVM_GAS_LIMIT')
+  const claimGasLimit = env.EVM_CLAIM_GAS_LIMIT === undefined ? undefined : bigintFrom(env, 'EVM_CLAIM_GAS_LIMIT')
+  if (claimGasLimit !== undefined && claimGasLimit > gasLimit)
+    throw new Error('EVM_CLAIM_GAS_LIMIT must not exceed EVM_GAS_LIMIT')
+
   return {
     contractAddress: addressFromHex(required(env, 'EVM_HTLC_ADDRESS'), 'EVM_HTLC_ADDRESS'),
     rpcUrl: required(env, 'EVM_RPC_URL'),
@@ -258,8 +273,11 @@ export const loadEvmChainConfig = (env: Env): EvmChainConfig | null => {
     // is depth-only wearing a two-knob disguise.
     minAgeSeconds: numberFrom(env, 'EVM_MIN_AGE_SECONDS', Number.MIN_VALUE),
     privateKey: privateKeyFrom(env, 'EVM_PRIVATE_KEY'),
-    gasLimit: bigintFrom(env, 'EVM_GAS_LIMIT'),
+    gasLimit,
+    claimGasLimit,
     maxFeeCeilingPerGas: bigintFrom(env, 'EVM_MAX_FEE_PER_GAS_CEILING'),
+    gasTokenSats: optionalSats(env, 'EVM_GAS_TOKEN_SATS'),
+    gasRiskBudgetSats: optionalSats(env, 'EVM_GAS_RISK_BUDGET_SATS'),
     headroomSeconds: numberFrom(env, 'EVM_FEE_HEADROOM_SECONDS', Number.MIN_VALUE),
     quoteValiditySeconds: intFromOptional(env, 'EVM_QUOTE_VALIDITY_SECONDS', 60, 10, 900),
     orderMarginSeconds: intFromOptional(

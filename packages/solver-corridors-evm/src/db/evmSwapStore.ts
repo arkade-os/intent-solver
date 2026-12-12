@@ -88,6 +88,7 @@ export interface EvmSwapShape<Row, State extends string> {
 }
 
 const SQL_IDENTIFIER = /^[a-z_][a-z0-9_]*$/
+type InsertGuard = { condition: string; params: number[]; refusal: Error }
 const assertIdentifier = (name: string): void => {
   if (!SQL_IDENTIFIER.test(name)) throw new Error(`not a plain SQL identifier: ${name}`)
 }
@@ -105,12 +106,20 @@ export abstract class EvmSwapStore<Row, State extends string> {
     await this.driver.close?.()
   }
 
-  protected async insert(quote: CommonQuote, extra: Record<string, string | number | null> = {}): Promise<Row> {
+  protected async insert(
+    quote: CommonQuote,
+    extra: Record<string, string | number | null> = {},
+    guard?: InsertGuard,
+  ): Promise<Row> {
     Object.keys(extra).forEach(assertIdentifier)
-    return this.driver.transaction(() => this.insertRows(quote, extra))
+    return this.driver.transaction(() => this.insertRows(quote, extra, guard))
   }
 
-  private async insertRows(quote: CommonQuote, extra: Record<string, string | number | null>): Promise<Row> {
+  private async insertRows(
+    quote: CommonQuote,
+    extra: Record<string, string | number | null>,
+    guard?: InsertGuard,
+  ): Promise<Row> {
     const { table } = this.shape
     const values: Record<string, string | number | null> = {
       payment_hash: quote.paymentHash,
@@ -145,12 +154,14 @@ export abstract class EvmSwapStore<Row, State extends string> {
     }
     const columns = Object.keys(values)
     const at = this.now()
-    await this.driver.run(sql.insertQuote(table, columns), [
+    const written = await this.driver.run(sql.insertQuote(table, columns, guard?.condition), [
       quote.id,
       at,
       at,
       ...columns.map((column) => values[column]),
+      ...(guard?.params ?? []),
     ])
+    if (guard && written.changes === 0) throw guard.refusal
     await this.driver.run(sql.recordQuoted(table), [quote.id, at])
     return this.get(quote.id)
   }

@@ -71,7 +71,16 @@ const evmChain = section({
   timelockFastestSecondsPerBlock: num,
   timelockSlowestSecondsPerBlock: num,
   gasLimit: decimal,
+  claimGasLimit: decimal,
   maxFeePerGasCeiling: decimal,
+  gasTokenSats: num.int().min(1).max(Number.MAX_SAFE_INTEGER),
+  gasRiskBudgetSats: num
+    .int()
+    .min(1)
+    .max(Number.MAX_SAFE_INTEGER)
+    .describe(
+      'Limits admission of new EVM sends in sats. Recovery continues and actual gas spending may exceed this amount.',
+    ),
   feeHeadroomSeconds: num,
   orderMarginSeconds: num,
   quoteValiditySeconds: num,

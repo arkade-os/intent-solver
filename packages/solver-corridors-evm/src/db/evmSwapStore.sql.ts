@@ -1,8 +1,8 @@
 /** Every SQL statement the shared EVM swap store runs, each for the table it is given. */
 
-export const insertQuote = (table: string, columns: readonly string[]): string =>
+export const insertQuote = (table: string, columns: readonly string[], condition?: string): string =>
   `INSERT INTO ${table} (id, state, created_at, updated_at, ${columns.join(', ')})
-       VALUES (?, 'quoted', ?, ?, ${columns.map(() => '?').join(', ')})`
+       SELECT ?, 'quoted', ?, ?, ${columns.map(() => '?').join(', ')}${condition ? ' WHERE ' + condition : ''}`
 
 export const recordQuoted = (table: string): string =>
   `INSERT INTO ${table}_event (swap_id, at, from_state, to_state) VALUES (?, ?, NULL, 'quoted')`

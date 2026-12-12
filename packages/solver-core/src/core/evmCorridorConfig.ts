@@ -47,6 +47,30 @@ export interface EvmToken {
   decimals: number
 }
 
+export interface EvmGasCharge {
+  feeSats: number
+  claimGasWei?: bigint
+}
+
+interface GasPricing {
+  gasLimit: bigint
+  claimGasLimit?: bigint
+  maxFeeCeilingPerGas: bigint
+  gasTokenSats?: number
+}
+
+const gasCharge = (chain: GasPricing | null | undefined, direction: 'send' | 'receive'): EvmGasCharge | undefined => {
+  if (chain?.gasTokenSats === undefined) return undefined
+  const perCall = chain.gasLimit * chain.maxFeeCeilingPerGas
+  // Send budgets for reset, approval, lock and timeout refund. Receive covers the solver's claim.
+  const calls = direction === 'send' ? 4n : 1n
+  const claimGasWei = direction === 'send' ? (chain.claimGasLimit ?? 0n) * chain.maxFeeCeilingPerGas : 0n
+  const totalWei = calls * perCall + claimGasWei
+  const weiPerToken = 10n ** 18n
+  const feeSats = Number((totalWei * BigInt(chain.gasTokenSats) + weiPerToken - 1n) / weiPerToken)
+  return claimGasWei > 0n ? { feeSats, claimGasWei } : { feeSats }
+}
+
 export interface EvmCorridorPolicy {
   corridor: EvmCorridor
   token: EvmToken
@@ -70,6 +94,8 @@ export interface EvmCorridorPolicy {
    */
   tokenLimits?: { minUnits: bigint; maxUnits: bigint }
   fee: Fee
+  /** Already included in fee.flatSats. */
+  gas?: EvmGasCharge
   enabled: boolean
 }
 
@@ -124,6 +150,7 @@ export const evmCorridorPolicies = (
   tokens: readonly EvmToken[],
   base: Limits,
   read: (name: string) => string | undefined,
+  chain?: GasPricing | null,
 ): readonly EvmCorridorPolicy[] =>
   tokens.flatMap((token) =>
     (['send', 'receive'] as const).map((direction) => {
@@ -171,13 +198,17 @@ export const evmCorridorPolicies = (
       }
 
       const enabledName = stem + '_ENABLED'
+      const gas = gasCharge(chain, direction)
+      const flatSats = component('FEE_FLAT_SATS', 1_000_000) + (gas?.feeSats ?? 0)
+      if (!Number.isSafeInteger(flatSats)) throw new Error(stem + ' fee including gas must be a safe integer')
       return {
         corridor: evmCorridorFor(token.address, direction),
         token,
         direction,
         limits,
         ...(minUnits !== undefined && maxUnits !== undefined ? { tokenLimits: { minUnits, maxUnits } } : {}),
-        fee: { bps: component('FEE_BPS', 10_000), flatSats: component('FEE_FLAT_SATS', 1_000_000) },
+        fee: { bps: component('FEE_BPS', 10_000), flatSats },
+        ...(gas ? { gas } : {}),
         // Enabled unless explicitly switched off, matching the four BTC
         // corridors: listing a token IS the opt-in.
         enabled: corridorEnabledFrom(enabledName, read(enabledName)),

@@ -12,6 +12,7 @@ import {
 import { schnorr } from '@noble/curves/secp256k1.js'
 import { bytesToHex } from '@noble/hashes/utils.js'
 import { giveSatsFor, payoutSatsFor, type Fee } from '@arkade-os/solver-core/core/corridorPolicy.js'
+import { evmCorridorPolicies } from '@arkade-os/solver-core/core/evmCorridorConfig.js'
 import { SendSwapService } from '@arkade-os/solver-corridors/send/orchestrator.js'
 import { OnchainSendSwapService } from '@arkade-os/solver-corridors/send/onchainOrchestrator.js'
 import { AdmissionControl } from '@arkade-os/solver-core/core/admission.js'
@@ -502,6 +503,37 @@ describe('public price previews', () => {
     expect(await preview(open(`${btc}->arkade:bitcoin/asset:${asset}`, '100000000'))).toBeUndefined()
     expect(fetchPrice).toHaveBeenCalledOnce()
   })
+
+  it.each([
+    { claimGasLimit: undefined, gasSats: 7200, payout: '2800000' },
+    { claimGasLimit: 100_000n, gasSats: 8100, payout: '1900000' },
+  ])(
+    'prices $gasSats sats of gas inside the payout with a single Arkade lock',
+    async ({ claimGasLimit, gasSats, payout }) => {
+      const services = source()
+      const policies = evmCorridorPolicies([token], bounds, () => undefined, {
+        gasTokenSats: 3_000_000,
+        gasLimit: 200_000n,
+        claimGasLimit,
+        maxFeeCeilingPerGas: 3_000_000_000n,
+      })
+      services.bootPolicy.evmCorridors = [...policies]
+      services.policy.evmCorridors = [...policies]
+      const preview = openRfqPreview(services as unknown as Services, {
+        fetchPrice: async () => ({ mantissa: 100000n, scale: 0 }),
+        now: () => 1800000000,
+      })
+      const evm = `eip155:1/erc20:${token.address}`
+      expect(await preview(open(`${btc}->${evm}`, String(gasSats)))).toBeUndefined()
+      services.arkade.vtxoMinSats = 8150n
+      expect(await preview(open(`${btc}->${evm}`, '10000'))).toMatchObject({ from_amount: '10000', to_amount: payout })
+      expect(await preview(open(`${evm}->${btc}`, '10000000'))).toMatchObject({ to_amount: '8200' })
+      const card = evmCardMarketsOf(services as unknown as CardSource)
+      expect(card.publishable[0]?.send?.fee.flatSats).toBe(gasSats)
+      expect(card.publishable[0]?.receive).toBeUndefined()
+      expect(card.omitted.join(' ')).toContain('BTC-output flat fee')
+    },
+  )
 
   it('prices boot EVM terms when unrelated live settings expose pending fee or limit overrides', async () => {
     const services = source()
