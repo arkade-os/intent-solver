@@ -112,7 +112,6 @@ export interface CarrierSelectedInput {
   evidence: CarrierTaprootEvidence
 }
 
-/** Sort by outpoint so reconciliation reproduces selection after a restart. */
 export const selectCarrierInputs = (args: {
   coins: readonly CarrierCoin[]
   reserved: ReadonlySet<string>
@@ -179,7 +178,7 @@ const psbt = (raw: string): Transaction => Transaction.fromPSBT(base64.decode(ra
 /**
  * Signer bindings come from the locally built graph, preventing owner relabelling. The directed
  * deposit at input 0 is arkd's to gate, but its fulfill leaf names the taker, so its arkTx input
- * and checkpoint are signed here first; Taxi #43 carries exactly that pre-signature through.
+ * and checkpoint are signed here first.
  */
 export const carrierFillSigner =
   (identity: Identity) =>

@@ -60,7 +60,6 @@ describe('createServices — the asset RFQ service', () => {
       recovered = await open()
       expect(recovered).toBeInstanceOf(OfferFillStore)
       expect(await recovered!.listNonTerminal()).toEqual([])
-      // Settled journal, outcome still on disk: the console must keep reading it after a restart.
       const abandoned = { ...attempt, phase: 'abandoned' as const }
       expect(await directFills.change(attempt, abandoned)).toBe(true)
       expect(await directFills.acknowledge(abandoned)).toBe(true)
