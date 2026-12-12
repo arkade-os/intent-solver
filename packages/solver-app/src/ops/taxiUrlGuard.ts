@@ -48,6 +48,7 @@ const isPrivateIPv4 = ([a, b, c, d]: [number, number, number, number]): boolean 
 
 // ::/96 (with :: and ::1), ::ffff:0:0/96 and 64:ff9b::/96 end in an IPv4; other transition layouts are refused whole.
 const EMBEDDED_V4_PREFIXES = ['0:0:0:0:0:0:', '0:0:0:0:0:ffff:', '64:ff9b:0:0:0:0:']
+const NON_GLOBAL_V6_PREFIXES = ['2001:0:', '2001:2:0:', '2001:db8:', '2002:']
 
 // WHATWG serializes IPv6 literals lowercase, unpadded and compressed, and never with a dotted tail.
 const expandIPv6 = (bare: string): string[] => {
@@ -64,7 +65,7 @@ const isPrivateIPv6 = (bare: string): boolean => {
   }
   const first = parseInt(hextets[0] ?? '0', 16)
   if ((first & 0xe000) !== 0x2000) return true // only 2000::/3 is global unicast
-  if (full.startsWith('2001:0:') || full.startsWith('2001:db8:') || full.startsWith('2002:')) return true
+  if (NON_GLOBAL_V6_PREFIXES.some((prefix) => full.startsWith(prefix))) return true
   return first === 0x3fff && parseInt(hextets[1] ?? '0', 16) < 0x1000 // 3fff::/20, documentation
 }
 
