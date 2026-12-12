@@ -150,7 +150,12 @@ const unspentRecovery = (
   createDirectFillRecovery({
     attempts,
     parent: () => null,
-    chain: { getVtxos: async ({ outpoints }) => ({ vtxos: outpoints }), getVirtualTxs: async () => ({ txs: [] }) },
+    chain: {
+      getVtxos: async ({ outpoints }) => ({
+        vtxos: outpoints.map((point) => ({ ...point, expiresAt: new Date(2_100 * 1000) })),
+      }),
+      getVirtualTxs: async () => ({ txs: [] }),
+    },
     graph: { ark, signer: solver, serverKey, solverKeys: [hex.encode(solverKey)] },
     coins: async () =>
       funding.map((coin) => ({ ...coin, forfeitTapLeafScript: tree.leaves[0]!, tapTree: tree.encode() })),
@@ -780,6 +785,63 @@ describe('durable direct-fill attempts', () => {
     expect((await store.list())[0]?.phase).toBe('submitting')
     expect(pins.reserved().size).toBe(1)
   })
+
+  const unspendable: { isSpent?: boolean; isSwept?: boolean; expiresAt?: Date }[] = [
+    { isSpent: true },
+    { isSwept: true },
+    { expiresAt: new Date(1_900 * 1000) },
+  ]
+  for (const fact of unspendable) {
+    it(`builds no conflict for funding the indexer reports ${Object.keys(fact)[0]}, then proves the original`, async () => {
+      const { db } = database()
+      const pins = createReservationLedger()
+      const store = await DirectFillAttempts.open(db, pins, 'wallet', script, () => 1_000)
+      await submitting(store)
+      let finalized = false
+      const chain = {
+        getVtxos: async ({ outpoints }: { outpoints: Array<{ txid: string; vout: number }> }) => ({
+          vtxos: outpoints.map((point) => {
+            const index = [deposit, ...funding].findIndex(
+              (coin) => coin.txid === point.txid && coin.vout === point.vout,
+            )
+            if (index < 0) return { ...point, script, value: 10_000 }
+            if (finalized) return { ...point, spentBy: fixture.checkpoints[index]!.id, arkTxId: fixture.arkTx.id }
+            return index === 0 ? point : { ...point, ...fact }
+          }),
+        }),
+        getVirtualTxs: async () => ({ txs: finalized ? [graph.arkTx, ...graph.checkpoints] : [] }),
+      }
+      const ark = { getPendingTxs: vi.fn(async () => []), submitTx: vi.fn(), finalizeTx: vi.fn() }
+      const parent = {
+        recoverDirectFill: vi.fn(async () => true),
+        cancelDirectFill: vi.fn(),
+        revertDirectFill: vi.fn(),
+      }
+      const recovery = createDirectFillRecovery({
+        attempts: store,
+        chain,
+        graph: { ark, signer: solver, serverKey, solverKeys: [hex.encode(solverKey)] },
+        parent: () => parent,
+        coins: async () =>
+          funding.map((coin) => ({ ...coin, forfeitTapLeafScript: tree.leaves[0]!, tapTree: tree.encode() })),
+        serverUnrollScript: unroll,
+        now: () => 2_000,
+      })
+      await recovery.sweep()
+      expect(ark.submitTx).not.toHaveBeenCalled()
+      expect((await store.list())[0]?.phase).toBe('submitting')
+      expect(pins.reserved().size).toBe(1)
+
+      finalized = true
+      await recovery.sweep()
+      expect(parent.recoverDirectFill).toHaveBeenCalledWith(
+        { id: 'row', depositTxid: deposit.txid, depositVout: 0, offerPkScript: script },
+        fixture.arkTx.id,
+      )
+      expect(await store.list()).toEqual([])
+      expect(pins.reserved().size).toBe(0)
+    })
+  }
 
   it('starts no second finalization while the first POST is still outstanding', async () => {
     const { db } = database()

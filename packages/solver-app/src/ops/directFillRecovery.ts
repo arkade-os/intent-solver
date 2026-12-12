@@ -1,5 +1,5 @@
 import { hex } from '@scure/base'
-import { VtxoScript } from '@arkade-os/sdk'
+import { canSpendOffchain, VtxoScript, type VirtualCoin } from '@arkade-os/sdk'
 import { messageOf } from '@arkade-os/solver-core/util/poll.js'
 import type { ArkadeContext } from '@arkade-os/solver-arkade/arkade/wallet.js'
 import {
@@ -223,9 +223,10 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
     if (now() - attempt.createdAt < (deps.conflictAfterSeconds ?? DIRECT_FILL_CONFLICT_AFTER_SECONDS)) return
 
     const { vtxos } = await chain.getVtxos({ outpoints: attempt.funding })
+    const spendableAt = { timestamp: new Date(now() * 1000) }
     const unspent = attempt.funding.every((point) => {
       const found = vtxos.filter((coin) => coin.txid === point.txid && coin.vout === point.vout)
-      return found.length === 1 && !found[0]!.spentBy && !found[0]!.arkTxId && !found[0]!.settledBy
+      return found.length === 1 && canSpendOffchain(found[0]! as VirtualCoin, spendableAt) && !found[0]!.arkTxId
     })
     if (!unspent) return
     const live = await bounded('the wallet coin read', deps.coins())
