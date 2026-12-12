@@ -266,6 +266,66 @@ describe('the row enters the exposed state BEFORE the lock is broadcast', () => 
   })
 })
 
+describe('direct claim funding', () => {
+  const stipend = 130_000_000_000_000n
+  const pricedQuote = { ...quote(), claimGasWei: String(stipend), solverGasSats: 5320 }
+  const signedBy = payoutLockForQuote().refundAddress
+  const lockCalls = vi.fn(() => [APPROVE_CALL, { ...LOCK_CALL, value: stipend }])
+
+  it('does not send a second allowance when the lock transaction response is lost across restart', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'evm-stipend-'))
+    const file = join(dir, 'swaps.db')
+    let store = await EvmSendSwapStore.open(file, () => NOW)
+    const broadcast = vi.fn(async (call: Parameters<EvmSendServiceDeps['broadcast']>[0]) => {
+      if (call.value) throw new Error('RPC disconnected after submission')
+      return '0xapproval'
+    })
+    const options = { lockFor: payoutLockForQuote, solverEvmAddress: signedBy, broadcast, evm: { lockCalls } as never }
+    try {
+      await store.insertQuote(pricedQuote, 5320)
+      const { service } = await build({ ...options, store })
+      await expect(service.tick('swap-1')).rejects.toThrow('RPC disconnected')
+      await store.close()
+      store = await EvmSendSwapStore.open(file, () => NOW)
+      const restarted = await build({ ...options, store })
+      expect(await restarted.service.tick('swap-1')).toMatchObject({
+        state: 'locking_evm',
+        claimGasWei: String(stipend),
+        evmLockTxid: null,
+      })
+      expect(broadcast.mock.calls.map(([call]) => call.value ?? 0n)).toEqual([0n, stipend])
+      expect(lockCalls).toHaveBeenCalledWith(payoutLockForQuote(), 0n, stipend)
+    } finally {
+      await store.close()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it.each(['missing collateral', 'wrong refund key', 'missing stipend', 'value on approval'] as const)(
+    'sends nothing on %s',
+    async (why) => {
+      const store = await EvmSendSwapStore.open(':memory:', () => NOW)
+      await store.insertQuote(pricedQuote, 5320)
+      const { service, deps } = await build({
+        store,
+        lockFor: payoutLockForQuote,
+        solverEvmAddress: why === 'wrong refund key' ? new Uint8Array(20).fill(1) : signedBy,
+        eligibleArkadeCollateral: async (row) => (why === 'missing collateral' ? [] : adopted(row.amountSats)),
+        evm: {
+          lockCalls: () => [
+            { ...APPROVE_CALL, value: why === 'value on approval' ? stipend : 0n },
+            { ...LOCK_CALL, value: why === 'missing stipend' ? 0n : stipend },
+          ],
+        } as never,
+      })
+      const row = await service.tick('swap-1')
+      expect(row.state).toBe(why === 'missing collateral' ? 'quoted' : 'refused')
+      expect(deps.broadcast).not.toHaveBeenCalled()
+      await store.close()
+    },
+  )
+})
+
 describe('the lock is approved before it is broadcast', () => {
   // `ERC20Swap.lock` moves the tokens with `transferFrom`, so without a standing
   // allowance it REVERTS — and `planEvmSend` cannot tell a revert from a lock

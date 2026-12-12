@@ -391,6 +391,30 @@ describe('lockCalls', () => {
   const to = (call: { to: Uint8Array }) => hex.encode(call.to)
   const selector = (call: { data: Uint8Array }) => hex.encode(call.data.subarray(0, 4))
 
+  it.each([0n, 7n, lock.amount])(
+    'attaches the exact native value only to the final payable lock with allowance %s',
+    (allowance) => {
+      const calls = backend.lockCalls(lock, allowance, 300_000_000_000_000n)
+      expect(calls.slice(0, -1)).toEqual(backend.lockCalls(lock, allowance).slice(0, -1))
+      const last = calls.at(-1)!
+      expect(last.to).toEqual(CONTRACT)
+      expect(last.value).toBe(300_000_000_000_000n)
+      expect(hex.encode(last.data)).toBe(
+        'b8080ab8' +
+          hex.encode(lock.preimageHash) +
+          '0f4240'.padStart(64, '0') +
+          hex.encode(lock.tokenAddress).padStart(64, '0') +
+          hex.encode(lock.claimAddress).padStart(64, '0') +
+          '3039'.padStart(64, '0'),
+      )
+    },
+  )
+
+  it('keeps the plain lock for zero claim gas and rejects invalid native values', () => {
+    expect(backend.lockCalls(lock, 0n, 0n)).toEqual(backend.lockCalls(lock, 0n))
+    for (const invalid of [-1n, 1n << 256n]) expect(() => backend.lockCalls(lock, 0n, invalid)).toThrow(/claimGasWei/)
+  })
+
   it('approves then locks when nothing is approved yet', () => {
     const calls = backend.lockCalls(lock, 0n)
     expect(calls.map(selector)).toEqual(['095ea7b3', 'e64fafcc'])

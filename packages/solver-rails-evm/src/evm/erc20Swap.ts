@@ -115,6 +115,23 @@ const LOCK_SELECTOR = selectorFor(LOCK_SIGNATURE)
 
 export const encodeLock = (lock: Erc20SwapLock): Uint8Array => concatBytes(LOCK_SELECTOR, ...lockWords(lock))
 
+export const LOCK_PREPAY_MINERFEE_SIGNATURE = 'lockPrepayMinerfee(bytes32,uint256,address,address,uint256)'
+const PREPAY_SELECTOR = selectorFor(LOCK_PREPAY_MINERFEE_SIGNATURE)
+
+/** The payable overload takes the refund address from msg.sender. */
+export const encodeLockPrepayMinerfee = (lock: Erc20SwapLock): Uint8Array => {
+  const words = lockWords(lock)
+  return concatBytes(PREPAY_SELECTOR, ...words.slice(0, 4), words[5]!)
+}
+
+export const isLockPrepayMinerfee = (data: Uint8Array): boolean => {
+  const offset = PREPAY_SELECTOR.length
+  if (data.length !== offset + 5 * WORD || !PREPAY_SELECTOR.every((byte, i) => byte === data[i])) return false
+  const arg = (i: number) => decodeUint256(data.subarray(offset + i * WORD, offset + (i + 1) * WORD), 'lock argument')
+  const validAddress = (n: bigint) => n > 0n && n < 1n << 160n
+  return arg(1) > 0n && validAddress(arg(2)) && validAddress(arg(3)) && arg(4) > 0n
+}
+
 /**
  * `claim(bytes32,uint256,address,address,uint256)`.
  *

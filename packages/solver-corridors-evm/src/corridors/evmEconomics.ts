@@ -101,6 +101,7 @@ export const evmSendEconomics = (
     // Gated with the legs. A spread on a trade that never happened is not a
     // spread, and reporting one would put quote terms in the record list
     // looking exactly like an execution.
+    quotedCostSats: row.solverGasSats,
     quotedSpreadSats: funded ? row.amountSats - row.payoutSats : null,
     exposureSats: row.payoutSats,
     lost: row.state === LOST,
@@ -122,6 +123,7 @@ export const evmReceiveEconomics = (row: EvmReceiveSwapRow, descriptor: Corridor
     settledAt: row.updatedAt,
     inbound: tokenLeg(row, funded),
     outbound: satsLeg(row.payoutSats),
+    quotedCostSats: row.solverGasSats,
     quotedSpreadSats: funded ? row.amountSats - row.payoutSats : null,
     exposureSats: row.payoutSats,
     lost: row.state === LOST,

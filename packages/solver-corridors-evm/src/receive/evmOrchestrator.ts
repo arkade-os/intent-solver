@@ -32,7 +32,7 @@ import { capture, unwrap } from '@arkade-os/solver-core/util/capture.js'
 import { QUOTE_RATE_LIMIT, QUOTE_RATE_WINDOW_SECONDS, RateLimiter } from '@arkade-os/solver-core/core/rateLimit.js'
 import type { Limits } from '@arkade-os/solver-core/core/limits.js'
 import { payoutSatsFor, type Fee } from '@arkade-os/solver-core/core/corridorPolicy.js'
-import type { EvmMarket, EvmToken } from '@arkade-os/solver-core/core/evmCorridorConfig.js'
+import type { EvmGasCharge, EvmMarket, EvmToken } from '@arkade-os/solver-core/core/evmCorridorConfig.js'
 import type { FetchPrice } from '@arkade-os/solver-core/price/feed.js'
 import { convertQuoteToBase } from '@arkade-os/solver-core/core/priceFeed.js'
 import {
@@ -118,6 +118,7 @@ export interface EvmReceiveMarket {
    */
   tokenLimits?: { minUnits: bigint; maxUnits: bigint }
   fee: Fee
+  gas?: EvmGasCharge
 }
 
 /** What a client asks for on `ethereum:<token>->arkade:BTC`. */
@@ -468,6 +469,7 @@ export class EvmReceiveSwapService {
         amountSats: grossSats,
         payoutSats,
         evmAmount: request.evmAmount,
+        ...(served.gas && { solverGasSats: served.gas.feeSats }),
         tokenAddress: token.address,
         evmContractAddress: chain.contractAddress,
         evmChainId: chain.chainId,

@@ -58,6 +58,8 @@ const COLUMNS = `
   preimage                      TEXT,
   claim_ark_txid                TEXT,
   claim_progress                TEXT,
+  solver_gas_sats               INTEGER,
+  claim_gas_wei                 TEXT,
   refund_ark_txid               TEXT,
   refund_outcome                TEXT,
   rfq_id                        TEXT,
@@ -102,6 +104,19 @@ export const claimRefundTxid =
   'UPDATE send_evm_swap SET updated_at = ?, evm_refund_txid = ? WHERE id = ? AND evm_refund_txid IS NULL'
 
 export const columnInfo = 'PRAGMA table_info(send_evm_swap)'
+export const addGasSats = 'ALTER TABLE send_evm_swap ADD COLUMN solver_gas_sats INTEGER'
+export const addClaimGasWei = 'ALTER TABLE send_evm_swap ADD COLUMN claim_gas_wei TEXT'
+
+// Check and reserve in a single INSERT. A lock may have been sent before its txid was persisted.
+export const gasFits = `(
+  SELECT COALESCE(SUM(s.solver_gas_sats), 0) FROM send_evm_swap s
+  WHERE s.solver_gas_sats IS NOT NULL AND s.state != 'claimed' AND (
+    s.state NOT IN ('refused', 'stuck', 'refunded')
+    OR (s.updated_at > ? AND EXISTS (
+      SELECT 1 FROM send_evm_swap_event e WHERE e.swap_id = s.id AND e.to_state = 'locking_evm'
+    ))
+  )
+) <= ?`
 export const addClaimProgress = 'ALTER TABLE send_evm_swap ADD COLUMN claim_progress TEXT'
 
 export const saveClaimProgress = `UPDATE send_evm_swap

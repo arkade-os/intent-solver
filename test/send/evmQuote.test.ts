@@ -101,6 +101,36 @@ const request = (over: Record<string, unknown> = {}) => ({
 })
 
 describe('the happy path', () => {
+  it('does not offer a claim allowance without a risk budget or through external funding', async () => {
+    const priced = {
+      ...market(),
+      fee: { bps: 100, flatSats: 5320 },
+      gas: { feeSats: 5320, claimGasWei: 130_000_000_000_000n },
+    }
+    for (const options of [{}, { gasRiskBudgetSats: 6000, payoutFunding: {} as never }]) {
+      const { service, store } = await build({ ...options, markets: new Map([[TOKEN, priced]]) })
+      expect(await service.quote(request())).toEqual({ accepted: false, reason: 'execution_unavailable' })
+      expect(await store.committedSats()).toBe(0)
+      await store.close()
+    }
+  })
+
+  it('prices gas once against the payout, preserves all collateral and refuses above the gas budget', async () => {
+    const priced = { ...market(), fee: { bps: 100, flatSats: 4800 }, gas: { feeSats: 4800 } }
+    const { service, store } = await build({ markets: new Map([[TOKEN, priced]]), gasRiskBudgetSats: 4800 })
+    const first = await service.quote(request())
+    expect(first).toMatchObject({
+      accepted: true,
+      swap: { amountSats: 100_000, payoutSats: 94_200, evmAmount: '47100000', solverGasSats: 4800 },
+    })
+    expect(await service.quote(request({ paymentHash: 'bb'.repeat(32) }))).toEqual({
+      accepted: false,
+      reason: 'provider_at_capacity',
+    })
+    expect(await store.committedSats()).toBe(100_000)
+    await store.close()
+  })
+
   it('admits a swap and writes a row', async () => {
     const { service } = await build()
     const outcome = await service.quote(request())

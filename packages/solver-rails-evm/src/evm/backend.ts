@@ -4,7 +4,7 @@
  * THE SEAM, AND WHY IT SITS HERE. Reads and writes are split deliberately:
  * this module *observes* the chain over JSON-RPC, but it does not sign or
  * broadcast anything. The three money functions are exposed as {@link EvmCall}
- * values — a destination and calldata — and whoever holds the solver's key
+ * values — a destination, calldata and optional native value — and whoever holds the solver's key
  * turns those into a signed transaction.
  *
  * That is not squeamishness about scope. Transaction signing needs RLP, an
@@ -30,6 +30,7 @@ import {
   encodeClaim,
   decodeUint256,
   encodeLock,
+  encodeLockPrepayMinerfee,
   encodeRefund,
   encodeRefundFor,
   refundEventTopic,
@@ -248,16 +249,19 @@ export const createEvmHtlcBackend = (deps: EvmHtlcBackendDeps): EvmHtlcBackend =
       return decodeUint256(word, 'allowance()')
     },
 
-    lockCalls(lock, currentAllowance) {
+    lockCalls(lock, currentAllowance, claimGasWei = 0n) {
       // ONE place decides the sequence. `approvalStepFor` owns the
       // non-zero-to-non-zero rule (see erc20Token.ts); re-deriving it here would
       // be a second copy to keep in step with the first.
       const step = approvalStepFor(currentAllowance, lock.amount)
-      if (step.kind === 'none') return [call(encodeLock(lock))]
+      if (claimGasWei < 0n || claimGasWei >= 1n << 256n) throw new RangeError('claimGasWei must fit in uint256')
+      const finalCall =
+        claimGasWei === 0n ? call(encodeLock(lock)) : { ...call(encodeLockPrepayMinerfee(lock)), value: claimGasWei }
+      if (step.kind === 'none') return [finalCall]
       const calls: EvmCall[] = []
       if (step.kind === 'reset-then-approve') calls.push(approveTokenCall(lock.tokenAddress, 0n))
       calls.push(approveTokenCall(lock.tokenAddress, step.amount))
-      calls.push(call(encodeLock(lock)))
+      calls.push(finalCall)
       return calls
     },
 

@@ -58,6 +58,8 @@ export interface EvmSendSwapRow {
   amountSats: number
   /** `amountSats` minus this corridor's fee, fixed AT QUOTE TIME. */
   payoutSats: number
+  solverGasSats?: number
+  claimGasWei?: string
   /** The ERC20 the solver locks, in the token's own base units. TEXT - see above. */
   evmAmount: string
   /** Lowercase 0x - the ERC20 this corridor serves. */
@@ -120,6 +122,8 @@ export interface EvmSendSwapRow {
 
 const toRow = (raw: Raw): EvmSendSwapRow => ({
   ...commonFields(raw),
+  ...(raw.solver_gas_sats == null ? {} : { solverGasSats: Number(raw.solver_gas_sats) }),
+  ...(raw.claim_gas_wei == null ? {} : { claimGasWei: String(raw.claim_gas_wei) }),
   state: String(raw.state) as EvmSendSwapState,
   evmRefundTxid: text(raw.evm_refund_txid),
   claimArkTxid: text(raw.claim_ark_txid),
@@ -157,6 +161,8 @@ export type EvmSendQuoteRecord = Omit<
   nonInteractiveParameters: boolean
 }
 
+export class GasRiskBudgetExceeded extends Error {}
+
 export class EvmSendSwapStore extends EvmSwapStore<EvmSendSwapRow, EvmSendSwapState> {
   private constructor(driver: SqlDriver, now: () => number) {
     super(driver, now, {
@@ -185,12 +191,24 @@ export class EvmSendSwapStore extends EvmSwapStore<EvmSendSwapRow, EvmSendSwapSt
     await store.driver.transaction(async () => {
       const columns = await store.driver.all<{ name: string }>(sql.columnInfo)
       if (!columns.some(({ name }) => name === 'claim_progress')) await store.driver.exec(sql.addClaimProgress)
+      if (!columns.some(({ name }) => name === 'solver_gas_sats')) await store.driver.exec(sql.addGasSats)
+      if (!columns.some(({ name }) => name === 'claim_gas_wei')) await store.driver.exec(sql.addClaimGasWei)
     })
     return store
   }
 
-  async insertQuote(quote: EvmSendQuoteRecord): Promise<EvmSendSwapRow> {
-    return this.insert(quote)
+  async insertQuote(quote: EvmSendQuoteRecord, gasRiskBudgetSats?: number): Promise<EvmSendSwapRow> {
+    const gas = quote.solverGasSats
+    const extra = { solver_gas_sats: gas ?? null, claim_gas_wei: quote.claimGasWei ?? null }
+    if (quote.claimGasWei !== undefined && gasRiskBudgetSats === undefined)
+      throw new Error('Claim funding requires a gas risk budget')
+    if (gasRiskBudgetSats === undefined) return this.insert(quote, extra)
+    if (!gas || gas < 0 || !Number.isSafeInteger(gas)) throw new Error('Gas budget requires a priced send')
+    return this.insert(quote, extra, {
+      condition: sql.gasFits,
+      params: [this.now() - 86_400, gasRiskBudgetSats - gas],
+      refusal: new GasRiskBudgetExceeded('EVM send gas risk budget exhausted'),
+    })
   }
 
   /**

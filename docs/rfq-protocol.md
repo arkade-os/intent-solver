@@ -1480,7 +1480,7 @@ covenant).
 it holds that side's refund role and names where it takes the tokens:
 
 - **request.profile**: `payment_hash` (client-chosen), `evm_claim_address`
-  (the client's own EVM address — the only party `ERC20Swap.claim` will pay),
+  (the client's chosen EVM destination, which receives the claimed tokens),
   `refund_address` (the client's Arkade address) and `client_refund_pubkey`
   (its x-only key, for the covenant's client-side refund leaves).
 - **quote.profile**: adds `evm_timeout_block` (a **block height**, see below),
@@ -1634,13 +1634,82 @@ that shape from another contract, and the indexed topic is attacker-chosen — s
 the observer MUST verify `sha256(preimage)` against the hash it locked against
 before acting on it.
 
-**Gas on the claiming side.** A client receiving tokens frequently holds none of
-the chain's native asset and so cannot claim at all, which would resolve every
-such swap by timeout. Two mechanisms are compatible with this profile:
-`lockPrepayMinerfee`, which forwards native currency to the claim address in the
-same transaction that locks, or a solver-operated claim address that claims and
-forwards. A solver serving the `arkade:BTC->ethereum:<asset>` direction SHOULD
-implement one and say which.
+**Gas and settlement.** The client funds a single refundable Arkade covenant
+for exactly `from_amount` on a send. There is no separate payment to the
+solver. Setting `rails.evm.<chain>.gasTokenSats` to a positive integer adds
+a fixed gas component to the quoted flat fee in both directions. The response
+discloses it as `profile.solver_gas_sats`. It is already reflected in
+`to_amount`. Omitting the setting preserves the existing fee policy. Each
+quote stores its own terms through restart and later configuration changes.
+
+For a native gas token with 18 decimals, the operator sets its value in sats.
+A send budgets four calls for a possible allowance reset, approval, lock
+and timeout refund. A receive budgets one claim. The optional send allowance
+covers the client's own claim. The solver rounds up once using
+`ceil((calls × gasLimit + claimGasLimit) × maxFeePerGasCeiling × gasTokenSats / 10¹⁸)`.
+Use zero for the claim limit on receives and ordinary sends. The percentage
+fee applies to the full input value. The price includes headroom, so it can
+exceed actual gas. Operators must refresh the rate, reserve gas for recovery
+and account separately for retries and any additional rollup fees.
+
+**Arkade to EVM.** Reconstruct the covenant locally and check the deployment,
+net token amount and deadlines before funding. Use a fresh secret. Before
+revealing it, verify the exact EVM lock including its beneficiary, amount,
+refund address, hash and timeout, with the required depth, age and enough
+time and gas to claim. Withhold the secret if the solver never funds. After
+the Arkade deadline the client can recover the entire amount with the
+operator and its own refund key. If the client abandons a funded swap,
+the solver recovers the tokens after the earlier EVM timeout and bears the
+network gas and any native allowance.
+
+**Direct claims from zero ETH.** The operator may set `claimGasLimit` for
+native solver funding on a compatible Boltz ERC20Swap deployment. This
+requires both `gasTokenSats` and `gasRiskBudgetSats`. There is no additional
+request parameter. The quote adds the decimal string `profile.claim_gas_wei`,
+equal to `claimGasLimit × maxFeePerGasCeiling`. Check the token's claim gas
+requirements before enabling it. An account with no native funds needs
+the allowance to cover the full gas limit times the chosen maximum fee,
+including any other fees the chain requires.
+
+The solver verifies the full Arkade input, records `locking_evm` and checks
+collateral again before broadcasting the payable lock. It uses
+`lockPrepayMinerfee(bytes32,uint256,address,address,uint256)` with the exact
+quoted value. The contract takes the refund address from the solver signer.
+The lock and native transfer to the client's address either succeed together
+or revert together. There is no follow-up transfer. The wallet verifies the
+allowance and lock, signs the five-argument claim and broadcasts it directly.
+The solver watches for the verified claim to learn the secret. Never send
+the secret privately to the solver. As with ordinary HTLCs, broadcasting
+can disclose the secret even if the transaction fails to confirm.
+
+**Solver risk.** The native allowance is spendable as soon as the token
+lock lands. The customer can keep it on abandonment. The operator should
+size it for one claim and treat the full allowance plus gas as at risk.
+`gasRiskBudgetSats` limits new send quotes across the store. Each live priced
+quote reserves its quoted gas cost. Collection or a refusal before entering
+`locking_evm` releases it. Unsuccessful swaps that reached `locking_evm` keep
+their reservation until 24 hours after their last update. Admission checks
+this in the same SQL statement that inserts a new quote. Excess returns
+`exposure_cap`. Recovery proceeds even when admission is full. This controls
+quoted exposure. Actual network bills can differ. Quotes from before gas
+pricing have no gas estimate and are excluded.
+
+**EVM to Arkade.** The customer pays the network for approval, lock and
+any refund. The solver pays to collect the token once the client takes the
+net sats. A token-only wallet needs native gas to start this direction. Use
+direct RFQs because the current discovery card cannot express a flat receive
+fee denominated in output sats.
+
+**Local example.** With 100,000 sats in one covenant, a 1,000-sat business
+fee and 5,320 sats for solver gas and the allowance, the solver locks
+0.02342 WETH and sends 0.00013 ETH for the claim. The client starts at
+zero ETH, claims directly, then unwraps 0.0003 WETH to pay for the return
+swap. Selling the remaining 0.02312 WETH yields 90,355 sats in the fixture.
+
+`test/e2e/evmGas.e2e.test.ts` runs both directions and checks abandonment by
+each side. On a dedicated disposable stack set `EVM_DEMO_MINE_REFUND=1` to
+mine regtest blocks and exercise both Arkade refunds. Bitcoin Core's clock is
+restored and the mined blocks remain. The test shortens timing for regtest.
 
 ### 7.2 Atomic class (`arkade:X->arkade:Y`) — settlement confirmed; served over RFQ today (§ 7.2.1)
 

@@ -59,6 +59,51 @@ afterEach(async () => {
 })
 
 describe('EvmSendSwapStore', () => {
+  const priced = (id: string) => quote({ id, paymentHash: id.repeat(32), solverGasSats: 400 })
+
+  it('reserves gas across tokens in the same write as a quote, even for simultaneous callers', async () => {
+    const attempts = await Promise.allSettled([
+      store.insertQuote(priced('aa'), 799),
+      store.insertQuote({ ...priced('bb'), tokenAddress: TOKEN_B }, 799),
+    ])
+    expect(attempts.map((a) => a.status).sort()).toEqual(['fulfilled', 'rejected'])
+    expect(await store.committedSats()).toBe(50_000)
+    await expect(store.insertQuote(priced('cc'), 800)).resolves.toMatchObject({ solverGasSats: 400 })
+  })
+
+  it.each(['refused', 'stuck', 'refunded'] as const)(
+    'reserves an attempted lock for 24 hours after %s, even without a txid',
+    async (state) => {
+      await store.insertQuote(priced('aa'), 400)
+      await store.transition('aa', 'quoted', 'locking_evm')
+      const start = now
+      try {
+        now += 86_401
+        await expect(store.insertQuote(priced('bb'), 400)).rejects.toThrow('budget exhausted')
+        if (state === 'refunded') {
+          await store.transition('aa', 'locking_evm', 'refunding_evm')
+          await store.transition('aa', 'refunding_evm', state)
+        } else await store.transition('aa', 'locking_evm', state)
+        now += 86_399
+        await expect(store.insertQuote(priced('bb'), 400)).rejects.toThrow('budget exhausted')
+        now++
+        await expect(store.insertQuote(priced('bb'), 400)).resolves.toMatchObject({ state: 'quoted' })
+      } finally {
+        now = start
+      }
+    },
+  )
+
+  it('frees gas immediately on a pre-lock refusal or a successful settlement', async () => {
+    await store.insertQuote(priced('aa'), 400)
+    await store.transition('aa', 'quoted', 'refused')
+    await store.insertQuote(priced('bb'), 400)
+    await store.transition('bb', 'quoted', 'locking_evm')
+    await store.transition('bb', 'locking_evm', 'claiming')
+    await store.transition('bb', 'claiming', 'claimed')
+    await expect(store.insertQuote(priced('cc'), 400)).resolves.toMatchObject({ state: 'quoted' })
+  })
+
   it('round-trips an ERC20 amount that a number would round', async () => {
     const row = await store.insertQuote(quote())
     expect(row.evmAmount).toBe('123456789012345678901234567890')

@@ -1,4 +1,9 @@
 import { describe, it, expect } from 'vitest'
+import { Hono } from 'hono'
+import { registerMarketRoutes } from '@arkade-os/solver-app/admin/routes/markets.js'
+import { registerSettingsRoutes } from '@arkade-os/solver-app/admin/routes/settings.js'
+import type { AdminDeps } from '@arkade-os/solver-app/admin/server.js'
+import { FULL_DOCUMENT } from '../support/configDocuments.js'
 import type { LightningRail, LightningRailModule } from '@arkade-os/solver-app/index.js'
 import { registerLightningRail } from '@arkade-os/solver-app/ops/rails.js'
 import { loadConfig, type LoadOptions } from '@arkade-os/solver-app/config/load.js'
@@ -67,6 +72,53 @@ const withMnemonic = (exported: unknown): unknown =>
   JSON.parse(JSON.stringify(exported).replace('"<RAILS_ARKADE_MNEMONIC>"', JSON.stringify(MNEMONIC)))
 
 describe('exportDocument', () => {
+  it('exports the gas rate and original flat fee separately so a reload prices gas once', async () => {
+    const source = {
+      ...base(),
+      rails: { ...base().rails, evm: FULL_DOCUMENT.rails.evm },
+      assets: { 'USDC@arbitrum': FULL_DOCUMENT.assets['USDC@arbitrum'] },
+      corridors: { 'arkade:BTC->USDC@arbitrum': { feeFlatSats: 5 } },
+    }
+    const config = load(source)
+    expect(config.evmCorridors[0]?.gas).toEqual({ feeSats: 19500, claimGasWei: 500_000_000_000_000n })
+    expect(config.evmCorridors[0]?.fee.flatSats).toBe(19505)
+    const app = new Hono()
+    const adminStore = { getOverrides: async () => ({}), listMarkets: async () => [] }
+    const deps = {
+      services: {
+        config,
+        policy: config,
+        bootPolicy: config,
+        bootOverrides: {},
+        adminStore,
+        assetMarkets: [],
+        arkade: { dustSats: 330n },
+      },
+    } as unknown as AdminDeps
+    registerMarketRoutes(app, deps)
+    registerSettingsRoutes(app, deps)
+    for (const path of ['/api/markets', '/api/settings', '/api/config/export']) {
+      const response = await app.request(path)
+      expect(response.status, path).toBe(200)
+      const payload = await response.json()
+      if (path === '/api/config/export') {
+        expect(payload).toMatchObject({
+          document: {
+            rails: {
+              evm: { arbitrum: { gasTokenSats: 3_000_000, gasRiskBudgetSats: 100_000, claimGasLimit: '100000' } },
+            },
+            corridors: { 'arkade:BTC->USDC@arbitrum': { feeFlatSats: 5 } },
+          },
+        })
+        const { document } = payload as { document: typeof source }
+        const { rpcUrl, privateKey } = source.rails.evm.arbitrum
+        const arbitrum = { ...document.rails.evm.arbitrum, rpcUrl, privateKey }
+        const reloaded = load({ ...document, assets: source.assets, rails: { ...source.rails, evm: { arbitrum } } })
+        expect(reloaded.evmCorridors).toEqual(config.evmCorridors)
+      }
+    }
+  })
+
   it('writes each stored override where the document holds it, as the type the document takes', () => {
     const exported = documentOf(load(base()), { LN_SEND_FEE_BPS: '25', MAX_EXPOSED_SATS: '500000' }) as ReturnType<
       typeof base

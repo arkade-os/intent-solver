@@ -18,6 +18,7 @@
 import { bytesToHex } from '@noble/hashes/utils.js'
 import { createNonceSource, type NonceReader, type NonceSource } from './nonce.js'
 import { priceTransaction, blocksBefore } from './fees.js'
+import { isLockPrepayMinerfee } from './erc20Swap.js'
 import { addressFromPrivateKey, signTransaction, type Eip1559Fields } from './transaction.js'
 import type { EvmCall } from './backend.js'
 
@@ -26,6 +27,8 @@ export interface EvmBroadcastDeps {
   rpc: (method: string, params: readonly unknown[]) => Promise<unknown>
   privateKey: Uint8Array
   chainId: number
+  /** Required to sign a payable lock. All other calls carry zero value. */
+  contractAddress?: Uint8Array
   /** Shared across every corridor signing with this key. @see NonceSource */
   nonces: NonceSource
   /** Gas ceiling for one call. */
@@ -47,8 +50,23 @@ const quantity = (value: unknown, name: string): bigint => {
 
 export const createEvmBroadcaster = (deps: EvmBroadcastDeps) => {
   const from = addressFromPrivateKey(deps.privateKey)
+  const contract = deps.contractAddress?.some(Boolean) ? bytesToHex(deps.contractAddress) : undefined
 
   return async (call: EvmCall): Promise<string> => {
+    const value = call.value ?? 0n
+    const to = Uint8Array.from(call.to)
+    const data = Uint8Array.from(call.data)
+    if (
+      value !== 0n &&
+      (typeof value !== 'bigint' ||
+        value < 0n ||
+        value >= 1n << 256n ||
+        to.length !== 20 ||
+        bytesToHex(to) !== contract ||
+        !isLockPrepayMinerfee(data))
+    ) {
+      throw new Error('Native value requires a payable lock at the configured ERC20Swap contract')
+    }
     const [blockRaw, tipRaw] = await Promise.all([
       deps.rpc('eth_getBlockByNumber', ['latest', false]),
       deps.rpc('eth_maxPriorityFeePerGas', []),
@@ -76,9 +94,9 @@ export const createEvmBroadcaster = (deps: EvmBroadcastDeps) => {
         maxPriorityFeePerGas: priced.maxPriorityFeePerGas,
         maxFeePerGas: priced.maxFeePerGas,
         gas: deps.gasLimit,
-        to: call.to,
-        value: 0n,
-        data: call.data,
+        to,
+        value,
+        data,
       }
       raw = '0x' + bytesToHex(signTransaction(tx, deps.privateKey).raw)
     } catch (error) {

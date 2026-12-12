@@ -176,8 +176,10 @@ export const evmSendRfqQuotePayload = (
      * revealing) and as an explicit argument of the 5-arg `claim`.
      */
     evm_refund_address: prefixed(row.evmRefundAddress),
-    evm_contract_address: row.evmContractAddress,
+    ...(row.claimGasWei !== undefined && { claim_gas_wei: row.claimGasWei }),
+    evm_contract_address: prefixed(row.evmContractAddress),
     evm_chain_id: row.evmChainId,
+    ...(row.solverGasSats !== undefined && { solver_gas_sats: row.solverGasSats }),
     min_confirmations: row.minConfirmations,
     min_age_seconds: row.minAgeSeconds,
   },
@@ -211,8 +213,9 @@ export const evmReceiveRfqQuotePayload = (
      */
     solver_refund_pk_script: row.refundPkScript,
     /** Where the client must send the tokens, and who may claim them. */
-    evm_contract_address: row.evmContractAddress,
+    evm_contract_address: prefixed(row.evmContractAddress),
     evm_chain_id: row.evmChainId,
+    ...(row.solverGasSats !== undefined && { solver_gas_sats: row.solverGasSats }),
     evm_claim_address: row.evmClaimAddress,
     min_confirmations: row.minConfirmations,
     min_age_seconds: row.minAgeSeconds,
