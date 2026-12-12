@@ -483,7 +483,9 @@ it('funds a direct zero-ETH claim once, settles both directions and refunds the 
         refunds.push({
           deadline: row.refundLocktime,
           spend: async () => {
-            const refund = await refundWithoutReceiverSwapScript(client, covenant, collateral, walletScript)
+            const refund = await refundAfterMaturity(() =>
+              refundWithoutReceiverSwapScript(client, covenant, collateral, walletScript),
+            )
             await owned(refund, request.amountSats)
             expect(await directPayment()).toBe(false)
             expect((await sends.get(row.id)).claimArkTxid).toBeNull()
@@ -585,7 +587,7 @@ it('funds a direct zero-ETH claim once, settles both directions and refunds the 
     await owned(claim, row.payoutSats)
     steps.push({
       title: 'Client receives sats',
-      detail: 'The clientâ€™s Arkade spend reveals the secret.',
+      detail: 'The wallet reveals the secret when it claims the sats.',
       txid: claim,
     })
     await until(tick, (r) => r.state === 'claimed', 'WETH collection')
@@ -617,7 +619,15 @@ it('funds a direct zero-ETH claim once, settles both directions and refunds the 
       } finally {
         setTime(0)
       }
-      for (const refund of refunds) await refund.spend()
+      const failures: unknown[] = []
+      for (const refund of refunds) {
+        try {
+          await refund.spend()
+        } catch (error) {
+          failures.push(error)
+        }
+      }
+      if (failures.length) throw new AggregateError(failures, 'Arkade refund verification failed')
     }
     console.log('EVM_GAS_RECEIPTS ' + JSON.stringify({ at: new Date().toISOString(), nativeSats, scenarios }))
   } finally {
@@ -627,3 +637,16 @@ it('funds a direct zero-ETH claim once, settles both directions and refunds the 
     await host.close()
   }
 }, 300_000)
+
+async function refundAfterMaturity(submit: () => Promise<string>): Promise<string> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await submit()
+    } catch (error) {
+      // Only a definitive timelock rejection is safe to resubmit. An RPC timeout may hide a successful spend.
+      if (attempt >= 3 || !String(error).includes('FORFEIT_CLOSURE_LOCKED')) throw error
+      await mineBlocks(1)
+      await sleep(1000)
+    }
+  }
+}

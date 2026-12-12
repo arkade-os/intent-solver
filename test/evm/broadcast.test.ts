@@ -80,6 +80,7 @@ describe('createEvmBroadcaster', () => {
     badPadding[4 + 2 * 32] = 1
     for (const bad of [
       { ...lock, to: new Uint8Array(20) },
+      { ...lock, to: new Uint8Array(20).fill(0x33) },
       { ...lock, data: CALL.data },
       { ...lock, data: lock.data.slice(0, -1) },
       { ...lock, data: badPadding },

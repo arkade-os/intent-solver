@@ -293,6 +293,8 @@ describe('direct claim funding', () => {
         claimGasWei: String(stipend),
         evmLockTxid: null,
       })
+      vi.mocked(restarted.deps.evm.isLocked).mockResolvedValue(true)
+      expect(await restarted.service.tick('swap-1')).toMatchObject({ state: 'awaiting_claim', evmLockTxid: null })
       expect(broadcast.mock.calls.map(([call]) => call.value ?? 0n)).toEqual([0n, stipend])
       expect(lockCalls).toHaveBeenCalledWith(payoutLockForQuote(), 0n, stipend)
     } finally {
