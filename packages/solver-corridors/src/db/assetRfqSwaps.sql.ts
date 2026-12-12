@@ -30,6 +30,8 @@ const COLUMNS = `
   quote_gives_base       INTEGER,
   fill_price_mantissa    TEXT,
   fill_price_scale       INTEGER,
+  carrier_terms          TEXT,
+  carrier_attempt        TEXT,
   fill_phase             TEXT,
   contract_version       TEXT,
   emulator_pubkey        TEXT
@@ -77,6 +79,8 @@ export const ADDED_COLUMNS: readonly (readonly [column: string, type: string])[]
   ['to_spread', 'TEXT'],
   ['fill_price_mantissa', 'TEXT'],
   ['fill_price_scale', 'INTEGER'],
+  ['carrier_terms', 'TEXT'],
+  ['carrier_attempt', 'TEXT'],
   ['fill_phase', 'TEXT'],
   ['contract_version', 'TEXT'],
   ['emulator_pubkey', 'TEXT'],
@@ -95,8 +99,8 @@ export const insertQuote = `INSERT INTO asset_rfq_swap (
          from_decimals, from_flat_fee, to_asset_id, to_amount, to_decimals, to_spread,
          maker_pk_script, maker_public_key, offer_pk_script,
          offer_address, solver_pubkey, valid_until, deposit_txid, deposit_vout, fill_txid, failure_reason,
-         quote_implied_mantissa, quote_implied_scale, quote_gives_base, contract_version, emulator_pubkey
-       ) VALUES (?, 'quoted', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, ?, ?, ?, ?, ?)`
+         quote_implied_mantissa, quote_implied_scale, quote_gives_base, carrier_terms, contract_version, emulator_pubkey
+       ) VALUES (?, 'quoted', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, ?, ?, ?, ?, ?, ?)`
 
 export const byId = `SELECT * FROM asset_rfq_swap WHERE id = ?`
 
@@ -125,3 +129,53 @@ export const phaseIsSubmitting = `fill_phase = 'submitting'`
 
 export const markSubmitting = `UPDATE asset_rfq_swap SET fill_phase = 'submitting', updated_at = ?
        WHERE id = ? AND state = 'filling' AND fill_phase = 'selecting'`
+
+// Guarded HERE, not only in TypeScript: repairing and declining to repair must be one write.
+// `substr` over `COALESCE`, never `LIKE` — that is case-insensitive and reads `_` as a wildcard.
+export const repairStuckDirectFill = `UPDATE asset_rfq_swap SET state = 'funded', fill_phase = NULL,
+       failure_reason = NULL, updated_at = ?
+       WHERE id = ? AND state = 'stuck' AND fill_txid IS NULL AND carrier_attempt IS NULL
+       AND deposit_txid = ? AND deposit_vout = ? AND offer_pk_script = ?
+       AND substr(COALESCE(failure_reason, ''), 1, ?) <> ?`
+
+export const resolveDirectFill = `UPDATE asset_rfq_swap SET state = ?, updated_at = ?, fill_txid = ?, failure_reason = ?
+       WHERE id = ? AND state = ? AND deposit_txid = ? AND deposit_vout = ? AND offer_pk_script = ?
+       AND fill_txid IS ? AND failure_reason IS ? AND carrier_attempt IS NULL`
+
+export const carrierAttemptById = `SELECT carrier_attempt FROM asset_rfq_swap WHERE id = ?`
+
+export const prepareCarrierAttempt = `UPDATE asset_rfq_swap SET carrier_attempt = ?
+       WHERE id = ? AND state = 'filling' AND carrier_attempt IS NULL`
+
+export const casCarrierAttempt = `UPDATE asset_rfq_swap SET carrier_attempt = ?
+       WHERE id = ? AND state = 'filling' AND carrier_attempt = ?`
+
+export const refuseCarrierAttempt = `UPDATE asset_rfq_swap SET carrier_attempt = ?, state = 'refused', failure_reason = ?, updated_at = ?
+       WHERE id = ? AND state = 'filling' AND carrier_attempt = ?`
+
+export const refuseUnattemptedCarrierFill = `UPDATE asset_rfq_swap SET state = 'refused', failure_reason = ?, updated_at = ?
+       WHERE id = ? AND state = 'filling' AND carrier_attempt IS NULL`
+
+// The decoder's per-phase fields (not unknown keys or unsafe numbers), so boot refuses what it would.
+// One `json_valid` CASE guards it all: `json_extract` throws on text that is not JSON.
+const attemptIsResolved = `CASE WHEN json_valid(carrier_attempt) THEN
+       json_type(carrier_attempt, '$.v') = 'integer' AND json_extract(carrier_attempt, '$.v') = 1
+       AND json_type(carrier_attempt, '$.snapshot') = 'object'
+       AND CASE json_extract(carrier_attempt, '$.phase')
+       WHEN 'not_submitted' THEN state = 'refused'
+       AND COALESCE(json_type(carrier_attempt, '$.binding'), 'object') = 'object'
+       AND json_type(carrier_attempt, '$.fill_txid') IS NULL
+       WHEN 'cancelled' THEN state = 'refused'
+       AND json_type(carrier_attempt, '$.binding') = 'object'
+       AND json_type(carrier_attempt, '$.fill_txid') IS NULL
+       WHEN 'settled' THEN state = 'filled'
+       AND json_type(carrier_attempt, '$.binding') = 'object'
+       AND json_type(carrier_attempt, '$.fill_txid') = 'text'
+       AND length(json_extract(carrier_attempt, '$.fill_txid')) = 64
+       AND length(CAST(json_extract(carrier_attempt, '$.fill_txid') AS BLOB)) = 64
+       AND json_extract(carrier_attempt, '$.fill_txid') NOT GLOB '*[^0-9a-f]*'
+       ELSE 0 END END`
+
+export const unresolvedCarrierAttempts = `SELECT * FROM asset_rfq_swap WHERE carrier_attempt IS NOT NULL
+       AND NOT COALESCE(${attemptIsResolved}, 0)
+       ORDER BY created_at ASC, id ASC`

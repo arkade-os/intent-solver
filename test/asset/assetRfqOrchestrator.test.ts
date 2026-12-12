@@ -26,16 +26,21 @@ import {
 } from '@arkade-os/solver-arkade/arkade/offerFulfill.js'
 import { IMPLIED_PRICE_HEADROOM } from '@arkade-os/solver-core/core/assetRfq.js'
 import { UniqueConstraintError } from '@arkade-os/solver-core/core/driver.js'
+import { RateLimiter } from '@arkade-os/solver-core/core/rateLimit.js'
 import {
   RFQ_ASSET_SWAP_DIRECTED,
   RFQ_ASSET_SWAP_DIRECTED_NONCE,
   RFQ_ASSET_SWAP_DIRECTED_NONCE_V2,
 } from '@arkade-os/solver-core/core/rfqContract.js'
 import {
+  type ReceiveCarrierQuote,
+  type ReceiveCarrierQuotes,
   AssetRfqSwapService,
   type AssetRfqDeps,
   type ObservedDeposit,
 } from '@arkade-os/solver-corridors/asset/assetRfqOrchestrator.js'
+import { assetRfqQuotePayload } from '@arkade-os/solver-corridors/wire/assetRfqPayloads.js'
+import { verifyQuoteTtl } from '@arkade-os/swap/advanced'
 
 const ASSET_A = `${'aa'.repeat(32)}0100`
 const ASSET_B = `${'ab'.repeat(32)}0100`
@@ -76,6 +81,7 @@ const harness = async (over: Partial<AssetRfqDeps> = {}) => {
     markets: [MARKET],
     solverPubkey: 'e'.repeat(64),
     quoteValiditySeconds: 30,
+    carrierFundingWindowSeconds: 60,
     dustSats: 330n,
     now: () => clock,
     fetchPrice: async () => ({ mantissa: 100_000n, scale: 0 }),
@@ -148,6 +154,9 @@ describe('quote', () => {
           accepted: false,
           reason: 'unsupported_pair',
         })
+        expect(
+          await service.quote({ ...crossAsset, contractVersion: nonceVersion, carrier: { mode: 'purchase' } }),
+        ).toMatchObject({ accepted: false, reason: 'unsupported_payload' })
         expect(await service.quote({ ...crossAsset, contractVersion: nonceVersion })).toMatchObject({
           accepted: true,
           carrierSats: 1_000n,
@@ -206,6 +215,22 @@ describe('quote', () => {
     const outcome = await built.service.quote(request())
     if (!outcome.accepted) throw new Error('expected a quote')
     expect(outcome.swap.validUntil).toBe(1_040)
+  })
+
+  it('starts a purchase carrier window when pricing completes, not before the feed read', async () => {
+    let at: (seconds: number) => void = () => {}
+    const built = await harness({
+      fetchPrice: async () => {
+        at(1_031)
+        return { mantissa: 100_000n, scale: 0 }
+      },
+    })
+    at = built.tick
+
+    const outcome = await built.service.quote(request({ carrier: { mode: 'purchase' } }))
+    if (!outcome.accepted) throw new Error('expected a quote')
+    expect(outcome.swap.validUntil).toBe(1_121)
+    expect(outcome.swap.carrierTerms).toMatchObject({ mode: 'purchase', expiresAt: 1_121 })
   })
 
   it('records the input flat fee and output spread in their native units', async () => {
@@ -677,6 +702,17 @@ describe('tick — driving a negotiation', () => {
     expect(await store.get('swap-1')).toMatchObject({ state: 'stuck' })
   })
 
+  it('leaves that row for the journal while an unsent attempt owes it the latch', async () => {
+    const unsentDirectFill = vi.fn(async () => true)
+    const { service, store } = await harness({ depositAt: async () => deposit(), unsentDirectFill })
+    await service.quote(request())
+    await service.tick('swap-1')
+    await store.transition('swap-1', 'funded', 'filling', { fill_phase: 'submitting' })
+    await service.tick('swap-1')
+    expect(await store.get('swap-1')).toMatchObject({ state: 'filling', fillPhase: 'submitting' })
+    expect(unsentDirectFill).toHaveBeenCalledWith(expect.objectContaining({ id: 'swap-1' }))
+  })
+
   it('escalates a row found still filling to stuck rather than resubmitting', async () => {
     // A crash between submitting and recording leaves `filling`. Whether the
     // spend landed is not knowable from here, and guessing either way risks
@@ -812,6 +848,156 @@ describe('a fill the float cannot fund yet', () => {
       'utf8',
     )
     expect(services).toMatch(/onDeferred:\s*\([^)]*\)\s*=>\s*log\(`asset rfq \$\{\w+\} deferred/)
+  })
+
+  it("waits out the journal attempt still holding this row's own pins, rather than refusing", async () => {
+    let pinned = false
+    const unsentDirectFill = vi.fn(async () => pinned)
+    // A pinned coin is out of `available`, exactly as `offerInventoryFor` reads it.
+    const { service, store } = await funded({
+      balance: async () => new Map([[ASSET_A, pinned ? 0n : 10n ** 18n]]),
+      unsentDirectFill,
+    })
+    pinned = true
+    await service.tick('swap-1')
+    expect(await store.get('swap-1')).toMatchObject({ state: 'funded', failureReason: null })
+    expect(unsentDirectFill).toHaveBeenCalledWith({
+      id: 'swap-1',
+      depositTxid: deposit().txid,
+      depositVout: 0,
+      offerPkScript: OFFER_SCRIPT,
+    })
+    pinned = false
+    await service.tick('swap-1')
+    expect(await store.get('swap-1')).toMatchObject({ state: 'filled', fillTxid: 'fa'.repeat(32) })
+  })
+
+  it('asks the journal BEFORE the float, so a release mid-read cannot strand a stale shortage', async () => {
+    let reads = 0
+    let pinned = true
+    const { service, store } = await funded({
+      balance: async () => {
+        reads += 1
+        if (reads === 1) return new Map([[ASSET_A, 10n ** 18n]])
+        // The sweep acknowledges and releases the pins while this very read is still out.
+        pinned = false
+        return new Map([[ASSET_A, 0n]])
+      },
+      unsentDirectFill: async () => pinned,
+    })
+    await service.tick('swap-1')
+    expect(await store.get('swap-1')).toMatchObject({ state: 'funded', failureReason: null })
+  })
+
+  it('refuses the shortage once the journal holds no unsent attempt for the row', async () => {
+    let short = false
+    const { service, store } = await funded({
+      balance: async () => new Map([[ASSET_A, short ? 0n : 10n ** 18n]]),
+      unsentDirectFill: async () => false,
+    })
+    short = true
+    await service.tick('swap-1')
+    expect(await store.get('swap-1')).toMatchObject({
+      state: 'refused',
+      failureReason: 'not filled: insufficient_inventory',
+    })
+  })
+
+  it('waits out an attempt that owes this row, rather than claiming the row and deferring it', async () => {
+    let owed = true
+    const deferred: string[] = []
+    const settle = vi.fn(async () => {
+      if (owed) throw busy()
+      return 'fa'.repeat(32)
+    })
+    const { service, store } = await funded({
+      settle,
+      unsentDirectFill: async () => owed,
+      onDeferred: (id) => void deferred.push(id),
+    })
+    await service.tick('swap-1')
+    expect(settle).not.toHaveBeenCalled()
+    expect(deferred).toEqual([])
+    expect(await store.get('swap-1')).toMatchObject({
+      state: 'funded',
+      fillPhase: null,
+      depositTxid: deposit().txid,
+      depositVout: 0,
+      failureReason: null,
+    })
+    owed = false
+    await service.tick('swap-1')
+    expect(await store.get('swap-1')).toMatchObject({ state: 'filled', fillTxid: 'fa'.repeat(32) })
+  })
+
+  it('keeps the outpoint the owed attempt holds, rather than re-pointing the row at a larger deposit', async () => {
+    const first = deposit({ txid: 'aa'.repeat(32) })
+    let live = first
+    const settle = vi.fn(async () => {
+      throw busy()
+    })
+    const { service, store } = await funded({
+      depositAt: async () => live,
+      settle,
+      unsentDirectFill: async (proof) => proof.depositTxid === first.txid && proof.depositVout === first.vout,
+    })
+    live = deposit({ txid: 'bb'.repeat(32), vout: 3, sats: 200_000_000n })
+    await service.tick('swap-1')
+    expect(await store.get('swap-1')).toMatchObject({
+      state: 'funded',
+      depositTxid: first.txid,
+      depositVout: first.vout,
+    })
+    expect(settle).not.toHaveBeenCalled()
+  })
+
+  it('refuses a lapsed quote the journal still owes an attempt for', async () => {
+    const { service, store, tick } = await funded({ unsentDirectFill: async () => true })
+    tick(1_031)
+    await service.tick('swap-1')
+    expect(await store.get('swap-1')).toMatchObject({ state: 'refused', failureReason: 'not filled: quote_expired' })
+  })
+
+  const unreadableJournal = async () => {
+    throw new Error('the direct-fill journal could not be read')
+  }
+
+  it('refuses a lapsed quote the journal could not be read for', async () => {
+    const errors: unknown[] = []
+    const { service, store, tick } = await funded({
+      unsentDirectFill: unreadableJournal,
+      onError: (_id, error) => void errors.push(error),
+    })
+    tick(1_031)
+    await service.tick('swap-1')
+    expect(await store.get('swap-1')).toMatchObject({ state: 'refused', failureReason: 'not filled: quote_expired' })
+    expect(errors.map((error) => (error as Error).message)).toEqual(['the direct-fill journal could not be read'])
+  })
+
+  it('spends nothing against a journal it could not read, and reports why', async () => {
+    const errors: unknown[] = []
+    const { service, store, settled } = await funded({
+      unsentDirectFill: unreadableJournal,
+      onError: (_id, error) => void errors.push(error),
+    })
+    await service.tick('swap-1')
+    expect(settled).toEqual([])
+    expect(await store.get('swap-1')).toMatchObject({ state: 'funded', failureReason: null })
+    expect(errors.map((error) => (error as Error).message)).toEqual(['the direct-fill journal could not be read'])
+  })
+
+  it('defers a shortage while the journal is unreadable, rather than refusing on a pin it cannot see', async () => {
+    let short = false
+    const errors: unknown[] = []
+    const { service, store } = await funded({
+      balance: async () => new Map([[ASSET_A, short ? 0n : 10n ** 18n]]),
+      unsentDirectFill: unreadableJournal,
+      onError: (_id, error) => void errors.push(error),
+    })
+    short = true
+    await service.tick('swap-1')
+    expect(await store.get('swap-1')).toMatchObject({ state: 'funded', failureReason: null })
+    expect(errors.map((error) => (error as Error).message)).toEqual(['the direct-fill journal could not be read'])
   })
 })
 
@@ -1371,5 +1557,755 @@ describe('a tick whose exit another writer already took', () => {
     expect(await store.get('swap-1')).toMatchObject({ state: 'stuck', failureReason: 'parked by recovery' })
     expect(deferred).toEqual([])
     expect(errors).toEqual([])
+  })
+})
+
+describe('a direct fill the journal proved after its reply was lost', () => {
+  it('records the fill and its mark once, beside the ticks it would race', async () => {
+    let reads = 0
+    const { service, store } = await harness({
+      depositAt: async () => deposit(),
+      fetchPrice: async () => {
+        reads += 1
+        return { mantissa: reads === 1 ? 100_000n : 90_000n, scale: 0 }
+      },
+      settle: async () => {
+        throw new Error('accepted fill reply lost')
+      },
+    })
+    await service.quote(request())
+    await service.tick('swap-1')
+    await service.tick('swap-1')
+    expect((await store.get('swap-1')).state).toBe('stuck')
+    const proof = { id: 'swap-1', depositTxid: deposit().txid, depositVout: 0, offerPkScript: OFFER_SCRIPT }
+
+    expect(await service.recoverDirectFill(proof, 'fb'.repeat(32))).toBe(true)
+    expect(await service.recoverDirectFill(proof, 'fb'.repeat(32))).toBe(true)
+    await service.stop()
+    expect(await store.get('swap-1')).toMatchObject({
+      state: 'filled',
+      fillTxid: 'fb'.repeat(32),
+      fillPriceMantissa: 90_000n,
+    })
+    expect(reads).toBe(2)
+  })
+
+  it('returns the durable recovery without waiting for the mark, so a stalled feed cannot hold boot', async () => {
+    let release!: () => void
+    const held = new Promise<void>((resolve) => (release = resolve))
+    let reads = 0
+    const { service, store } = await harness({
+      depositAt: async () => deposit(),
+      fetchPrice: async () => {
+        reads += 1
+        if (reads > 1) await held
+        return { mantissa: reads === 1 ? 100_000n : 90_000n, scale: 0 }
+      },
+      settle: async () => {
+        throw new Error('accepted fill reply lost')
+      },
+    })
+    await service.quote(request())
+    await service.tick('swap-1')
+    await service.tick('swap-1')
+    const proof = { id: 'swap-1', depositTxid: deposit().txid, depositVout: 0, offerPkScript: OFFER_SCRIPT }
+
+    let answered = false
+    const recovered = service.recoverDirectFill(proof, 'fb'.repeat(32)).then((ok) => {
+      answered = true
+      return ok
+    })
+    await vi.waitFor(() => expect(answered).toBe(true))
+    expect(await recovered).toBe(true)
+    expect(await store.get('swap-1')).toMatchObject({ state: 'filled', fillPriceMantissa: null })
+    release()
+    // Drained on shutdown, not dropped: the mark is a store write the stores must outlive.
+    await service.stop()
+    expect((await store.get('swap-1')).fillPriceMantissa).toBe(90_000n)
+  })
+})
+
+describe('carrier admission', () => {
+  const quoteFor = (over: Partial<ReceiveCarrierQuote> = {}): ReceiveCarrierQuote => ({
+    quoteId: 'q-1',
+    makerPkScript: PK_SCRIPT,
+    makerPublicKey: XONLY,
+    assetId: ASSET_A,
+    physicalSats: 330n,
+    loanSats: 330n,
+    receiptSats: 0n,
+    serviceFareSats: 0n,
+    taxiKey: 'd'.repeat(64),
+    inputExpiryFloor: { kind: 'height', value: 1_000_000n },
+    expiresAt: 1_600,
+    ...over,
+  })
+  const stock = (verified: ReceiveCarrierQuote = quoteFor(), inventory = new Map([[ASSET_A, 10n ** 18n]])) => ({
+    inventory,
+    verified,
+  })
+  const receiver = {
+    mode: 'recycle_receiver' as const,
+    quoteId: 'q-1',
+    taxiUrl: 'https://taxi.example',
+    taxiKey: 'd'.repeat(64),
+  }
+  const receiverRequest = (over: Record<string, unknown> = {}) =>
+    request({ carrier: receiver, contractVersion: RFQ_ASSET_SWAP_DIRECTED_NONCE_V2, ...over })
+
+  it.each([
+    ['an expiry', { expiresAt: 1_590 }],
+    ['an input expiry floor', { inputExpiryFloor: { kind: 'height' as const, value: 999_000n } }],
+  ])('refuses when the inventory read verified %s the pricing read did not', async (_what, moved) => {
+    const { service, store } = await harness({
+      receiveCarrierQuotes: {
+        settle: vi.fn(),
+        reconcile: vi.fn(),
+        resolve: async () => quoteFor(),
+        available: async () => stock(quoteFor(moved)),
+      },
+    })
+    expect(await service.quote(receiverRequest())).toMatchObject({ accepted: false, reason: 'price_unavailable' })
+    expect(await store.findByRfqId(RFQ_ID)).toBeNull()
+  })
+
+  it('funds for the same window as before when both reads verified the same terms', async () => {
+    const { service, store } = await harness({
+      receiveCarrierQuotes: {
+        settle: vi.fn(),
+        reconcile: vi.fn(),
+        resolve: async () => quoteFor(),
+        available: async () => stock(),
+      },
+    })
+    expect(await service.quote(receiverRequest())).toMatchObject({ accepted: true })
+    expect(await store.get('swap-1')).toMatchObject({ validUntil: 1_090 })
+  })
+
+  it.each([
+    ['recycle', undefined],
+    ['recycle_receiver', RFQ_ASSET_SWAP_DIRECTED_NONCE],
+  ] as const)('refuses a %s carrier on %s before reading any Taxi', async (mode, contractVersion) => {
+    const resolve = vi.fn(async () => quoteFor())
+    const { service, store } = await harness({
+      receiveCarrierQuotes: { settle: vi.fn(), reconcile: vi.fn(), resolve, available: vi.fn() },
+    })
+    const carrier = mode === 'recycle' ? { mode, quoteId: 'q-1' } : receiver
+    expect(await service.quote(request({ carrier, contractVersion }))).toMatchObject({
+      accepted: false,
+      reason: 'unsupported_payload',
+    })
+    expect(resolve).not.toHaveBeenCalled()
+    expect(await store.findByRfqId(RFQ_ID)).toBeNull()
+  })
+
+  it('spends no quote allowance on a carrier direction it cannot serve', async () => {
+    const limiter = new RateLimiter(5, 60, () => 1_000)
+    const { service } = await harness({
+      quoteLimiter: limiter,
+      receiveCarrierQuotes: {
+        settle: vi.fn(),
+        reconcile: vi.fn(),
+        resolve: async () => quoteFor(),
+        available: async () => stock(),
+      },
+    })
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const outcome = await service.quote(
+        receiverRequest({
+          rfqId: attempt.toString(16).repeat(64).slice(0, 64),
+          pair: `arkade:${ASSET_A}->arkade:BTC`,
+          requesterKey: 'peer-1',
+        }),
+      )
+      expect(outcome).toMatchObject({ accepted: false, reason: 'unsupported_payload' })
+    }
+    expect(await service.quote(receiverRequest({ requesterKey: 'peer-1' }))).toMatchObject({ accepted: true })
+  })
+
+  it('refuses a quote once stopped, and finishes a prefetch admitted before the drain', async () => {
+    let release!: () => void
+    const parked = new Promise<void>((resolve) => (release = resolve))
+    const { service, store } = await harness({
+      receiveCarrierQuotes: {
+        settle: vi.fn(),
+        reconcile: vi.fn(),
+        resolve: async () => {
+          await parked
+          return quoteFor()
+        },
+        available: async () => stock(),
+      },
+    })
+    const quoting = service.quote(receiverRequest())
+    let stopped = false
+    const stopping = service.stop().then(() => {
+      stopped = true
+    })
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(stopped).toBe(false)
+    release()
+    expect(await quoting).toMatchObject({ accepted: true })
+    await stopping
+    expect(await service.quote(receiverRequest({ rfqId: 'c'.repeat(64) }))).toMatchObject({
+      accepted: false,
+      reason: 'price_unavailable',
+    })
+    expect(await store.findByRfqId('c'.repeat(64))).toBeNull()
+  })
+
+  it("reads a carrier fill's inventory from the adapter, never the generic balance", async () => {
+    const available = vi.fn(async () => stock())
+    const balance = vi.fn(async () => new Map())
+    const { service, store } = await harness({
+      balance,
+      receiveCarrierQuotes: {
+        settle: vi.fn(),
+        reconcile: vi.fn(),
+        resolve: async () => quoteFor(),
+        available,
+      },
+    })
+    expect(await service.quote(receiverRequest())).toMatchObject({ accepted: true, carrierSats: 0n })
+    expect(balance).not.toHaveBeenCalled()
+    expect(available).toHaveBeenCalledWith(expect.objectContaining({ receiverPaid: true, admission: true }))
+    expect((await store.get('swap-1')).carrierTerms).toMatchObject({ mode: 'recycle_receiver', pricedSats: 0n })
+  })
+
+  it('refuses when the carrier inventory cannot be read, and records nothing', async () => {
+    const errors: unknown[] = []
+    const { service, store } = await harness({
+      onError: (_id, error) => errors.push(error),
+      receiveCarrierQuotes: {
+        settle: vi.fn(),
+        reconcile: vi.fn(),
+        resolve: async () => quoteFor(),
+        available: async () => {
+          throw new Error('taxi down')
+        },
+      },
+    })
+    const outcome = await service.quote(receiverRequest())
+    expect(outcome).toMatchObject({ accepted: false, reason: 'price_unavailable' })
+    expect(errors).toEqual([new Error('taxi down')])
+    expect(await store.findByRfqId(RFQ_ID)).toBeNull()
+  })
+
+  it('refuses rather than re-reading the Taxi when the market arrives after the prefetch', async () => {
+    const marketB = { ...MARKET, quote: ASSET_B, symbol: 'USDB' }
+    const resolve = vi.fn(async () => quoteFor())
+    let release = () => {}
+    const parked = new Promise<void>((settle) => (release = () => settle()))
+    let first = true
+    const limiter = new RateLimiter(1, 60, () => 1_000)
+    const take = vi.spyOn(limiter, 'take')
+    const { service } = await harness({
+      markets: [marketB],
+      quoteLimiter: limiter,
+      fetchPrice: async () => {
+        if (first) {
+          first = false
+          await parked
+        }
+        return { mantissa: 100_000n, scale: 0 }
+      },
+      receiveCarrierQuotes: {
+        settle: vi.fn(),
+        reconcile: vi.fn(),
+        resolve,
+        available: async () => stock(),
+      },
+    })
+
+    // Parks the queue, so the replace below is queued ahead of the carrier's turn.
+    const parker = service.quote(request({ rfqId: 'b'.repeat(64), pair: `arkade:BTC->arkade:${ASSET_B}` }))
+    const replacing = service.replaceMarkets([marketB, MARKET])
+    // Queued before this call returns, so its turn is behind the replace above without any latch.
+    const quoting = service.quote(receiverRequest({ requesterKey: 'peer-1' }))
+    release()
+
+    expect(await quoting).toMatchObject({ accepted: false, reason: 'unsupported_pair' })
+    expect(resolve).not.toHaveBeenCalled()
+    expect(take).not.toHaveBeenCalled()
+    await Promise.all([parker, replacing])
+  })
+
+  it('refuses an asset receiver fare that would leave the payee nothing', async () => {
+    const { service } = await harness({
+      receiveCarrierQuotes: {
+        settle: vi.fn(),
+        reconcile: vi.fn(),
+        resolve: async () => quoteFor({ receiverFare: { currency: 'asset', units: 10n ** 30n } }),
+        available: async () => stock(),
+      },
+    })
+    expect(await service.quote(receiverRequest())).toMatchObject({
+      accepted: false,
+      reason: 'price_unavailable',
+    })
+  })
+
+  it('sizes a recycle quote from the price it struck, not from after the Taxi inventory read', async () => {
+    let at: (seconds: number) => void = () => {}
+    const built = await harness({
+      fetchPrice: async () => {
+        at(1_010)
+        return { mantissa: 100_000n, scale: 0 }
+      },
+      receiveCarrierQuotes: {
+        settle: vi.fn(),
+        reconcile: vi.fn(),
+        resolve: async () => quoteFor({ loanSats: 329n, receiptSats: 1n }),
+        available: async () => {
+          at(1_020)
+          return stock()
+        },
+      },
+    })
+    at = built.tick
+    const outcome = await built.service.quote(
+      request({ carrier: { mode: 'recycle', quoteId: 'q-1' }, contractVersion: RFQ_ASSET_SWAP_DIRECTED_NONCE_V2 }),
+    )
+    if (!outcome.accepted) throw new Error(`expected a quote, got ${outcome.reason}: ${outcome.detail}`)
+    // Struck at 1_010, so sized from there; the 1_020 of the inventory read would give 1_110.
+    expect(outcome.swap.validUntil).toBe(1_100)
+  })
+})
+
+describe('a carrier fill', () => {
+  const quoteOf = (over: Partial<ReceiveCarrierQuote> = {}): ReceiveCarrierQuote => ({
+    quoteId: 'q-1',
+    makerPkScript: PK_SCRIPT,
+    makerPublicKey: XONLY,
+    assetId: ASSET_A,
+    physicalSats: 330n,
+    loanSats: 330n,
+    receiptSats: 0n,
+    serviceFareSats: 0n,
+    taxiKey: 'd'.repeat(64),
+    inputExpiryFloor: { kind: 'height', value: 1_000_000n },
+    expiresAt: 1_600,
+    ...over,
+  })
+  const receiver = {
+    mode: 'recycle_receiver' as const,
+    quoteId: 'q-1',
+    taxiUrl: 'https://taxi.example',
+    taxiKey: 'd'.repeat(64),
+  }
+  const receiverRequest = (over: Record<string, unknown> = {}) =>
+    request({ carrier: receiver, contractVersion: RFQ_ASSET_SWAP_DIRECTED_NONCE_V2, ...over })
+  const adapter = (over: Partial<ReceiveCarrierQuotes> = {}): ReceiveCarrierQuotes => ({
+    resolve: async () => quoteOf(),
+    available: async () => ({ inventory: new Map([[ASSET_A, 10n ** 18n]]), verified: quoteOf() }),
+    settle: vi.fn(async () => ({ status: 'submitted' as const })),
+    reconcile: vi.fn(async () => ({ status: 'pending' as const })),
+    ...over,
+  })
+  const funded = async (carrier: ReceiveCarrierQuotes, over: Partial<AssetRfqDeps> = {}) => {
+    const settle = vi.fn(async () => 'fa'.repeat(32))
+    const built = await harness({
+      receiveCarrierQuotes: carrier,
+      depositAt: async () => deposit(),
+      settle,
+      newId: sequentialIds(),
+      deriveOffer: perClientOffer,
+      ...over,
+    })
+    expect(await built.service.quote(receiverRequest())).toMatchObject({ accepted: true })
+    await built.service.tick('swap-1')
+    expect((await built.store.get('swap-1')).state).toBe('funded')
+    return { ...built, genericSettle: settle }
+  }
+
+  it('settles through the adapter, never the generic spend, and fills on its proven outcome', async () => {
+    const carrier = adapter({ settle: vi.fn(async () => ({ status: 'settled' as const, txid: 'fb'.repeat(32) })) })
+    const { service, store, genericSettle } = await funded(carrier)
+    await service.tick('swap-1')
+    expect(carrier.settle).toHaveBeenCalledOnce()
+    expect(genericSettle).not.toHaveBeenCalled()
+    expect(await store.get('swap-1')).toMatchObject({ state: 'filled', fillTxid: 'fb'.repeat(32) })
+  })
+
+  it('reconciles a submitted fill until the adapter proves it, or parks it when it cannot be observed', async () => {
+    const carrier = adapter()
+    const { service, store } = await funded(carrier)
+    await service.tick('swap-1')
+    expect((await store.get('swap-1')).state).toBe('filling')
+    await service.tick('swap-1')
+    expect((await store.get('swap-1')).state).toBe('filling')
+    vi.mocked(carrier.reconcile).mockResolvedValueOnce({ status: 'stuck', reason: 'fill unobservable' })
+    await service.tick('swap-1')
+    expect(await store.get('swap-1')).toMatchObject({ state: 'stuck', failureReason: 'fill unobservable' })
+  })
+
+  it('keeps a slow payee Taxi on its own queue: the sweep and other quotes do not wait for it', async () => {
+    let release!: () => void
+    const held = new Promise<void>((resolve) => (release = resolve))
+    const carrier = adapter({
+      settle: vi.fn(async () => {
+        await held
+        return { status: 'submitted' as const }
+      }),
+    })
+    const { service, store } = await funded(carrier)
+    // Scheduled, not driven: the sweep answers for the rows it finished with.
+    expect(await service.tickAll()).toEqual([])
+    await vi.waitFor(() => expect(carrier.settle).toHaveBeenCalledOnce())
+    expect(await service.quote(request({ rfqId: 'f'.repeat(64), makerPublicKey: 'c'.repeat(64) }))).toMatchObject({
+      accepted: true,
+    })
+    await service.tickAll()
+    expect(carrier.settle).toHaveBeenCalledOnce()
+    release()
+    await service.stop()
+    expect((await store.get('swap-1')).state).toBe('filling')
+  })
+
+  it('awaits the named drive a tick hands off the queue', async () => {
+    let release!: () => void
+    const held = new Promise<void>((resolve) => (release = resolve))
+    const carrier = adapter({
+      settle: vi.fn(async () => {
+        await held
+        return { status: 'submitted' as const }
+      }),
+    })
+    const { service, store } = await funded(carrier)
+    const row = await store.get('swap-1')
+    // Payee-named on the queue's own re-read only: the tick's first read must not be the decision.
+    vi.spyOn(store, 'findById').mockImplementationOnce(async () => ({ ...row, state: 'quoted' }))
+    let done = false
+    const ticked = service.tick('swap-1').then(() => {
+      done = true
+    })
+    await vi.waitFor(() => expect(carrier.settle).toHaveBeenCalledOnce())
+    expect(done).toBe(false)
+    release()
+    await ticked
+    expect((await store.get('swap-1')).state).toBe('filling')
+  })
+
+  it('waits for a tick inside its first read, and starts no named drive behind the drain', async () => {
+    const carrier = adapter()
+    const { service, store } = await funded(carrier)
+    let release!: () => void
+    const held = new Promise<void>((resolve) => (release = resolve))
+    const read = store.findById.bind(store)
+    vi.spyOn(store, 'findById').mockImplementationOnce(async (id: string) => {
+      await held
+      return read(id)
+    })
+    const ticked = service.tick('swap-1')
+    let stopped = false
+    const stopping = service.stop().then(() => {
+      stopped = true
+    })
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(stopped).toBe(false)
+    release()
+    await Promise.all([ticked, stopping])
+    expect(carrier.settle).not.toHaveBeenCalled()
+    expect((await store.get('swap-1')).state).toBe('funded')
+  })
+
+  it('drives nothing once stopped', async () => {
+    const carrier = adapter()
+    const { service, store } = await funded(carrier)
+    await service.stop()
+    await service.tick('swap-1')
+    expect(carrier.settle).not.toHaveBeenCalled()
+    expect((await store.get('swap-1')).state).toBe('funded')
+  })
+
+  it('sweeps nothing once stopped, and finishes a sweep admitted before the drain', async () => {
+    const carrier = adapter()
+    const { service, store } = await funded(carrier)
+    let release!: () => void
+    const held = new Promise<void>((resolve) => (release = resolve))
+    const list = vi.spyOn(store, 'listNonTerminal')
+    list.mockImplementationOnce(async () => {
+      await held
+      return []
+    })
+    const swept = service.tickAll()
+    let stopped = false
+    const stopping = service.stop().then(() => {
+      stopped = true
+    })
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(stopped).toBe(false)
+    release()
+    await Promise.all([swept, stopping])
+    expect(await service.tickAll()).toEqual([])
+    // Never read a second time: the sweep after the drain is refused before it can drive a row.
+    expect(list).toHaveBeenCalledOnce()
+    expect(carrier.settle).not.toHaveBeenCalled()
+  })
+
+  const withoutQuotes = (store: AssetRfqSwapStore, over: Partial<AssetRfqDeps> = {}) =>
+    new AssetRfqSwapService({
+      store,
+      markets: [MARKET],
+      solverPubkey: 'e'.repeat(64),
+      quoteValiditySeconds: 30,
+      carrierFundingWindowSeconds: 60,
+      dustSats: 330n,
+      now: () => 1_000,
+      fetchPrice: async () => ({ mantissa: 100_000n, scale: 0 }),
+      deriveOffer: perClientOffer,
+      depositAt: async () => deposit(),
+      balance: async () => new Map(),
+      settle: async () => 'fa'.repeat(32),
+      ...over,
+    })
+
+  it('refuses a carrier row at fill time when no adapter is configured', async () => {
+    const { store } = await funded(adapter())
+    await withoutQuotes(store).tick('swap-1')
+    expect(await store.get('swap-1')).toMatchObject({ state: 'refused' })
+  })
+
+  it('reconciles an open carrier fill through the observer alone, and quotes none', async () => {
+    const { service, store } = await funded(adapter())
+    await service.tick('swap-1')
+    expect((await store.get('swap-1')).state).toBe('filling')
+    const reconcile = vi.fn(async () => ({ status: 'settled' as const, txid: 'fc'.repeat(32) }))
+    const observed = withoutQuotes(store, { receiveCarrierObserver: { reconcile } })
+    expect(await observed.quote(receiverRequest({ rfqId: 'b'.repeat(64), makerPublicKey: 'c'.repeat(64) }))).toEqual({
+      accepted: false,
+      reason: 'price_unavailable',
+      detail: 'recycle_receiver requested but no receive-carrier adapter is configured',
+    })
+    await observed.tick('swap-1')
+    expect(await store.get('swap-1')).toMatchObject({ state: 'filled', fillTxid: 'fc'.repeat(32) })
+  })
+
+  it('never starts a funded carrier fill through the observer', async () => {
+    const { store } = await funded(adapter())
+    const reconcile = vi.fn(async () => ({ status: 'pending' as const }))
+    await withoutQuotes(store, { receiveCarrierObserver: { reconcile } }).tick('swap-1')
+    expect(await store.get('swap-1')).toMatchObject({
+      state: 'refused',
+      failureReason: 'not filled: receive-carrier adapter unavailable',
+    })
+    expect(reconcile).not.toHaveBeenCalled()
+  })
+
+  it('keeps the row retryable when the inventory read throws, and fills it once the read answers', async () => {
+    let unreadable = true
+    const errors: unknown[] = []
+    const carrier = adapter({
+      // Admission read only, so the quote lands and it is the FILL-time read that fails.
+      available: async (read) => {
+        if (unreadable && !read.admission) throw new Error('the Taxi rate budget refused the read')
+        return { inventory: new Map([[ASSET_A, 10n ** 18n]]), verified: quoteOf() }
+      },
+      settle: vi.fn(async () => ({ status: 'settled' as const, txid: 'fb'.repeat(32) })),
+    })
+    const { service, store } = await funded(carrier, { onError: (_id, error) => void errors.push(error) })
+    await service.tick('swap-1')
+    expect(await store.get('swap-1')).toMatchObject({ state: 'funded', failureReason: null })
+    expect(errors.map((error) => (error as Error).message)).toEqual(['the Taxi rate budget refused the read'])
+    unreadable = false
+    await service.tick('swap-1')
+    expect(await store.get('swap-1')).toMatchObject({ state: 'filled', fillTxid: 'fb'.repeat(32) })
+  })
+
+  it('refuses a row whose inventory never became readable once the quote has lapsed', async () => {
+    const carrier = adapter({
+      available: async (read) => {
+        if (!read.admission) throw new Error('the Taxi rate budget refused the read')
+        return { inventory: new Map([[ASSET_A, 10n ** 18n]]), verified: quoteOf() }
+      },
+    })
+    const { service, store, tick } = await funded(carrier, { onError: () => {} })
+    await service.tick('swap-1')
+    expect((await store.get('swap-1')).state).toBe('funded')
+    tick(1_091)
+    await service.tick('swap-1')
+    expect(await store.get('swap-1')).toMatchObject({ state: 'refused', failureReason: 'not filled: quote_expired' })
+  })
+})
+
+describe('payee-named Taxi rows', () => {
+  it('a Taxi that never answers does not delay a row on a different Taxi', async () => {
+    const quote = (quoteId: string, makerPublicKey: string): ReceiveCarrierQuote => ({
+      quoteId,
+      makerPkScript: PK_SCRIPT,
+      makerPublicKey,
+      assetId: ASSET_A,
+      physicalSats: 330n,
+      loanSats: 330n,
+      receiptSats: 0n,
+      serviceFareSats: 0n,
+      taxiKey: 'd'.repeat(64),
+      inputExpiryFloor: { kind: 'height', value: 1_000_000n },
+      expiresAt: 1_600,
+    })
+    const settle = vi.fn((row: { id: string }) =>
+      row.id === 'swap-1' ? new Promise<never>(() => {}) : Promise.resolve({ status: 'submitted' as const }),
+    )
+    const { service, store } = await harness({
+      newId: sequentialIds(),
+      deriveOffer: perClientOffer,
+      depositAt: async (script) => deposit({ txid: script.slice(4) }),
+      receiveCarrierQuotes: {
+        resolve: async (request) => quote(request.quoteId, request.makerPublicKey),
+        available: async (request) => ({
+          inventory: new Map([[ASSET_A, 10n ** 18n]]),
+          verified: quote(request.quoteId, request.makerPublicKey),
+        }),
+        settle,
+        reconcile: vi.fn(async () => ({ status: 'pending' as const })),
+      },
+    })
+    for (const [n, key] of [
+      ['1', 'c'],
+      ['2', 'f'],
+    ] as const) {
+      const carrier = {
+        mode: 'recycle_receiver' as const,
+        quoteId: `q-${n}`,
+        taxiUrl: `https://taxi-${n}.example`,
+        taxiKey: 'd'.repeat(64),
+      }
+      const request_ = request({
+        rfqId: n.repeat(64),
+        makerPublicKey: key.repeat(64),
+        carrier,
+        contractVersion: RFQ_ASSET_SWAP_DIRECTED_NONCE_V2,
+      })
+      expect(await service.quote(request_)).toMatchObject({ accepted: true })
+    }
+    await service.tickAll()
+    await service.tickAll()
+    await vi.waitFor(async () => expect((await store.get('swap-2')).state).toBe('filling'))
+    expect((await store.get('swap-1')).state).toBe('filling')
+    expect(settle).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('the wallet funding window on a carrier quote', () => {
+  const WALLET_MARGIN = 30
+
+  /** swap 0.1.23's own rule, `dist/chunk-HHD7EJWU.js:3608-3614`, which throws "asset payment
+   * terms lapsed before funding" past it. Replicated: it sits in the unexported `quoteArkadeAsset`. */
+  const walletDeadline = (wire: Record<string, any>, receiverQuoteExpiresAt?: number): number => {
+    const carrier = wire.profile?.carrier
+    if (carrier === undefined) return wire.valid_until
+    return Math.min(wire.valid_until, carrier.expires_at, receiverQuoteExpiresAt ?? wire.valid_until) - WALLET_MARGIN
+  }
+
+  /** The real client gate that runs on `valid_until` just before that rule. */
+  const clientAcceptsTtl = (wire: Record<string, any>, floorSeconds?: number) =>
+    verifyQuoteTtl({ quoteId: 'q-1', expiresAt: wire.valid_until, now: 1_000, floorSeconds })
+
+  const quoteFor = (over: Partial<ReceiveCarrierQuote> = {}): ReceiveCarrierQuote => ({
+    quoteId: 'q-1',
+    makerPkScript: PK_SCRIPT,
+    makerPublicKey: XONLY,
+    assetId: ASSET_A,
+    physicalSats: 330n,
+    loanSats: 330n,
+    receiptSats: 0n,
+    serviceFareSats: 0n,
+    taxiKey: 'd'.repeat(64),
+    inputExpiryFloor: { kind: 'height', value: 1_000_000n },
+    expiresAt: 1_600,
+    ...over,
+  })
+
+  const adapterFor = (quote: ReceiveCarrierQuote): ReceiveCarrierQuotes => ({
+    settle: vi.fn(),
+    reconcile: vi.fn(),
+    resolve: async () => quote,
+    available: async () => ({ inventory: new Map([[ASSET_A, 10n ** 18n]]), verified: quote }),
+  })
+
+  const receiver = {
+    mode: 'recycle_receiver' as const,
+    quoteId: 'q-1',
+    taxiUrl: 'https://taxi.example',
+    taxiKey: 'd'.repeat(64),
+  }
+
+  const quoted = async (over: Partial<AssetRfqDeps>, carrier: Record<string, unknown>) => {
+    const { service, store } = await harness(over)
+    const outcome = await service.quote(request({ carrier, contractVersion: RFQ_ASSET_SWAP_DIRECTED_NONCE_V2 }))
+    return { outcome, store }
+  }
+
+  it('gives a purchase carrier the configured window plus the wallet margin', async () => {
+    const { outcome } = await quoted({ carrierFundingWindowSeconds: 60 }, { mode: 'purchase' })
+    if (!outcome.accepted) throw new Error(`expected a quote, got ${outcome.reason}`)
+    expect(outcome.swap.carrierTerms).toMatchObject({ mode: 'purchase', expiresAt: 1_090 })
+    expect(outcome.swap.validUntil).toBe(1_090)
+    const wire = assetRfqQuotePayload(outcome.swap, RFQ_ID)
+    expect(() => clientAcceptsTtl(wire, 30)).not.toThrow()
+    expect(walletDeadline(wire) - 1_000).toBe(60)
+  })
+
+  it('gives a recycle carrier the same window when the Taxi quote outlives it', async () => {
+    const { outcome } = await quoted(
+      { carrierFundingWindowSeconds: 60, receiveCarrierQuotes: adapterFor(quoteFor({ expiresAt: 1_180 })) },
+      receiver,
+    )
+    if (!outcome.accepted) throw new Error(`expected a quote, got ${outcome.reason}`)
+    expect(outcome.swap.validUntil).toBe(1_090)
+    const wire = assetRfqQuotePayload(outcome.swap, RFQ_ID)
+    expect(() => clientAcceptsTtl(wire, 30)).not.toThrow()
+    // 1_180 is the receiver's own Taxi quote expiry, swap's third `min` term.
+    expect(walletDeadline(wire, 1_180) - 1_000).toBe(60)
+  })
+
+  it('refuses a recycle carrier the Taxi quote lifetime leaves no window for', async () => {
+    const { outcome, store } = await quoted(
+      { carrierFundingWindowSeconds: 60, receiveCarrierQuotes: adapterFor(quoteFor({ expiresAt: 1_060 })) },
+      receiver,
+    )
+    expect(outcome).toMatchObject({ accepted: false, reason: 'price_unavailable' })
+    expect(!outcome.accepted && outcome.detail).toMatch(/quoteTtlSeconds/)
+    expect(await store.findByRfqId(RFQ_ID)).toBeNull()
+  })
+
+  it('still quotes when the Taxi caps the window short of the configured one', async () => {
+    const { outcome } = await quoted(
+      { carrierFundingWindowSeconds: 120, receiveCarrierQuotes: adapterFor(quoteFor({ expiresAt: 1_120 })) },
+      receiver,
+    )
+    if (!outcome.accepted) throw new Error(`expected a quote, got ${outcome.reason}`)
+    expect(outcome.swap.validUntil).toBe(1_090)
+    expect(walletDeadline(assetRfqQuotePayload(outcome.swap, RFQ_ID), 1_120) - 1_000).toBe(60)
+  })
+
+  it('refuses nothing and adds no margin to a plain quote', async () => {
+    const { service } = await harness({ quoteValiditySeconds: 30, carrierFundingWindowSeconds: 600 })
+    const outcome = await service.quote(request())
+    if (!outcome.accepted) throw new Error('expected a quote')
+    expect(outcome.swap.validUntil).toBe(1_030)
+    expect(outcome.swap.carrierTerms).toBeNull()
+    expect(walletDeadline(assetRfqQuotePayload(outcome.swap, RFQ_ID)) - 1_000).toBe(30)
+  })
+
+  it('gives a plain recycle the same window as a receiver-paid one', async () => {
+    const split = quoteFor({ expiresAt: 1_180, loanSats: 300n, receiptSats: 30n })
+    const { outcome } = await quoted(
+      { carrierFundingWindowSeconds: 60, receiveCarrierQuotes: adapterFor(split) },
+      { mode: 'recycle', quoteId: 'q-1' },
+    )
+    if (!outcome.accepted) throw new Error(`expected a quote, got ${outcome.reason}`)
+    expect(outcome.swap.validUntil).toBe(1_090)
+    expect(walletDeadline(assetRfqQuotePayload(outcome.swap, RFQ_ID)) - 1_000).toBe(60)
+  })
+
+  it('refuses a plain recycle at a Taxi quote lifetime of 60s', async () => {
+    const split = quoteFor({ expiresAt: 1_060, loanSats: 300n, receiptSats: 30n })
+    const { outcome } = await quoted(
+      { carrierFundingWindowSeconds: 60, receiveCarrierQuotes: adapterFor(split) },
+      { mode: 'recycle', quoteId: 'q-1' },
+    )
+    expect(outcome).toMatchObject({ accepted: false, reason: 'price_unavailable' })
+    expect(!outcome.accepted && outcome.detail).toMatch(/quoteTtlSeconds/)
   })
 })

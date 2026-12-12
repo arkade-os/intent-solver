@@ -123,7 +123,11 @@ import { watchRail, type RailWatch } from './railWatch.js'
 import { createSerialiser } from '@arkade-os/solver-core/util/serialise.js'
 import { QUOTE_RATE_LIMIT, QUOTE_RATE_WINDOW_SECONDS, RateLimiter } from '@arkade-os/solver-core/core/rateLimit.js'
 import { committedAcrossCorridors } from './pool.js'
-import { OfferFillStore, NON_TERMINAL as OFFER_FILL_NON_TERMINAL } from '@arkade-os/solver-corridors/db/offerFills.js'
+import {
+  CANCELLED_BY_CONFLICT,
+  OfferFillStore,
+  NON_TERMINAL as OFFER_FILL_NON_TERMINAL,
+} from '@arkade-os/solver-corridors/db/offerFills.js'
 import { AssetOfferService, type AssetMarket } from './assetOffers.js'
 import { offerOutputsAt } from '@arkade-os/solver-arkade/arkade/offerOutputs.js'
 import { offerSettleFor } from '@arkade-os/solver-arkade/arkade/offerSettle.js'
@@ -132,7 +136,11 @@ import {
   NON_TERMINAL as ASSET_RFQ_NON_TERMINAL,
   EXPOSED as ASSET_RFQ_EXPOSED,
 } from '@arkade-os/solver-corridors/db/assetRfqSwaps.js'
-import { AssetRfqSwapService, type AssetRfqMarket } from '@arkade-os/solver-corridors/asset/assetRfqOrchestrator.js'
+import {
+  AssetRfqSwapService,
+  type AssetRfqMarket,
+  carrierQuoteLifetimeSeconds,
+} from '@arkade-os/solver-corridors/asset/assetRfqOrchestrator.js'
 import type { ReadableAssetRfqMarket } from '@arkade-os/solver-corridors/corridors/assetRfq.js'
 import {
   assetRfqMarketsFrom,
@@ -142,13 +150,17 @@ import {
   ungatedAssetSymbols,
 } from './assetRfqMarkets.js'
 import { marketServingDivergence } from './marketDivergence.js'
-import { offerInventoryFrom } from '@arkade-os/solver-arkade/arkade/offerInventory.js'
+import { offerInventoryFor } from '@arkade-os/solver-arkade/arkade/offerFulfill.js'
 import { offerExitDelay, offerScriptFrom, xOnlyPubkey } from '@arkade-os/solver-arkade/arkade/offerTerms.js'
 import { quoteCosignerKey } from '@arkade-os/solver-arkade/arkade/cosignerKey.js'
 import { largestOfferOutpoint, liveOfferOutpoints } from '@arkade-os/solver-arkade/arkade/offerOutpoints.js'
-import { quotedOfferSettleFor } from '@arkade-os/solver-arkade/arkade/quotedOfferSettle.js'
+import { quotedOfferHexFor, quotedOfferSettleFor } from '@arkade-os/solver-arkade/arkade/quotedOfferSettle.js'
+import { directFillRecoveryFor, unsentDirectFillProof } from './directFillRecovery.js'
+import { carrierChainTip, createCarrierPinLedger, restoreCarrierAttemptPins } from './assetRfqTaxi.js'
+import { taxiReceiveCarrierFor, taxiReceiveCarrierObserverFor } from './assetRfqTaxiAdapter.js'
 
 export interface Services {
+  directFillRecovery?: Awaited<ReturnType<typeof directFillRecoveryFor>>
   claimLightningCollateral?: ClaimCollateral
   /**
    * The ENVIRONMENT's configuration, exactly as `loadConfig()` read it.
@@ -492,10 +504,17 @@ export const openReportReaders = async (
  *
  * `opts.rebalance: 'active'` makes this process the one that drives wallet rebalancing; omitted, it only
  * reads that state. The daemon commands pass it, and so must an embedding host that wants rebalancing.
+ * `opts.directFills: 'active'` likewise makes this the process that recovers journalled direct fills at
+ * boot. A one-shot must not: its sweep would abandon the daemon's fill between journal and submission.
  */
 export const createServices = async (
   config: Config,
-  opts?: { allCorridors?: boolean; corridors?: readonly CorridorPlugin[]; rebalance?: 'active' },
+  opts?: {
+    allCorridors?: boolean
+    corridors?: readonly CorridorPlugin[]
+    rebalance?: 'active'
+    directFills?: 'active'
+  },
 ): Promise<Services> => {
   setLatencyDiagnostics(config.latencyDiagnostics)
   const settingPath = (id: string): string => config.configPaths?.get(id) ?? id
@@ -587,6 +606,7 @@ export const createServices = async (
     corridor: string,
     states: CorridorStates,
     terms: (id: string) => Promise<string>,
+    resolved?: (id: string) => Promise<boolean>,
   ) => {
     target.onTransition = createSwapOutcomeReporter({
       corridor,
@@ -594,6 +614,7 @@ export const createServices = async (
       balances,
       lightning: config.lnBackend !== null,
       terms,
+      ...(resolved ? { resolved } : {}),
       post: (text) => notifier.post(text),
       now: nowSeconds,
       onError: (error) => log('business event failed:', error instanceof Error ? error.message : String(error)),
@@ -863,7 +884,10 @@ export const createServices = async (
   // either reaches `assetOffers?.replaceMarkets` on a NULL service and no-ops.
   const servesOffers = policy.offerMarkets.length > 0 || marketRows.some((row) => row.enabled && row.servesOffer)
   const liveOfferMarkets = offerMarketsFrom(assetMarkets.pricing)
-  const offerStore = servesOffers ? await OfferFillStore.open(swapFile) : null
+  const recoverOffers = (await arkade.directFills.list()).some((attempt) => attempt.parent.kind === 'offer')
+  // Gated on the table, never opened outright: `open` would add DDL to one that never served offers.
+  const openOffers = servesOffers || recoverOffers || (await OfferFillStore.tableExists(swapFile))
+  const offerStore = openOffers ? await OfferFillStore.open(swapFile) : null
   const leg = (assetId: string | null, amount: bigint) =>
     `${amount} ${assetId === null ? 'sats' : (assetSymbols.get(assetId) ?? assetId.slice(0, 8))}`
   // NOT a corridor, so no descriptor: an offer fill has no HTLC, deadline or
@@ -882,13 +906,20 @@ export const createServices = async (
         if (!row) throw new Error(`offer fill ${id} not found`)
         return `receive ${leg(row.offerAssetId, row.offerAmount)} -> pay ${leg(row.wantAssetId, row.wantAmount)}`
       },
+      // As the RFQ store already reports it, which lands a proven cancellation in `refused`.
+      async (id) => {
+        const row = await offerStore.findById(id)
+        if (!row) throw new Error(`offer fill ${id} not found`)
+        return row.fillTxid === null && (row.failureReason?.startsWith(CANCELLED_BY_CONFLICT) ?? false)
+      },
     )
   }
   const offerRefusals = createOfferRefusalTail()
   const rfqRefusals = createRfqRefusalTail()
-  const assetOffers = offerStore
+  const servedOfferStore = servesOffers ? offerStore : null
+  const assetOffers = servedOfferStore
     ? new AssetOfferService({
-        store: offerStore,
+        store: servedOfferStore,
         markets: liveOfferMarkets,
         // The console's market rows, in the shape this service consumes. Every
         // served market is in here by construction — see the serve list above.
@@ -921,6 +952,7 @@ export const createServices = async (
         rfqOwnsLegacyScript: (pkScript) => assetRfqStore.hasLegacyDirectedQuote(pkScript),
         rfqHolds: (pkScript) => assetRfqStore.heldByLiveNegotiation(pkScript),
         solverPubkey: arkadeOps.providerPubkey,
+        unsentDirectFill: unsentDirectFillProof(arkade.directFills, 'offer'),
         onError: (id, error) => log(`offer ${id} failed:`, error instanceof Error ? error.message : String(error)),
         // Not a failure either: nothing was submitted, so the row waits a sweep.
         onDeferred: (id, error) => log(`offer ${id} deferred:`, error instanceof Error ? error.message : String(error)),
@@ -972,12 +1004,53 @@ export const createServices = async (
     // The same key the quote names as `solver_pubkey` below, so the client derives this covenant.
     taker: hex.decode(arkadeOps.providerPubkey),
   }
+  // On ROWS, not on TAXI_URL: unsetting the knob over an open attempt must not free the coins it may spend.
+  const carrierPins = createCarrierPinLedger()
+  const unresolvedAttempts = await assetRfqStore.listUnresolvedCarrierAttempts()
+  const repinned = await restoreCarrierAttemptPins({
+    attempts: async () => unresolvedAttempts.records,
+    quarantined: unresolvedAttempts.quarantined,
+    reserve: (outpoints) => arkade.reservations.reserve(outpoints),
+    pins: carrierPins,
+  })
+  if (repinned.length > 0) log(`receive carrier: re-pinned the inputs of ${repinned.length} unresolved attempt(s)`)
+  for (const { id, reason } of unresolvedAttempts.quarantined) {
+    log(`receive carrier: quarantined asset_rfq_swap row ${id}, pinned and never replayed: ${reason}`)
+  }
+  let receiveCarrierQuotes: Awaited<ReturnType<typeof taxiReceiveCarrierFor>> | undefined
+  if (config.taxiUrl) {
+    const allowPrivate = process.env.TAXI_RECEIVER_ALLOW_PRIVATE === '1'
+    if (config.arkade.isMainnet && allowPrivate)
+      throw new Error('TAXI_RECEIVER_ALLOW_PRIVATE=1 is not allowed on mainnet')
+    receiveCarrierQuotes = await taxiReceiveCarrierFor({
+      ctx: arkade,
+      store: assetRfqStore,
+      taxiUrl: config.taxiUrl,
+      policy: { isMainnet: config.arkade.isMainnet, allowPrivate },
+      // The admission slack must cover the carrier quote's whole life, not the plain quote window.
+      quoteValiditySeconds: carrierQuoteLifetimeSeconds(policy.assetCarrierFundingWindowSeconds),
+      // Uncached, unlike the shared tip: a new block can move the input expiry floor.
+      tipHeight: carrierChainTip(createEsploraClient(resolveOnchainEsploraUrl(config, config.chainTipEsploraUrl)))
+        .height,
+      offerHex: quotedOfferHexFor(assetRfqDerivation),
+      pins: carrierPins,
+      // Replayed once after a restart, as a lost reply is: the Taxi answers a same-terms repeat idempotently.
+      unanswered: unresolvedAttempts.records
+        .filter(({ attempt }) => attempt.phase === 'submitting')
+        .map(({ row }) => row.id),
+    })
+  }
+  const receiveCarrierObserver = receiveCarrierQuotes
+    ? undefined
+    : await taxiReceiveCarrierObserverFor({ ctx: arkade, store: assetRfqStore, pins: carrierPins })
   const assetRfqService = new AssetRfqSwapService({
     quoteLimiter,
     store: assetRfqStore,
     markets: assetRfqMarkets,
     solverPubkey: arkadeOps.providerPubkey,
+    unsentDirectFill: unsentDirectFillProof(arkade.directFills, 'rfq'),
     quoteValiditySeconds: policy.assetQuoteValiditySeconds,
+    carrierFundingWindowSeconds: policy.assetCarrierFundingWindowSeconds,
     dustSats: arkade.dustSats,
     minOutputSats: arkade.dustSats > arkade.vtxoMinSats ? arkade.dustSats : arkade.vtxoMinSats,
     deriveOffer: offerScriptFrom(assetRfqDerivation),
@@ -990,18 +1063,35 @@ export const createServices = async (
     },
     depositAt: async (offerPkScript, depositLeg, acceptDeposit) =>
       largestOfferOutpoint(await liveOfferOutpoints(arkade, offerPkScript), depositLeg, acceptDeposit),
-    // AVAILABLE, never total, and read fresh per decision. @see offerInventory.ts
-    balance: async () => offerInventoryFrom(await arkade.wallet.getBalance()),
+    balance: () => offerInventoryFor(arkade),
     fetchPrice: createPriceFeed(),
     settle: quotedOfferSettleFor({
       ctx: arkade,
       emulatorUrl: config.emulatorUrl,
       derivation: assetRfqDerivation,
     }),
+    ...(receiveCarrierQuotes ? { receiveCarrierQuotes } : {}),
+    ...(receiveCarrierObserver ? { receiveCarrierObserver } : {}),
     approvalGate: gateFor('arkade asset RFQ'),
     onError: (id, error) => log(`asset rfq ${id} failed:`, error instanceof Error ? error.message : String(error)),
     onDeferred: (id, error) => log(`asset rfq ${id} deferred:`, error instanceof Error ? error.message : String(error)),
   })
+  const directFillRecovery = await directFillRecoveryFor(
+    arkade,
+    (kind) =>
+      kind === 'offer'
+        ? offerStore
+        : {
+            // Through the service, so a recovery waits out the fill it would race and marks the price.
+            recoverDirectFill: (proof, txid) => assetRfqService.recoverDirectFill(proof, txid),
+            cancelDirectFill: (proof, txid) => assetRfqStore.cancelDirectFill(proof, txid),
+            revertDirectFill: (proof) => assetRfqStore.revertDirectFill(proof),
+          },
+    tickErrorLogger('direct fill recovery'),
+    tickErrors,
+  )
+  // LOCAL only: ingress opens on the far side, so an unsent row hands its latch back first.
+  if (opts?.directFills === 'active') await directFillRecovery.sweep({ localOnly: true })
 
   // ONE reading, whole house: a narrower one lends out headroom another corridor
   // holds. EVM and asset read direct — their readers narrow per token and pair.
@@ -1651,6 +1741,7 @@ export const createServices = async (
     config,
     policy,
     bootPolicy: policy,
+    directFillRecovery,
     bootOverrides,
     claimLightningCollateral: claimCollateral('lightning'),
     assetMarkets: assetMarkets.pricing,
@@ -1719,6 +1810,7 @@ export const createServices = async (
             await runtimeRebalance?.close()
           },
         ],
+        ['assetRfqService', () => assetRfqService.stop()],
         // An in-flight rebalance can post its final notice while closing.
         ['notifier', () => notifier.flush()],
         ['railWatch', () => railWatch?.stop()],

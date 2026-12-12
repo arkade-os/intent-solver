@@ -203,7 +203,13 @@ const VTXO_SYNC_MAX_AGE_MS = 2_000
 /** Recover, then drive every swap and sweep refunds until SIGINT/SIGTERM. */
 const watchUntilStopped = async (services: Services): Promise<void> => {
   const controller = new AbortController()
-  const stop = (): void => controller.abort()
+  // Recovery's own, drained below: it starts long before the loop's `finally` opens. @see watchSwaps
+  const draining = new AbortController()
+  const drains: (() => Promise<void>)[] = []
+  const stop = (): void => {
+    controller.abort()
+    draining.abort()
+  }
   process.once('SIGINT', stop)
   process.once('SIGTERM', stop)
   try {
@@ -215,7 +221,11 @@ const watchUntilStopped = async (services: Services): Promise<void> => {
       run: (startSweep) =>
         withBalanceCheckpoints({
           checkpoint: () => recordBalanceCheckpoint(services),
-          run: () => watchSwaps(services, startSweep, controller.signal),
+          run: () =>
+            watchSwaps(services, startSweep, controller.signal, {
+              signal: draining.signal,
+              drained: (drain) => drains.push(drain),
+            }).finally(() => draining.abort()),
           signal: controller.signal,
           log,
           onCheckpoint: services.onBalanceCheckpoint,
@@ -226,12 +236,19 @@ const watchUntilStopped = async (services: Services): Promise<void> => {
     // Aborted on EVERY exit path, not just a signal: the watch loop's cadences
     // clear their intervals off this, and a loop that threw never drained.
     controller.abort()
+    draining.abort()
+    await Promise.all(drains.map((drain) => drain()))
     process.removeListener('SIGINT', stop)
     process.removeListener('SIGTERM', stop)
   }
 }
 
-const watchSwaps = async (services: Services, startEvmSendSweep: () => void, signal: AbortSignal): Promise<void> => {
+const watchSwaps = async (
+  services: Services,
+  startEvmSendSweep: () => void,
+  signal: AbortSignal,
+  recovery: { signal: AbortSignal; drained: (drain: () => Promise<void>) => void },
+): Promise<void> => {
   log('recovering...')
   // Every registered corridor, not the two that used to be named here — a
   // corridor left out of recovery starts the process with its non-terminal rows
@@ -260,6 +277,24 @@ const watchSwaps = async (services: Services, startEvmSendSweep: () => void, sig
     }
     return ticked
   }
+  // AWAITED and local: an unsent row hands its latch back before the corridors below park it stuck.
+  await services.directFillRecovery
+    ?.sweep({ localOnly: true })
+    .catch((error: unknown) =>
+      log('direct fill recovery failed:', error instanceof Error ? error.message : String(error)),
+    )
+  // Aborted before this function's `finally` drains the cadences; the caller's abort comes after.
+  const exiting = new AbortController()
+  const sweeping = AbortSignal.any([recovery.signal, exiting.signal])
+  const directFillRecovery = startCadence({
+    intervalMs: FULL_SWEEP_MS,
+    signal,
+    pass: async () => {
+      await services.directFillRecovery?.sweep({ signal: sweeping })
+    },
+    onError: (error) => log('direct fill recovery failed:', error instanceof Error ? error.message : String(error)),
+  })
+  recovery.drained(() => directFillRecovery.stop())
   const recovered = await tickEveryCorridor('recovery')
   startEvmSendSweep()
   log(`recovered ${recovered} swap(s) across ${services.corridors.size} corridor(s); watching`)
@@ -571,7 +606,7 @@ const watchSwaps = async (services: Services, startEvmSendSweep: () => void, sig
   }
 
   /**
-   * The two slow cadences, CONCURRENT with the loop below: a pass can take a
+   * The slow cadences, CONCURRENT with the loop below: a pass can take a
    * minute, and the hot tick must not wait on it. So a pass can overlap a
    * funding, which is why every float spender in it pins its inputs. @see ops/float.ts
    */
@@ -662,6 +697,7 @@ const watchSwaps = async (services: Services, startEvmSendSweep: () => void, sig
       }
     }
   } finally {
+    exiting.abort()
     // On a throwing exit too: the caller closes the stores a pass in flight still reads.
     await Promise.all(cadences.map((cadence) => cadence.stop()))
     // Aborted after the loop rather than inside `stop`: the stream is a consumer
@@ -1081,7 +1117,7 @@ const commands: Record<string, (args: string[]) => Promise<void>> = {
 
   async watch() {
     const config = loadConfig()
-    const services = await createServices(config, { rebalance: 'active' })
+    const services = await createServices(config, { rebalance: 'active', directFills: 'active' })
     const admin = await startAdminServer(services, config, 'watch')
     try {
       await watchUntilStopped(services)
@@ -1101,7 +1137,7 @@ const commands: Record<string, (args: string[]) => Promise<void>> = {
    */
   async serve() {
     const config = loadConfig()
-    const services = await createServices(config, { rebalance: 'active' })
+    const services = await createServices(config, { rebalance: 'active', directFills: 'active' })
     const { buildApp } = await import('@arkade-os/solver-transport/http/server.js')
     const { serve } = await import('@hono/node-server')
     const { getConnInfo } = await import('@hono/node-server/conninfo')
@@ -1151,7 +1187,7 @@ const commands: Record<string, (args: string[]) => Promise<void>> = {
   async relay() {
     const config = loadConfig()
     if (!config.relayUrl) throw new GiveUp('relay.url is not set')
-    const services = await createServices(config, { rebalance: 'active' })
+    const services = await createServices(config, { rebalance: 'active', directFills: 'active' })
     const { webSocketRelayConnection, isRelayFault } = await import('@arkade-os/solver-transport/relay/connection.js')
     const { RelayIngress } = await import('@arkade-os/solver-transport/ingress/relay.js')
     const { OpenRfqBidder } = await import('@arkade-os/solver-transport/ingress/openRfq.js')

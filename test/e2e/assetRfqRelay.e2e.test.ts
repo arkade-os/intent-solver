@@ -17,12 +17,13 @@
 import { createServer, type Server } from 'node:http'
 import { randomBytes, randomInt } from 'node:crypto'
 import { join } from 'node:path'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest'
 import { WebSocketServer } from 'ws'
 import { schnorr } from '@noble/curves/secp256k1.js'
 import { ArkAddress, asset, Transaction } from '@arkade-os/sdk'
 import { relayTransport, requestArkadeSwap } from '@arkade-os/swap/protocol'
 import { attesting } from '@arkade-os/swap/advanced'
+import { nostrRfqTransport } from '@arkade-os/swap/nostr'
 import { base64, hex } from '@scure/base'
 import { generateMnemonic } from '@scure/bip39'
 import { wordlist } from '@scure/bip39/wordlists/english.js'
@@ -33,8 +34,9 @@ import { createCorridorReaderSet, createCorridorSet } from '@arkade-os/solver-co
 import type { AssetLeg } from '@arkade-os/solver-core/core/assetRfq.js'
 import { depositSpentBy } from '@arkade-os/solver-arkade/arkade/depositSpend.js'
 import { offerInventoryFrom } from '@arkade-os/solver-arkade/arkade/offerInventory.js'
-import { ASSET_CARRIER_SATS } from '@arkade-os/solver-arkade/arkade/offerFulfill.js'
+import { ASSET_CARRIER_SATS, offerInventoryFor } from '@arkade-os/solver-arkade/arkade/offerFulfill.js'
 import { largestOfferOutpoint, liveOfferOutpoints } from '@arkade-os/solver-arkade/arkade/offerOutpoints.js'
+import { directFillRecoveryFor } from '@arkade-os/solver-app/ops/directFillRecovery.js'
 import { offerExitDelay, offerScriptFrom, type OfferDerivation } from '@arkade-os/solver-arkade/arkade/offerTerms.js'
 import { quotedOfferSettleFor } from '@arkade-os/solver-arkade/arkade/quotedOfferSettle.js'
 import { createArkadeContext, type ArkadeContext } from '@arkade-os/solver-arkade/arkade/wallet.js'
@@ -52,17 +54,17 @@ import {
   webSocketRelayConnection,
   type RelayEvent,
 } from '@arkade-os/solver-transport/relay/connection.js'
+import { nostrCodecForWallet } from '@arkade-os/solver-transport/relay/nostr.js'
 import { requireStack } from './support/preflight.js'
 import {
   assertArkadeSpendable,
   openArkade,
   SETUP_TIMEOUT_MS,
+  shutdownHarness,
   SWAP_TIMEOUT_MS,
   tempStoreDir,
   type E2eArkade,
 } from './support/stack.js'
-
-const ARKD_URL = process.env.ARKADE_OPERATOR_URL ?? 'http://localhost:7070'
 
 /**
  * Relay addressing identity, DISTINCT from the covenant maker key: the broker
@@ -97,6 +99,28 @@ let dir: string
 /** In-process mock relay (same frames as `scripts/mock-relay.mjs`). */
 let broker: WebSocketServer
 let relayUrl: string
+
+/** arkade-regtest's `nostr` profile (strfry), which the `asset` e2e group starts. */
+const nostrRelayUrl = () => process.env.E2E_NOSTR_RELAY_URL ?? 'ws://localhost:7777'
+const nostrTransport = () =>
+  attesting(nostrRfqTransport({ relays: [nostrRelayUrl()], solverPubkey: makerPublicKey }), makerPublicKey)
+
+/** A wallet of its own, so the payer and the payee are not the solver. */
+const party = (): Promise<ArkadeContext> =>
+  createArkadeContext({
+    mnemonic: generateMnemonic(wordlist, 128),
+    operatorUrl: arkade.ctx.operatorUrl,
+    esploraUrl: process.env.ARKADE_ESPLORA_URL?.trim() || process.env.ESPLORA_URL,
+    databasePath: join(tempStoreDir(), 'wallet.sqlite'),
+    isMainnet: arkade.profile.isMainnet,
+    arkadeHrp: arkade.profile.arkadeHrp,
+    expectedArkdNetwork: arkade.profile.arkdNetwork,
+  })
+
+const assetUnits = async (wallet: ArkadeContext['wallet']): Promise<bigint> =>
+  ((await wallet.getBalance()).availableAssets ?? [])
+    .filter((entry) => entry.assetId === assetId)
+    .reduce((total, entry) => total + BigInt(entry.amount), 0n)
 
 const heldAsset = async (wantedId?: string): Promise<{ assetId: string; amount: bigint } | null> => {
   const balance = await arkade.ctx.wallet.getBalance()
@@ -234,8 +258,7 @@ const indexedSpender = (txid: string, vout: number): Promise<string> =>
     whenExhausted: `the indexer never returned a spender for deposit ${txid}:${vout}`,
   })
 
-const balance = async (): Promise<ReadonlyMap<AssetLeg, bigint>> =>
-  offerInventoryFrom(await arkade.ctx.wallet.getBalance())
+const balance = (): Promise<ReadonlyMap<AssetLeg, bigint>> => offerInventoryFor(arkade.ctx)
 
 const waitForWalletBalance = (
   ctx: ArkadeContext,
@@ -250,16 +273,17 @@ const waitForWalletBalance = (
   )
 
 interface Harness {
-  ingress: RelayIngress
   store: AssetRfqSwapStore
   pairSell: string
   tickAll: () => Promise<void>
+  shutdown: () => Promise<void>
 }
 
 /** Both asset directions behind ONE relay ingress, as a deployment serves them. */
 const harness = async (
   over: Partial<AssetRfqMarket> = {},
   supportedContractVersions?: ReadonlySet<string>,
+  transport: 'dev' | 'nostr' = 'dev',
 ): Promise<Harness> => {
   const markets = [market(over)]
   const store = await AssetRfqSwapStore.open(join(dir, `assetrfq-relay-${randomBytes(6).toString('hex')}.sqlite`))
@@ -268,6 +292,7 @@ const harness = async (
     markets,
     solverPubkey: makerPublicKey,
     quoteValiditySeconds: 600,
+    carrierFundingWindowSeconds: 60,
     dustSats: arkade.ctx.dustSats,
     minOutputSats: arkade.ctx.dustSats > arkade.ctx.vtxoMinSats ? arkade.ctx.dustSats : arkade.ctx.vtxoMinSats,
     deriveOffer: offerScriptFrom(derivation()),
@@ -283,16 +308,52 @@ const harness = async (
     supportedContractVersions,
   })
   const readers = createCorridorReaderSet([assetRfqReader(sell, store), assetRfqReader(buy, store)])
-  const connection = webSocketRelayConnection(relayUrl)
+  // One wallet journal outlives every harness store; sweeping another store's attempt here closes it unheard.
+  const directFills = new Proxy(arkade.ctx.directFills, {
+    get: (journal, key) => {
+      if (key !== 'list') {
+        const value = Reflect.get(journal, key)
+        return typeof value === 'function' ? value.bind(journal) : value
+      }
+      return async () => {
+        const attempts = await journal.list()
+        const owned = await Promise.all(
+          attempts.map(async ({ parent }) => parent.kind === 'rfq' && (await store.findById(parent.id)) !== undefined),
+        )
+        return attempts.filter((_, index) => owned[index])
+      }
+    },
+  })
+  // The production sweep, so a fill whose reply was lost is recovered rather than left stuck.
+  const recovery = await directFillRecoveryFor({ ...arkade.ctx, directFills }, (kind) =>
+    kind === 'rfq'
+      ? {
+          recoverDirectFill: (proof, txid) => service.recoverDirectFill(proof, txid),
+          cancelDirectFill: (proof, txid) => store.cancelDirectFill(proof, txid),
+          revertDirectFill: (proof) => store.revertDirectFill(proof),
+        }
+      : null,
+  )
+  const mnemonic = process.env.WALLET_MNEMONIC
+  if (transport === 'nostr' && !mnemonic) throw new Error('WALLET_MNEMONIC is required for the solver Nostr identity')
+  // NIP-01 freshness is in seconds, and every harness answers as the same solver identity.
+  if (transport === 'nostr') await sleep(1000 - (Date.now() % 1000))
+  const connection =
+    transport === 'nostr'
+      ? webSocketRelayConnection(nostrRelayUrl(), {
+          codec: nostrCodecForWallet(mnemonic!, arkade.profile.isMainnet, makerPublicKey),
+        })
+      : webSocketRelayConnection(relayUrl)
   const ingress = new RelayIngress({ corridors, readers, connection, providerPubkey: makerPublicKey })
   await ingress.start()
   return {
-    ingress,
     store,
     pairSell: sell.pair,
     tickAll: async () => {
       await service.tickAll()
+      await recovery.sweep()
     },
+    shutdown: () => shutdownHarness({ ingress, service, store }),
   }
 }
 
@@ -311,6 +372,11 @@ const driveTo = async (
       await tickAll()
       const row = await store.get(id)
       if (row.state === state) return row
+      // Parked over an outcome the journal still holds: the next sweep proves it.
+      const held = (await arkade.ctx.directFills.list()).some(
+        (attempt) => attempt.parent.kind === 'rfq' && attempt.parent.id === id,
+      )
+      if (row.state === 'stuck' && held) return null
       if (row.state !== 'quoted' && row.state !== 'funded' && row.state !== 'filling') {
         throw new GiveUp(`${id} ended ${row.state}, not ${state}: ${row.failureReason ?? 'no reason recorded'}`)
       }
@@ -326,7 +392,7 @@ describe('e2e arkade asset RFQ over relay — quote, deposit, fill, both directi
       const maker = await createArkadeContext({
         mnemonic: generateMnemonic(wordlist),
         databasePath: join(dir, `pair-maker-${randomBytes(6).toString('hex')}.sqlite`),
-        operatorUrl: process.env.ARKADE_OPERATOR_URL ?? ARKD_URL,
+        operatorUrl: arkade.ctx.operatorUrl,
         esploraUrl: process.env.ARKADE_ESPLORA_URL ?? process.env.ESPLORA_URL,
         isMainnet: arkade.profile.isMainnet,
         arkadeHrp: arkade.profile.arkadeHrp,
@@ -342,7 +408,7 @@ describe('e2e arkade asset RFQ over relay — quote, deposit, fill, both directi
         const issued = await maker.wallet.assetManager.issue({ amount: 10_000n })
         const otherAsset = issued.assetId
         await waitForWalletBalance(maker, (_sats, assets) => assets.get(otherAsset) === 10_000n)
-        const { ingress, store, tickAll } = await harness({
+        const { store, tickAll, shutdown } = await harness({
           base: otherAsset,
           baseDecimals: 0,
           feeBps: 0,
@@ -404,8 +470,7 @@ describe('e2e arkade asset RFQ over relay — quote, deposit, fill, both directi
           })
         } finally {
           await transport.close()
-          await ingress.stop()
-          await store.close()
+          await shutdown()
         }
       } finally {
         await new Promise<void>((resolve) => pairFeed.server.close(() => resolve()))
@@ -418,7 +483,7 @@ describe('e2e arkade asset RFQ over relay — quote, deposit, fill, both directi
   it(
     'settles two identical BTC->asset swaps over the relay with distinct deposits',
     async () => {
-      const { ingress, store, tickAll } = await harness()
+      const { store, tickAll, shutdown } = await harness()
       const transport = requestTransport()
       const amount = depositSats(20_000)
       const wantAsset = asset.AssetId.fromString(assetId)
@@ -470,8 +535,7 @@ describe('e2e arkade asset RFQ over relay — quote, deposit, fill, both directi
         expect(second.fillTxid).not.toBe(first.fillTxid)
       } finally {
         await transport.close()
-        await store.close()
-        await ingress.stop()
+        await shutdown()
       }
     },
     SWAP_TIMEOUT_MS,
@@ -483,7 +547,7 @@ describe('e2e arkade asset RFQ over relay — quote, deposit, fill, both directi
       // The payout must clear taproot dust (330 sats): arkd refuses a smaller
       // output 0, so the corridor refuses to quote one (`resolveAssetQuote`'s
       // dust floor) and these amounts stay an order of magnitude above it.
-      const { ingress, store, tickAll } = await harness()
+      const { store, tickAll, shutdown } = await harness()
       try {
         const transport = requestTransport()
         // Bound to `assetId`: the balance this asserts must be the asset the
@@ -535,8 +599,7 @@ describe('e2e arkade asset RFQ over relay — quote, deposit, fill, both directi
         expect(status).toMatchObject({ type: 'rfq_status', state: 'settled' })
         expect(status?.profile['fill_txid']).toBe(filled.fillTxid)
       } finally {
-        await store.close()
-        await ingress.stop()
+        await shutdown()
       }
     },
     SWAP_TIMEOUT_MS,
@@ -548,7 +611,7 @@ describe('e2e arkade asset RFQ over relay — quote, deposit, fill, both directi
       // `amountSide: 'to'` threw in the client until @arkade-os/swap 0.0.20
       // (ts-sdk#931), so this path has only ever been proven against the
       // corridor's own API, never through a real caller.
-      const { ingress, store, tickAll } = await harness()
+      const { store, tickAll, shutdown } = await harness()
       try {
         const transport = requestTransport()
 
@@ -594,8 +657,7 @@ describe('e2e arkade asset RFQ over relay — quote, deposit, fill, both directi
         expect((await driveTo(tickAll, store, sellId, 'funded')).depositTxid).toBe(sellTxid)
         expect((await driveTo(tickAll, store, sellId, 'filled')).toAmount).toBe(wantSats)
       } finally {
-        await store.close()
-        await ingress.stop()
+        await shutdown()
       }
     },
     SWAP_TIMEOUT_MS,
@@ -606,7 +668,7 @@ describe('e2e arkade asset RFQ over relay — quote, deposit, fill, both directi
     async () => {
       // The client rejects a published carrier above the operator's dust minimum.
       const published = arkade.ctx.dustSats
-      const { ingress, store, tickAll } = await harness({ carrierSats: published })
+      const { store, tickAll, shutdown } = await harness({ carrierSats: published })
       try {
         const transport = requestTransport()
 
@@ -648,8 +710,7 @@ describe('e2e arkade asset RFQ over relay — quote, deposit, fill, both directi
         expect(btc.carrierSats).toBe(0n)
         await transport.close()
       } finally {
-        await store.close()
-        await ingress.stop()
+        await shutdown()
       }
     },
     SWAP_TIMEOUT_MS,
@@ -658,7 +719,7 @@ describe('e2e arkade asset RFQ over relay — quote, deposit, fill, both directi
   // A live quote per combination: only a real payout off a real arkd proves the
   // configured spread reached pricing rather than being dropped on the way in.
   const payoutsFor = async (over: Partial<AssetRfqMarket>) => {
-    const { ingress, store } = await harness(over)
+    const { store, shutdown } = await harness(over)
     try {
       const transport = requestTransport()
       const sell = await requestSwap(arkade.ctx.wallet, transport, {
@@ -674,8 +735,7 @@ describe('e2e arkade asset RFQ over relay — quote, deposit, fill, both directi
       await transport.close()
       return { sell: BigInt(sell.quote.to_amount), buy: BigInt(buy.quote.to_amount) }
     } finally {
-      await store.close()
-      await ingress.stop()
+      await shutdown()
     }
   }
 
@@ -710,7 +770,7 @@ describe('e2e arkade asset RFQ over relay — quote, deposit, fill, both directi
   it(
     'refuses an asset request with an empty profile over the relay, in the closed vocabulary',
     async () => {
-      const { ingress, store, pairSell } = await harness()
+      const { store, pairSell, shutdown } = await harness()
       try {
         const transport = requestTransport()
         const rfqId = randomBytes(32).toString('hex')
@@ -737,8 +797,7 @@ describe('e2e arkade asset RFQ over relay — quote, deposit, fill, both directi
         expect(BigInt(tiny.quote.to_amount)).toBeGreaterThan(arkade.ctx.dustSats)
         await transport.close()
       } finally {
-        await store.close()
-        await ingress.stop()
+        await shutdown()
       }
     },
     SWAP_TIMEOUT_MS,
@@ -750,7 +809,7 @@ describe('e2e arkade asset RFQ over relay — quote, deposit, fill, both directi
       // Quote validity is a harness constant (600s) here, so the lapse path is
       // not reachable from this test and is covered by
       // `assetRfqCorridor.e2e.test.ts`. This asserts the relay status face.
-      const { ingress, store, tickAll } = await harness({}, new Set([RFQ_ASSET_SWAP_DIRECTED]))
+      const { store, tickAll, shutdown } = await harness({}, new Set([RFQ_ASSET_SWAP_DIRECTED]))
       try {
         const transport = requestTransport()
         const amount = depositSats(4_000)
@@ -784,9 +843,84 @@ describe('e2e arkade asset RFQ over relay — quote, deposit, fill, both directi
         await statusTransport.close()
         expect(status).toMatchObject({ type: 'rfq_status', state: 'settled' })
       } finally {
-        await store.close()
-        await ingress.stop()
+        await shutdown()
       }
+    },
+    SWAP_TIMEOUT_MS,
+  )
+})
+
+describe('Alice, Bob and the solver over the regtest Nostr relay', () => {
+  it(
+    'Alice swaps BTC for an asset, which the solver delivers to Bob',
+    async () => {
+      const relay = await fetch(nostrRelayUrl().replace(/^ws/, 'http'), {
+        headers: { accept: 'application/nostr+json' },
+        signal: AbortSignal.timeout(5_000),
+      })
+      if (!relay.ok) throw new Error(`regtest Nostr relay is unavailable: HTTP ${relay.status}`)
+      const { store, tickAll, shutdown } = await harness({}, undefined, 'nostr')
+      onTestFinished(async () => {
+        await shutdown()
+      })
+      const alice = await party()
+      onTestFinished(() => alice.close())
+      const bob = await party()
+      onTestFinished(() => bob.close())
+      const bobAddress = await bob.wallet.getAddress()
+      expect(await assetUnits(bob.wallet)).toBe(0n)
+      const aliceFundingTxid = await arkade.ctx.wallet.send({
+        address: await alice.wallet.getAddress(),
+        amount: 40_000,
+      })
+      await poll(
+        async () =>
+          (await alice.wallet.getSpendableVtxos({ withRecoverable: false })).some(
+            (coin) => coin.txid === aliceFundingTxid,
+          )
+            ? true
+            : null,
+        { attempts: 30, intervalMs: 1_000, whenExhausted: 'Alice never received her BTC float' },
+      )
+      const transport = nostrTransport()
+      const amount = depositSats(20_000)
+      const rfqId = randomBytes(32).toString('hex')
+      const swap = await requestSwap(alice.wallet, transport, {
+        amount,
+        rfqId,
+        wantAsset: asset.AssetId.fromString(assetId),
+        receiveAddress: bobAddress,
+      }).finally(() => transport.close())
+      expect(swap.fundAmount).toBe(amount)
+      const fundingTxid = await alice.wallet.send({
+        address: swap.address,
+        amount: Number(swap.fundAmount),
+        extensions: [swap.extension],
+      })
+
+      const id = (await store.findByRfqId(rfqId))!.id
+      expect((await driveTo(tickAll, store, id, 'funded')).depositTxid).toBe(fundingTxid)
+      const filled = await driveTo(tickAll, store, id, 'filled')
+      expect(filled.contractVersion).toBe(RFQ_ASSET_SWAP_DIRECTED_NONCE)
+      const { txs } = await arkade.ctx.wallet.indexerProvider.getVirtualTxs([filled.fillTxid!])
+      const fill = Transaction.fromPSBT(base64.decode(txs[0]!))
+      expect(hex.encode(fill.getOutput(0)!.script!)).toBe(hex.encode(ArkAddress.decode(bobAddress).pkScript))
+      expect(fill.getOutput(0)!.amount).toBe(ASSET_CARRIER_SATS)
+      await poll(async () => ((await assetUnits(bob.wallet)) === filled.toAmount ? true : null), {
+        attempts: 30,
+        intervalMs: 1_000,
+        whenExhausted: 'Bob never received the swapped asset',
+      })
+      expect(await assetUnits(alice.wallet)).toBe(0n)
+      // The journal closed the fill: nothing it recorded is still held.
+      await poll(
+        async () => {
+          // The sweep is what closes it, so each poll drives one.
+          await tickAll()
+          return (await arkade.ctx.directFills.list()).some((attempt) => attempt.parent.id === id) ? null : true
+        },
+        { attempts: 15, intervalMs: 1_000, whenExhausted: `the journal never released ${id}` },
+      )
     },
     SWAP_TIMEOUT_MS,
   )

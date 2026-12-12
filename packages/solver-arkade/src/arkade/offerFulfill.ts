@@ -24,20 +24,49 @@
  * - **The § 5.1 abort.** Re-checked here rather than trusted from the caller,
  *   because this is the function that spends.
  */
-import { selectVirtualCoins, selectCoinsWithAsset, type ExtendedVirtualCoin } from '@arkade-os/sdk'
+import {
+  ArkAddress,
+  ArkError,
+  MultisigTapscript,
+  RestEmulatorProvider,
+  Transaction,
+  VtxoScript,
+  scriptFromTapLeafScript,
+  selectVirtualCoins,
+  selectCoinsWithAsset,
+  type ExtendedVirtualCoin,
+} from '@arkade-os/sdk'
+import { buildOfferFillPlan, type BuildOfferFillPlanOpts } from '@arkade-os/swap'
 import {
   ASSET_CARRIER_SATS,
+  ASSET_SWAP_DIRECTED_NONCE_V2,
   bindingFromOffer,
   fillOffer,
   NoSpendableDepositError,
   type FillFunding,
   type Offer,
 } from '@arkade-os/swap/protocol'
-import { hex } from '@scure/base'
+import { base64, hex } from '@scure/base'
 import { type ArkadeContext } from './wallet.js'
 import { outpointKey } from './lockupFunding.js'
 import { offerIsConsistent } from './offerConsistency.js'
 import { depositSpentBy, type DepositSpendProbe } from './depositSpend.js'
+import { operatorHolds } from './cosignerKey.js'
+import type { DirectFillAttempt, DirectFillParent } from './directFillAttempts.js'
+import {
+  assertDirectFillResponse,
+  deadlined,
+  directFillFinalized,
+  finalizeDirectFill,
+  validateDirectFillGraph,
+  type DirectFillGraph,
+  type DirectFillOutpoint,
+} from './directFillGraph.js'
+
+/** How long a journalled graph's dispatch may run before its outcome is UNKNOWN: far above any healthy submit. */
+export const DIRECT_FILL_SEND_TIMEOUT_MS = 120_000
+/** Bounded so a stalled body cannot keep a landed fill's txid from its caller. */
+export const DIRECT_FILL_PROBE_TIMEOUT_MS = 30_000
 
 /** The dust carrier output[0] takes when the maker is paid in an ASSET, not sats.
  * Re-exported from the SDK rather than restated: it is a covenant constant, and a
@@ -47,8 +76,8 @@ export { ASSET_CARRIER_SATS }
 /**
  * A fill refusal that provably submitted nothing, so a caller holding the row in
  * `filling` may walk it back. Raised only ABOVE `fillOffer` — the call that
- * builds AND submits — at the taker check, the two coin-selection refusals below and at each
- * settle adapter's deposit-liveness guard. The other guards stay plain on
+ * builds AND submits — at the taker check, the two coin-selection refusals below, the journal
+ * write and at each settle adapter's deposit-liveness guard. The other guards stay plain on
  * purpose: they mean the row disagrees with the chain, which needs a human.
  * @see FundNotSubmittedError, the same boundary on receive.
  */
@@ -103,6 +132,7 @@ const outpointsIn = (metadata: Record<string, unknown> | undefined): string[] =>
 /** Null for anything but a parsed `VTXO_ALREADY_SPENT` entry: it is read off the structured
  * detail, never the prose, which is a format string in arkd. */
 const spentOutpointsIn = (error: unknown): string[] | null => {
+  if (error instanceof ArkError) return spentIn([error])
   if (!(error instanceof Error) || !error.message.startsWith(SUBMIT_FAILURE_PREFIX)) return null
   let body: unknown
   try {
@@ -111,7 +141,10 @@ const spentOutpointsIn = (error: unknown): string[] | null => {
     return null
   }
   const details = (body as { details?: unknown } | null)?.details
-  if (!Array.isArray(details)) return null
+  return Array.isArray(details) ? spentIn(details) : null
+}
+
+const spentIn = (details: readonly unknown[]): string[] | null => {
   for (const detail of details) {
     const entry = detail as { code?: unknown; name?: unknown; metadata?: Record<string, unknown> } | null
     // BOTH: arkd sets the two off one registry entry, and codes 4, 7, 8 and 9
@@ -133,7 +166,12 @@ export interface FulfillOptions {
    * write cannot say whether the latch landed. @see OfferFillStore.markSubmitting
    */
   markSubmitting?: () => Promise<boolean>
+  /** The row the direct-fill journal records this fill under. Absent journals it by the deposit. */
+  parent?: DirectFillParent
 }
+
+/** Generic and live only: a recoverable coin needs a batch, and a contract coin a leaf of its own. */
+const FILL_FUNDING_FILTER = { withRecoverable: false, genericallySpendableOnly: true } as const
 
 export interface OfferDepositOutpoint {
   txid: string
@@ -185,6 +223,17 @@ export const fulfillOffer = async (
   }
   // Checked against `swapPkScript` HERE: `fillOffer` compares a binding with nothing.
   const binding = bindingFromOffer(offer, serverPubkey)
+  // The SDK's own routing: a leaf naming arkd's key, tweaked, goes to arkd, past any emulator.
+  const viaOperator =
+    binding.version === ASSET_SWAP_DIRECTED_NONCE_V2 ||
+    operatorHolds(
+      hex.encode(binding.emulatorPublicKey),
+      await ctx.wallet.arkProvider.getInfo().catch((error: unknown) => {
+        throw new OfferNotSubmittedError(`arkd's signer keys could not be read; nothing was submitted`, {
+          cause: error,
+        })
+      }),
+    )
 
   // What the covenant obliges output[0] to carry, and the whole reason the
   // emulator will co-sign.
@@ -194,12 +243,11 @@ export const fulfillOffer = async (
   const wantedAssetId = offer.wantAsset?.toString()
   // GATED, as `fundLockup` reads it: `getVtxos` carries the escrowed and locked buckets
   // `offerInventory.ts` keeps out of the float this fill was admitted against.
-  const spendable = (await ctx.wallet.getSpendableVtxos()) as ExtendedVirtualCoin[]
+  const spendable = (await ctx.wallet.getSpendableVtxos(FILL_FUNDING_FILTER)) as ExtendedVirtualCoin[]
   // The gate hides escrow but not the solver's own in-flight spends. Drop what a
   // funding or renewal has pinned, then reserve our pick below in the same turn, so
   // neither side takes the other's coins. @see arkade/reservations.ts
-  const reserved = ctx.reservations.reserved()
-  const free = spendable.filter((coin) => !reserved.has(outpointKey(coin.txid, coin.vout)))
+  const free = unreserved(ctx, spendable)
 
   // What output[0] must carry in SATS. An asset-wanting maker is paid through
   // the asset packet, so its BTC leg is only this server's own dust (§ 4.1).
@@ -242,15 +290,85 @@ export const fulfillOffer = async (
   if (funding.length === 0) throw new OfferNotSubmittedError(`no spendable coins to pay the maker ${wantAmount} sats`)
 
   const release = ctx.reservations.reserve(funding)
+  const outpoint = outpointKey(deposit.txid, deposit.vout)
+  let attempt: DirectFillAttempt | undefined
+  let entered = false
+  let accepted = false
+  // The journal holds the exact graph before arkd sees it, so a lost reply stays recoverable.
+  const journalled: Journalled = async (graph, send) => {
+    if (attempt?.phase !== 'prepared') throw new Error(`direct fill of ${outpoint} has no prepared journal row`)
+    const prepared = attempt
+    validateDirectFillGraph(graph, [prepared.deposit, ...prepared.funding])
+    const submitting: DirectFillAttempt = { ...prepared, phase: 'submitting', graph }
+    const committed = await ctx.directFills.change(prepared, submitting).catch(async (error: unknown) => {
+      // A throw cannot say whether the UPDATE landed; only these read-backs of the exact row can, and
+      // EITHER row may be the one a read-back shows: a read that fails, or shows a third row, proves nothing.
+      const sent = JSON.stringify(submitting)
+      const unsent = JSON.stringify(prepared)
+      for (let read = 0; read < 2; read += 1) {
+        const stored = JSON.stringify(await ctx.directFills.read(prepared.key).catch(() => undefined))
+        if (stored === sent) return true
+        // Still `prepared`: nothing was sent, and the latch landed, so `selecting`'s matches no row.
+        if (stored === unsent) {
+          throw new OfferSubmitRejectedError(
+            `the fill of ${outpoint} could not be journalled; nothing was submitted`,
+            [],
+            false,
+            { cause: error },
+          )
+        }
+      }
+      throw error
+    })
+    if (!committed) {
+      throw new OfferSubmitRejectedError(
+        `direct fill ${prepared.key} was closed before it was sent; nothing was submitted`,
+        [],
+        false,
+      )
+    }
+    attempt = submitting
+    entered = true
+    const reply = await deadlined(DIRECT_FILL_SEND_TIMEOUT_MS, `the dispatch of the fill of ${outpoint}`, send())
+    accepted = true
+    return reply
+  }
+  const emulator = new RestEmulatorProvider(emulatorUrl)
+  const submitTx = emulator.submitTx.bind(emulator)
+  emulator.submitTx = (arkTx, checkpoints) =>
+    journalled({ arkTx, checkpoints }, async () => {
+      const response = await submitTx(arkTx, checkpoints)
+      assertDirectFillResponse({ arkTx, checkpoints }, response)
+      return response
+    })
   try {
-    // THE LAST AWAIT BEFORE THE SUBMISSION, and it has to be: anything awaited after
-    // the latch is a window where a crash leaves a row claiming a fill never sent.
+    attempt = await ctx.directFills
+      .prepare({
+        parent: options?.parent ?? { kind: 'standalone', id: outpoint },
+        deposit: { txid: deposit.txid, vout: deposit.vout },
+        funding: funding.map((coin) => ({
+          txid: coin.txid,
+          vout: coin.vout,
+          value: coin.value,
+          script: hex.encode(VtxoScript.decode(coin.tapTree).pkScript),
+          assets: assetsOn(coin).map(({ assetId, amount }) => ({ assetId, amount: amount.toString() })),
+        })),
+        offerPkScript: hex.encode(offer.swapPkScript),
+        proceedsScript: hex.encode(ArkAddress.decode(await ctx.wallet.getAddress()).pkScript),
+      })
+      .catch((error: unknown) => {
+        throw new OfferNotSubmittedError(`the fill of ${outpoint} could not be journalled; nothing was submitted`, {
+          cause: error,
+        })
+      })
+    // The journal pins the funding from here, across a restart as well.
+    release()
     if (options?.markSubmitting && !(await options.markSubmitting())) {
       throw new OfferNotSubmittedError(
         `another attempt already holds the fill for ${deposit.txid}:${deposit.vout}; nothing was submitted`,
       )
     }
-    return await fillOffer(ctx.wallet, ctx.operatorUrl, binding, {
+    const fill = {
       // Inputs 1..n, in this order. Every asset a coin carries is declared, not
       // just the two the swap is about: arkd refuses with ASSET_NOT_FOUND when an
       // input owns an asset the packet does not mention, and selection picks for
@@ -265,18 +383,21 @@ export const fulfillOffer = async (
       })),
       fundingOutpoint: { txid: deposit.txid, vout: deposit.vout },
       assetCarrierSats: carrierSats,
-      emulator: emulatorUrl,
-      // No `emulatorPubkey`: that override is 33-byte COMPRESSED and an offer
-      // carries the x-only 32, which cannot be widened — the parity bit is not in
-      // it. It only ever names the client's own key anyway; the covenant here is
-      // rebuilt from the offer's, and a mismatch fails loudly against
-      // `swapPkScript` rather than silently.
-    }).catch(async (error: unknown) => {
+    }
+    const txid = await (
+      viaOperator
+        ? fillViaOperator(ctx, binding, fill, journalled, attempt.funding)
+        : fillOffer(ctx.wallet, ctx.operatorUrl, binding, {
+            ...fill,
+            emulator,
+            // No `emulatorPubkey`: that override is 33-byte COMPRESSED, and an offer's
+            // x-only 32 cannot be widened — the parity bit is not in it.
+          })
+    ).catch(async (error: unknown) => {
       // `resolveDeposit`, inside `fillOffer` nine lines above its only `send()`: nothing was
       // built, let alone sent. Absence is no proof, so ask the indexer; uncertainty leaves
       // `depositSpent` false and the caller walks the row back.
       if (error instanceof NoSpendableDepositError) {
-        const outpoint = outpointKey(deposit.txid, deposit.vout)
         const spentBy = await depositSpentBy(options?.probe ?? ctx.wallet?.indexerProvider, deposit)
         throw new OfferSubmitRejectedError(
           spentBy === null
@@ -287,7 +408,8 @@ export const fulfillOffer = async (
           { cause: error, ...(spentBy === null ? {} : { spentBy }) },
         )
       }
-      const spent = spentOutpointsIn(error)
+      // Once arkd has answered the submit it holds the graph, so a later ArkError (finalize) refuses nothing.
+      const spent = accepted ? null : spentOutpointsIn(error)
       // Rethrown as it was: unclassified keeps meaning "outcome unknown".
       if (spent === null) throw error
       const depositSpent = spent.includes(outpointKey(deposit.txid, deposit.vout).toLowerCase())
@@ -297,17 +419,126 @@ export const fulfillOffer = async (
       const oursToo = funding.some((coin) => spent.includes(outpointKey(coin.txid, coin.vout).toLowerCase()))
       if (depositSpent && oursToo) throw error
       // Any other shape sent nothing, whichever input it named; only a named deposit ends the row.
-      throw new OfferSubmitRejectedError(
+      const rejected = new OfferSubmitRejectedError(
         `arkd refused the fill: ${spent.join(', ')} already spent; nothing was submitted`,
         spent,
         depositSpent,
         { cause: error },
       )
+      // The row may retry only once the journal agrees this graph can never land.
+      if (entered && !(await closeRejected(ctx, attempt!).catch(() => false))) throw error
+      throw rejected
     })
+    await settleIfFinal(ctx, attempt.key, txid)
+    return txid
+  } catch (error) {
+    // Left `prepared` if this fails too: the sweep abandons it once this invocation ends.
+    if (attempt && !entered) await abandonUnsent(ctx, attempt.key).catch(() => {})
+    throw error
   } finally {
-    // Freed on failure too, where nothing else would release the pin.
-    release()
+    if (attempt) ctx.directFills.finishInvocation(attempt.key)
+    else release()
   }
+}
+
+type Journalled = <T>(graph: DirectFillGraph, send: () => Promise<T>) => Promise<T>
+
+/** `fillOffer`'s arkd submission, rebuilt so the journal records the signed graph before arkd sees it. */
+const fillViaOperator = async (
+  ctx: ArkadeContext,
+  binding: ReturnType<typeof bindingFromOffer>,
+  fill: BuildOfferFillPlanOpts,
+  journalled: Journalled,
+  owned: readonly DirectFillOutpoint[],
+): Promise<string> => {
+  const plan = await buildOfferFillPlan(ctx.wallet, ctx.operatorUrl, binding, fill)
+  const unsigned = Transaction.fromPSBT(base64.decode(plan.arkTx))
+  const solverKey = hex.encode(await ctx.wallet.identity.xOnlyPublicKey())
+  const ours = Array.from({ length: unsigned.inputsLength }, (_, i) => i).filter((i) => {
+    const leaf = unsigned.getInput(i).tapLeafScript?.at(0)
+    if (!leaf)
+      throw new OfferNotSubmittedError(`the fill plan's input ${i} carries no tapscript leaf; nothing was submitted`)
+    return MultisigTapscript.decode(scriptFromTapLeafScript(leaf)).params.pubkeys.some(
+      (key) => hex.encode(key) === solverKey,
+    )
+  })
+  const signed = await ctx.wallet.identity.sign(unsigned, ours)
+  const graph = { arkTx: base64.encode(signed.toPSBT()), checkpoints: [...plan.checkpoints] }
+  const ark = ctx.wallet.arkProvider
+  const response = await journalled(graph, () => ark.submitTx(graph.arkTx, graph.checkpoints))
+  const deps = { ark, signer: ctx.wallet.identity, serverKey: ctx.wallet.arkServerPublicKey, solverKeys: [solverKey] }
+  await deadlined(
+    DIRECT_FILL_SEND_TIMEOUT_MS,
+    `the finalize of the fill ${response.arkTxid}`,
+    finalizeDirectFill(deps, graph, response, owned),
+  )
+  return response.arkTxid
+}
+
+const unreserved = (ctx: ArkadeContext, coins: ExtendedVirtualCoin[]): ExtendedVirtualCoin[] => {
+  const reserved = ctx.reservations.reserved()
+  return coins.filter((coin) => !reserved.has(outpointKey(coin.txid, coin.vout)))
+}
+
+/** A throw from a CAS cannot say whether it landed; only this exact row, read back, can. */
+const landed = async (ctx: ArkadeContext, expected: DirectFillAttempt): Promise<boolean> =>
+  JSON.stringify(await ctx.directFills.read(expected.key).catch(() => undefined)) === JSON.stringify(expected)
+
+const closeRejected = async (ctx: ArkadeContext, sent: DirectFillAttempt): Promise<boolean> => {
+  const rejected: DirectFillAttempt = { ...sent, phase: 'rejected' }
+  const committed = await ctx.directFills
+    .change(sent, rejected)
+    .catch(async (error: unknown) => (await landed(ctx, rejected)) || Promise.reject(error))
+  if (!committed) return false
+  // A PARENTED row is the only proof its latch may go back, and the caller records that after
+  // this returns: closing it here strands the parent if we stop in between.
+  if (rejected.parent.kind === 'standalone') await ctx.directFills.acknowledge(rejected).catch(() => {})
+  return true
+}
+
+const abandonUnsent = async (ctx: ArkadeContext, key: string): Promise<void> => {
+  const stored = await ctx.directFills.read(key)
+  if (stored?.phase !== 'prepared') return
+  const abandoned: DirectFillAttempt = { ...stored, phase: 'abandoned' }
+  if ((await ctx.directFills.change(stored, abandoned)) && abandoned.parent.kind === 'standalone') {
+    await ctx.directFills.acknowledge(abandoned)
+  }
+}
+
+/** The emulator's reply returns the txid; the journal settles only on the indexer's word, else the sweep does. */
+const settleIfFinal = async (ctx: ArkadeContext, key: string, txid: string): Promise<void> => {
+  try {
+    const sent = await ctx.directFills.read(key)
+    if (sent?.phase !== 'submitting' || sent.graph === undefined) return
+    const finalized = await deadlined(
+      DIRECT_FILL_PROBE_TIMEOUT_MS,
+      `the finality probe for ${key}`,
+      directFillFinalized(ctx.wallet.indexerProvider, sent.graph, [sent.deposit, ...sent.funding]),
+    )
+    if (!finalized) return
+    const settled: DirectFillAttempt = { ...sent, phase: 'settled', outcomeTxid: txid }
+    if ((await ctx.directFills.change(sent, settled)) && sent.parent.kind === 'standalone') {
+      await ctx.directFills.acknowledge(settled)
+    }
+  } catch {
+    // The fill has landed; whatever failed here, the sweep meets again and reports.
+  }
+}
+
+/** What a fill could select right now, per leg, so admission reads the coins selection will. */
+export const offerInventoryFor = async (ctx: ArkadeContext): Promise<ReadonlyMap<string | null, bigint>> => {
+  const spendable = unreserved(ctx, (await ctx.wallet.getSpendableVtxos(FILL_FUNDING_FILTER)) as ExtendedVirtualCoin[])
+  const inventory = new Map<string | null, bigint>([[null, 0n]])
+  for (const coin of spendable) {
+    inventory.set(null, inventory.get(null)! + BigInt(coin.value))
+    for (const { assetId, amount } of assetsOn(coin)) inventory.set(assetId, (inventory.get(assetId) ?? 0n) + amount)
+  }
+  // An asset riding a selected coin leaves on the taker's own output, which needs its dust.
+  if (spendable.some((coin) => assetsOn(coin).length > 0)) {
+    const sats = inventory.get(null)! - ctx.dustSats
+    inventory.set(null, sats > 0n ? sats : 0n)
+  }
+  return inventory
 }
 
 /** The maker's script, hex, for logging a fill against its offer. */

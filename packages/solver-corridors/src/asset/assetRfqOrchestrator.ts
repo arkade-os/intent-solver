@@ -63,8 +63,9 @@ import {
   OfferSubmitRejectedError,
   type FulfillOptions,
 } from '@arkade-os/solver-arkade/arkade/offerFulfill.js'
-import { assetRfqPairFor } from '../wire/assetRfqPayloads.js'
-import { AssetRfqSwapStore, type AssetRfqSwapRow } from '../db/assetRfqSwaps.js'
+import { assetRfqPairFor, type AssetRfqCarrierChoice } from '../wire/assetRfqPayloads.js'
+import { AssetRfqSwapStore, type AssetRfqCarrierTerms, type AssetRfqSwapRow } from '../db/assetRfqSwaps.js'
+import type { DirectFillParentProof } from '../db/offerFills.js'
 
 /**
  * A market this deployment serves, plus where its price comes from.
@@ -121,6 +122,110 @@ export interface OfferTerms {
   emulatorPubkey?: string
 }
 
+/** What the Taxi adapter answers for ONE recycle quote id: a trusted service adapter, never caller JSON. */
+export interface ReceiveCarrierQuote {
+  quoteId: string
+  makerPkScript: string
+  makerPublicKey: string
+  assetId: string
+  physicalSats: bigint
+  loanSats: bigint
+  receiptSats: bigint
+  serviceFareSats: bigint
+  /** `recycle_receiver` only: which Taxi answered, re-checked against the request's `taxi_key`. */
+  taxiKey?: string
+  /** Locktime domain and minimum expiry a carrier fill's inputs must clear. */
+  inputExpiryFloor: Readonly<{ kind: 'height' | 'time'; value: bigint }>
+  /** Receiver-paid only: what the payee pays its Taxi at claim; an asset fare comes out of the delivery. */
+  receiverFare?: Readonly<{ currency: 'sats' | 'asset'; units: bigint }>
+  /** Unix seconds, read against `now` so a stale quote cannot be priced. */
+  expiresAt: number
+}
+
+export interface ReceiveCarrierQuoteRequest {
+  quoteId: string
+  makerPkScript: string
+  makerPublicKey: string
+  assetId: string
+  now: number
+  /** Admission rather than a fill: a fill re-anchors on a later clock, so admission keeps room to spare. */
+  admission: boolean
+  /** Absent resolves against the configured Taxi. */
+  taxi?: { url: string; operatorKey: string }
+  receiverPaid?: boolean
+  /** Settle's post-sign re-read only: the fill request bound the quote, so it must be bound to this fill. */
+  boundFillId?: string
+}
+
+export interface ReceiveCarrierInventory {
+  inventory: ReadonlyMap<AssetLeg, bigint>
+  verified: ReceiveCarrierQuote
+}
+
+export interface ReceiveCarrierQuotes {
+  resolve: (request: ReceiveCarrierQuoteRequest) => Promise<ReceiveCarrierQuote>
+  /** Re-reads the named quote and answers the inventory a carrier fill could spend, net of reservations. */
+  available: (request: ReceiveCarrierQuoteRequest) => Promise<ReceiveCarrierInventory>
+  settle: (row: AssetRfqSwapRow) => Promise<ReceiveCarrierSettleOutcome>
+  /** Settles only on verified evidence, but may replay an unproven `submitting` attempt or cancel it by conflict. */
+  reconcile: (row: AssetRfqSwapRow) => Promise<ReceiveCarrierReconcileOutcome>
+}
+
+/** `submitted` is not a failure: the row stays `filling` until reconciliation proves the fill. */
+export type ReceiveCarrierSettleOutcome = { status: 'submitted' } | { status: 'settled'; txid: string }
+
+/** `stuck` is unobservable rather than never-sent, so it parks the row for a human. */
+export type ReceiveCarrierReconcileOutcome =
+  { status: 'pending' } | { status: 'stuck'; reason: string } | { status: 'settled'; txid: string }
+
+/** A row whose fill is the payee's own Taxi to answer, which nothing here trusts to be quick. */
+const payeeNamed = (row: AssetRfqSwapRow): boolean =>
+  row.carrierTerms?.mode === 'recycle_receiver' && (row.state === 'funded' || row.state === 'filling')
+
+type CarrierRead =
+  | {
+      ok: true
+      terms?: AssetRfqCarrierTerms
+      priceTerm: bigint
+      publishedSats: bigint
+      receiverFare?: ReceiveCarrierQuote['receiverFare']
+      inputExpiryFloor?: ReceiveCarrierQuote['inputExpiryFloor']
+    }
+  | { ok: false; detail: string }
+
+const carrierTermsMoved = (read: ReceiveCarrierInventory, priced: Extract<CarrierRead, { ok: true }>): boolean =>
+  read.verified.expiresAt !== priced.terms?.expiresAt ||
+  priced.inputExpiryFloor === undefined ||
+  read.verified.inputExpiryFloor.kind !== priced.inputExpiryFloor.kind ||
+  read.verified.inputExpiryFloor.value !== priced.inputExpiryFloor.value
+
+/** Fill time kept before the Taxi quote's expiry, enforced at submit: four 5 s round trips and 10 s of skew. */
+export const CARRIER_FILL_MARGIN_SECONDS = 30
+
+/** swap 0.1.23 funds a carrier quote only until `min(valid_until, carrier expires_at, receiver expiry) - 30`. */
+export const WALLET_CARRIER_MARGIN_SECONDS = 30
+
+export const carrierQuoteLifetimeSeconds = (fundingWindowSeconds: number): number =>
+  fundingWindowSeconds + WALLET_CARRIER_MARGIN_SECONDS
+
+/** The longest a carrier quote may bind this solver's fill inputs. */
+export const MAX_ASSET_QUOTE_VALIDITY_SECONDS = 900
+
+/** Settled through the carrier adapter rather than the generic spend. */
+export const carrierSettled = (terms: AssetRfqCarrierTerms | null | undefined): terms is AssetRfqCarrierTerms =>
+  terms?.mode === 'recycle' || terms?.mode === 'recycle_receiver'
+
+/** What every read of a persisted row must carry, so it verifies the Taxi and payer its quote did. */
+export const receiveCarrierTaxiOf = (
+  terms: AssetRfqCarrierTerms | null | undefined,
+): Pick<ReceiveCarrierQuoteRequest, 'taxi' | 'receiverPaid'> => {
+  if (terms?.mode !== 'recycle_receiver') return {}
+  if (terms.taxiUrl === undefined || terms.taxiKey === undefined) {
+    throw new Error('a recycle_receiver carrier names no Taxi to resolve against')
+  }
+  return { taxi: { url: terms.taxiUrl, operatorKey: terms.taxiKey }, receiverPaid: true }
+}
+
 export interface AssetRfqDeps {
   quoteLimiter?: RateLimiter
   store: AssetRfqSwapStore
@@ -136,6 +241,8 @@ export interface AssetRfqDeps {
    * the market for the whole window, so the window is the exposure.
    */
   quoteValiditySeconds: number
+  /** A wallet's time to fund a CARRIER quote, which binds for this plus `WALLET_CARRIER_MARGIN_SECONDS`. */
+  carrierFundingWindowSeconds: number
   /** The chain's dust floor. A rule, unlike the carrier, which is per market. */
   dustSats: bigint
   /** arkd's smallest fundable output, `max(dust, vtxoMin)`. */
@@ -162,8 +269,14 @@ export interface AssetRfqDeps {
   /** Spend the deposit through `fulfill`, paying the client. Returns the txid.
    * `options.markSubmitting` gates the submission. @see FulfillOptions */
   settle: (row: AssetRfqSwapRow, options?: FulfillOptions) => Promise<string>
+  /** The Taxi adapter, reached only for an explicit recycle. Absent is a REFUSAL, never a default. */
+  receiveCarrierQuotes?: ReceiveCarrierQuotes
+  /** Reconciles an attempt already open when the adapter above is absent. Reaching no Taxi, it can neither quote nor fill. */
+  receiveCarrierObserver?: Pick<ReceiveCarrierQuotes, 'reconcile'>
   /** The large-swap approval gate. Absent means no gate. @see ops/approvals.ts */
   approvalGate?: ApprovalCheck
+  /** Durable proof that this row's attempt reached nothing remote. @see unsentDirectFillProof */
+  unsentDirectFill?: (proof: DirectFillParentProof) => Promise<boolean>
   onError?: (id: string, error: unknown) => void
   /**
    * A fill put back to `funded` because the float was pinned or short. EVERY
@@ -177,6 +290,7 @@ export interface AssetRfqDeps {
 export type AssetRfqQuoteRefusal =
   | 'rate_limited'
   | 'unsupported_pair'
+  | 'unsupported_payload'
   | 'price_unavailable'
   | 'fee_consumes_swap'
   | 'amount_out_of_range'
@@ -197,6 +311,8 @@ export interface AssetRfqQuoteRequest {
   amountSide: 'from' | 'to'
   makerPkScript: string
   makerPublicKey: string
+  /** Absent is the request as it was before the field existed; a mode applies to an asset payout only. */
+  carrier?: AssetRfqCarrierChoice
   /** The negotiated contract version, if any. Absent derives the corridor's baseline. */
   contractVersion?: string
   emulatorPubkey?: string
@@ -236,12 +352,21 @@ export class AssetRfqSwapService {
   private readonly newId: () => string
   private markets: readonly AssetRfqMarket[]
   private readonly serialise: Serialiser = createSerialiser()
+  /** Payee-named Taxi rows, each driven on its own: a slow or hostile Taxi holds back only its rows. */
+  private readonly named = new Map<string, Promise<void>>()
+  /** Ticks in flight, from their first read: a tick owns no named work until it has read the row. */
+  private readonly ticking = new Set<Promise<void>>()
+  private stopping = false
 
   constructor(private readonly deps: AssetRfqDeps) {
     this.now = deps.now ?? nowSeconds
     this.quoteLimiter = deps.quoteLimiter ?? new RateLimiter(QUOTE_RATE_LIMIT, QUOTE_RATE_WINDOW_SECONDS, this.now)
     this.newId = deps.newId ?? (() => crypto.randomUUID())
     this.markets = deps.markets
+  }
+
+  private carrierLifetime(): number {
+    return carrierQuoteLifetimeSeconds(this.deps.carrierFundingWindowSeconds)
   }
 
   /** Swap the live serve list. In-flight rows keep the terms already recorded. */
@@ -258,11 +383,44 @@ export class AssetRfqSwapService {
    * expensive gate runs last: the pair and the market are answered without
    * touching the network, and only then is a price fetched.
    */
-  quote(request: AssetRfqQuoteRequest): Promise<AssetRfqQuoteOutcome> {
-    return this.serialise(() => this.quoteInner(request))
+  async quote(request: AssetRfqQuoteRequest): Promise<AssetRfqQuoteOutcome> {
+    // Joined by `stop()` like a tick: a payee-named prefetch resumes off the queue, and nothing
+    // new is admitted behind that drain.
+    if (this.stopping) return { accepted: false, reason: 'price_unavailable', detail: 'the solver is stopping' }
+    const work = this.quoted(request)
+    const joined = work.then(
+      () => undefined,
+      () => undefined,
+    )
+    this.ticking.add(joined)
+    try {
+      return await work
+    } finally {
+      this.ticking.delete(joined)
+    }
   }
 
-  private async quoteInner(request: AssetRfqQuoteRequest): Promise<AssetRfqQuoteOutcome> {
+  private async quoted(request: AssetRfqQuoteRequest): Promise<AssetRfqQuoteOutcome> {
+    if (request.carrier?.mode !== 'recycle_receiver') return this.serialise(() => this.quoteInner(request))
+    // Refused by the queued turn alone: an unsupported payload spends no Taxi read and no allowance.
+    const target = this.carrierTarget(request)
+    if (!target) return this.serialise(() => this.quoteInner(request, null))
+    // Read off the queue so a slow payee Taxi stalls only this quote; id and rate first, against retry storms.
+    if (await this.deps.store.findByRfqId(request.rfqId)) {
+      return { accepted: false, reason: 'duplicate_swap', detail: 'rfq_id already names a negotiation' }
+    }
+    if (request.requesterKey !== undefined && !this.quoteLimiter.take(request.requesterKey)) {
+      return { accepted: false, reason: 'rate_limited' }
+    }
+    const prefetched = await this.prefetchCarrier(request, target)
+    return this.serialise(() => this.quoteInner(request, prefetched))
+  }
+
+  private async quoteInner(
+    request: AssetRfqQuoteRequest,
+    /** `null`: no Taxi read is coming, and no allowance was spent. `undefined`: no prefetch, so none is spent yet. */
+    prefetched?: { carrier: CarrierRead; inventory?: ReceiveCarrierInventory | null } | null,
+  ): Promise<AssetRfqQuoteOutcome> {
     const pair = parseAssetPair(request.pair)
     if (!pair) {
       return {
@@ -291,13 +449,50 @@ export class AssetRfqSwapService {
     const bounds = pair.from === market.base ? market.sellBase : market.buyBase
     const priced: AssetQuoteMarket = { ...market, minPayout: bounds.min, maxPayout: bounds.max }
 
+    // An inapplicable field (§ 1): a BTC payout has no carrier to want, so this is answered before the network.
+    if (request.carrier !== undefined && pair.to === null) {
+      return {
+        accepted: false,
+        reason: 'unsupported_payload',
+        detail: 'profile.carrier applies to an asset payout only',
+      }
+    }
+    // A carrier fill funds no change floor, and a two-asset fill's change carries the deposit asset.
+    if (request.carrier !== undefined && twoAssets) {
+      return {
+        accepted: false,
+        reason: 'unsupported_payload',
+        detail: 'profile.carrier applies to an asset payout funded in bitcoin only',
+      }
+    }
+    // The Taxi fills only v2's leaf, which arkd co-signs itself.
+    if (
+      (request.carrier?.mode === 'recycle' || request.carrier?.mode === 'recycle_receiver') &&
+      request.contractVersion !== RFQ_ASSET_SWAP_DIRECTED_NONCE_V2
+    ) {
+      return {
+        accepted: false,
+        reason: 'unsupported_payload',
+        detail: `profile.carrier ${request.carrier.mode} requires ${RFQ_ASSET_SWAP_DIRECTED_NONCE_V2}`,
+      }
+    }
+
+    // A market added since the eligibility read: refused, rather than read from Taxi inside the queue.
+    if (prefetched === null) {
+      return { accepted: false, reason: 'unsupported_pair', detail: 'the market for this pair arrived mid-request' }
+    }
+
     // § 4.5: an rfq_id already bound to a negotiation is a conflict, whatever
     // became of that one. Checked BEFORE the feed read so a retry storm on one
     // id cannot drive traffic to the price source.
     if (await this.deps.store.findByRfqId(request.rfqId)) {
       return { accepted: false, reason: 'duplicate_swap', detail: 'rfq_id already names a negotiation' }
     }
-    if (request.requesterKey !== undefined && !this.quoteLimiter.take(request.requesterKey)) {
+    if (
+      prefetched === undefined &&
+      request.requesterKey !== undefined &&
+      !this.quoteLimiter.take(request.requesterKey)
+    ) {
       return { accepted: false, reason: 'rate_limited' }
     }
     // v2's leaves name no co-signer key (arkd co-signs `fulfill` on its own), so a named one cannot move the address.
@@ -307,7 +502,11 @@ export class AssetRfqSwapService {
         : ((await this.deps.cosignerKey?.(request.emulatorPubkey)) ?? null)
     if (emulatorPubkey === null) return { accepted: false, reason: 'unsupported_emulator_pubkey' }
 
-    const inventoryP = capture(this.deps.balance())
+    // BEFORE the feed read, so an unavailable adapter cannot fall through to the market's free carrier.
+    const carrier = prefetched?.carrier ?? (await this.resolveCarrier(request, market, pair.to))
+    if (!carrier.ok) return { accepted: false, reason: 'price_unavailable', detail: carrier.detail }
+
+    const inventoryP = carrierSettled(carrier.terms) ? undefined : capture(this.deps.balance())
     let feed: Price
     try {
       feed = await this.deps.fetchPrice(market.feedUrl, market.pricePath)
@@ -317,6 +516,10 @@ export class AssetRfqSwapService {
       return { accepted: false, reason: 'price_unavailable', detail: 'the market feed could not be read' }
     }
     const pricedAt = this.now()
+    const terms =
+      carrier.terms?.mode === 'purchase'
+        ? { ...carrier.terms, expiresAt: pricedAt + this.carrierLifetime() }
+        : carrier.terms
 
     const resolved = decomposeAssetQuote({
       pair,
@@ -324,10 +527,18 @@ export class AssetRfqSwapService {
       amountSide: request.amountSide,
       market: priced,
       feed,
-      carrierSats: market.carrierSats,
+      carrierSats: carrier.priceTerm,
       dustSats: this.deps.dustSats,
     })
     if (!resolved.ok) return { accepted: false, reason: resolved.reason }
+    // The Taxi's own rule (`fare_exceeds_delivery`), refused before a payer funds what it would refuse.
+    if (carrier.receiverFare?.currency === 'asset' && carrier.receiverFare.units >= resolved.toAmount) {
+      return {
+        accepted: false,
+        reason: 'price_unavailable',
+        detail: `the receiver fare of ${carrier.receiverFare.units} asset units is not below the ${resolved.toAmount} delivered`,
+      }
+    }
     if (pair.to === null && resolved.toAmount < (this.deps.minOutputSats ?? 0n)) {
       return { accepted: false, reason: 'payout_below_dust' }
     }
@@ -336,9 +547,42 @@ export class AssetRfqSwapService {
     // `tick` runs the same gate again immediately before spending. Quoting a
     // payout the float already cannot cover would commit this solver to a price
     // it knows it cannot honour.
-    const available = unwrap(await inventoryP)
+    const stock: ReceiveCarrierInventory | null = carrierSettled(terms)
+      ? prefetched?.inventory !== undefined
+        ? prefetched.inventory
+        : await this.carrierInventory(request, terms, pair.to)
+      : null
+    const available = carrierSettled(terms) ? (stock?.inventory ?? null) : unwrap(await inventoryP!)
+    if (available === null) {
+      return { accepted: false, reason: 'price_unavailable', detail: 'carrier inventory could not be read' }
+    }
+    if (stock !== null && carrierTermsMoved(stock, carrier)) {
+      return {
+        accepted: false,
+        reason: 'price_unavailable',
+        detail: 'the carrier re-quoted this fill on other terms while it was being priced',
+      }
+    }
     if ((available.get(pair.to) ?? 0n) < resolved.toAmount) {
       return { accepted: false, reason: 'insufficient_inventory' }
+    }
+
+    const carrierUntil =
+      terms === undefined
+        ? undefined
+        : Math.min(
+            pricedAt + this.carrierLifetime(),
+            terms.expiresAt - (carrierSettled(terms) ? CARRIER_FILL_MARGIN_SECONDS : 0),
+          )
+    // A window shorter than configured still quotes; none at all cannot, as the wallet would refuse it too.
+    if (carrierUntil !== undefined && carrierUntil - WALLET_CARRIER_MARGIN_SECONDS <= this.now()) {
+      return {
+        accepted: false,
+        reason: 'price_unavailable',
+        detail: carrierSettled(terms)
+          ? "the Taxi's quote lifetime (quoteTtlSeconds) leaves a wallet no window to fund this carrier quote in"
+          : 'the carrier quote expires too soon to fund',
+      }
     }
 
     const offer = this.deps.deriveOffer(
@@ -380,13 +624,14 @@ export class AssetRfqSwapService {
         // Against a feed read at fill time it measures how far the market moved
         // while the quote was outstanding; against its own feed it would measure
         // the configured spread and nothing else.
-        ...quoteSnapshot({ resolved, market: priced, pair, feed, carrierSats: market.carrierSats }),
+        ...quoteSnapshot({ resolved, market: priced, pair, feed, carrierSats: carrier.priceTerm }),
+        ...(terms === undefined ? {} : { validUntil: carrierUntil!, carrierTerms: terms }),
         ...(request.contractVersion === undefined ? {} : { contractVersion: request.contractVersion }),
       })
       return {
         accepted: true,
         swap,
-        carrierSats: twoAssets ? (this.deps.minOutputSats ?? this.deps.dustSats) : market.carrierSats,
+        carrierSats: twoAssets ? (this.deps.minOutputSats ?? this.deps.dustSats) : carrier.publishedSats,
       }
     } catch (error) {
       // Only the unique indexes mean duplicate — both onchain orchestrators narrow it so.
@@ -405,22 +650,62 @@ export class AssetRfqSwapService {
    * Each arm ends at a compare-and-swap, so two ticks racing one row cannot
    * both act.
    */
-  tick(id: string): Promise<void> {
-    return this.serialise(() => this.drive(id))
+  async tick(id: string): Promise<void> {
+    if (this.stopping) return
+    const work = (async () => {
+      const row = await this.deps.store.findById(id)
+      if (row && payeeNamed(row)) return this.driveNamed(id)
+      // Awaited here, off the queue: a tick must not say `ok` for a drive still running or to throw.
+      await (
+        await this.serialise(() => this.drive(id))
+      )?.()
+    })()
+    this.ticking.add(work)
+    try {
+      await work
+    } finally {
+      this.ticking.delete(work)
+    }
   }
 
-  private async drive(id: string): Promise<void> {
+  /** One drive per row at a time, off the main queue; a sweep does not wait for it. */
+  private driveNamed(id: string): Promise<void> {
+    const running = this.named.get(id)
+    if (running) return running
+    // Nothing new behind the drain: the stores close, and the row is still there at the next boot.
+    if (this.stopping) return Promise.resolve()
+    const work = this.drive(id, true)
+      .then(() => undefined)
+      .finally(() => this.named.delete(id))
+    this.named.set(id, work)
+    return work
+  }
+
+  /** Drain from a tick's first read, not its registration: the stores close as this resolves. */
+  async stop(): Promise<void> {
+    this.stopping = true
+    while (this.ticking.size > 0 || this.named.size > 0) {
+      await Promise.allSettled([...this.ticking, ...this.named.values()])
+    }
+  }
+
+  private async drive(id: string, named = false): Promise<(() => Promise<void>) | undefined> {
     const row = await this.deps.store.findById(id)
-    if (!row) return
+    if (!row) return undefined
+    // Re-read inside the queue: a row payee-named since the caller looked is handed back, to run off it.
+    if (!named && payeeNamed(row)) return () => this.driveNamed(id)
     switch (row.state) {
       case 'quoted':
-        return this.whenQuoted(row)
+        await this.whenQuoted(row)
+        return undefined
       case 'funded':
-        return this.whenFunded(row)
+        await this.whenFunded(row)
+        return undefined
       case 'filling':
-        return this.whenFilling(row)
+        await this.whenFilling(row)
+        return undefined
       default:
-        return
+        return undefined
     }
   }
 
@@ -435,19 +720,36 @@ export class AssetRfqSwapService {
    * One row's failure is isolated from the rest: an indexer blip on the first
    * negotiation must not stop the second from being driven.
    */
-  tickAll(): Promise<string[]> {
-    return this.serialise(async () => {
+  async tickAll(): Promise<string[]> {
+    if (this.stopping) return []
+    const work = this.serialise(async () => {
       const driven: string[] = []
       for (const row of await this.deps.store.listNonTerminal()) {
+        // SCHEDULED, not driven: its Taxi work runs off this queue and may still fail.
+        if (payeeNamed(row)) {
+          this.driveNamed(row.id).catch((error: unknown) => this.deps.onError?.(row.id, error))
+          continue
+        }
         try {
-          await this.drive(row.id)
-          driven.push(row.id)
+          const handoff = await this.drive(row.id)
+          if (handoff) void handoff().catch((error: unknown) => this.deps.onError?.(row.id, error))
+          else driven.push(row.id)
         } catch (error) {
           this.deps.onError?.(row.id, error)
         }
       }
       return driven
     })
+    const joined = work.then(
+      () => undefined,
+      () => undefined,
+    )
+    this.ticking.add(joined)
+    try {
+      return await work
+    } finally {
+      this.ticking.delete(joined)
+    }
   }
 
   /** Awaiting the client's deposit, until `valid_until`. */
@@ -491,13 +793,28 @@ export class AssetRfqSwapService {
    * spend it — § 9's action-time gate.
    */
   private async whenFunded(row: AssetRfqSwapRow): Promise<void> {
-    const [deposit, available] = await Promise.all([this.findDeposit(row), this.deps.balance()])
+    const carrier = carrierSettled(row.carrierTerms) ? this.deps.receiveCarrierQuotes : undefined
+    if (carrierSettled(row.carrierTerms) && !carrier) {
+      await this.deps.store.fail(row.id, 'funded', 'not filled: receive-carrier adapter unavailable')
+      return
+    }
+    // BEFORE the float: the sweep releases off this queue, so a later `false` can answer a stale read.
+    const unsent = await this.unsentAttempt(row).catch((error: unknown) => {
+      // An UNKNOWN pin, as `null` is for the inventory read below: never a reason to hold a lapsed quote.
+      this.deps.onError?.(row.id, error)
+      return null
+    })
+    const [deposit, available] = await Promise.all([
+      this.findDeposit(row),
+      carrier ? this.carrierFillInventory(row, carrier) : this.deps.balance(),
+    ])
     const decision = evaluateAssetFill({
       toAmount: row.toAmount,
       toAssetId: row.toAssetId,
       fromAmount: row.fromAmount,
       depositedAmount: deposit ? heldOf(deposit, row.fromAssetId) : 0n,
-      available,
+      // Fails CLOSED when the read threw. `inventory` is not nullable, so a `null` proves nothing.
+      available: available ?? new Map(),
       now: this.now(),
       validUntil: row.validUntil,
     })
@@ -505,9 +822,13 @@ export class AssetRfqSwapService {
       // Nothing has been submitted, so every refusal here is clean: the row
       // ends `refused` and the client's deposit — which was never ours —
       // remains its own to reclaim with `cancel`.
+      if (decision.reason === 'insufficient_inventory' && (available === null || unsent !== false)) return
       await this.deps.store.fail(row.id, 'funded', `not filled: ${decision.reason}`)
       return
     }
+    // A WAIT, not a retry: `prepare` refuses while the journal owes this row its latch, and a claim
+    // would re-point the row off the owed outpoint. Unreadable waits too; `validUntil` ends either.
+    if (unsent !== false) return
 
     // AFTER the fill decision, BEFORE the CAS. The TO leg is what the solver pays,
     // and `decision.fill` is false past `validUntil`, so a hold still terminates.
@@ -520,6 +841,7 @@ export class AssetRfqSwapService {
     // `selecting`: nothing is sent yet, which is what makes a walk-back sound.
     const seen = deposit ? { deposit_txid: deposit.txid, deposit_vout: deposit.vout } : {}
     if (!(await this.deps.store.transition(row.id, 'funded', 'filling', { ...seen, fill_phase: 'selecting' }))) return
+    if (carrier) return this.settleCarrier(row, carrier)
     try {
       const txid = await this.deps.settle(await this.deps.store.get(row.id), {
         // The deadline again at the latch: approval and the settle's own reads come after the decision.
@@ -611,10 +933,256 @@ export class AssetRfqSwapService {
    * is exactly this case: exposure exists and progress needs a human.
    */
   private async whenFilling(row: AssetRfqSwapRow): Promise<void> {
+    if (carrierSettled(row.carrierTerms)) return this.reconcileCarrier(row)
     if (row.fillPhase === 'selecting') {
       await this.deps.store.revertUnsubmitted(row.id)
       return
     }
+    // Deferred, not parked: `stuck` is a state the journal's walk-back cannot leave.
+    if (await this.unsentAttempt(row)) return
     await this.deps.store.fail(row.id, 'filling', 'fill outcome unknown after restart; check the offer address')
+  }
+
+  private async unsentAttempt(row: AssetRfqSwapRow): Promise<boolean> {
+    if (row.depositTxid === null || row.depositVout === null) return false
+    const proof = {
+      id: row.id,
+      depositTxid: row.depositTxid,
+      depositVout: row.depositVout,
+      offerPkScript: row.offerPkScript,
+    }
+    return (await this.deps.unsentDirectFill?.(proof)) === true
+  }
+
+  /** The journal's proof that a fill landed, recorded in the queue the fills run in, with the mark a lost reply skipped. */
+  recoverDirectFill(proof: DirectFillParentProof, fillTxid: string): Promise<boolean> {
+    return this.serialise(async () => {
+      const before = await this.deps.store.findById(proof.id)
+      const recovered = await this.deps.store.recoverDirectFill(proof, fillTxid)
+      // DETACHED: the boot sweep awaits this before ingress, and a stalled feed held the door per row.
+      if (recovered && before?.state !== 'filled' && before?.fillPriceMantissa === null)
+        this.track(this.recordFillMark(before))
+      return recovered
+    })
+  }
+
+  private track(work: Promise<void>): void {
+    this.ticking.add(work)
+    void work.catch(() => {}).finally(() => this.ticking.delete(work))
+  }
+
+  /** `priceTerm` is what the amounts net; `publishedSats` is the physical dust `carrier_sats` reports. */
+  private async resolveCarrier(
+    request: AssetRfqQuoteRequest,
+    market: AssetRfqMarket,
+    payout: AssetLeg,
+  ): Promise<CarrierRead> {
+    const carrier = request.carrier
+    if (carrier === undefined) return { ok: true, priceTerm: market.carrierSats, publishedSats: market.carrierSats }
+    const dust = this.deps.dustSats
+    if (carrier.mode === 'purchase') {
+      const expiresAt = this.now() + this.carrierLifetime()
+      const terms = { mode: 'purchase' as const, physicalSats: dust, loanSats: 0n, receiptSats: 0n }
+      return {
+        ok: true,
+        terms: { ...terms, serviceFareSats: 0n, pricedSats: dust, expiresAt },
+        priceTerm: dust,
+        publishedSats: dust,
+      }
+    }
+    const adapter = this.deps.receiveCarrierQuotes
+    if (!adapter) return { ok: false, detail: `${carrier.mode} requested but no receive-carrier adapter is configured` }
+    const now = this.now()
+    let quote: ReceiveCarrierQuote
+    try {
+      quote = await adapter.resolve({
+        quoteId: carrier.quoteId,
+        makerPkScript: request.makerPkScript,
+        makerPublicKey: request.makerPublicKey,
+        assetId: payout as string,
+        now,
+        admission: true,
+        ...(carrier.mode === 'recycle_receiver'
+          ? { taxi: { url: carrier.taxiUrl, operatorKey: carrier.taxiKey }, receiverPaid: true }
+          : {}),
+      })
+    } catch (error) {
+      // An adapter that threw is an unavailable quote, never a free carrier.
+      this.deps.onError?.('carrier', error)
+      return { ok: false, detail: 'the receive-carrier quote could not be read' }
+    }
+    const refused = this.carrierQuoteRefusal(quote, request, payout as string, now)
+    if (refused) return { ok: false, detail: refused }
+    // `physicalSats` and `loanSats` are this solver's own dust here, never a Taxi-supplied figure.
+    if (carrier.mode === 'recycle_receiver') {
+      const loan = { physicalSats: dust, loanSats: dust, receiptSats: 0n, serviceFareSats: 0n, pricedSats: 0n }
+      return {
+        ok: true,
+        terms: {
+          mode: 'recycle_receiver',
+          quoteId: quote.quoteId,
+          ...loan,
+          expiresAt: quote.expiresAt,
+          taxiUrl: carrier.taxiUrl,
+          taxiKey: carrier.taxiKey,
+        },
+        priceTerm: 0n,
+        publishedSats: 0n,
+        receiverFare: quote.receiverFare,
+        inputExpiryFloor: quote.inputExpiryFloor,
+      }
+    }
+    const priceTerm = quote.receiptSats + quote.serviceFareSats
+    return {
+      ok: true,
+      terms: {
+        mode: 'recycle',
+        quoteId: quote.quoteId,
+        physicalSats: quote.physicalSats,
+        loanSats: quote.loanSats,
+        receiptSats: quote.receiptSats,
+        serviceFareSats: quote.serviceFareSats,
+        pricedSats: priceTerm,
+        expiresAt: quote.expiresAt,
+      },
+      priceTerm,
+      publishedSats: quote.physicalSats,
+      inputExpiryFloor: quote.inputExpiryFloor,
+    }
+  }
+
+  private carrierQuoteRefusal(
+    quote: ReceiveCarrierQuote,
+    request: AssetRfqQuoteRequest,
+    assetId: string,
+    now: number,
+  ): string | undefined {
+    const carrier = request.carrier
+    if (carrier?.mode !== 'recycle' && carrier?.mode !== 'recycle_receiver') return 'carrier quote named by no recycle'
+    if (quote.quoteId !== carrier.quoteId) return 'carrier quote id does not match the request'
+    if (quote.makerPkScript !== request.makerPkScript) return 'carrier quote is for a different payout script'
+    if (quote.makerPublicKey !== request.makerPublicKey) return 'carrier quote is for a different signer key'
+    if (quote.assetId !== assetId) return 'carrier quote is for a different asset'
+    if (quote.physicalSats !== this.deps.dustSats) return 'carrier quote physical sats are not this dust floor'
+    if (carrier.mode === 'recycle_receiver') {
+      // The payee's Taxi fronts the whole dust, so the split a recycle needs is exactly what fails here.
+      if (quote.receiptSats !== 0n) return 'carrier quote receipt sats must be zero on recycle_receiver'
+      if (quote.serviceFareSats !== 0n) return 'carrier quote service fare must be zero on recycle_receiver'
+      if (quote.loanSats !== quote.physicalSats) return 'carrier quote loan must be the whole dust on recycle_receiver'
+      if (quote.taxiKey !== carrier.taxiKey) return 'carrier quote taxi key differs from the one the request named'
+    } else {
+      if (quote.receiptSats <= 0n) return 'carrier quote receipt sats must be positive'
+      if (quote.loanSats <= 0n) return 'carrier quote loan sats must be positive'
+      if (quote.loanSats + quote.receiptSats !== quote.physicalSats)
+        return 'carrier quote split does not sum to physical sats'
+      if (quote.serviceFareSats < 0n) return 'carrier quote service fare must not be negative'
+    }
+    if (!Number.isSafeInteger(quote.expiresAt) || quote.expiresAt <= now) return 'carrier quote is already expired'
+    if (quote.expiresAt - now > MAX_ASSET_QUOTE_VALIDITY_SECONDS)
+      return 'carrier quote binds for longer than this solver will'
+    return undefined
+  }
+
+  private async carrierInventory(
+    request: AssetRfqQuoteRequest,
+    terms: AssetRfqCarrierTerms,
+    payout: AssetLeg,
+  ): Promise<ReceiveCarrierInventory | null> {
+    try {
+      return await this.deps.receiveCarrierQuotes!.available({
+        quoteId: terms.quoteId!,
+        makerPkScript: request.makerPkScript,
+        makerPublicKey: request.makerPublicKey,
+        assetId: payout as string,
+        now: this.now(),
+        admission: true,
+        ...receiveCarrierTaxiOf(terms),
+      })
+    } catch (error) {
+      this.deps.onError?.('carrier', error)
+      return null
+    }
+  }
+
+  /** The market and payout leg a payee-named read needs, or `null` where the queued turn refuses the request itself. */
+  private carrierTarget(request: AssetRfqQuoteRequest): { market: AssetRfqMarket; payout: AssetLeg } | null {
+    const pair = parseAssetPair(request.pair)
+    const market =
+      pair &&
+      this.markets.find(
+        (m) => (pair.from === m.base && pair.to === m.quote) || (pair.from === m.quote && pair.to === m.base),
+      )
+    if (
+      !pair ||
+      !market ||
+      pair.to === null ||
+      pair.from !== null ||
+      request.contractVersion !== RFQ_ASSET_SWAP_DIRECTED_NONCE_V2
+    )
+      return null
+    return { market, payout: pair.to }
+  }
+
+  private async prefetchCarrier(
+    request: AssetRfqQuoteRequest,
+    target: { market: AssetRfqMarket; payout: AssetLeg },
+  ): Promise<{ carrier: CarrierRead; inventory?: ReceiveCarrierInventory | null }> {
+    const carrier = await this.resolveCarrier(request, target.market, target.payout)
+    if (!carrier.ok || !carrierSettled(carrier.terms)) return { carrier }
+    return { carrier, inventory: await this.carrierInventory(request, carrier.terms, target.payout) }
+  }
+
+  private async carrierFillInventory(
+    row: AssetRfqSwapRow,
+    carrier: ReceiveCarrierQuotes,
+  ): Promise<ReadonlyMap<AssetLeg, bigint> | null> {
+    try {
+      const read = await carrier.available({
+        quoteId: row.carrierTerms!.quoteId!,
+        makerPkScript: row.makerPkScript,
+        makerPublicKey: row.makerPublicKey,
+        assetId: row.toAssetId as string,
+        now: this.now(),
+        admission: false,
+        ...receiveCarrierTaxiOf(row.carrierTerms),
+      })
+      return read.inventory
+    } catch (error) {
+      this.deps.onError?.(row.id, error)
+      return null
+    }
+  }
+
+  /** The adapter owns its attempt and refuses one it proves unsent; this only records what it settled. */
+  private async settleCarrier(row: AssetRfqSwapRow, carrier: ReceiveCarrierQuotes): Promise<void> {
+    try {
+      const filling = await this.deps.store.get(row.id)
+      const outcome = await carrier.settle(filling)
+      if (outcome.status === 'settled') await this.completeCarrierFill(filling, outcome.txid)
+    } catch (error) {
+      this.deps.onError?.(row.id, error)
+    }
+  }
+
+  /** A carrier row in `filling` is never resubmitted here: it is observed until proven or parked. */
+  private async reconcileCarrier(row: AssetRfqSwapRow): Promise<void> {
+    const adapter = this.deps.receiveCarrierQuotes ?? this.deps.receiveCarrierObserver
+    if (!adapter) {
+      this.deps.onError?.(row.id, new Error('receive-carrier adapter unavailable while a fill outcome is unknown'))
+      return
+    }
+    try {
+      const outcome = await adapter.reconcile(row)
+      if (outcome.status === 'stuck') await this.deps.store.fail(row.id, 'filling', outcome.reason)
+      if (outcome.status === 'settled') await this.completeCarrierFill(row, outcome.txid)
+    } catch (error) {
+      this.deps.onError?.(row.id, error)
+    }
+  }
+
+  private async completeCarrierFill(row: AssetRfqSwapRow, txid: string): Promise<void> {
+    if (await this.deps.store.transition(row.id, 'filling', 'filled', { fill_txid: txid })) {
+      await this.recordFillMark(row)
+    }
   }
 }

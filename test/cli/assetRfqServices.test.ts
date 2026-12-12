@@ -10,10 +10,20 @@
  * configured markets really do become registered corridors — is, at the bottom.
  */
 import { describe, it, expect } from 'vitest'
+import { ESPLORA_URL } from '@arkade-os/sdk'
+import { resolveOnchainEsploraUrl } from '@arkade-os/solver-app/config.js'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { runInNewContext } from 'node:vm'
+import { OfferFillStore } from '@arkade-os/solver-corridors/db/offerFills.js'
+import { DirectFillAttempts } from '@arkade-os/solver-arkade/arkade/directFillAttempts.js'
+import { createReservationLedger } from '@arkade-os/solver-arkade/arkade/reservations.js'
+import { sqliteExecutor } from '@arkade-os/solver-arkade/arkade/wallet.js'
 import { corridorSetFromDeps, readerSetFromDeps } from '@arkade-os/solver-app/ops/corridorSet.js'
 import { assetRfqMarketsFrom, recoverReadableMarkets } from '@arkade-os/solver-app/ops/assetRfqMarkets.js'
 import type { ReadableAssetRfqMarket } from '@arkade-os/solver-corridors/corridors/assetRfq.js'
 import { AssetRfqSwapStore } from '@arkade-os/solver-corridors/db/assetRfqSwaps.js'
+import { betterSqliteDriver } from '@arkade-os/solver-corridors/db/driver.js'
 import { resolveDbLayout } from '@arkade-os/solver-corridors/db/layout.js'
 import { DEFAULT_SERVING, type AssetMarketPricingView } from '@arkade-os/solver-core/core/assetMarketConfig.js'
 import { createServicesBody } from '../support/createServicesBody.js'
@@ -22,6 +32,45 @@ const USDA = '1a'.repeat(34)
 const body = () => createServicesBody()
 
 describe('createServices — the asset RFQ service', () => {
+  it('opens the real offer store for journal recovery, and for reads once the table exists', async () => {
+    const db = sqliteExecutor(':memory:')
+    const directFills = await DirectFillAttempts.open(db, createReservationLedger(), 'wallet', '5120' + '33'.repeat(32))
+    const swapFile = betterSqliteDriver(':memory:')
+    const source = body()
+    const branch = source.slice(source.indexOf('const recoverOffers ='), source.indexOf('const leg ='))
+    expect(branch).toContain('await OfferFillStore.open(swapFile)')
+    expect(source).toContain('const assetOffers = servedOfferStore')
+    const open = () =>
+      runInNewContext(`(async () => { ${branch}; return offerStore })()`, {
+        arkade: { directFills },
+        servesOffers: false,
+        OfferFillStore,
+        swapFile,
+      }) as Promise<OfferFillStore | null>
+    let recovered: OfferFillStore | null = null
+    try {
+      expect(await open()).toBeNull()
+      const attempt = await directFills.prepare({
+        parent: { kind: 'offer', id: 'pending-offer' },
+        deposit: { txid: '11'.repeat(32), vout: 0 },
+        funding: [{ txid: '22'.repeat(32), vout: 0, value: 1000, script: '5120' + '33'.repeat(32), assets: [] }],
+        offerPkScript: '5120' + '44'.repeat(32),
+        proceedsScript: '5120' + '33'.repeat(32),
+      })
+      recovered = await open()
+      expect(recovered).toBeInstanceOf(OfferFillStore)
+      expect(await recovered!.listNonTerminal()).toEqual([])
+      const abandoned = { ...attempt, phase: 'abandoned' as const }
+      expect(await directFills.change(attempt, abandoned)).toBe(true)
+      expect(await directFills.acknowledge(abandoned)).toBe(true)
+      expect(await directFills.list()).toEqual([])
+      expect(await open()).toBeInstanceOf(OfferFillStore)
+    } finally {
+      await recovered?.close()
+      await swapFile.close()
+      db.close()
+    }
+  })
   it('constructs one, which is the whole of #23', () => {
     expect(body()).toContain('new AssetRfqSwapService(')
   })
@@ -90,10 +139,15 @@ describe('the four Arkade seams', () => {
     expect(body()).not.toContain('offerExitDelay(arkade.unilateralDelays')
   })
 
-  it('reads AVAILABLE inventory, never the total', () => {
+  it('reads the coins a fill could select, never the total', () => {
     // A wallet whose batch expired reports millions and can spend nothing;
     // quoting off `total` accepts every swap and fails every fill.
-    expect(body()).toContain('balance: async () => offerInventoryFrom(await arkade.wallet.getBalance())')
+    expect(body()).toContain('balance: () => offerInventoryFor(arkade)')
+  })
+
+  it('records a journalled rfq fill through the service, and repairs at boot only in the daemon', () => {
+    expect(body()).toContain('recoverDirectFill: (proof, txid) => assetRfqService.recoverDirectFill(proof, txid)')
+    expect(body()).toContain("if (opts?.directFills === 'active') await directFillRecovery.sweep({ localOnly: true })")
   })
 
   it('watches ONE outpoint, because a fill spends one input', () => {
@@ -113,6 +167,14 @@ describe('the four Arkade seams', () => {
 
   it('binds the quote window to the configured one rather than a literal', () => {
     expect(body()).toContain('quoteValiditySeconds: policy.assetQuoteValiditySeconds')
+    expect(body()).toContain('carrierFundingWindowSeconds: policy.assetCarrierFundingWindowSeconds')
+  })
+
+  it('sizes the carrier admission slack by the carrier quote lifetime, not the plain window', () => {
+    // Fed the plain window, the slack would admit an input expiring inside the carrier quote.
+    expect(body()).toContain(
+      'quoteValiditySeconds: carrierQuoteLifetimeSeconds(policy.assetCarrierFundingWindowSeconds)',
+    )
   })
 })
 
@@ -286,5 +348,85 @@ describe('a market that stopped serving stays readable across a restart', () => 
     expect(source).toContain(seeded)
     expect(source).toContain(built)
     expect(source.indexOf(seeded)).toBeLessThan(source.indexOf(built))
+  })
+})
+
+describe('which commands sweep journalled direct fills at boot', () => {
+  const cli = readFileSync(fileURLToPath(new URL('../../packages/solver-app/src/cli.ts', import.meta.url)), 'utf8')
+
+  it('is the daemon commands, and never a one-shot sharing their wallet file', () => {
+    for (const command of ['async watch()', 'async serve()', 'async relay()']) {
+      const at = cli.indexOf(command)
+      expect(cli.slice(at, at + 400)).toContain(
+        "createServices(config, { rebalance: 'active', directFills: 'active' })",
+      )
+    }
+    expect(cli.match(/directFills: 'active'/g)).toHaveLength(3)
+    const oneShot = cli.slice(cli.indexOf('const withServices = async'), cli.indexOf('const quoteAsClient'))
+    expect(oneShot).toContain('createServices(config, opts)')
+  })
+})
+
+describe('createServices — the Taxi receive carrier', () => {
+  it('is wired only when TAXI_URL is configured, after re-pinning every unresolved attempt', () => {
+    const source = body()
+    const gate = source.indexOf('if (config.taxiUrl) {')
+    expect(gate).toBeGreaterThan(0)
+    expect(source.indexOf('receiveCarrierQuotes = await taxiReceiveCarrierFor(')).toBeGreaterThan(gate)
+    expect(source).toContain('restoreCarrierAttemptPins(')
+    expect(source.indexOf('restoreCarrierAttemptPins(')).toBeLessThan(gate)
+    expect(source).toContain('...(receiveCarrierQuotes ? { receiveCarrierQuotes } : {})')
+    expect(source).toContain("['assetRfqService', () => assetRfqService.stop()]")
+    expect(source).toMatch(/unanswered: unresolvedAttempts\.records[\s\S]{0,120}attempt\.phase === 'submitting'/)
+    expect(source.match(/listUnresolvedCarrierAttempts\(\)/g)).toHaveLength(1)
+  })
+
+  it('re-pins and reports a quarantined row, and leaves it out of the replay list', () => {
+    const source = body()
+    const restore = source.indexOf('restoreCarrierAttemptPins(')
+    expect(source.slice(restore, source.indexOf('})', restore))).toContain(
+      'quarantined: unresolvedAttempts.quarantined',
+    )
+    expect(source).toContain('quarantined asset_rfq_swap row')
+    expect(source).not.toMatch(/unanswered:[\s\S]{0,160}quarantined/)
+  })
+
+  it('still reconciles an open attempt without TAXI_URL, on the same pins and with no Taxi seam', () => {
+    const source = body()
+    const at = source.indexOf('taxiReceiveCarrierObserverFor(')
+    expect(at).toBeGreaterThan(source.indexOf('if (config.taxiUrl) {'))
+    const call = source.slice(at, source.indexOf(')', at))
+    expect(call).toContain('pins: carrierPins')
+    expect(call).not.toMatch(/taxiUrl|unanswered|policy/)
+    expect(source).toMatch(/receiveCarrierObserver = receiveCarrierQuotes\s*\n?\s*\? undefined/)
+    expect(source).toContain('...(receiveCarrierObserver ? { receiveCarrierObserver } : {})')
+  })
+
+  it('reads a height-typed carrier tip, uncached, from the chain-tip URL the deadlines use', () => {
+    const source = body()
+    const call = source.slice(source.indexOf('receiveCarrierQuotes = await taxiReceiveCarrierFor('))
+    const tip = call.slice(call.indexOf('tipHeight:') + 'tipHeight:'.length, call.indexOf('offerHex:')).trim()
+    for (const [chainTipEsploraUrl, url] of [
+      [undefined, ESPLORA_URL.regtest],
+      ['http://tip.example/api', 'http://tip.example/api'],
+    ]) {
+      const read: string[] = []
+      const height = runInNewContext(`(${tip.replace(/,$/, '')})`, {
+        config: { network: 'regtest', lnd: null, chainTipEsploraUrl },
+        resolveOnchainEsploraUrl,
+        createEsploraClient: (at: string) => read.push(at),
+        carrierChainTip: () => ({ height: 'uncached' }),
+      })
+      expect(height).toBe('uncached')
+      expect(read).toEqual([url])
+    }
+  })
+
+  it('drains carrier work before the notifier flushes and the shared swap file closes', () => {
+    const source = body()
+    const drain = source.indexOf("['assetRfqService', () => assetRfqService.stop()]")
+    expect(drain).toBeGreaterThan(0)
+    expect(drain).toBeLessThan(source.indexOf("['notifier', () => notifier.flush()]"))
+    expect(drain).toBeLessThan(source.indexOf("['store', () => store.close()]"))
   })
 })

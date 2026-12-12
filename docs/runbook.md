@@ -1050,6 +1050,105 @@ That one needs wallet-level idempotency to fix properly, which the port does not
 have. Until then it is an operator procedure: confirm on the backend that no
 payment exists, then treat it as `not-paid`.
 
+### Every recycle carrier quote refused as `pricing_unavailable`
+
+The **request refusals** tab (§ _Request refusals_ above) shows the reason
+`pricing_unavailable` against this detail — the client is told only the reason:
+
+```
+the Taxi's quote lifetime (quoteTtlSeconds) leaves a wallet no window to fund this carrier quote in
+```
+
+A carrier quote binds for `offers.carrierFundingWindowSeconds` plus the 30
+seconds `@arkade-os/swap` 0.1.23 keeps for the wallet, and a recycle mode is
+clamped another 30 seconds short of the Taxi quote's own expiry for the fill.
+So the Taxi's `quoteTtlSeconds` must exceed that window plus 60 seconds, plus
+latency, for the full window, and 60 seconds plus latency for any window at
+all. A Taxi policy saved before the Taxi's 180-second default may still say
+60, which leaves nothing.
+
+Fix it on the **Taxi**, in its operator console under _Quote lifetime
+(seconds)_. Lowering `ASSET_CARRIER_FUNDING_WINDOW_SECONDS` here cannot clear
+this refusal, because those 60 seconds come off the Taxi quote, not off the
+window. A Taxi that merely caps the window below the configured value still
+quotes — clients carry their own `quoteTtlFloorSeconds` — so this refusal
+means no window at all, never just a short one.
+
+### An asset RFQ row parked by its Taxi carrier
+
+An asset RFQ fill on Taxi carrier terms (`recycle` or `recycle_receiver`)
+spends solver coins as carrier inputs, pinned while the attempt is unresolved.
+Once the conflict deadline has passed, reconciliation moves the row from
+`filling` to `stuck` if the chain shows those inputs spent in a way neither
+outcome explains. `failure_reason` says which:
+
+- `carrier input spent by <txid>, which is neither the fill nor its conflict`
+- `carrier inputs spent by both the fill and its conflict`
+
+The deadline falls 900 to 930 seconds after the attempt's `valid_until`, which
+is never more than 30 seconds past the row's own.
+
+What holds after that:
+
+- **Nothing retries the row and nothing releases its pins.** The attempt stays
+  in `carrier_attempt`, so every boot pins its inputs again and logs
+  `receive carrier: re-pinned the inputs of N unresolved attempt(s)`. A pinned
+  input that is already spent costs nothing. An unspent one stays out of the
+  daemon's coin selection while it runs. CLI sends do not see the pins, so do
+  not send from the daemon's wallet until every unresolved attempt resolves.
+- **The console shows these rows but has no action for them.** While the row's
+  asset market still serves RFQ, the swaps list shows it, and its detail shows
+  `failure_reason` and, under _raw row_, the deposit outpoint and carrier
+  terms. Neither shows `carrier_attempt`, and no console action closes the row
+  or releases its pins: `park-swap` takes only a live row, and `resolve-stuck`
+  only a Lightning one. For the attempt, or a row on a market no longer served,
+  read the store: `asset_rfq_swap` rows with `state = 'stuck'` and a
+  `carrier_attempt` value.
+
+What to do:
+
+1. Look up the spender that `failure_reason` names on arkd's indexer, and
+   record what it is. The "both" reason names none: look up each outpoint
+   under `snapshot.inputs` in the row's `carrier_attempt` instead, and record
+   which transaction spent each.
+2. Check whether the client's deposit (`deposit_txid`:`deposit_vout`) is spent,
+   and by what.
+3. **Push nothing.** No action closes the row or releases its pins, so an
+   unspent pinned input stays locked. Report the row id with what steps 1 and
+   2 found.
+
+A row can also stay in `filling` past the deadline, because reconciliation
+judges only an attempt the indexer shows whole. If the indexer returns no
+record for a pinned input, or reports one spent or swept without naming its
+spender, the row keeps every pin, even when another input already shows a
+foreign spender. Each pass checks again. The row moves only once the indexer
+returns every input and names the spender of each spent one, which for a swept
+input may never happen. Until then its unspent inputs stay out of the daemon's
+coin selection.
+
+### An asset RFQ carrier attempt this build cannot read
+
+Logged at boot, once per row:
+
+```
+receive carrier: quarantined asset_rfq_swap row <id>, pinned and never replayed: carrier attempt phase '<phase>' is unknown
+```
+
+The row's `carrier_attempt` names a phase this build does not know, most
+likely one a newer build wrote before a rollback. Its `snapshot.inputs` are
+still read, so every boot pins them again, nothing replays the fill to the
+Taxi, and each sweep of a `filling` row logs `asset rfq <id> failed: carrier
+attempt phase '<phase>' is unknown` and changes nothing.
+
+1. Run the build that wrote that phase, which can read it.
+2. If none can run, do steps 1 and 2 of the procedure above before any edit
+   to the store: record whether, and by what, each outpoint under
+   `snapshot.inputs` is spent on arkd's indexer, then check the deposit.
+3. A spent input costs nothing pinned. An unspent one stays out of coin
+   selection: push nothing, and report the row id with what step 2 found.
+   Changing the row's `state` releases nothing: boot selects these rows by
+   the attempt's phase, not the row's state, and pins their inputs again.
+
 ## Verifying a deployment
 
 ```
@@ -1794,8 +1893,25 @@ internally anyway.
 ```bash
 # steps 1-5 of the LND walkthrough above (stack + lightning profile, cert/macaroon
 # extraction, fund AND SETTLE the Arkade wallet), then:
-pnpm test:e2e
+pnpm test:e2e --exclude '**/asset*.e2e.test.ts'
 ```
+
+Every `asset*.e2e.test.ts` needs an asset this stack never mints — in
+`assetRfqCarrierConflict.e2e.test.ts` the setup says so and stops — so the
+command above leaves them all out. Run those as the `asset` group of
+`.github/e2e-groups.json`, which mints `ARFQ` and brings arkade-regtest's Nostr
+relay up for the two-party RFQ.
+
+`assetRfqTaxi.e2e.test.ts` needs a funded Taxi besides, so it has a `taxi` group
+to itself. To run it, stand that group up as `.github/workflows/e2e.yml` does:
+build `arkade-taxi:regtest` from its `taxiRef`; start arkade-regtest at its
+`regtestRef` with `--env .env.taxi`, `ARKD_SESSION_DURATION=10` and profiles
+`emulator,nostr,taxi`; `pnpm build`, because both scripts below import
+`packages/solver-app/dist/config.js` and the test spawns
+`packages/solver-app/dist/cli.js`; then mint with
+`scripts/regtest-mint-asset.mjs 1000000 ARFQ`, then `scripts/regtest-settle.mjs`.
+Then run `pnpm test:e2e assetRfqTaxi`.
+`TAXI_URL` and `TAXI_ADMIN_URL` default to `http://localhost:8080` and `:8081`.
 
 `pnpm test` is `vitest run --exclude test/e2e`, so the unit suite is unaffected
 by anything here. `.github/workflows/e2e.yml` stands its own arkade-regtest stack
