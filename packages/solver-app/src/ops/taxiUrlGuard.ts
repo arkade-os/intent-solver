@@ -58,14 +58,14 @@ const expandIPv6 = (bare: string): string[] => {
 const isPrivateIPv6 = (bare: string): boolean => {
   const hextets = expandIPv6(bare)
   const full = hextets.join(':')
+  if (EMBEDDED_V4_PREFIXES.some((prefix) => full.startsWith(prefix))) {
+    const [hi = 0, lo = 0] = hextets.slice(6).map((hextet) => parseInt(hextet, 16))
+    return isPrivateIPv4([hi >> 8, hi & 0xff, lo >> 8, lo & 0xff])
+  }
   const first = parseInt(hextets[0] ?? '0', 16)
-  if ((first & 0xfe00) === 0xfc00) return true // fc00::/7
-  if ((first & 0xffc0) === 0xfe80) return true // fe80::/10
-  if ((first & 0xffc0) === 0xfec0) return true // fec0::/10
-  if (full.startsWith('64:ff9b:1:') || full.startsWith('2002:') || full.startsWith('2001:0:')) return true
-  if (!EMBEDDED_V4_PREFIXES.some((prefix) => full.startsWith(prefix))) return false
-  const [hi = 0, lo = 0] = hextets.slice(6).map((hextet) => parseInt(hextet, 16))
-  return isPrivateIPv4([hi >> 8, hi & 0xff, lo >> 8, lo & 0xff])
+  if ((first & 0xe000) !== 0x2000) return true // only 2000::/3 is global unicast
+  if (full.startsWith('2001:0:') || full.startsWith('2001:db8:') || full.startsWith('2002:')) return true
+  return first === 0x3fff && parseInt(hextets[1] ?? '0', 16) < 0x1000 // 3fff::/20, documentation
 }
 
 const isPrivate = (host: string): boolean => {

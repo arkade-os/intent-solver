@@ -64,6 +64,11 @@ describe('a request-named Taxi URL', () => {
     'http://[64:ff9b:1::a00:1]',
     'http://[2002:a00:1::]',
     'http://[2001::1]',
+    'http://[2001:db8::1]',
+    'http://[3fff::1]',
+    'http://[3fff:fff::1]',
+    'http://[ff02::1]',
+    'http://[4000::1]',
     'http://taxi',
     'http://taxi.internal',
     'http://taxi.local.',
@@ -81,6 +86,10 @@ describe('a request-named Taxi URL', () => {
       expect(normalizeTaxiUrl(`http://${address}`, regtest)).toBe(`http://${address}`)
     },
   )
+
+  it.each(['2606:4700:4700::1111', '3fff:1000::1'])('admits the global unicast host %s', (address) => {
+    expect(normalizeTaxiUrl(`http://[${address}]`, regtest)).toBe(`http://[${address}]`)
+  })
 })
 
 describe('the address a Taxi host resolves to', () => {
@@ -111,6 +120,20 @@ describe('the address a Taxi host resolves to', () => {
     )
     await expect(publicTaxiAddress('taxi.example.com', resolver({ address: admitted, family: 4 }))).resolves.toEqual([
       { address: admitted, family: 4 },
+    ])
+  })
+
+  it.each([
+    ['2001:db8::1', '2606:4700:4700::1111'],
+    ['3fff::1', '3fff:1000::1'],
+    ['ff02::1', '2a00:1450:4001::1'],
+    ['4000::1', '2001:4860:4860::8888'],
+  ])('refuses the non-global answer %s and keeps the global %s', async (refused, admitted) => {
+    await expect(publicTaxiAddress('taxi.example.com', resolver({ address: refused, family: 6 }))).rejects.toThrow(
+      'private address',
+    )
+    await expect(publicTaxiAddress('taxi.example.com', resolver({ address: admitted, family: 6 }))).resolves.toEqual([
+      { address: admitted, family: 6 },
     ])
   })
 
