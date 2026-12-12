@@ -826,8 +826,9 @@ export class AssetRfqSwapService {
       await this.deps.store.fail(row.id, 'funded', `not filled: ${decision.reason}`)
       return
     }
-    // Nothing is spent against a journal that could not be read, and `validUntil` ends the waiting.
-    if (unsent === null) return
+    // A WAIT, not a retry: `prepare` refuses while the journal owes this row its latch, and a claim
+    // would re-point the row off the owed outpoint. Unreadable waits too; `validUntil` ends either.
+    if (unsent !== false) return
 
     // AFTER the fill decision, BEFORE the CAS. The TO leg is what the solver pays,
     // and `decision.fill` is false past `validUntil`, so a hold still terminates.

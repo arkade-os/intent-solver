@@ -903,6 +903,61 @@ describe('a fill the float cannot fund yet', () => {
     })
   })
 
+  it('waits out an attempt that owes this row, rather than claiming the row and deferring it', async () => {
+    let owed = true
+    const deferred: string[] = []
+    const settle = vi.fn(async () => {
+      if (owed) throw busy()
+      return 'fa'.repeat(32)
+    })
+    const { service, store } = await funded({
+      settle,
+      unsentDirectFill: async () => owed,
+      onDeferred: (id) => void deferred.push(id),
+    })
+    await service.tick('swap-1')
+    expect(settle).not.toHaveBeenCalled()
+    expect(deferred).toEqual([])
+    expect(await store.get('swap-1')).toMatchObject({
+      state: 'funded',
+      fillPhase: null,
+      depositTxid: deposit().txid,
+      depositVout: 0,
+      failureReason: null,
+    })
+    owed = false
+    await service.tick('swap-1')
+    expect(await store.get('swap-1')).toMatchObject({ state: 'filled', fillTxid: 'fa'.repeat(32) })
+  })
+
+  it('keeps the outpoint the owed attempt holds, rather than re-pointing the row at a larger deposit', async () => {
+    const first = deposit({ txid: 'aa'.repeat(32) })
+    let live = first
+    const settle = vi.fn(async () => {
+      throw busy()
+    })
+    const { service, store } = await funded({
+      depositAt: async () => live,
+      settle,
+      unsentDirectFill: async (proof) => proof.depositTxid === first.txid && proof.depositVout === first.vout,
+    })
+    live = deposit({ txid: 'bb'.repeat(32), vout: 3, sats: 200_000_000n })
+    await service.tick('swap-1')
+    expect(await store.get('swap-1')).toMatchObject({
+      state: 'funded',
+      depositTxid: first.txid,
+      depositVout: first.vout,
+    })
+    expect(settle).not.toHaveBeenCalled()
+  })
+
+  it('refuses a lapsed quote the journal still owes an attempt for', async () => {
+    const { service, store, tick } = await funded({ unsentDirectFill: async () => true })
+    tick(1_031)
+    await service.tick('swap-1')
+    expect(await store.get('swap-1')).toMatchObject({ state: 'refused', failureReason: 'not filled: quote_expired' })
+  })
+
   const unreadableJournal = async () => {
     throw new Error('the direct-fill journal could not be read')
   }
