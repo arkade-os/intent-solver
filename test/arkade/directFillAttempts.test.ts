@@ -260,6 +260,52 @@ describe('durable direct-fill attempts', () => {
     expect((await store.list()).map((attempt) => attempt.funding)).toEqual([other])
   })
 
+  it('keeps the replacement pin a retry installed while a listing was reading the row it replaced', async () => {
+    const { db } = database()
+    let reached: (() => void) | undefined
+    let resume: (() => void) | undefined
+    const atRow = new Promise<void>((signal) => {
+      reached = signal
+    })
+    const held = new Promise<void>((signal) => {
+      resume = signal
+    })
+    let holdNext = false
+    // Reads the row FIRST, then waits: a listing suspended before its read would see the replacement.
+    const faulty: SQLExecutor = {
+      ...db,
+      get: async <T>(sql: string, params?: unknown[]): Promise<T | undefined> => {
+        const result = await db.get<T>(sql, params)
+        if (holdNext && sql.startsWith('SELECT')) {
+          holdNext = false
+          reached!()
+          await held
+        }
+        return result
+      },
+    }
+    const pins = createReservationLedger()
+    const store = await DirectFillAttempts.open(faulty, pins, 'wallet', script)
+    const prepared = await store.prepare(input)
+    store.finishInvocation(prepared.key)
+    const abandoned: DirectFillAttempt = { ...prepared, phase: 'abandoned' }
+    const closer = await DirectFillAttempts.open(db, createReservationLedger(), 'wallet', script)
+    expect(await closer.change(prepared, abandoned)).toBe(true)
+    expect(await closer.acknowledge(abandoned)).toBe(true)
+    holdNext = true
+    const listing = store.list()
+    await atRow
+    const other = [{ ...funding[0]!, txid: '03'.repeat(32) }]
+    const retried = await store.prepare({ ...input, funding: other })
+    resume!()
+    expect(await listing).toEqual([retried])
+    expect(pins.reserved()).toEqual(new Set([`${other[0]!.txid}:0`]))
+    const closed: DirectFillAttempt = { ...retried, phase: 'abandoned' }
+    expect(await store.change(retried, closed)).toBe(true)
+    expect(await store.acknowledge(closed)).toBe(true)
+    expect(pins.reserved()).toEqual(new Set())
+  })
+
   it('records a submission arkd refused as rejected, keeping its graph, and frees the parent to retry', async () => {
     const { db } = database()
     const pins = createReservationLedger()

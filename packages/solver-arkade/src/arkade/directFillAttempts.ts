@@ -198,6 +198,7 @@ export class DirectFillAttempts {
   async list(): Promise<DirectFillAttempt[]> {
     for (const [key, release] of this.pins) {
       const row = await this.db.get<AttemptRow>('SELECT * FROM direct_fill_attempt WHERE id = ?', [key])
+      if (this.pins.get(key) !== release) continue
       if (!row) throw new Error(`direct fill ${key} pinned journal row vanished`)
       if (row.acknowledged !== 1) continue
       // NOT the column alone: a damaged row keeps its pin, and the scan below never reads this one.
