@@ -588,6 +588,37 @@ describe('the direct-fill journal around a fill', () => {
     expect(context.reservations.reserved().size).toBe(0)
   })
 
+  it('sends a latch that committed, though its own read-back and the next one both failed', async () => {
+    const at = deposit()
+    const context = ctx([fundingCoin(80_000)])
+    const get = wallet.db.get.bind(wallet.db)
+    let failing = 0
+    vi.spyOn(wallet.db, 'get').mockImplementation(async (sql, params) => {
+      if (sql.startsWith('SELECT * FROM direct_fill_attempt') && failing > 0) {
+        failing -= 1
+        throw new Error('database is locked')
+      }
+      const row = await get(sql, params)
+      // The CAS's own read-back, then the first in the catch: the latch is durable under both.
+      if (sql.startsWith('UPDATE direct_fill_attempt') && String(params?.[0]).includes('"phase":"submitting"')) {
+        failing = 2
+      }
+      return row
+    })
+
+    const txid = await fulfillOffer(context, 'http://emulator.test', offer(), at)
+
+    expect(state.emulatorSubmits).toBe(1)
+    expect(failing).toBe(0)
+    expect(txid).toBe(Transaction.fromPSBT(base64.decode(state.arkTx!)).id)
+    expect(await directFills.read(`standalone:${at.txid}:${at.vout}`)).toMatchObject({
+      phase: 'settled',
+      outcomeTxid: txid,
+      acknowledged: true,
+    })
+    expect(context.reservations.reserved().size).toBe(0)
+  })
+
   it('sends nothing, retryably, when the journal row cannot be written', async () => {
     const at = deposit()
     const context = ctx([fundingCoin(80_000)])

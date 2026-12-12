@@ -301,16 +301,24 @@ export const fulfillOffer = async (
     validateDirectFillGraph(graph, [prepared.deposit, ...prepared.funding])
     const submitting: DirectFillAttempt = { ...prepared, phase: 'submitting', graph }
     const committed = await ctx.directFills.change(prepared, submitting).catch(async (error: unknown) => {
-      // A throw cannot say whether the UPDATE landed; only these read-backs of the exact row can.
-      if (await landed(ctx, submitting)) return true
-      if (!(await landed(ctx, prepared))) throw error
-      // Still `prepared`: nothing was sent, and the latch landed, so `selecting`'s matches no row.
-      throw new OfferSubmitRejectedError(
-        `the fill of ${outpoint} could not be journalled; nothing was submitted`,
-        [],
-        false,
-        { cause: error },
-      )
+      // A throw cannot say whether the UPDATE landed; only these read-backs of the exact row can, and
+      // EITHER row may be the one a read-back shows: a read that fails, or shows a third row, proves nothing.
+      const sent = JSON.stringify(submitting)
+      const unsent = JSON.stringify(prepared)
+      for (let read = 0; read < 2; read += 1) {
+        const stored = JSON.stringify(await ctx.directFills.read(prepared.key).catch(() => undefined))
+        if (stored === sent) return true
+        // Still `prepared`: nothing was sent, and the latch landed, so `selecting`'s matches no row.
+        if (stored === unsent) {
+          throw new OfferSubmitRejectedError(
+            `the fill of ${outpoint} could not be journalled; nothing was submitted`,
+            [],
+            false,
+            { cause: error },
+          )
+        }
+      }
+      throw error
     })
     if (!committed) {
       throw new OfferSubmitRejectedError(
