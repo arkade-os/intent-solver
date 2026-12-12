@@ -563,10 +563,13 @@ export class EvmSendSwapService {
           const collateral = await this.eligibleCollateral(current, await this.deps.timelockHeight())
           if (totalValue(collateral) < current.amountSats) return false
           if (this.now() >= current.validUntil) return true
-          const stipend = current.claimGasWei === undefined ? 0n : BigInt(current.claimGasWei)
+          const stipend =
+            current.claimGasWei !== undefined && /^[1-9]\d{0,77}$/.test(current.claimGasWei)
+              ? BigInt(current.claimGasWei)
+              : 0n
           if (
             current.claimGasWei !== undefined &&
-            (stipend <= 0n ||
+            (stipend === 0n ||
               stipend >= 1n << 256n ||
               this.deps.payoutFunding !== undefined ||
               hex.encode(this.deps.lockFor(current).refundAddress) !== hex.encode(this.deps.solverEvmAddress))

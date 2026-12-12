@@ -1634,6 +1634,11 @@ that shape from another contract, and the indexed topic is attacker-chosen — s
 the observer MUST verify `sha256(preimage)` against the hash it locked against
 before acting on it.
 
+**Client migration.** In both EVM directions, `profile.evm_contract_address`
+now includes the `0x` prefix. Remove any unconditional prefix added by the
+client. For older solvers, add `0x` only to a bare string of exactly 40 hex
+digits. Validate the resulting address against the expected deployment.
+
 **Gas and settlement.** The client funds a single refundable Arkade covenant
 for exactly `from_amount` on a send. There is no separate payment to the
 solver. Setting `rails.evm.<chain>.gasTokenSats` to a positive integer adds
@@ -1681,6 +1686,11 @@ allowance and lock, signs the five-argument claim and broadcasts it directly.
 The solver watches for the verified claim to learn the secret. Never send
 the secret privately to the solver. As with ordinary HTLCs, broadcasting
 can disclose the secret even if the transaction fails to confirm.
+
+**Signer rotation.** Pause new quotes and drain outstanding swaps before
+rotating the solver's EVM signer. If the signer has changed since the quote,
+the solver refuses a pending sponsored lock before approval. Keep the original
+signer available for refunds of existing locks.
 
 **Solver risk.** The native allowance is spendable as soon as the token
 lock lands. The customer can keep it on abandonment. The operator should

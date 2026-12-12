@@ -303,6 +303,22 @@ describe('direct claim funding', () => {
     }
   })
 
+  it.each(['invalid', '0x10', '0', String(1n << 256n)])(
+    'refuses invalid persisted claim gas %s',
+    async (claimGasWei) => {
+      const store = await EvmSendSwapStore.open(':memory:', () => NOW)
+      try {
+        await store.insertQuote({ ...pricedQuote, claimGasWei }, 5320)
+        const { service, deps } = await build({ store, lockFor: payoutLockForQuote, solverEvmAddress: signedBy })
+        expect((await service.tick('swap-1')).state).toBe('refused')
+        expect(deps.evm.allowance).not.toHaveBeenCalled()
+        expect(deps.broadcast).not.toHaveBeenCalled()
+      } finally {
+        await store.close()
+      }
+    },
+  )
+
   it.each(['missing collateral', 'wrong refund key', 'missing stipend', 'value on approval'] as const)(
     'sends nothing on %s',
     async (why) => {
