@@ -461,8 +461,7 @@ describe('disabling the EVM send corridor', () => {
     }
   })
 
-  // Both throw after the cadence starts: the first was drained without being aborted, the second
-  // was not drained at all, since the loop's own `finally` had not opened yet.
+  // Both throw after the sweep cadence has started.
   it.each(['corridor recovery', 'the lockup watcher'])('aborts and drains the sweep when %s throws', async (step) => {
     vi.useFakeTimers()
     vi.setSystemTime(1_800_000_000_000)
