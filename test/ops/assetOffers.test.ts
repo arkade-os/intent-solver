@@ -721,6 +721,26 @@ describe('tickAll recovers a row a restart left filling', () => {
     expect(errors.map((entry) => entry.id)).toEqual(['fill-1', 'fill-2'])
   })
 
+  it('defers the same rows when reporting the probe failure throws too', async () => {
+    const unsentDirectFill = vi.fn(async (proof: DirectFillParentProof) => {
+      if (proof.id === 'fill-3') return false
+      throw new Error(`invalid direct fill journal row offer:${proof.id}`)
+    })
+    const onError = vi.fn((_id: string, _error: unknown): void => {
+      throw new Error('reporter down')
+    })
+    const { store, service, settle } = await crashed('submitting', { unsentDirectFill, onError })
+    expect(await service.consider({ ...found, txid: 'b'.repeat(64) })).toEqual({ fill: true, id: 'fill-2' })
+    expect(await service.consider({ ...found, txid: 'c'.repeat(64) })).toEqual({ fill: true, id: 'fill-3' })
+
+    expect(await service.tickAll()).toBe(1)
+    expect(settle).toHaveBeenCalledTimes(1)
+    expect(await store.findById('fill-1')).toMatchObject({ state: 'filling', fillPhase: 'submitting' })
+    expect(await store.findById('fill-2')).toMatchObject({ state: 'fillable', fillPhase: null, failureReason: null })
+    expect(await store.findById('fill-3')).toMatchObject({ state: 'filled', fillTxid: '0xfill' })
+    expect(onError.mock.calls.map(([id]) => id)).toEqual(['fill-1', 'fill-2'])
+  })
+
   it('parks a submitting row the journal owes nothing, reporting it once', async () => {
     const unsentDirectFill = vi.fn(async () => false)
     const { store, service, errors } = await crashed('submitting', { unsentDirectFill })

@@ -550,12 +550,14 @@ export class AssetOfferService {
     return filled
   }
 
-  /** An injected probe may be synchronous, and its throw would otherwise abandon the whole sweep. */
+  /** An injected probe or reporter may throw synchronously, which would otherwise abandon the whole sweep. */
   private async journalOwes(row: OfferFillRow): Promise<boolean> {
     try {
       return (await this.deps.unsentDirectFill?.(directFillProofOf(row))) ?? false
     } catch (error) {
-      this.deps.onError?.(row.id, error)
+      try {
+        this.deps.onError?.(row.id, error)
+      } catch {}
       return true
     }
   }
