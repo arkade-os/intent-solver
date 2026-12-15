@@ -546,7 +546,15 @@ describe('durable direct-fill attempts', () => {
     )
   })
 
-  it('sweeps the healthy attempts beside a row the validation refuses, and reports it', async () => {
+  it.each([
+    ['reports it', () => {}],
+    [
+      'keeps sweeping when reporting it throws',
+      () => {
+        throw new Error('reporter down')
+      },
+    ],
+  ])('sweeps the healthy attempts beside a row the validation refuses, and %s', async (_, report) => {
     const { db } = database()
     const store = await DirectFillAttempts.open(db, createReservationLedger(), 'wallet', script)
     await store.prepare(input)
@@ -556,7 +564,7 @@ describe('durable direct-fill attempts', () => {
     const reopened = await DirectFillAttempts.open(db, pins, 'wallet', script)
     await reopened.prepare({ ...second, deposit: { ...deposit, vout: 7 } })
     reopened.finishInvocation('rfq:healthy')
-    const onError = vi.fn()
+    const onError = vi.fn(report)
     await recoveryFor(reopened, undefined, onError).sweep()
     expect((await reopened.read('rfq:healthy'))?.phase).toBe('abandoned')
     expect(onError).toHaveBeenCalledWith('offer:row', new Error(`invalid direct fill journal row offer:row`))

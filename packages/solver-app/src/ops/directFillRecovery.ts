@@ -86,6 +86,11 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
   const unfinalizable = new Map<string, { recheckAt: number; error: string }>()
   const errors = new Map<string, string>()
   let running: Promise<void> | undefined
+  const report = (key: string, error: unknown): void => {
+    try {
+      deps.onError?.(key, error)
+    } catch {}
+  }
 
   const timeoutMs = deps.arkTimeoutMs ?? DIRECT_FILL_ARK_TIMEOUT_MS
   const bounded = <T>(call: string, work: Promise<T>): Promise<T> => deadlined(timeoutMs, call, work)
@@ -129,7 +134,7 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
       return finalized
     } catch (error) {
       if (!(error instanceof DirectFillUnfinalizableError)) throw error
-      if (pending === undefined) deps.onError?.(attempt.key, error)
+      if (pending === undefined) report(attempt.key, error)
       unfinalizable.set(attempt.key, {
         recheckAt: now() + DIRECT_FILL_UNFINALIZABLE_RECHECK_SECONDS,
         error: messageOf(error),
@@ -270,7 +275,7 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
         // Reported every pass, never swept: only a human resolves these, and the pins hold meanwhile.
         for (const [id, reason] of deps.attempts.invalid()) {
           errors.set(id, reason)
-          deps.onError?.(id, new Error(reason))
+          report(id, new Error(reason))
         }
         // A resolved row frees its key for a retry, so an entry left behind would be read as the successor's.
         const unresolved = new Set([...attempts.map((attempt) => attempt.key), ...deps.attempts.invalid().keys()])
@@ -289,7 +294,7 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
             deps.backoff?.clear(attempt.key)
           } catch (error) {
             errors.set(attempt.key, messageOf(error))
-            deps.onError?.(attempt.key, error)
+            report(attempt.key, error)
           }
         }
       })().finally(() => {
