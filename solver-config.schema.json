@@ -334,6 +334,12 @@
         "url": {
           "type": "string"
         },
+        "urls": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "protocol": {
           "type": "string"
         },

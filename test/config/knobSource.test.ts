@@ -27,9 +27,17 @@ describe('configFromKnobs', () => {
   })
 
   it('carries the name and card relays that card.ts used to read itself', () => {
-    const config = configFromKnobs({ ...minimalRegtestKnobs, SOLVER_NAME: 'x', SOLVER_CARD_RELAYS: 'wss://a, wss://b' })
+    const config = configFromKnobs({
+      ...minimalRegtestKnobs,
+      SOLVER_NAME: 'x',
+      SOLVER_CARD_RELAYS: 'wss://a, wss://b',
+      RELAY_URL: 'wss://primary',
+      RELAY_URLS: 'wss://secondary, wss://primary',
+    })
     expect(config.solverName).toBe('x')
     expect(config.cardRelays).toEqual(['wss://a', 'wss://b'])
+    expect(config.relayUrls).toEqual(['wss://primary', 'wss://secondary'])
+    expect(config.relayUrl).toBe('wss://primary')
   })
 
   it.each(['ln*solver', 'ln_solver', 'ln`solver', 'ln~solver', 'ln\nsolver'])(
@@ -52,6 +60,7 @@ describe('configFromKnobs', () => {
     const config = configFromKnobs(minimalRegtestKnobs)
     expect(config.solverName).toBeNull()
     expect(config.cardRelays).toEqual([])
+    expect(config.relayUrls).toEqual([])
   })
 
   it('turns latency diagnostics on only for 1', () => {

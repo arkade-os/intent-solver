@@ -39,6 +39,8 @@ const baseConfig = {
     'arkade:BTC->onchain:BTC': true,
   },
   adminRestartEnabled: true,
+  relayUrl: null,
+  relayUrls: [],
   assetCarrierPricing: false,
   offerChargesDeliveredCarrier: false,
   offerMarkets: [],
