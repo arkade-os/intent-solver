@@ -96,8 +96,7 @@ describe('AssetRfqRequest', () => {
   })
 
   it('leaves the profile alone when no carrier is named', () => {
-    const parsed = AssetRfqRequest.safeParse(request())
-    expect(parsed.success && parsed.data.profile).not.toHaveProperty('carrier')
+    expect(AssetRfqRequest.parse(request()).profile).not.toHaveProperty('carrier')
   })
 
   it.each([
