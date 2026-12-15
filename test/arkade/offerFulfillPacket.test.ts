@@ -41,7 +41,6 @@ const state = vi.hoisted(() => ({
   /** Whether the indexer shows the last accepted fill yet. */
   finalized: true,
   serverSecret: new Uint8Array(32).fill(0x11),
-  /** What arkd does with a submission: refuse it, or co-sign it with or without its reply arriving. */
   arkd: 'refuse' as 'refuse' | 'accept' | 'lost',
   arkdCheckpoints: [] as string[],
   pending: undefined as { arkTxid: string; finalArkTx: string; signedCheckpointTxs: string[] } | undefined,

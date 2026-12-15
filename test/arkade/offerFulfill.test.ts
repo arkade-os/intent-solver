@@ -296,11 +296,9 @@ describe('a fill whose journal write fails around the send', () => {
     }
   }
 
-  /** Whether the injected journal failure loses the write or only its read-back. */
   type Fault = 'uncommitted' | 'committed' | false
   const PARENT_ID = 'offer-fill-1'
 
-  /** The parent an offer fill is journalled under, latched through its own store. */
   const latchedParent = async () => {
     const driver = betterSqliteDriver(':memory:')
     onTestFinished(() => void driver.close())

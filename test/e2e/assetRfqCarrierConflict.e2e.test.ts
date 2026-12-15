@@ -1,8 +1,7 @@
 /**
- * E2E — cancel-by-conflict against a real arkd: a `submitting` attempt past both deadlines
- * spends its pinned coins back to the solver, and its pin is freed only once the conflict's `txid:0` is
- * indexed. No Taxi runs here, so the attempt is seeded from real wallet coins; the clock is injected.
- * Needs arkd, the emulator, spendable sats and a minted asset. Run: `pnpm test:e2e assetRfqCarrierConflict`.
+ * E2E — cancel-by-conflict against a real arkd. No Taxi runs here, so the attempt is seeded from real wallet
+ * coins; the clock is injected. Needs arkd, the emulator, spendable sats and a minted asset.
+ * Run: `pnpm test:e2e assetRfqCarrierConflict`.
  */
 
 import { randomBytes, randomInt } from 'node:crypto'
@@ -138,7 +137,6 @@ const fillOver = (coin: CarrierCoin) => {
   return { depositTxid, graph: { id, ark_tx: arkTx, checkpoints, input_owners: inputOwners } }
 }
 
-/** A receiver-paid row `filling`, its attempt `submitting` over `coin`, and the coin pinned as settle pins it. */
 const seed = async (coin: CarrierCoin) => {
   const store = await AssetRfqSwapStore.open(join(dir, `conflict-${randomBytes(6).toString('hex')}.sqlite`))
   const id = `conflict-${randomBytes(6).toString('hex')}`
