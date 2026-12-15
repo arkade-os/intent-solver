@@ -76,6 +76,8 @@ export const sqliteExecutor = (path: string): SQLExecutor & { close(): void } =>
   // WAL keeps a reader (the funding watcher) from blocking a writer (the swap
   // state machine) while a swap is mid-flight.
   db.pragma('journal_mode = WAL')
+  // The direct-fill journal lives here too, and NORMAL can lose its last commit on power loss.
+  db.pragma('synchronous = FULL')
   return {
     run: async (sql, params = []) => {
       db.prepare(sql).run(...(params as never[]))
