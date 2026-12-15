@@ -10,9 +10,11 @@
  */
 
 import type { UnilateralDelays } from '@arkade-os/solver-core/core/timelocks.js'
-import type { FundedOutput, LockupSpendEvidence } from './wallet.js'
+import type { ArkadeClaimAttempt, FundedOutput, LockupSpendEvidence } from './wallet.js'
 import type { CovenantScriptRow } from './covenantRow.js'
 import type { SaveUnrolledSpend, UnrolledSpendRecord, UnrolledSpendStep } from './unrolledSpend.js'
+import type { SweptClaimEvidence, SweptClaimJournal } from './sweptClaimEvidence.js'
+import type { SweptClaimCommitment, SweptClaimPrepared, SweptClaimRegistration } from './sweptClaim.js'
 
 /** The Arkade operations the send-side orchestrators need, shaped for injection. */
 export interface ArkadeOps {
@@ -22,6 +24,8 @@ export interface ArkadeOps {
   serverPubkey: string
   /** Emulator pubkey (compressed hex) the refund covenant is built against. */
   emulatorPubkey: string
+  /** A client-named co-signer key other than {@link emulatorPubkey}, or null to refuse. Absent: refuse every such key. */
+  cosignerKeyFor?(requested: string): Promise<string | null>
   /**
    * The provider's own Arkade receiving address, decoded to its pkScript
    * (hex) — where `nonInteractiveClaim` must pay. The same general-purpose
@@ -46,13 +50,30 @@ export interface ArkadeOps {
   lockupSpendEvidence(pkScriptHex: string): Promise<LockupSpendEvidence>
   /** Spend the claim leaf of the script the row describes, revealing the preimage. */
   claim(row: CovenantScriptRow, outputs: FundedOutput[], preimageHex: string): Promise<string>
+  claimDetailed?(
+    row: CovenantScriptRow,
+    outputs: FundedOutput[],
+    preimageHex: string,
+  ): Promise<{ txid: string; inputsActuallySubmitted: FundedOutput[] }>
+  claimJournaled?(
+    row: CovenantScriptRow,
+    outputs: FundedOutput[],
+    preimageHex: string,
+    beforeSubmit: (attempt: ArkadeClaimAttempt) => Promise<void>,
+    retry?: ArkadeClaimAttempt,
+  ): Promise<{ txid: string; inputsActuallySubmitted: FundedOutput[] }>
   /** Finalize our claim arkd accepted without finalizing; its Arkade txid, or null when the lockup's spend is not that. */
-  finalizePendingClaim?(row: CovenantScriptRow, preimageHex: string): Promise<string | null>
+  finalizePendingClaim?(
+    row: CovenantScriptRow,
+    preimageHex: string,
+    expected?: ArkadeClaimAttempt,
+  ): Promise<string | null>
+  hasCompetingClaim?(expected: ArkadeClaimAttempt): Promise<boolean>
   /** Push the covenant refund of the script the row describes. Needs no keys of ours. */
   refund(row: CovenantScriptRow, outputs: FundedOutput[]): Promise<string>
   findLockupOutpoints?(
     pkScriptHex: string,
-  ): Promise<{ txid: string; vout: number; spent: boolean; unrolled: boolean }[]>
+  ): Promise<{ txid: string; vout: number; value?: number; spent: boolean; unrolled: boolean }[]>
   /** The preimage revealed by whatever spent `outpoints`, verified against the hash, or null — lets a claim that landed before a crash be recognised as ours. */
   findClaimPreimage?(
     outpoints: readonly { txid: string; vout: number }[],
@@ -70,14 +91,23 @@ export interface ArkadeOps {
   findSweptLockups?(pkScriptHex: string): Promise<FundedOutput[]>
   /** Through a BATCH, the one shape reaching a swept input; it costs a whole round, so only the operator refunds and the float pass call it. */
   refundSwept?(row: CovenantScriptRow, swept: readonly FundedOutput[]): Promise<string>
+  claimSwept?(
+    row: CovenantScriptRow,
+    swept: readonly FundedOutput[],
+    preimageHex: string,
+    expectedSats: number,
+    onRegistered: (registration: SweptClaimRegistration) => Promise<void>,
+    onCommitmentValidated: (commitment: SweptClaimCommitment) => Promise<void>,
+    onPrepared?: (prepared: SweptClaimPrepared) => Promise<void>,
+  ): Promise<string>
+  verifySweptClaim?(journal: SweptClaimJournal): Promise<SweptClaimEvidence>
+  deleteSweptClaim?(deleteProof: string): Promise<void>
 }
 
 /**
- * Both halves or neither: covclaimd declines a taptree-less output at debug
- * level, before reading the packet, and that reads as a swap that never settled.
+ * The packet and covenant tree travel together so a claimer can reconstruct the spend.
  */
 export interface ClaimPacketStamp {
-  /** covclaimd's three-TLV `ClaimPacket` body, as an Arkade extension packet. */
   packet: Uint8Array
   /** `VtxoScript.encode()` form, for `PSBT_OUT_TAP_TREE`. */
   tapTree: Uint8Array
@@ -95,11 +125,15 @@ export interface ReceiveArkadeOps {
   solverPubkey: string
   serverPubkey: string
   emulatorPubkey: string
+  /** @see ArkadeOps.cosignerKeyFor */
+  cosignerKeyFor?(requested: string): Promise<string | null>
   /** Where the solver's own refund must land — the `refundWithoutReceiver` leaf's destination on this leg. */
   solverRefundPkScript: string
   delays: UnilateralDelays
   /** bech32 prefix for Arkade addresses. */
   hrp: string
+  /** max(dust, vtxoMinAmount): the smallest lockup arkd funds. Left out, the receive quotes check no floor. */
+  minOutputSats?: number
   findLockups(pkScriptHex: string): Promise<FundedOutput[]>
   /**
    * Every outpoint this script has EVER held, spent ones included, with the

@@ -39,11 +39,11 @@
 import {
   evaluateAssetFill,
   parseAssetPair,
-  resolveAssetQuote,
   struckQuotePrice,
   type AssetLeg,
   type AssetQuoteMarket,
 } from '@arkade-os/solver-core/core/assetRfq.js'
+import { decomposeAssetQuote } from '@arkade-os/solver-core/core/pricingPreview.js'
 import type { Price } from '@arkade-os/solver-core/core/priceFeed.js'
 import { nowSeconds } from '@arkade-os/solver-core/util/poll.js'
 import { askApprovalFor, type ApprovalCheck } from '@arkade-os/solver-core/core/approvalGate.js'
@@ -51,7 +51,18 @@ import { capture, unwrap } from '@arkade-os/solver-core/util/capture.js'
 import { createSerialiser, type Serialiser } from '@arkade-os/solver-core/util/serialise.js'
 import { QUOTE_RATE_LIMIT, QUOTE_RATE_WINDOW_SECONDS, RateLimiter } from '@arkade-os/solver-core/core/rateLimit.js'
 import { UniqueConstraintError } from '@arkade-os/solver-core/core/driver.js'
-import { OfferNotSubmittedError, type FulfillOptions } from '@arkade-os/solver-arkade/arkade/offerFulfill.js'
+import {
+  NONCE_RFQ_CONTRACT_VERSIONS,
+  RFQ_ASSET_SWAP_DIRECTED_NONCE_V2,
+  bindsRfqNonce,
+} from '@arkade-os/solver-core/core/rfqContract.js'
+import { hasExactOfferAsset, heldOf } from '@arkade-os/solver-arkade/arkade/offerFill.js'
+import {
+  DEPOSIT_SPENT_REASON,
+  OfferNotSubmittedError,
+  OfferSubmitRejectedError,
+  type FulfillOptions,
+} from '@arkade-os/solver-arkade/arkade/offerFulfill.js'
 import { assetRfqPairFor } from '../wire/assetRfqPayloads.js'
 import { AssetRfqSwapStore, type AssetRfqSwapRow } from '../db/assetRfqSwaps.js'
 
@@ -105,6 +116,9 @@ export interface OfferTerms {
   offerAssetId: AssetLeg
   makerPkScript: string
   makerPublicKey: string
+  rfqId: string
+  /** The co-signer key, x-only. Absent: the derivation's own. */
+  emulatorPubkey?: string
 }
 
 export interface AssetRfqDeps {
@@ -124,13 +138,24 @@ export interface AssetRfqDeps {
   quoteValiditySeconds: number
   /** The chain's dust floor. A rule, unlike the carrier, which is per market. */
   dustSats: bigint
+  /** arkd's smallest fundable output, `max(dust, vtxoMin)`. */
+  minOutputSats?: bigint
   /**
    * The offer covenant this solver will watch, derived from terms it has
    * already fixed. `offerVtxoScript` in the composition root.
    */
-  deriveOffer: (terms: OfferTerms) => { pkScript: string; address: string }
-  /** What is funded at the offer's script, or null while nothing is. */
-  depositAt: (offerPkScript: string, depositLeg: AssetLeg | null) => Promise<ObservedDeposit | null>
+  deriveOffer: (
+    terms: OfferTerms,
+    contractVersion?: string,
+  ) => { pkScript: string; address: string; emulatorPubkey?: string }
+  /** The x-only key to build on for a client-named co-signer key, or null to refuse. Absent: refuse any. */
+  cosignerKey?: (requested: string) => Promise<string | null>
+  /** Finds a live deposit. The optional predicate lets the adapter discard ineligible outpoints before ranking. */
+  depositAt: (
+    offerPkScript: string,
+    depositLeg: AssetLeg,
+    acceptDeposit?: (deposit: ObservedDeposit) => boolean,
+  ) => Promise<ObservedDeposit | null>
   /** Spendable balance per asset id — `available`, never `total`. */
   balance: () => Promise<ReadonlyMap<AssetLeg, bigint>>
   fetchPrice: (feedUrl: string, pricePath: string) => Promise<Price>
@@ -155,8 +180,10 @@ export type AssetRfqQuoteRefusal =
   | 'price_unavailable'
   | 'fee_consumes_swap'
   | 'amount_out_of_range'
+  | 'payout_below_dust'
   | 'insufficient_inventory'
   | 'duplicate_swap'
+  | 'unsupported_emulator_pubkey'
 
 export type AssetRfqQuoteOutcome =
   | { accepted: true; swap: AssetRfqSwapRow; carrierSats: bigint }
@@ -170,17 +197,9 @@ export interface AssetRfqQuoteRequest {
   amountSide: 'from' | 'to'
   makerPkScript: string
   makerPublicKey: string
-}
-
-/** How much of one leg a deposit holds — sats when the leg is BTC. */
-const heldOf = (deposit: ObservedDeposit, leg: AssetLeg): bigint => {
-  if (leg === null) return deposit.sats
-  // Summed rather than found, for the reason `offerFill.ts` gives: nothing says
-  // one output holds the whole balance, and an offer funded by two payments is
-  // still an offer.
-  let held = 0n
-  for (const entry of deposit.assets) if (entry.assetId === leg) held += entry.amount
-  return held
+  /** The negotiated contract version, if any. Absent derives the corridor's baseline. */
+  contractVersion?: string
+  emulatorPubkey?: string
 }
 
 /**
@@ -249,7 +268,15 @@ export class AssetRfqSwapService {
       return {
         accepted: false,
         reason: 'unsupported_pair',
-        detail: `pair ${JSON.stringify(request.pair)} is not an arkade-to-arkade pair with exactly one asset leg`,
+        detail: `pair ${JSON.stringify(request.pair)} must name two distinct Arkade legs`,
+      }
+    }
+    const twoAssets = pair.from !== null && pair.to !== null
+    if (twoAssets && !bindsRfqNonce(request.contractVersion)) {
+      return {
+        accepted: false,
+        reason: 'unsupported_pair',
+        detail: `a two-asset quote requires ${NONCE_RFQ_CONTRACT_VERSIONS.join(' or ')}`,
       }
     }
 
@@ -273,6 +300,12 @@ export class AssetRfqSwapService {
     if (request.requesterKey !== undefined && !this.quoteLimiter.take(request.requesterKey)) {
       return { accepted: false, reason: 'rate_limited' }
     }
+    // v2's leaves name no co-signer key (arkd co-signs `fulfill` on its own), so a named one cannot move the address.
+    const emulatorPubkey =
+      request.emulatorPubkey === undefined || request.contractVersion === RFQ_ASSET_SWAP_DIRECTED_NONCE_V2
+        ? undefined
+        : ((await this.deps.cosignerKey?.(request.emulatorPubkey)) ?? null)
+    if (emulatorPubkey === null) return { accepted: false, reason: 'unsupported_emulator_pubkey' }
 
     const inventoryP = capture(this.deps.balance())
     let feed: Price
@@ -283,8 +316,9 @@ export class AssetRfqSwapService {
       this.deps.onError?.('price', error)
       return { accepted: false, reason: 'price_unavailable', detail: 'the market feed could not be read' }
     }
+    const pricedAt = this.now()
 
-    const resolved = resolveAssetQuote({
+    const resolved = decomposeAssetQuote({
       pair,
       amount: request.amount,
       amountSide: request.amountSide,
@@ -294,6 +328,9 @@ export class AssetRfqSwapService {
       dustSats: this.deps.dustSats,
     })
     if (!resolved.ok) return { accepted: false, reason: resolved.reason }
+    if (pair.to === null && resolved.toAmount < (this.deps.minOutputSats ?? 0n)) {
+      return { accepted: false, reason: 'payout_below_dust' }
+    }
 
     // § 9 permits a quote-time pre-check and does not accept it as sufficient —
     // `tick` runs the same gate again immediately before spending. Quoting a
@@ -304,13 +341,18 @@ export class AssetRfqSwapService {
       return { accepted: false, reason: 'insufficient_inventory' }
     }
 
-    const offer = this.deps.deriveOffer({
-      wantAmount: resolved.toAmount,
-      wantAssetId: pair.to,
-      offerAssetId: pair.from,
-      makerPkScript: request.makerPkScript,
-      makerPublicKey: request.makerPublicKey,
-    })
+    const offer = this.deps.deriveOffer(
+      {
+        wantAmount: resolved.toAmount,
+        wantAssetId: pair.to,
+        offerAssetId: pair.from,
+        makerPkScript: request.makerPkScript,
+        makerPublicKey: request.makerPublicKey,
+        rfqId: request.rfqId,
+        emulatorPubkey,
+      },
+      request.contractVersion,
+    )
 
     try {
       const swap = await this.deps.store.insertQuote({
@@ -321,21 +363,31 @@ export class AssetRfqSwapService {
         pair: assetRfqPairFor(pair.from, pair.to),
         fromAssetId: pair.from,
         fromAmount: resolved.fromAmount,
+        fromDecimals: pair.from === priced.base ? priced.baseDecimals : priced.quoteDecimals,
+        fromFlatFee: resolved.flatFee,
         toAssetId: pair.to,
         toAmount: resolved.toAmount,
+        toDecimals: pair.to === priced.base ? priced.baseDecimals : priced.quoteDecimals,
+        toSpread: resolved.spreadFee,
         makerPkScript: request.makerPkScript,
         makerPublicKey: request.makerPublicKey,
         offerPkScript: offer.pkScript,
         offerAddress: offer.address,
+        emulatorPubkey: offer.emulatorPubkey ?? null,
         solverPubkey: this.deps.solverPubkey,
-        validUntil: this.now() + this.deps.quoteValiditySeconds,
+        validUntil: pricedAt + this.deps.quoteValiditySeconds,
         // The price this quote FIXED — not the feed it was derived from.
         // Against a feed read at fill time it measures how far the market moved
         // while the quote was outstanding; against its own feed it would measure
         // the configured spread and nothing else.
         ...quoteSnapshot({ resolved, market: priced, pair, feed, carrierSats: market.carrierSats }),
+        ...(request.contractVersion === undefined ? {} : { contractVersion: request.contractVersion }),
       })
-      return { accepted: true, swap, carrierSats: market.carrierSats }
+      return {
+        accepted: true,
+        swap,
+        carrierSats: twoAssets ? (this.deps.minOutputSats ?? this.deps.dustSats) : market.carrierSats,
+      }
     } catch (error) {
       // Only the unique indexes mean duplicate — both onchain orchestrators narrow it so.
       if (error instanceof UniqueConstraintError) {
@@ -415,7 +467,7 @@ export class AssetRfqSwapService {
       return
     }
 
-    const deposit = await this.deps.depositAt(row.offerPkScript, row.fromAssetId)
+    const deposit = await this.findDeposit(row)
     if (!deposit || heldOf(deposit, row.fromAssetId) <= 0n) return
     await this.deps.store.transition(row.id, 'quoted', 'funded', {
       deposit_txid: deposit.txid,
@@ -423,15 +475,23 @@ export class AssetRfqSwapService {
     })
   }
 
+  private async findDeposit(row: AssetRfqSwapRow): Promise<ObservedDeposit | null> {
+    const { fromAssetId, fromAmount, toAssetId, offerPkScript } = row
+    if (fromAssetId === null || toAssetId === null) return this.deps.depositAt(offerPkScript, fromAssetId)
+    const acceptDeposit = (deposit: ObservedDeposit) =>
+      (row.state === 'quoted' || (deposit.txid === row.depositTxid && deposit.vout === row.depositVout)) &&
+      hasExactOfferAsset(deposit, fromAssetId, fromAmount)
+    const deposit = await this.deps.depositAt(offerPkScript, fromAssetId, acceptDeposit)
+    // Older adapters can ignore the optional predicate.
+    return deposit && acceptDeposit(deposit) ? deposit : null
+  }
+
   /**
    * A deposit is at the offer's script. Decide, at THIS instant, whether to
    * spend it — § 9's action-time gate.
    */
   private async whenFunded(row: AssetRfqSwapRow): Promise<void> {
-    const [deposit, available] = await Promise.all([
-      this.deps.depositAt(row.offerPkScript, row.fromAssetId),
-      this.deps.balance(),
-    ])
+    const [deposit, available] = await Promise.all([this.findDeposit(row), this.deps.balance()])
     const decision = evaluateAssetFill({
       toAmount: row.toAmount,
       toAssetId: row.toAssetId,
@@ -462,7 +522,14 @@ export class AssetRfqSwapService {
     if (!(await this.deps.store.transition(row.id, 'funded', 'filling', { ...seen, fill_phase: 'selecting' }))) return
     try {
       const txid = await this.deps.settle(await this.deps.store.get(row.id), {
-        markSubmitting: () => this.deps.store.markSubmitting(row.id),
+        // The deadline again at the latch: approval and the settle's own reads come after the decision.
+        // Asked once more after the write, which can wait behind another transaction; nothing is sent yet.
+        markSubmitting: async () => {
+          if (this.now() > row.validUntil || !(await this.deps.store.markSubmitting(row.id))) return false
+          if (this.now() <= row.validUntil) return true
+          await this.deps.store.revertRejectedSubmit(row.id)
+          return false
+        },
       })
       const filled = await this.deps.store.transition(row.id, 'filling', 'filled', { fill_txid: txid })
       // AFTER the transition, never before. A feed read between `settle` and
@@ -476,17 +543,25 @@ export class AssetRfqSwapService {
       // investigation.
       if (filled) await this.recordFillMark(row)
     } catch (error) {
-      // The one shape that is NOT ambiguous: raised above the call that submits,
-      // so the row goes back to `funded` for a later tick. No counter — `validUntil`
-      // already bounds the retrying — and no fill mark, because nothing filled.
+      // The first of the two shapes that are NOT ambiguous: raised above the call
+      // that submits, so the row goes back to `funded` for a later tick. No counter —
+      // `validUntil` already bounds the retrying — and no fill mark, nothing filled.
       if (error instanceof OfferNotSubmittedError) {
         if (await this.deps.store.revertUnsubmitted(row.id)) this.deps.onDeferred?.(row.id, error)
         return
       }
+      // Nothing was submitted, so neither exit leaves exposure: a spent DEPOSIT needs nobody, and
+      // anything else re-selects next tick. A lost CAS means another writer moved the row and reports it.
+      if (error instanceof OfferSubmitRejectedError) {
+        if (error.depositSpent) await this.deps.store.refuseRejectedSubmit(row.id, DEPOSIT_SPENT_REASON)
+        else if (await this.deps.store.revertRejectedSubmit(row.id)) this.deps.onDeferred?.(row.id, error)
+        return
+      }
       // `filling` fails to `stuck`, never to something retryable: the spend may
-      // already have been submitted, and only a human can tell which.
-      this.deps.onError?.(row.id, error)
-      await this.deps.store.fail(row.id, 'filling', error instanceof Error ? error.message : String(error))
+      // already have been submitted, and only a human can tell which. The alert follows the
+      // WRITE, so a tick that lost the CAS says nothing: the writer that parked it reports it.
+      const reason = error instanceof Error ? error.message : String(error)
+      if (await this.deps.store.fail(row.id, 'filling', reason)) this.deps.onError?.(row.id, error)
     }
   }
 

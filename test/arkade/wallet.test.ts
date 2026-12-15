@@ -45,6 +45,7 @@ vi.mock('@arkade-os/sdk', async (importOriginal) => {
 // hoisting semantics.
 const {
   claimSwapScript,
+  claimSwapScriptDetailed,
   finalizePendingClaim,
   finalizePendingRefund,
   refundSwapScript,
@@ -52,6 +53,7 @@ const {
   findClaimPreimage,
   findLockups,
   findLockupOutpoints,
+  hasCompetingClaim,
   lockupProvablySpent,
   lockupSpendEvidence,
   MAX_LOCKUP_SPEND_INPUTS,
@@ -144,11 +146,16 @@ const rebuiltCheckpoint = (psbt: string): Promise<string> => {
 const signerKeys = (tx: Transaction): string[] =>
   (tx.getInput(0).tapScriptSig ?? []).map(([sigKey]) => hex.encode(sigKey.pubKey))
 
+const arkdSigning = (signer: Uint8Array) => ({
+  getInfo: async () => ({ network: 'regtest', signerPubkey: hex.encode(signer), deprecatedSigners: [] }),
+})
+
 const ctx = (virtualTxs: Record<string, string> = { [FUNDING.id]: FUNDING.b64 }): ArkadeContext =>
   ({
     identity: receiverIdentity,
     wallet: {
       serverUnrollScript,
+      arkProvider: arkdSigning(SERVER),
       indexerProvider: {
         getVirtualTxs: vi.fn(async (txids: string[]) => ({
           txs: txids.map((id) => virtualTxs[id]).filter((tx): tx is string => tx !== undefined),
@@ -223,6 +230,44 @@ describe('refundSwapScript', () => {
       /virtual tx/,
     )
     expect(submitTx).not.toHaveBeenCalled()
+  })
+
+  it('goes to arkd, submit then finalize, when arkd holds the co-signer key, current or deprecated, and to the emulator otherwise', async () => {
+    const arkdSubmitTx = vi.fn(async (arkadeTxB64: string, checkpointsB64: string[]) => ({
+      arkTxid: Transaction.fromPSBT(base64.decode(arkadeTxB64)).id,
+      finalArkTx: await cosign(arkadeTxB64),
+      signedCheckpointTxs: await Promise.all(checkpointsB64.map(cosign)),
+    }))
+    const finalizeTx = vi.fn(async (_arkTxid: string, _checkpointsB64: string[]) => undefined)
+    const routed = (signer: Uint8Array, deprecated: Uint8Array[] = []): ArkadeContext => {
+      const base = ctx()
+      const info = {
+        network: 'regtest',
+        signerPubkey: hex.encode(signer),
+        deprecatedSigners: deprecated.map((pubkey) => ({ pubkey: hex.encode(pubkey), cutoffDate: 0n })),
+      }
+      const arkProvider = { getInfo: async () => info, submitTx: arkdSubmitTx, finalizeTx }
+      return { ...base, wallet: { ...base.wallet, arkProvider } } as unknown as ArkadeContext
+    }
+
+    submitTx.mockClear()
+    const txid = await refundSwapScript(routed(EMULATOR), 'http://emulator.test', extendedScript(), FUNDED, DEST)
+    expect(submitTx).not.toHaveBeenCalled()
+    const [finalized, checkpointsB64] = finalizeTx.mock.calls[0]!
+    expect(finalized).toBe(txid)
+    expect(signerKeys(Transaction.fromPSBT(base64.decode(checkpointsB64[0]!)))).toEqual(
+      expect.arrayContaining([hex.encode(SERVER), hex.encode(RECEIVER)]),
+    )
+
+    finalizeTx.mockClear()
+    await refundSwapScript(routed(SERVER, [EMULATOR]), 'http://emulator.test', extendedScript(), FUNDED, DEST)
+    expect(submitTx).not.toHaveBeenCalled()
+    expect(finalizeTx).toHaveBeenCalledOnce()
+
+    arkdSubmitTx.mockClear()
+    await refundSwapScript(routed(SERVER), 'http://emulator.test', extendedScript(), FUNDED, DEST)
+    expect(arkdSubmitTx).not.toHaveBeenCalled()
+    expect(submitTx).toHaveBeenCalledOnce()
   })
 })
 
@@ -493,7 +538,7 @@ describe('a lockup sprayed with outputs anyone could have paid in', () => {
 
   it('claims at most the cap, taking the most valuable outputs', async () => {
     arkadeSubmitTx.mockClear()
-    await claimSwapScript(arkadeCtx(), baseScript(), SPRAYED, PREIMAGE, CLAIM_DEST)
+    const result = await claimSwapScriptDetailed(arkadeCtx(), baseScript(), SPRAYED, PREIMAGE, CLAIM_DEST)
     const [arkadeTxB64, checkpointsB64] = arkadeSubmitTx.mock.calls[0] as [string, string[]]
     const vouts = spentVouts(checkpointsB64)
 
@@ -501,6 +546,8 @@ describe('a lockup sprayed with outputs anyone could have paid in', () => {
     expect(vouts).toContain(0)
     expect(Math.min(...vouts.filter((vout) => vout !== 0))).toBe(6)
     expect(Transaction.fromPSBT(base64.decode(arkadeTxB64)).getOutput(0).amount).toBe(KEPT_TOTAL)
+    expect(result.inputsActuallySubmitted.map(({ vout }) => vout)).toEqual(vouts)
+    expect(result.txid).toBe(Transaction.fromPSBT(base64.decode(arkadeTxB64)).id)
   })
 
   it('refunds without the receiver at most the cap, paying only what it spent', async () => {
@@ -532,10 +579,11 @@ describe('a lockup sprayed with outputs anyone could have paid in', () => {
     const expiring = { txid: FUNDING.id, vout: 0, value: 50_000, expiresAt: Math.floor(Date.now() / 1000) + 60 }
     const healthy = { txid: FUNDING.id, vout: 1, value: 1_000 }
 
-    await claimSwapScript(arkadeCtx(), baseScript(), [expiring, healthy], PREIMAGE, CLAIM_DEST)
+    const result = await claimSwapScriptDetailed(arkadeCtx(), baseScript(), [expiring, healthy], PREIMAGE, CLAIM_DEST)
     const [arkadeTxB64, checkpointsB64] = arkadeSubmitTx.mock.calls[0] as [string, string[]]
     expect(spentVouts(checkpointsB64)).toEqual([1])
     expect(Transaction.fromPSBT(base64.decode(arkadeTxB64)).getOutput(0).amount).toBe(1_000n)
+    expect(result.inputsActuallySubmitted).toEqual([healthy])
 
     await expect(claimSwapScript(arkadeCtx(), baseScript(), [expiring], PREIMAGE, CLAIM_DEST)).rejects.toThrow(/expir/)
   })
@@ -590,6 +638,40 @@ describe('claimSwapScript', () => {
       }
     }
     expect(finalizeTx).not.toHaveBeenCalled()
+  })
+
+  it('can dispatch the saved claim when the ordinary input selection margin has passed', async () => {
+    const started = Date.now()
+    const soon = { ...funded[0]!, expiresAt: Math.floor(started / 1000) + 360 }
+    const inputs = [soon, funded[1]!]
+    const serverSubmit = vi.fn(honestServer)
+    const wallet = claimCtx(serverSubmit)
+    const prepare = vi.fn<NonNullable<Parameters<typeof claimSwapScriptDetailed>[5]>>()
+    prepare.mockRejectedValueOnce(new Error('dispatch interrupted'))
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      await expect(
+        claimSwapScriptDetailed(wallet, baseScript(), inputs, PREIMAGE, DESTINATION, prepare),
+      ).rejects.toThrow('dispatch interrupted')
+      expect(serverSubmit).not.toHaveBeenCalled()
+      const saved = prepare.mock.calls[0]![0]
+      vi.setSystemTime(started + 120_000)
+      await expect(
+        claimSwapScriptDetailed(wallet, baseScript(), inputs, PREIMAGE, DESTINATION, undefined, saved),
+      ).resolves.toEqual({
+        txid: saved.txid,
+        inputsActuallySubmitted: inputs,
+      })
+      await expect(
+        claimSwapScriptDetailed(wallet, baseScript(), inputs, PREIMAGE, DESTINATION, undefined, {
+          ...saved,
+          txid: 'b'.repeat(64),
+        }),
+      ).rejects.toThrow('differs from the recorded attempt')
+      expect(serverSubmit).toHaveBeenCalledOnce()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('finalizes the rebuilt checkpoints, signed and revealing the preimage, on an arkd without one-shot', async () => {
@@ -714,6 +796,52 @@ describe('finalizePendingClaim', () => {
       finalizePendingClaim(pendingCtx('c'.repeat(64)), baseScript(), LOCKUP_SCRIPT, PREIMAGE),
     ).resolves.toBeNull()
     expect(finalizeTx).not.toHaveBeenCalled()
+  })
+})
+
+describe('hasCompetingClaim', () => {
+  const input = FUNDED[0]!
+  const expected = { txid: 'a'.repeat(64), inputs: [input] }
+  const conflict = { ...input, isSpent: true, spentBy: 'b'.repeat(64), arkTxId: 'c'.repeat(64) }
+  const probe = (vtxos: unknown[]) => {
+    const getVtxos = vi.fn(async () => ({ vtxos }))
+    const ctx = { wallet: { indexerProvider: { getVtxos } } } as unknown as ArkadeContext
+    return { ctx, getVtxos }
+  }
+
+  it('only looks up the saved inputs and recognizes another spender', async () => {
+    const { ctx, getVtxos } = probe([conflict])
+    await expect(hasCompetingClaim(ctx, expected)).resolves.toBe(true)
+    expect(getVtxos).toHaveBeenCalledWith(
+      expect.objectContaining({ outpoints: [{ txid: input.txid, vout: input.vout }] }),
+    )
+  })
+
+  it('keeps the existing claim when the indexer read fails', async () => {
+    const { ctx, getVtxos } = probe([])
+    getVtxos.mockRejectedValueOnce(new Error('index unavailable'))
+    await expect(hasCompetingClaim(ctx, expected)).resolves.toBe(false)
+  })
+
+  it('keeps the existing claim when different inputs disagree about its spender', async () => {
+    const second = { ...input, vout: input.vout + 1 }
+    const { ctx } = probe([conflict, { ...conflict, ...second, arkTxId: expected.txid }])
+    await expect(hasCompetingClaim(ctx, { ...expected, inputs: [input, second] })).resolves.toBe(false)
+  })
+
+  it.each(
+    [
+      [],
+      [input],
+      [{ ...conflict, value: input.value + 1 }],
+      [{ ...conflict, vout: input.vout + 1 }],
+      [{ ...conflict, arkTxId: expected.txid.toUpperCase() }],
+      [{ ...conflict, spentBy: '' }],
+      [{ ...conflict, arkTxId: 'unknown' }],
+      [conflict, { ...conflict, arkTxId: expected.txid }],
+    ].map((vtxos) => [vtxos]),
+  )('keeps the existing claim when evidence is incomplete or ambiguous (%j)', async (vtxos) => {
+    await expect(hasCompetingClaim(probe(vtxos!).ctx, expected)).resolves.toBe(false)
   })
 })
 
@@ -1002,6 +1130,22 @@ describe('findClaimPreimage', () => {
     expect(found).toEqual(PREIMAGE)
   })
 
+  it('reads the preimage off the Arkade tx of a claim accepted but never finalized', async () => {
+    // arkd before v0.9.24 stores a two-step claim's checkpoint bare; only the Arkade tx carries `P`.
+    const ARK_TXID = 'f'.repeat(64)
+    const getVtxos = vi.fn(async () => ({
+      vtxos: [{ ...OUTPOINT, value: 50_000, status: {}, isSpent: true, spentBy: SPEND_TXID, arkTxId: ARK_TXID }],
+    }))
+    const ctx = indexerCtx({
+      getVtxos,
+      virtualTxs: {
+        [SPEND_TXID]: buildSpendTxB64({}),
+        [ARK_TXID]: buildSpendTxB64({ spends: { txid: SPEND_TXID, vout: 0 }, conditionWitness: [PREIMAGE] }),
+      },
+    })
+    await expect(findClaimPreimage(ctx, [OUTPOINT], PAYMENT_HASH)).resolves.toEqual(PREIMAGE)
+  })
+
   it('finds the right input by outpoint, not by assuming index 0', async () => {
     const spendTx = buildSpendTxB64({ matchingInputIndex: 2, conditionWitness: [PREIMAGE] })
     const ctx = indexerCtx({ spentBy: SPEND_TXID, virtualTxs: { [SPEND_TXID]: spendTx } })
@@ -1034,9 +1178,6 @@ describe('findClaimPreimage', () => {
   })
 
   it('checks every outpoint given in one batch, mirroring findLockups checking every output', async () => {
-    // Mirrors a multi-output lockup: OUTPOINT is still sitting there unspent,
-    // `other` is the one covclaimd actually claimed. The reader must find the
-    // preimage via `other` rather than stopping after OUTPOINT looks empty.
     const other = { txid: 'd'.repeat(64), vout: 1 }
     const spendTxForOther = buildSpendTxB64({ spends: other, conditionWitness: [PREIMAGE] })
     const getVtxos = vi.fn(async ({ outpoints }: { outpoints: { txid: string; vout: number }[] }) => ({

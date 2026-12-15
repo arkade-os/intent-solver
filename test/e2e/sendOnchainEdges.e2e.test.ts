@@ -33,8 +33,8 @@
  *    non-destructive and instant. Any scenario below that needs a block says so
  *    at the call site — see `support/chain.ts`.
  *
- * PREREQUISITES — as `sendOnchain.e2e.test.ts`: arkd, emulator, boltz-lnd,
- * esplora, a funded AND SETTLED Arkade wallet, and boltz-lnd holding confirmed
+ * PREREQUISITES — as `sendOnchain.e2e.test.ts`: arkd, emulator, lnd-peer,
+ * esplora, a funded AND SETTLED Arkade wallet, and lnd-peer holding confirmed
  * onchain funds. Plus an arkade-regtest checkout to mine from
  * (`ARKADE_REGTEST_DIR`, or cloned beside this repo).
  *
@@ -151,7 +151,7 @@ describe('e2e arkade:BTC->onchain:BTC (send) — refusals, wrong preimages and t
   afterAll(async () => {
     await store?.close()
     await onchain?.close?.()
-    arkade?.close()
+    await arkade?.close()
   })
 
   it('refuses a second live quote for the same payment hash', async () => {

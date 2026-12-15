@@ -63,6 +63,11 @@ describe('the four Arkade seams', () => {
     expect(body()).toContain('deriveOffer: offerScriptFrom(assetRfqDerivation)')
   })
 
+  it('compiles the directed taker from the key the quote names as solver_pubkey', () => {
+    expect(body()).toContain('taker: hex.decode(arkadeOps.providerPubkey)')
+    expect(body()).toMatch(/markets: assetRfqMarkets,\n\s+solverPubkey: arkadeOps\.providerPubkey,/)
+  })
+
   it('gives the derivation and the settle the SAME keys', () => {
     // Two derivations would let the address a client is quoted and the covenant
     // a fill spends drift apart, which strands the deposit.
@@ -73,7 +78,11 @@ describe('the four Arkade seams', () => {
   it('normalises the emulator key to x-only', () => {
     // The emulator advertises a compressed key; the covenant takes 32 bytes, so
     // the raw form quotes an address no client ever derives.
-    expect(body()).toContain('emulatorPubkey: xOnlyPubkey(hex.decode(emulatorInfo.signerPubkey))')
+    expect(body()).toContain('emulatorPubkey: xOnlyPubkey(hex.decode(emulatorPubkey))')
+  })
+
+  it("accepts only the default co-signer key, since fills cannot yet co-sign arkd's", () => {
+    expect(body()).toContain('quoteCosignerKey({ emulatorPubkey: arkadeOps.emulatorPubkey }, requested)')
   })
 
   it('takes the exit closure from the ADVERTISED delay, never the local override', () => {
@@ -95,7 +104,7 @@ describe('the four Arkade seams', () => {
     // An asset deposit rides a uniform dust carrier, so ranking on sats ties a
     // stale carrier against the live one and the indexer's order decides which
     // is recorded — then settle re-measures it and the row sticks.
-    expect(body()).toContain('offerPkScript), depositLeg)')
+    expect(body()).toContain('offerPkScript), depositLeg, acceptDeposit)')
   })
 
   it('wires the spend through the guarded settle port', () => {

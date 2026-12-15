@@ -45,6 +45,7 @@ const row: OnchainSendSwapRow = {
   onchainRefundTxid: null,
   onchainRefundFeeRate: null,
   onchainRefundBroadcastAt: null,
+  fundingConfirmedAt: null,
   onchainRefundPriorTxids: [],
   refundArkTxid: null,
   refundOutcome: null,

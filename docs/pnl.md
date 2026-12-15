@@ -1,7 +1,47 @@
-# Profit and loss
+# Profit and loss and reconciliation
 
 What this solver made, where, and where it went wrong — on the console's **p&l**
 tab and at `GET /api/pnl`.
+
+The **reconciliation** tab answers the wallet question that a P&L cannot:
+what the checkpoint balances were, when they changed, which changes have a
+journal entry, and which intervals have no checkpoint at all. It reads the same
+swap economics as the P&L screen and adds checkpoint history, operator
+withdrawals, and rebalances.
+
+## Plain-language labels
+
+- **Spread kept** is what the solver received minus what it delivered. It
+  includes the quoted fee and the market margin; the swap row does not record
+  those two parts separately.
+- **Fee budget** is the ceiling recorded at quote time. It was never deducted
+  from the result.
+- **Fee paid** is execution cost the rail actually reported. A blank means no
+  rail reported a cost; it does not mean the fee was zero.
+- **After reported fees** is spread minus reported execution fees, but only over
+  the swaps that have both figures. It is not net profit over the whole book.
+- **Balance change** is the difference between checkpoint totals. A positive
+  checkpoint movement is incoming balance, but checkpoints do not record the
+  sender. The page therefore calls it incoming balance, not an external deposit.
+
+## Native asset P&L
+
+Asset quotes keep their fee revenue in the units where it was charged:
+
+- **Input flat fee** is charged in the FROM asset.
+- **Output spread** is earned in the TO asset.
+
+The P&L page and each reconciliation swap row report those amounts by asset. They
+do not convert them to BTC or combine different assets into one headline. A
+USDT/EURT swap can therefore report `+30 USDT` from the input flat fee and
+`+5 EURT` from the output spread as two separate facts.
+
+The split is written with the quote terms, so a later market configuration
+change cannot rewrite it. Rows quoted before this field shipped report no native
+split, so their fee revenue is unknown rather than zero.
+
+The native amounts are gross fee revenue before execution costs. A cost a rail
+actually reported remains separate in the **fee paid** column.
 
 ## Read this first: what is net and what is gross
 
@@ -54,8 +94,8 @@ is a number nobody can stand behind:
   deposit txid, a held-HTLC deadline, or — where no column records the client's
   side — its own lifecycle. Such a row is counted in `openCount`.
 - A realized fill that cannot be priced in sats — a genuine asset-to-asset one —
-  is excluded from the totals and counted in `unpricedCount`, so a stablecoin
-  book never reads as having made nothing.
+  is excluded from the sats totals and counted in `unpricedCount`. Its recorded
+  native fee components remain in `summary.nativePnl` and `record.nativePnl`.
 
 ## What a swap contributes
 
@@ -166,12 +206,12 @@ flat market reads exactly `feeBps` on both legs, but the buying leg is really
 **The zero crossing is exact on both legs at every fee**, which is the part the
 screens actually lean on. On a 30bp market:
 
-| market at fill | mark |
-| --- | --- |
-| +10% | `+1033bp` |
-| flat | `+30bp` |
-| −0.3% | `0bp` — breakeven, the move exactly ate the margin |
-| −1% | `-70bp` |
+| market at fill | mark                                               |
+| -------------- | -------------------------------------------------- |
+| +10%           | `+1033bp`                                          |
+| flat           | `+30bp`                                            |
+| −0.3%          | `0bp` — breakeven, the move exactly ate the margin |
+| −1%            | `-70bp`                                            |
 
 The direction bit (`quote_gives_base`) is what makes it signable: the ratio is
 quote-per-base either way, but paying less quote per base is good when the solver
@@ -182,7 +222,7 @@ The comparison is exact bigint, cross-multiplied — the stored implied price an
 the fill-time observation are carried at their own scales and neither is rescaled
 into the other — and divides once into basis points.
 
-**The fill-time read never blocks a fill.** It runs *after* the `filling ->
+**The fill-time read never blocks a fill.** It runs _after_ the `filling ->
 filled` transition, so a slow feed cannot widen the window in which a crash
 leaves a submitted fill reading `filling` (which `recoverFilling` escalates to
 `stuck`). Every failure — no market, an unreadable feed, a non-positive price —
@@ -239,9 +279,38 @@ scatter back to the swap that made it. The body is capped at 2,000 records with
 `matchedCount` alongside, so a truncated list can never read as the whole set —
 the per-corridor cap bounds each scan, not their concatenation.
 
-Both routes are read-only, like everything on the console but `actions.ts`, and
-both sit behind the same deployment assumption as the rest of this port: no
+`GET /api/reconciliation` returns the full reconciliation view in one read:
+the same swap summary and record list, checkpoint totals with per-rail deltas,
+checkpoint cadence gaps, incomplete samples, journaled operator withdrawals, and
+rebalance transfers. It accepts the same `window`, `since`, `until`, and
+`limit` parameters as `/api/pnl`.
+
+The checkpoint history is bounded to the latest 2,000 samples. When that bound
+truncates a longer window, the response sets `balance.limited` and the console
+says so instead of presenting the visible history as complete.
+
+When a checkpoint exists just before the selected window, it becomes the opening
+baseline so the first in-window delta is complete. `balance.observedFrom` can
+therefore predate `window.since`, and the console labels that case explicitly.
+`balance.windowFullyCovered` separately says whether history reaches back before
+the selected window; `limited` is true only when the 2,000-sample cap caused the
+shortfall.
+
+For backward compatibility, the API keeps `grossSats` and `netSats`; the console
+labels those figures **spread kept** and **after reported fees**.
+
+The reconciliation route is read-only. In particular, an incoming checkpoint
+increase is an observed balance movement, not proof of an external deposit:
+there is no generic deposit journal today.
+
+All three routes are read-only, like everything on the console but `actions.ts`,
+and they sit behind the same deployment assumption as the rest of this port: no
 authentication, a reverse proxy in front. See [runbook.md](./runbook.md).
+
+`GET /api/pnl` carries `summary.nativePnl.assets`, grouped by `assetId`, with
+`inputFlatFee`, `outputSpread`, and `total` as exact atomic-unit strings.
+`summary.nativePnl.recordCount` says how many realized swaps carried a native
+split. The values are never exchange-rate converted.
 
 ## From a terminal
 

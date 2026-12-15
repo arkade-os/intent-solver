@@ -12,8 +12,10 @@
  */
 
 import { z } from 'zod'
+import { RFQ_UNIFIED_HTLC_V1 } from '@arkade-os/solver-core/core/rfqContract.js'
 import type { SendSwapRow } from '../db/swaps.js'
 import { amountSatsOf } from '@arkade-os/solver-core/invoice/decode.js'
+import { isLockupRefusal, LOCKUP_REFUSAL } from '@arkade-os/solver-core/core/clientLockup.js'
 
 // --------------------------------------------------------------------------
 // RFQ v1 — the one and only family (docs/rfq-protocol.md). The pre-RFQ
@@ -37,7 +39,7 @@ export {
   type RfqRefusalError,
   type RfqRefusalErrorCode,
 } from '@arkade-os/solver-core/core/rfqProtocol.js'
-import { RFQ_ID, RFQ_PAIR, AMOUNT_SIDE, RFQ_AMOUNT } from '@arkade-os/solver-core/core/rfqProtocol.js'
+import { RFQ_ID, RFQ_PAIR, AMOUNT_SIDE, RFQ_AMOUNT, EMULATOR_PUBKEY } from '@arkade-os/solver-core/core/rfqProtocol.js'
 
 /**
  * RFQ request for the send profile. Strict per the spec: unknown fields
@@ -63,6 +65,7 @@ export const RfqRequest = z
           .string()
           .length(64)
           .regex(/^[0-9a-f]{64}$/),
+        emulator_pubkey: EMULATOR_PUBKEY,
       })
       .strict(),
   })
@@ -95,6 +98,7 @@ export const rfqQuotePayload = (row: SendSwapRow, validUntil: number, rfqId: str
   valid_until: validUntil,
   refund_locktime: row.refundLocktime,
   profile: {
+    ...(row.contractVersion === RFQ_UNIFIED_HTLC_V1 ? { amount: String(row.amountSats) } : {}),
     payment_hash: row.paymentHash,
     lockup_address: row.lockupAddress,
     refund_without_receiver_delay: row.refundWithoutReceiverDelay,
@@ -115,8 +119,7 @@ export type RfqState =
 
 // The reasons `fail()` stamps on a quoted swap that timed out rather than being
 // declined — the wire-level `expired` refinement of the legacy `refused`.
-const EXPIRY_REASONS =
-  /^(lockup timeout|invoice expired before funding completed|lockup arrived after the funding deadline)/
+const EXPIRY_REASONS = [LOCKUP_REFUSAL.timeout, LOCKUP_REFUSAL.invoiceExpired, LOCKUP_REFUSAL.arrivedLate]
 
 /** Map a row to the RFQ state vocabulary — the § 8 table, in code. */
 export const rfqStateFromRow = (row: SendSwapRow): RfqState => {
@@ -143,7 +146,7 @@ export const rfqStateFromRow = (row: SendSwapRow): RfqState => {
       return 'stuck'
     case 'refused':
       if (row.refundOutcome !== null) return 'refunded'
-      if (row.failureReason !== null && EXPIRY_REASONS.test(row.failureReason)) return 'expired'
+      if (isLockupRefusal(row.failureReason, EXPIRY_REASONS)) return 'expired'
       return 'refused'
   }
 }

@@ -23,6 +23,7 @@ export const TERMINAL_STATES = ['settled', 'refused', 'expired', 'refunded', 'st
 
 export const RFQ_REFUSAL_ERROR_CODES = [
   'amount_side_unsupported',
+  'contract_version_unsupported',
   'exact_out_unsupported',
   'invalid_amount',
   'invalid_payout_address',
@@ -38,6 +39,7 @@ export const RFQ_REFUSAL_ERROR_CODES = [
   'invoice_sub_satoshi_amount',
   'invoice_too_long',
   'invoice_wrong_network',
+  'unsupported_emulator_pubkey',
 ]
 
 const REFUSAL_ERROR_CODES = new Set(RFQ_REFUSAL_ERROR_CODES)

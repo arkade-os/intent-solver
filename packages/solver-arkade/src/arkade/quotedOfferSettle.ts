@@ -10,20 +10,14 @@
  * because a mismatch found afterwards is a spend rather than a refusal.
  *
  * A throw leaves the row `stuck`, which is what a row disagreeing with the chain
- * needs: a human.
+ * needs: a human. Its deposit's own liveness is the exception — a lost race is
+ * no disagreement — so that one is typed. @see OfferNotSubmittedError
  */
-import { hex } from '@scure/base'
 import type { ArkadeContext } from './wallet.js'
-import { fulfillOffer, type FulfillOptions } from './offerFulfill.js'
-import { heldOf } from './offerFill.js'
+import { fulfillOffer, OfferNotSubmittedError, type FulfillOptions } from './offerFulfill.js'
+import { hasExactOfferAsset, heldOf } from './offerFill.js'
 import { liveOfferOutpoints, type OfferOutpoint } from './offerOutpoints.js'
-import {
-  offerFromTerms,
-  offerScriptFrom,
-  xOnlyPubkey,
-  type OfferDerivation,
-  type QuotedOfferTerms,
-} from './offerTerms.js'
+import { offerScriptFrom, type OfferDerivation, type QuotedOfferTerms } from './offerTerms.js'
 
 const assertSafeSats = (sats: bigint): number => {
   if (sats > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error(`deposit of ${sats} sats exceeds a safe integer`)
@@ -32,6 +26,7 @@ const assertSafeSats = (sats: bigint): number => {
 
 /** The negotiated row, structurally. `AssetRfqSwapRow` satisfies it. */
 export interface QuotedOfferIntent {
+  rfqId: string
   offerPkScript: string
   fromAssetId: string | null
   fromAmount: bigint
@@ -41,6 +36,10 @@ export interface QuotedOfferIntent {
   makerPublicKey: string
   depositTxid: string | null
   depositVout: number | null
+  /** The negotiated contract version; null is the baseline, asset-swap-v2. */
+  contractVersion: string | null
+  /** Null on a row quoted before the key was stored: it was derived with the deployment's own. */
+  emulatorPubkey?: string | null
 }
 
 export interface QuotedOfferSettleDeps {
@@ -58,6 +57,8 @@ const termsOf = (intent: QuotedOfferIntent): QuotedOfferTerms => ({
   offerAssetId: intent.fromAssetId,
   makerPkScript: intent.makerPkScript,
   makerPublicKey: intent.makerPublicKey,
+  rfqId: intent.rfqId,
+  emulatorPubkey: intent.emulatorPubkey,
 })
 
 export const quotedOfferSettleFor = (
@@ -66,9 +67,6 @@ export const quotedOfferSettleFor = (
   const outpointsAt = deps.outpointsAt ?? ((pkScript: string) => liveOfferOutpoints(deps.ctx, pkScript))
   const fulfill = deps.fulfill ?? fulfillOffer
   const derive = offerScriptFrom(deps.derivation)
-  // The same normalisation `offerScriptFrom` applies, or the offer handed to
-  // `fulfillOffer` would carry a key the derived script was not compiled from.
-  const emulatorPubkey = xOnlyPubkey(deps.derivation.emulatorPubkey)
 
   return async (intent, options) => {
     if (intent.depositTxid === null || intent.depositVout === null) {
@@ -78,21 +76,30 @@ export const quotedOfferSettleFor = (
     // Derived, never read off the row. The row's terms are what was quoted and
     // its script is what the client was told; if the two have stopped agreeing,
     // spending the row's script would spend a covenant these terms do not open.
-    const derived = derive(termsOf(intent))
+    const derived = derive(termsOf(intent), intent.contractVersion ?? undefined)
     if (derived.pkScript.toLowerCase() !== intent.offerPkScript.toLowerCase()) {
       throw new Error(`the recorded terms derive ${derived.pkScript}, not the offer script ${intent.offerPkScript}`)
     }
 
     const live = await outpointsAt(intent.offerPkScript)
     const deposit = live.find((o) => o.txid === intent.depositTxid && o.vout === intent.depositVout)
+    // ABOVE `fulfill`, so nothing is sent. NOT terminal: one absent read is weaker than arkd's
+    // refusal, and § 9's gate re-reads next tick and ends the row itself when it is really gone.
     if (!deposit) {
-      throw new Error(`${intent.depositTxid}:${intent.depositVout} is no longer live at ${intent.offerPkScript}`)
+      throw new OfferNotSubmittedError(
+        `${intent.depositTxid}:${intent.depositVout} is no longer live at ${intent.offerPkScript}; nothing was submitted`,
+      )
     }
 
     // The outpoint the row was moved to `funded` on, re-measured. Identical
     // terms compile to one address, so a second deposit can land beside this
     // one — spending it against a decision made about the other is the trade
     // this refuses.
+    const { fromAssetId, fromAmount, toAssetId } = intent
+    const twoAssets = fromAssetId !== null && toAssetId !== null
+    if (twoAssets && !hasExactOfferAsset(deposit, fromAssetId, fromAmount)) {
+      throw new Error(`${deposit.txid}:${deposit.vout} does not match the quoted asset deposit`)
+    }
     const held = heldOf(deposit, intent.fromAssetId)
     if (held < intent.fromAmount) {
       throw new Error(
@@ -104,10 +111,8 @@ export const quotedOfferSettleFor = (
     return fulfill(
       deps.ctx,
       deps.emulatorUrl,
-      {
-        ...offerFromTerms(termsOf(intent), emulatorPubkey, deps.derivation.exitDelay),
-        swapPkScript: hex.decode(derived.pkScript),
-      },
+      // The offer the derived script was compiled from, taker included.
+      derived.offer,
       {
         txid: deposit.txid,
         vout: deposit.vout,
@@ -121,7 +126,12 @@ export const quotedOfferSettleFor = (
         // an input that does not exist.
         assetAmount: intent.fromAssetId === null ? undefined : held,
       },
-      options,
+      twoAssets
+        ? {
+            ...options,
+            minAssetOutputSats: deps.ctx.vtxoMinSats > deps.ctx.dustSats ? deps.ctx.vtxoMinSats : deps.ctx.dustSats,
+          }
+        : options,
     )
   }
 }

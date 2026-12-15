@@ -3,7 +3,7 @@
  *
  * `refundSwapScript` is OFFCHAIN and arkd refuses a swept input offchain, so
  * the same `nonInteractiveRefund` leaf is spent as a BATCH INTENT. Three traps
- * shape the layout, each confirmed where it is enforced:
+ * shape the baseline layout, each confirmed where it is enforced:
  *
  *  - vin k is refunded by OUTPUT k: the proof puts a BIP-322 `toSpend` copy at
  *    input 0 and the coins from input 1 (ts-sdk `craftToSignTx`), the emulator
@@ -16,6 +16,9 @@
  *    `arkade.createArkadeBatchHandler`, which submits forfeits unconditionally
  *    (arkd rejects an empty pair) through the emulator, which drops any it did
  *    not sign itself.
+ *
+ * `UnifiedHTLC` differs: its covenant accepts a proof only at vin 1, paying
+ * output 0, so each swept output takes its own intent and the extension goes last.
  *
  * A FEE COIN IS NEEDED because the covenant forces every refund output to be at
  * least its own input, so a lockup contributes nothing to the fee arkd prices.
@@ -56,6 +59,7 @@ import { tapLeafHash } from '@scure/btc-signer/payment.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { base64, hex } from '@scure/base'
 import type { CovenantSwapScript } from './covenant.js'
+import { operatorHolds } from './cosignerKey.js'
 import { offchainInputFeeParams } from './vtxoLifecycle.js'
 import { EMPTY_RAW_WITNESS, type ArkadeContext, type FundedOutput } from './wallet.js'
 
@@ -75,26 +79,49 @@ const priceIntent = (
   estimator: Estimator,
   swept: readonly FundedOutput[],
   refundPkScript: Uint8Array,
+  changePkScript: Uint8Array,
   feeCoin?: { value: number; createdAt: Date; isSwept?: boolean },
 ): bigint => {
-  const script = hex.encode(refundPkScript)
   const inputFee = (params: Parameters<Estimator['evalOffchainInput']>[0]): bigint =>
     BigInt(estimator.evalOffchainInput(params).satoshis)
-  const outputFee = (amount: number): bigint =>
-    BigInt(estimator.evalOffchainOutput({ amount: BigInt(amount), script }).satoshis)
+  const outputFee = (amount: bigint, script: Uint8Array): bigint =>
+    BigInt(estimator.evalOffchainOutput({ amount, script: hex.encode(script) }).satoshis)
 
-  let fee = 0n
-  for (const output of swept) {
-    fee += inputFee(offchainInputFeeParams({ value: output.value, createdAt: new Date(), isSwept: true }))
-    fee += outputFee(output.value)
-  }
-  if (feeCoin) {
-    fee += inputFee(
-      offchainInputFeeParams({ value: feeCoin.value, createdAt: feeCoin.createdAt, isSwept: feeCoin.isSwept }),
+  const base = swept.reduce((sum, output) => {
+    if (/\bbirth\b/.test(estimator.config.offchainInput ?? '') && !output.createdAt) {
+      throw new Error(`swept input ${output.txid}:${output.vout} has no creation time for fee pricing`)
+    }
+    return (
+      sum +
+      inputFee({
+        amount: BigInt(output.value),
+        type: 'recoverable',
+        weight: 0,
+        birth: output.createdAt,
+        ...(output.expiresAt ? { expiry: new Date(output.expiresAt * 1000) } : {}),
+      }) +
+      outputFee(BigInt(output.value), refundPkScript)
     )
-    fee += outputFee(feeCoin.value)
+  }, 0n)
+  if (!feeCoin) return base
+  const fixed = base + inputFee(offchainInputFeeParams(feeCoin))
+  const gross = BigInt(feeCoin.value)
+  let fee = fixed + outputFee(gross, changePkScript)
+  const seen = new Set<bigint>()
+  let highest = fee
+  for (let i = 0; i < 64 && fee >= 0n && fee < gross; i++) {
+    const next = fixed + outputFee(gross - fee, changePkScript)
+    if (next === fee) return fee
+    if (next > highest) highest = next
+    if (seen.has(next)) {
+      if (highest < gross && fixed + outputFee(gross - highest, changePkScript) <= highest) return highest
+      break
+    }
+    seen.add(fee)
+    fee = next
   }
-  return fee
+  if (fee >= gross) return fee
+  throw new Error('swept refund intent fee did not converge')
 }
 
 const planFee = async (
@@ -102,8 +129,9 @@ const planFee = async (
   estimator: Estimator,
   swept: readonly FundedOutput[],
   refundPkScript: Uint8Array,
+  changePkScript: Uint8Array,
 ): Promise<FeePlan> => {
-  if (priceIntent(estimator, swept, refundPkScript) === 0n) return { change: 0n, release: () => {} }
+  if (priceIntent(estimator, swept, refundPkScript, changePkScript) === 0n) return { change: 0n, release: () => {} }
 
   const candidates = await ctx.wallet.getSpendableVtxos(FEE_COIN_FILTER)
   // Read and pinned with no await between: a funding runs beside this pass.
@@ -112,7 +140,7 @@ const planFee = async (
     .filter((coin) => !reserved.has(`${coin.txid}:${coin.vout}`) && (coin.assets ?? []).length === 0)
     .sort((a, b) => a.value - b.value)
   for (const coin of free) {
-    const change = BigInt(coin.value) - priceIntent(estimator, swept, refundPkScript, coin)
+    const change = BigInt(coin.value) - priceIntent(estimator, swept, refundPkScript, changePkScript, coin)
     if (change >= ctx.dustSats) return { coin, change, release: ctx.reservations.reserve([coin]) }
   }
   throw new Error(
@@ -137,6 +165,7 @@ const intentCoinsFor = (
         tapTree,
         forfeitTapLeafScript: leaf,
         intentTapLeafScript: leaf,
+        operatorKeyTweaks: script.arkadeTweaks('nonInteractiveRefund'),
       }) as unknown as ExtendedVirtualCoin,
   )
   return feeCoin ? [...lockups, feeCoin] : lockups
@@ -169,6 +198,7 @@ export const sweptRefundBatchHandler = (deps: {
   network: ReturnType<typeof getNetwork>
   recipients: readonly Recipient[]
   feeCoin?: ExtendedVirtualCoin
+  onValidatedCommitment?: (evidence: { commitmentTxid: string; vtxoTree: TxTree }) => Promise<void>
 }): Batch.Handler => {
   const { arkProvider, identity, session, network, feeCoin } = deps
   let batchId: string
@@ -206,6 +236,7 @@ export const sweptRefundBatchHandler = (deps: {
       if (!shared?.amount) throw new Error('commitment tx has no shared output')
       validatedCommitmentTxid = commitmentTx.id
       await session.init(vtxoTree, sweepTapTreeRoot, shared.amount)
+      await deps.onValidatedCommitment?.({ commitmentTxid: commitmentTx.id, vtxoTree })
       await arkProvider.submitTreeNonces(batchId, hex.encode(await session.getPublicKey()), await session.getNonces())
       return { skip: false }
     },
@@ -255,8 +286,7 @@ export const refundSweptSwapScript = async (
   refundPkScript: Uint8Array,
 ): Promise<string> => {
   if (swept.length === 0) throw new Error('nothing to refund: no swept outputs')
-  const committed = script.vhtlcOptions.nonInteractiveParameters?.senderPkScript
-  if (!committed || hex.encode(committed) !== hex.encode(refundPkScript)) {
+  if (hex.encode(script.senderPkScript) !== hex.encode(refundPkScript)) {
     throw new Error(`refund destination ${hex.encode(refundPkScript)} is not the one this covenant pays out to`)
   }
   // REFUSED, not carried: an asset packet declares a per-output split this
@@ -271,13 +301,17 @@ export const refundSweptSwapScript = async (
 
   const info = await ctx.wallet.arkProvider.getInfo()
   const estimator = new Estimator(info.fees.intentFee)
-  const { coin: feeCoin, change, release } = await planFee(ctx, estimator, swept, refundPkScript)
+  const walletPkScript = ArkAddress.decode(await ctx.wallet.getAddress()).pkScript
+  const releases: (() => void)[] = []
 
-  try {
-    const coins = await withPrevTxs(intentCoinsFor(script, swept, feeCoin), ctx.wallet.indexerProvider)
-    const changePkScript = change > 0n ? ArkAddress.decode(await ctx.wallet.getAddress()).pkScript : undefined
+  const refundIntent = async (group: readonly FundedOutput[]): Promise<string> => {
+    const { coin: feeCoin, change, release } = await planFee(ctx, estimator, group, refundPkScript, walletPkScript)
+    // Held until every intent is done: the indexer may still list a spent fee coin.
+    releases.push(release)
+    const coins = await withPrevTxs(intentCoinsFor(script, group, feeCoin), ctx.wallet.indexerProvider)
+    const changePkScript = change > 0n ? walletPkScript : undefined
     const payouts = [
-      ...swept.map((output) => ({ script: refundPkScript, amount: BigInt(output.value) })),
+      ...group.map((output) => ({ script: refundPkScript, amount: BigInt(output.value) })),
       ...(changePkScript ? [{ script: changePkScript, amount: change }] : []),
     ]
     const session = ctx.identity.signerSession()
@@ -290,20 +324,23 @@ export const refundSweptSwapScript = async (
       expire_at: 0,
       cosigners_public_keys: [cosigner],
     }
-    const proof = Intent.create(message, coins, [
-      Extension.create([
-        EmulatorPacket.create(
-          swept.map((_, index) => ({ vin: index + 1, script: script.refundArkadeScript, witness: EMPTY_RAW_WITNESS })),
-        ),
-      ]).txOut(),
-      ...payouts,
-    ])
+    const extension = Extension.create([
+      EmulatorPacket.create(
+        group.map((_, index) => ({ vin: index + 1, script: script.refundArkadeScript, witness: EMPTY_RAW_WITNESS })),
+      ),
+    ]).txOut()
+    const proof = Intent.create(message, coins, script.unifiedHtlc ? [...payouts, extension] : [extension, ...payouts])
     const signedProof = await ctx.identity.sign(proof)
 
-    const introSignedProof = await new RestEmulatorProvider(emulatorUrl).submitIntent({
-      proof: base64.encode(signedProof.toPSBT()),
-      message,
-    })
+    const covenantKey = script.emulatorKey
+    // arkd introspects an Arkade proof itself once it holds the covenant's co-signer key.
+    const introSignedProof =
+      script.unifiedHtlc || (covenantKey && operatorHolds(hex.encode(covenantKey), info))
+        ? base64.encode(signedProof.toPSBT())
+        : await new RestEmulatorProvider(emulatorUrl).submitIntent({
+            proof: base64.encode(signedProof.toPSBT()),
+            message,
+          })
     // `refundSwapScript`'s rule: a witness cannot change a txid, so any other
     // value is a forged or misrouted proof.
     const returned = Transaction.fromPSBT(base64.decode(introSignedProof))
@@ -319,7 +356,7 @@ export const refundSweptSwapScript = async (
         // The fee coin's outpoint too: arkd tags each connector chunk with the input its forfeit serves.
         ctx.wallet.arkProvider.getEventStream(abort.signal, [
           cosigner,
-          ...[...swept, ...(feeCoin ? [feeCoin] : [])].map((coin) => `${coin.txid}:${coin.vout}`),
+          ...[...group, ...(feeCoin ? [feeCoin] : [])].map((coin) => `${coin.txid}:${coin.vout}`),
         ]),
         sweptRefundBatchHandler({
           intentId,
@@ -336,7 +373,22 @@ export const refundSweptSwapScript = async (
       clearTimeout(timer)
       abort.abort()
     }
-  } finally {
-    release()
   }
+
+  const txids: string[] = []
+  const failures: unknown[] = []
+  try {
+    // One bad output (anyone can add one to a lockup) must not hold back the rest.
+    for (const group of script.unifiedHtlc ? swept.map((output) => [output]) : [swept]) {
+      try {
+        txids.push(await refundIntent(group))
+      } catch (error) {
+        failures.push(error)
+      }
+    }
+  } finally {
+    for (const release of releases) release()
+  }
+  if (failures.length > 0) throw failures[0]
+  return txids.at(-1)!
 }

@@ -18,7 +18,8 @@
  *
  * A throw is the right shape for all of them. `tickAll` moves the row from
  * `filling` to `stuck` on a throw, and `stuck` means "needs a human" — which is
- * precisely what a row disagreeing with the chain needs.
+ * precisely what a row disagreeing with the chain needs. The deposit's own
+ * liveness is the exception: a lost race is no disagreement, so it is typed.
  *
  * MONEY PATH, AND UNEXERCISED AGAINST REAL FUNDS. The guards are unit-pinned
  * below; the spend they gate is only ever executed by
@@ -29,8 +30,14 @@ import { capture, unwrap } from '@arkade-os/solver-core/util/capture.js'
 import type { ArkadeContext } from './wallet.js'
 import { offerFromFundingTx } from './offerPacket.js'
 import { heldOf, offerFillInputFrom } from './offerFill.js'
-import { fulfillOffer, type FulfillOptions } from './offerFulfill.js'
+import { fulfillOffer, OfferNotSubmittedError, OfferSubmitRejectedError, type FulfillOptions } from './offerFulfill.js'
+import { depositSpentBy, type DepositSpendProbe } from './depositSpend.js'
 import { liveOfferOutpoints, type OfferOutpoint } from './offerOutpoints.js'
+import {
+  OFFER_CONTRACT_VERSIONS,
+  offerContractVersionOf,
+  type OfferContractVersion,
+} from '@arkade-os/solver-core/core/offerContract.js'
 
 /**
  * The recorded intent, structurally.
@@ -43,6 +50,7 @@ export interface OfferFillIntent {
   offerTxid: string
   offerVout: number
   offerPkScript: string
+  contractVersion: OfferContractVersion | null
   wantAssetId: string | null
   wantAmount: bigint
   offerAssetId: string | null
@@ -64,6 +72,10 @@ export interface OfferSettleDeps {
   outpointsAt?: (pkScript: string) => Promise<OfferOutpoint[]>
   /** Injected so the guards are testable without an Arkade Service. */
   fulfill?: typeof fulfillOffer
+  /** Overrides the wallet's own indexer for the spend probe. @see depositSpentBy */
+  probe?: DepositSpendProbe
+  /** Contract versions this deployment accepts. Defaults to every version. */
+  contractVersions?: ReadonlySet<OfferContractVersion>
 }
 
 /** One virtual transaction from the wallet's indexer, or null. */
@@ -86,13 +98,17 @@ export const offerSettleFor = (
   const fetchTx = deps.fetchTx ?? indexerTxSource(deps.ctx)
   const outpointsAt = deps.outpointsAt ?? ((pkScript: string) => liveOfferOutpoints(deps.ctx, pkScript))
   const fulfill = deps.fulfill ?? fulfillOffer
+  const contractVersions = deps.contractVersions ?? new Set(OFFER_CONTRACT_VERSIONS)
 
   return async (intent, options) => {
     const rawP = capture(fetchTx(intent.offerTxid))
     const liveP = capture(outpointsAt(intent.offerPkScript))
     const raw = unwrap(await rawP)
     if (raw === null || raw === '') {
-      throw new Error(`no funding transaction for ${intent.offerTxid}: the offer cannot be rebuilt to fill it`)
+      // An empty read is not proof the transaction is gone, so a later sweep may try again.
+      throw new OfferNotSubmittedError(
+        `no funding transaction for ${intent.offerTxid}: the offer cannot be rebuilt to fill it`,
+      )
     }
 
     const found = offerFromFundingTx(raw)
@@ -110,12 +126,21 @@ export const offerSettleFor = (
     if (hex.encode(found.offer.swapPkScript).toLowerCase() !== intent.offerPkScript.toLowerCase()) {
       throw new Error(`${intent.offerTxid} funds a different offer script than the intent was recorded against`)
     }
+    const contractVersion = offerContractVersionOf(found.offer)
+    if (!contractVersions.has(contractVersion)) {
+      throw new Error(
+        `${intent.offerTxid} funds contract version ${contractVersion}, which is disabled by offers.contractVersions`,
+      )
+    }
+    if (intent.contractVersion !== null && intent.contractVersion !== contractVersion) {
+      throw new Error(
+        `${intent.offerTxid} funds contract version ${contractVersion}, but the intent was priced as ${intent.contractVersion}`,
+      )
+    }
 
     // The packet's terms, read through the SAME adapter the decision read them
     // through, so a change in how an asset id is spelled cannot make these
-    // comparisons pass for the wrong reason. `offerAmount` here is the sats at
-    // the outpoint — `heldOf` returns the deposit's sats when the deposit leg is
-    // BTC, and 0 when it names an asset this deposit view does not carry.
+    // comparisons pass for the wrong reason. Only the BTC underflow check uses this view's amount.
     const terms = offerFillInputFrom(found.offer, { sats: BigInt(found.value) })
     if (terms.wantAmount !== intent.wantAmount) {
       throw new Error(
@@ -127,7 +152,10 @@ export const offerSettleFor = (
         `${intent.offerTxid} names want asset ${terms.wantAssetId ?? 'BTC'}, not ${intent.wantAssetId ?? 'BTC'}`,
       )
     }
-    if (terms.offerAssetId !== intent.offerAssetId) {
+    // An asset-for-asset intent took its deposit asset from what the deposit held, and no packet names
+    // that. `heldOf` below checks it on the live deposit.
+    const namedByDeposit = terms.wantAssetId !== null && terms.offerAssetId === null
+    if (terms.offerAssetId !== intent.offerAssetId && !namedByDeposit) {
       throw new Error(
         `${intent.offerTxid} names deposit asset ${terms.offerAssetId ?? 'BTC'}, not ${intent.offerAssetId ?? 'BTC'}`,
       )
@@ -137,8 +165,27 @@ export const offerSettleFor = (
     // it reads a cancelled or already-filled deposit as still fundable.
     const live = unwrap(await liveP)
     const deposit = live.find((o) => o.txid === intent.offerTxid && o.vout === intent.offerVout)
+    // ABOVE `fulfill`, so a later sweep may re-attempt. Terminal only on a named spender:
+    // `lost` is final here, since the relay streams only NEW funding transactions.
     if (!deposit) {
-      throw new Error(`${intent.offerTxid}:${intent.offerVout} is no longer live at ${intent.offerPkScript}`)
+      const outpoint = `${intent.offerTxid}:${intent.offerVout}`
+      const spentBy = await depositSpentBy(deps.probe ?? deps.ctx.wallet?.indexerProvider, {
+        txid: intent.offerTxid,
+        vout: intent.offerVout,
+      })
+      if (spentBy === null) {
+        throw new OfferNotSubmittedError(
+          `${outpoint} is no longer live at ${intent.offerPkScript}; nothing was submitted`,
+        )
+      }
+      throw new OfferSubmitRejectedError(
+        `${outpoint} was spent by ${spentBy}; nothing was submitted`,
+        [outpoint],
+        true,
+        {
+          spentBy,
+        },
+      )
     }
 
     // A ROW CAN BE PRICED AGAINST MORE THAN THE OUTPOINT HOLDS.
@@ -146,7 +193,7 @@ export const offerSettleFor = (
     // identical offers derive an identical address — so two deposits at one
     // script are summed into a decision that only ever spends one of them. The
     // fill still pays `wantAmount` in full, so the shortfall is ours.
-    if (terms.offerAssetId === null && terms.offerAmount < intent.offerAmount) {
+    if (intent.offerAssetId === null && terms.offerAmount < intent.offerAmount) {
       throw new Error(
         `${intent.offerTxid}:${found.vout} holds ${terms.offerAmount} sats, ` +
           `but the intent was priced against ${intent.offerAmount}`,
@@ -155,8 +202,8 @@ export const offerSettleFor = (
 
     // The asset leg, which the tx cannot show: amounts ride in the packet's receivers.
     let assetAmount: bigint | undefined
-    if (terms.offerAssetId !== null) {
-      assetAmount = heldOf(deposit, terms.offerAssetId)
+    if (intent.offerAssetId !== null) {
+      assetAmount = heldOf(deposit, intent.offerAssetId)
       if (assetAmount < intent.offerAmount) {
         throw new Error(
           `${intent.offerTxid}:${intent.offerVout} holds ${assetAmount} of the deposit leg, ` +

@@ -11,8 +11,11 @@
 import Database from 'better-sqlite3'
 import {
   ArkAddress,
+  assertAllowedSighashTypes,
+  assertSubmittedArkTxid,
   buildOffchainTx,
   claimWithPreimageIdentity,
+  collectBatchRegistrations,
   ConditionWitness,
   createAssetPacket,
   EmulatorPacket,
@@ -20,19 +23,25 @@ import {
   Extension,
   getArkPsbtFields,
   isVtxoSpent,
+  matchServerCheckpoints,
   MnemonicIdentity,
   PrevArkTxField,
-  RestArkProvider,
   RestEmulatorProvider,
   setArkPsbtField,
   signAndSubmitOffchainTx,
   Transaction,
   Wallet,
+  type Outpoint,
   type Recipient,
   type TapLeafScript,
   type VirtualCoin,
 } from '@arkade-os/sdk'
-import { SQLiteContractRepository, SQLiteWalletRepository, type SQLExecutor } from '@arkade-os/sdk/repositories/sqlite'
+import {
+  SQLiteBatchRegistrationRepository,
+  SQLiteContractRepository,
+  SQLiteWalletRepository,
+  type SQLExecutor,
+} from '@arkade-os/sdk/repositories/sqlite'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { base64, hex } from '@scure/base'
 import {
@@ -45,14 +54,18 @@ import { log, nowSeconds } from '@arkade-os/solver-core/util/poll.js'
 import { latencyDiagnosticsEnabled } from '@arkade-os/solver-core/util/diagnostics.js'
 import { ensureDatabaseDir } from '@arkade-os/solver-core/util/sqlite.js'
 import type { CovenantSwapScript } from './covenant.js'
+import { operatorHolds } from './cosignerKey.js'
 import { virtualTxPages, vtxoPages } from './indexerPaging.js'
 import { SharedSyncIndexerProvider, TimedArkadeProvider, TimedIndexerProvider } from './latencyProviders.js'
+import { OffboardObservedArkadeProvider } from './offboardSubmission.js'
 import { createReservationLedger, type ReservationLedger } from './reservations.js'
 
 /** What {@link claimSwapScript} spends; CovenantSwapScript satisfies it. */
 export interface ClaimableScript {
   claim(): TapLeafScript
   encode(): Uint8Array
+  arkadeTweaks?(name: string): Uint8Array[] | undefined
+  readonly serverKey?: Uint8Array
   readonly vhtlcOptions: { readonly server: Uint8Array }
 }
 
@@ -71,6 +84,27 @@ export const sqliteExecutor = (path: string): SQLExecutor & { close(): void } =>
     // Without this the WAL is never checkpointed. process.exit() skips it, and
     // the sidecar grows to many times the size of the database it fronts.
     close: () => db.close(),
+  }
+}
+
+/** The session that may have popped an intent, then one whole session after it. */
+const RELEASE_AFTER_SESSIONS = 2
+
+/**
+ * The SDK journal, except a registration that ends without a commitment keeps its inputs locked
+ * for `releaseDelayMs`. The SDK frees them on a delete ACK or "no matching intents", and neither
+ * proves arkd will not batch the intent: it matches before it deletes, and a popped intent matches nothing.
+ */
+export class DelayedReleaseBatchRegistrations extends SQLiteBatchRegistrationRepository {
+  releaseDelayMs = Number.POSITIVE_INFINITY
+
+  override async getLockedVtxoOutpoints(): Promise<Outpoint[]> {
+    const [live, ended] = await Promise.all([
+      super.getLockedVtxoOutpoints(),
+      collectBatchRegistrations(this, { states: ['cancelled', 'batch_failed'] }),
+    ])
+    const now = Date.now()
+    return [...live, ...ended.filter((r) => now - r.updatedAt < this.releaseDelayMs).flatMap((r) => r.proofInputs)]
   }
 }
 
@@ -164,8 +198,10 @@ export interface ArkadeContext {
    * agree on nothing. @see reservations.ts
    */
   reservations: ReservationLedger
-  /** Checkpoint and release the SQLite handle. */
-  close(): void
+  batchRegistrations?: Pick<SQLiteBatchRegistrationRepository, 'getBatchRegistrationsPage'>
+  observeOffboardSubmission?<T>(send: () => Promise<T>): Promise<T>
+  /** Drain wallet resources before checkpointing and releasing SQLite. */
+  close(): Promise<void>
 }
 
 /**
@@ -251,12 +287,14 @@ export const createArkadeContext = async (config: ArkadeWalletConfig): Promise<A
   const identity = MnemonicIdentity.fromMnemonic(config.mnemonic, { isMainnet: config.isMainnet })
   const executor = sqliteExecutor(config.databasePath)
   const latencyDiagnostics = latencyDiagnosticsEnabled()
+  const intentRepository = new DelayedReleaseBatchRegistrations(executor)
+  const arkProvider = latencyDiagnostics
+    ? new TimedArkadeProvider(config.operatorUrl)
+    : new OffboardObservedArkadeProvider(config.operatorUrl)
 
   const wallet = await Wallet.create({
     identity,
-    arkProvider: latencyDiagnostics
-      ? new TimedArkadeProvider(config.operatorUrl)
-      : new RestArkProvider(config.operatorUrl),
+    arkProvider,
     // The SDK's own default is a plain `RestIndexerProvider` at this same URL.
     indexerProvider: latencyDiagnostics
       ? new TimedIndexerProvider(config.operatorUrl)
@@ -264,6 +302,7 @@ export const createArkadeContext = async (config: ArkadeWalletConfig): Promise<A
     storage: {
       walletRepository: new SQLiteWalletRepository(executor),
       contractRepository: new SQLiteContractRepository(executor),
+      intentRepository,
     },
     // Passing undefined is safe and is NOT the same as passing a hole: the SDK takes
     // `config.onchainProvider || new EsploraProvider(default)` (SDK
@@ -297,52 +336,76 @@ export const createArkadeContext = async (config: ArkadeWalletConfig): Promise<A
     settlementConfig: false,
   })
 
-  // Everything else the swap needs -- the providers, the server key, the unroll
-  // script -- the wallet already built and exposes. Only the server's minimum
-  // exit delay still has to be fetched.
-  const info = await wallet.arkProvider.getInfo()
+  let closing: Promise<void> | undefined
+  const close = () =>
+    (closing ??= (async () => {
+      await wallet.dispose()
+      executor.close()
+    })())
 
-  // The URL alone does not prove which chain the server is on, and every other
-  // network fact (invoice prefix, address HRP, key derivation) came from config.
-  // A mismatch means paying this network's invoices to claim vtxos on another
-  // chain — refuse to start rather than discover it with money in flight.
-  if (info.network !== config.expectedArkdNetwork) {
-    throw new Error(
-      `Arkade server at ${config.operatorUrl} reports network '${info.network}', ` +
-        `expected '${config.expectedArkdNetwork}' — check rails.arkade.operatorUrl / network`,
+  try {
+    // Everything else the swap needs -- the providers, the server key, the unroll
+    // script -- the wallet already built and exposes. Only the server's minimum
+    // exit delay still has to be fetched.
+    const info = await wallet.arkProvider.getInfo()
+
+    // The URL alone does not prove which chain the server is on, and every other
+    // network fact (invoice prefix, address HRP, key derivation) came from config.
+    // A mismatch means paying this network's invoices to claim vtxos on another
+    // chain — refuse to start rather than discover it with money in flight.
+    if (info.network !== config.expectedArkdNetwork) {
+      throw new Error(
+        `Arkade server at ${config.operatorUrl} reports network '${info.network}', ` +
+          `expected '${config.expectedArkdNetwork}' — check rails.arkade.operatorUrl / network`,
+      )
+    }
+
+    const dustSats = BigInt(info.dust)
+    // A quote prices against this; zero would remove the sats leg's dust floor.
+    if (dustSats <= 0n) {
+      throw new Error(`Arkade server at ${config.operatorUrl} reports dust=${info.dust}, which no asset can ride on`)
+    }
+    const vtxoMinSats = BigInt(info.vtxoMinAmount ?? 0)
+    if (vtxoMinSats < 0n || vtxoMinSats > BigInt(Number.MAX_SAFE_INTEGER)) {
+      throw new Error(`Arkade server at ${config.operatorUrl} reports invalid vtxoMinAmount=${info.vtxoMinAmount}`)
+    }
+    const sessionSeconds = Number(info.sessionDuration)
+    if (!Number.isSafeInteger(sessionSeconds) || sessionSeconds <= 0) {
+      throw new Error(
+        `Arkade server at ${config.operatorUrl} reports sessionDuration=${info.sessionDuration}, ` +
+          'which gives an abandoned intent no time to leave a batch',
+      )
+    }
+    intentRepository.releaseDelayMs = RELEASE_AFTER_SESSIONS * sessionSeconds * 1000
+
+    const advertisedExitDelay = Number(info.unilateralExitDelay)
+    const { unit: advertisedUnit, notices } = resolveTimelockUnit({
+      advertisedExitDelay,
+      unilateralExitDelayOverride: config.unilateralExitDelayOverride,
+      isMainnet: config.isMainnet,
+    })
+    for (const notice of notices) log(notice)
+
+    return {
+      wallet,
+      identity,
+      operatorUrl: config.operatorUrl,
+      unilateralDelays: deriveUnilateralDelays(config.unilateralExitDelayOverride ?? advertisedExitDelay),
+      advertisedExitDelay,
+      dustSats,
+      vtxoMinSats,
+      timelockUnit: advertisedUnit,
+      hrp: config.arkadeHrp,
+      reservations: createReservationLedger(),
+      batchRegistrations: intentRepository,
+      observeOffboardSubmission: arkProvider.observeOffboardSubmission,
+      close,
+    }
+  } catch (error) {
+    await close().catch((cleanup) =>
+      log('Arkade wallet did not dispose after a failed start; SQLite stays open:', cleanup),
     )
-  }
-
-  const dustSats = BigInt(info.dust)
-  // A quote prices against this; zero would remove the sats leg's dust floor.
-  if (dustSats <= 0n) {
-    throw new Error(`Arkade server at ${config.operatorUrl} reports dust=${info.dust}, which no asset can ride on`)
-  }
-  const vtxoMinSats = BigInt(info.vtxoMinAmount ?? 0)
-  if (vtxoMinSats < 0n || vtxoMinSats > BigInt(Number.MAX_SAFE_INTEGER)) {
-    throw new Error(`Arkade server at ${config.operatorUrl} reports invalid vtxoMinAmount=${info.vtxoMinAmount}`)
-  }
-
-  const advertisedExitDelay = Number(info.unilateralExitDelay)
-  const { unit: advertisedUnit, notices } = resolveTimelockUnit({
-    advertisedExitDelay,
-    unilateralExitDelayOverride: config.unilateralExitDelayOverride,
-    isMainnet: config.isMainnet,
-  })
-  for (const notice of notices) log(notice)
-
-  return {
-    wallet,
-    identity,
-    operatorUrl: config.operatorUrl,
-    unilateralDelays: deriveUnilateralDelays(config.unilateralExitDelayOverride ?? advertisedExitDelay),
-    advertisedExitDelay,
-    dustSats,
-    vtxoMinSats,
-    timelockUnit: advertisedUnit,
-    hrp: config.arkadeHrp,
-    reservations: createReservationLedger(),
-    close: () => executor.close(),
+    throw error
   }
 }
 
@@ -351,6 +414,8 @@ export interface FundedOutput {
   txid: string
   vout: number
   value: number
+  /** Mint time used by the server's intent fee program. */
+  createdAt?: Date
   /** Assets carried, when any. Absent rather than empty on a sats lockup. */
   assets?: readonly FundedAsset[]
   /** Batch expiry in unix seconds, when the server gave a wall-clock one. The block-typed `expiresAtHeight` needs a chain tip, and stays unmapped. */
@@ -361,6 +426,46 @@ export interface FundedOutput {
 export interface FundedAsset {
   assetId: string
   amount: bigint
+}
+
+export interface ArkadeClaimAttempt {
+  txid: string
+  inputs: Pick<FundedOutput, 'txid' | 'vout' | 'value'>[]
+}
+
+const txidPattern = /^[0-9a-f]{64}$/i
+
+export const hasCompetingClaim = async (
+  ctx: Pick<ArkadeContext, 'wallet'>,
+  expected: ArkadeClaimAttempt,
+): Promise<boolean> => {
+  if (!txidPattern.test(expected.txid) || expected.inputs.length === 0) return false
+  const saved = new Map(expected.inputs.map(({ txid, vout, value }) => [`${txid.toLowerCase()}:${vout}`, value]))
+  const outpoints = expected.inputs.map(({ txid, vout }) => ({ txid, vout }))
+  const match = new Map<string, boolean>()
+  let namesExpected = false
+  try {
+    for await (const batch of vtxoPages(ctx.wallet.indexerProvider, { outpoints })) {
+      for (const coin of batch) {
+        const key = `${coin.txid.toLowerCase()}:${coin.vout}`
+        if (!saved.has(key)) continue
+        const spender =
+          coin.value === saved.get(key) &&
+          isVtxoSpent(coin) &&
+          txidPattern.test(coin.spentBy ?? '') &&
+          coin.arkTxId !== undefined &&
+          txidPattern.test(coin.arkTxId)
+            ? coin.arkTxId.toLowerCase()
+            : null
+        const original = spender === expected.txid.toLowerCase()
+        namesExpected ||= original
+        match.set(key, !match.has(key) && spender !== null && !original)
+      }
+    }
+  } catch {
+    return false
+  }
+  return !namesExpected && [...match.values()].some(Boolean)
 }
 
 /**
@@ -408,6 +513,7 @@ const lockupsMatching = async (
         txid: vtxo.txid,
         vout: vtxo.vout,
         value: Number(vtxo.value),
+        ...(vtxo.createdAt ? { createdAt: vtxo.createdAt } : {}),
         ...(assets.length > 0 ? { assets } : {}),
         ...(vtxo.expiresAt ? { expiresAt: Math.floor(vtxo.expiresAt.getTime() / 1000) } : {}),
       })
@@ -436,10 +542,10 @@ const candidateWitnessItems = (tx: InstanceType<typeof Transaction>, inputIndex:
 }
 
 /**
- * The preimage from whichever transaction claimed one of `outpoints` (covclaimd's claim),
+ * The preimage from whichever transaction claimed one of `outpoints`,
  * verified against `paymentHashHex` — a matching witness SHAPE is not proof. Null means
  * nothing provable yet. `spentBy` names the CHECKPOINT tx, whose input carries the claim
- * leaf's witness, so matching its inputs to `outpoints` needs no special case.
+ * leaf's witness; so does the Arkade tx spending it at vout 0, from submit, before any finalize.
  */
 export const findClaimPreimage = async (
   ctx: ArkadeContext,
@@ -456,8 +562,14 @@ export const findClaimPreimage = async (
 
   // Both spend facts, not just `spentBy` — see lockupSpendEvidence. Truthiness, never
   // presence: both are "" rather than absent for an output they do not apply to.
-  const spendingTxids = [...new Set(vtxos.flatMap((v) => [v.spentBy, v.settledBy]).filter((id): id is string => !!id))]
+  const spendingTxids = [
+    ...new Set(vtxos.flatMap((v) => [v.spentBy, v.settledBy, v.arkTxId]).filter((id): id is string => !!id)),
+  ]
   if (spendingTxids.length === 0) return null
+  const spent = new Set([
+    ...outpoints.map((o) => `${o.txid}:${o.vout}`),
+    ...vtxos.filter((v) => v.spentBy).map((v) => `${v.spentBy}:0`),
+  ])
 
   // Same reason the vtxo read above is paged: a padded script names more spending
   // transactions than one request carries back. A match stops the later chunks too.
@@ -468,9 +580,7 @@ export const findClaimPreimage = async (
       const tx = Transaction.fromPSBT(base64.decode(raw))
       for (let i = 0; i < tx.inputsLength; i++) {
         const input = tx.getInput(i)
-        if (!input.txid) continue
-        const matchesOurOutpoint = outpoints.some((o) => hex.encode(input.txid!) === o.txid && input.index === o.vout)
-        if (!matchesOurOutpoint) continue
+        if (!input.txid || !spent.has(`${hex.encode(input.txid)}:${input.index}`)) continue
         for (const candidate of candidateWitnessItems(tx, i)) {
           if (hashMatches(candidate, paymentHashHex)) return candidate
         }
@@ -502,6 +612,20 @@ export const boundedSpendInputs = (funded: readonly FundedOutput[], now: number)
   const kept = new Set([...usable].sort((a, b) => b.value - a.value).slice(0, MAX_LOCKUP_SPEND_INPUTS))
   return usable.filter((output) => kept.has(output))
 }
+
+/**
+ * What to write down after a refund of `outputs` went out. One spend takes only what
+ * {@link boundedSpendInputs} selects, and `refund_outcome` takes the row out of every sweep for good, so it is
+ * recorded only when that was all of them. Otherwise the row stays refundable for the rest.
+ */
+export const refundRecord = (
+  outputs: readonly FundedOutput[],
+  txid: string,
+  now: number,
+): { refund_ark_txid: string; refund_outcome?: 'pushed' } =>
+  boundedSpendInputs(outputs, now).length === outputs.length
+    ? { refund_outcome: 'pushed', refund_ark_txid: txid }
+    : { refund_ark_txid: txid }
 
 const spendable = (funded: readonly FundedOutput[], verb: string): FundedOutput[] => {
   const inputs = boundedSpendInputs(funded, nowSeconds())
@@ -603,37 +727,69 @@ const preimageSigner = (identity: ArkadeContext['identity'], preimage: Uint8Arra
   )
 
 /** Spend a swap script's claim leaf, revealing the preimage; throws on any server response the SDK cannot verify. */
-export const claimSwapScript = async (
+export const claimSwapScriptDetailed = async (
   ctx: ArkadeContext,
   script: ClaimableScript,
   funded: readonly FundedOutput[],
   preimage: Uint8Array,
   destination: string,
-): Promise<string> => {
+  beforeSubmit?: (attempt: ArkadeClaimAttempt) => Promise<void>,
+  retry?: ArkadeClaimAttempt,
+): Promise<{ txid: string; inputsActuallySubmitted: FundedOutput[] }> => {
   if (funded.length === 0) throw new Error('nothing to claim: no funded outputs')
-  const inputs = spendable(funded, 'claim')
+  if (
+    retry &&
+    (funded.length > MAX_LOCKUP_SPEND_INPUTS ||
+      funded.length !== retry.inputs.length ||
+      funded.some(({ txid, vout, value }, i) => {
+        const expected = retry.inputs[i]
+        return expected?.txid !== txid || expected.vout !== vout || expected.value !== value
+      }))
+  ) {
+    throw new Error('Arkade claim inputs differ from the recorded attempt')
+  }
+  // A retry already reserved these inputs. The caller has freshly checked that they remain spendable.
+  const inputs = retry ? [...funded] : spendable(funded, 'claim')
   // Anyone can add an asset to a lockup; without its packet arkd refuses the claim, after we already paid.
   const assetPacket = refundAssetPacket(inputs, 'aggregate')
-  return signAndSubmitOffchainTx({
-    // Signs every checkpoint before submit, so each carries the preimage arkd v0.9.24+ demands there.
-    identity: preimageSigner(ctx.identity, preimage),
-    provider: ctx.wallet.arkProvider,
+  const spend = {
     inputs: inputs.map((output) => ({
       txid: output.txid,
       vout: output.vout,
       value: output.value,
       tapLeafScript: script.claim(),
       tapTree: script.encode(),
+      operatorKeyTweaks: script.arkadeTweaks?.('claim'),
     })),
     outputs: [
       { script: ArkAddress.decode(destination).pkScript, amount: BigInt(totalValue(inputs)) },
       ...(assetPacket ? [Extension.create([assetPacket]).txOut()] : []),
     ],
     serverUnrollScript: ctx.wallet.serverUnrollScript,
+  }
+  if (beforeSubmit || retry) {
+    const { arkTx } = buildOffchainTx(spend.inputs, spend.outputs, spend.serverUnrollScript)
+    if (retry && arkTx.id !== retry.txid) throw new Error('Arkade claim transaction differs from the recorded attempt')
+    await beforeSubmit?.({ txid: arkTx.id, inputs: inputs.map(({ txid, vout, value }) => ({ txid, vout, value })) })
+  }
+  const txid = await signAndSubmitOffchainTx({
+    ...spend,
+    // Signs every checkpoint before submit, so each carries the preimage arkd demands there.
+    identity: preimageSigner(ctx.identity, preimage),
+    provider: ctx.wallet.arkProvider,
     // The leaf's own key, not the wallet's live one: a lockup quoted before a signer rotation is co-signed under it.
-    verifyServerSignatures: { serverPubkey: script.vhtlcOptions.server },
+    verifyServerSignatures: { serverPubkey: script.serverKey ?? script.vhtlcOptions.server },
   })
+  return { txid, inputsActuallySubmitted: inputs }
 }
+
+export const claimSwapScript = async (
+  ctx: ArkadeContext,
+  script: ClaimableScript,
+  funded: readonly FundedOutput[],
+  preimage: Uint8Array,
+  destination: string,
+): Promise<string> => (await claimSwapScriptDetailed(ctx, script, funded, preimage, destination)).txid
 
 /**
  * Finalize OUR spend that arkd accepted and never finalized, which leaves the lockup spent with no output;
@@ -647,14 +803,26 @@ const finalizePendingSpend = async (
   tapTree: Uint8Array,
   pkScriptHex: string,
   signer: Pick<ArkadeContext['identity'], 'sign'>,
+  expected?: ArkadeClaimAttempt,
 ): Promise<string | null> => {
   const spent: VirtualCoin[] = []
-  for await (const batch of vtxoPages(ctx.wallet.indexerProvider, { scripts: [pkScriptHex] })) {
+  const query = expected ? { outpoints: expected.inputs } : { scripts: [pkScriptHex] }
+  for await (const batch of vtxoPages(ctx.wallet.indexerProvider, query)) {
     spent.push(...batch.filter((vtxo) => isVtxoSpent(vtxo)))
   }
   const arkadeTxids = new Set(spent.map((vtxo) => vtxo.arkTxId))
   const [arkTxid] = arkadeTxids
   if (spent.length === 0 || arkadeTxids.size !== 1 || !arkTxid) return null
+  if (
+    expected &&
+    (expected.txid !== arkTxid ||
+      spent.length !== expected.inputs.length ||
+      !expected.inputs.every((input) =>
+        spent.some((coin) => coin.txid === input.txid && coin.vout === input.vout && coin.value === input.value),
+      ))
+  ) {
+    return null
+  }
   const { checkpoints } = buildOffchainTx(
     spent.map(({ txid, vout, value }) => ({ txid, vout, value, tapLeafScript: leaf, tapTree })),
     [{ script: hex.decode(pkScriptHex), amount: BigInt(spent.reduce((sum, vtxo) => sum + vtxo.value, 0)) }],
@@ -694,8 +862,16 @@ export const finalizePendingClaim = (
   script: ClaimableScript,
   pkScriptHex: string,
   preimage: Uint8Array,
+  expected?: ArkadeClaimAttempt,
 ): Promise<string | null> =>
-  finalizePendingSpend(ctx, script.claim(), script.encode(), pkScriptHex, preimageSigner(ctx.identity, preimage))
+  finalizePendingSpend(
+    ctx,
+    script.claim(),
+    script.encode(),
+    pkScriptHex,
+    preimageSigner(ctx.identity, preimage),
+    expected,
+  )
 
 /** {@link finalizePendingSpend} through the `refundWithoutReceiver` leaf. */
 export const finalizePendingRefund = (
@@ -798,8 +974,9 @@ export const refundAssetPacket = (
  * its ABSOLUTE timelock is the same `refundLocktime` the receive orchestrators
  * already gate on.
  *
- * Once signed (or left alone), the transaction is submitted to the emulator,
- * which executes the ArkadeScript against it, co-signs for the tweaked key
+ * Once signed (or left alone), the transaction is submitted to the emulator —
+ * or to arkd itself when arkd lists the covenant's co-signer key — which
+ * executes the ArkadeScript against it, co-signs for the tweaked key
  * when it passes, and finalizes with the Arkade server. If the covenant does
  * not hold (wrong destination, short value), the emulator refuses, which is
  * the security model working, not an error to route around.
@@ -826,6 +1003,7 @@ export const refundSwapScript = async (
       value: output.value,
       tapLeafScript: script.refund(),
       tapTree: script.encode(),
+      operatorKeyTweaks: script.arkadeTweaks('nonInteractiveRefund'),
     })),
     // One output PER input, index-aligned: the covenant inspects the output at
     // the CURRENT INPUT'S index (PUSHCURRENTINPUTINDEX ... INSPECTOUTPUTSCRIPTPUBKEY),
@@ -865,28 +1043,46 @@ export const refundSwapScript = async (
   // signed" internally and only surfaces an aggregate "No inputs signed",
   // which the SDK's identity wrapper specifically swallows.
   const signedArkTx = await ctx.identity.sign(arkTx)
-  // The emulator verifies "non-arkd" signatures on checkpoints BEFORE it does
-  // its own arkd-side handshake —
-  // this is a single submitTx call, so the receiver's checkpoint signature
-  // has to be in place upfront. Each checkpoint carries exactly one relevant
-  // input, index 0.
-  //
+  // Each checkpoint carries exactly one relevant input, index 0.
   // Unlike the arkTx above, an INDEXED sign call (`[0]`) goes straight to
   // `signIdx`, bypassing `Transaction.sign()`'s per-input try/catch — so on
   // the base program's refund leaf (no receiver signer), `signIdx` throws
   // "No taproot scripts signed" uncaught instead of leaving the checkpoint
   // untouched. Caught here to restore that same "sign what's ours, skip the
   // rest" contract claimSwapScript's checkpoint round gets for free.
-  const signedCheckpoints = await Promise.all(
-    checkpoints.map(async (c) => {
-      try {
-        return await ctx.identity.sign(c, [0])
-      } catch (error) {
-        if (error instanceof Error && error.message.includes('No taproot scripts signed')) return c
-        throw error
-      }
-    }),
-  )
+  const signOurs = async (checkpoint: Transaction): Promise<Transaction> => {
+    try {
+      return await ctx.identity.sign(checkpoint, [0])
+    } catch (error) {
+      if (error instanceof Error && error.message.includes('No taproot scripts signed')) return checkpoint
+      throw error
+    }
+  }
+
+  const covenantKey = script.emulatorKey
+  if (
+    script.unifiedHtlc ||
+    (covenantKey && operatorHolds(hex.encode(covenantKey), await ctx.wallet.arkProvider.getInfo()))
+  ) {
+    const response = await ctx.wallet.arkProvider.submitTx(
+      base64.encode(signedArkTx.toPSBT()),
+      checkpoints.map((c) => base64.encode(c.toPSBT())),
+    )
+    assertSubmittedArkTxid(response, signedArkTx, 'submitTx')
+    const finals = await Promise.all(
+      matchServerCheckpoints(response.signedCheckpointTxs, checkpoints, 'submitTx').map(async ({ server }) => {
+        assertAllowedSighashTypes(server)
+        return base64.encode((await signOurs(server)).toPSBT())
+      }),
+    )
+    await ctx.wallet.arkProvider.finalizeTx(response.arkTxid, finals)
+    return response.arkTxid
+  }
+
+  // The emulator verifies "non-arkd" signatures on checkpoints BEFORE it does
+  // its own arkd-side handshake — this is a single submitTx call, so the
+  // receiver's checkpoint signature has to be in place upfront.
+  const signedCheckpoints = await Promise.all(checkpoints.map(signOurs))
 
   const emulator = new RestEmulatorProvider(emulatorUrl)
   const result = await emulator.submitTx(
@@ -951,12 +1147,13 @@ export const refundWithoutReceiverSwapScript = async (
       value: output.value,
       tapLeafScript: script.refundWithoutReceiver(),
       tapTree: script.encode(),
+      operatorKeyTweaks: script.arkadeTweaks('refundWithoutReceiver'),
     })),
     outputs: [
       { script: refundPkScript, amount: BigInt(totalValue(inputs)) },
       ...(assetPacket ? [Extension.create([assetPacket]).txOut()] : []),
     ],
     serverUnrollScript: ctx.wallet.serverUnrollScript,
-    verifyServerSignatures: { serverPubkey: script.vhtlcOptions.server },
+    verifyServerSignatures: { serverPubkey: script.serverKey },
   })
 }

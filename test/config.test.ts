@@ -38,7 +38,8 @@
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { basename, join } from 'node:path'
-import { configFromKnobs } from '@arkade-os/solver-app/config.js'
+import { ESPLORA_URL } from '@arkade-os/sdk'
+import { configFromKnobs, resolveOnchainEsploraUrl } from '@arkade-os/solver-app/config.js'
 import { adminDbPath } from '@arkade-os/solver-app/admin/db.js'
 import { registerLightningRail, type LightningRailModule } from '@arkade-os/solver-app/ops/rails.js'
 import { CORRIDORS } from '@arkade-os/solver-core/core/corridorPolicy.js'
@@ -95,9 +96,9 @@ const CONFIG_KEYS = [
   'WALLET_MNEMONIC',
   'ARKADE_OPERATOR_URL',
   'EMULATOR_URL',
-  'COVCLAIMD_URL',
   'SWAP_NETWORK',
   'MAX_EXPOSED_SATS',
+  'MAX_SWAP_SATS',
   'SWEEP_CONCURRENCY',
   'LOCKUP_TIMEOUT_SECONDS',
   'NOSTR_AD_PUBLISH',
@@ -115,6 +116,8 @@ const CONFIG_KEYS = [
   'OFFER_MARKETS',
   'OFFER_MIN_FILL_AMOUNT',
   'OFFER_MAX_FILL_AMOUNT',
+  'OFFER_CONTRACT_VERSIONS',
+  'RFQ_CONTRACT_VERSIONS',
   // Same reason again: a leaked `ASSET_MARKETS` gives every later test an
   // atomic-class corridor it never asked for, and one that then demands a
   // console market row those tests do not write.
@@ -171,6 +174,19 @@ describe('configFromKnobs — ALLOW_UNDRAINED_ONCHAIN_RECEIVE', () => {
   })
 })
 
+describe('obsolete rebalance recovery settings', () => {
+  it('ignores the former Arkade admin settings on mainnet', () => {
+    const mainnet = { ...BASE_ENV, SWAP_NETWORK: 'bitcoin' }
+    expect(
+      configFromKnobs({
+        ...mainnet,
+        ARKADE_REBALANCE_ADMIN_URL: 'http://operator.example',
+        ARKADE_REBALANCE_READ_MACAROON: 'unused',
+      }),
+    ).toEqual(configFromKnobs(mainnet))
+  })
+})
+
 describe('loadConfig — LN_BACKEND', () => {
   it('accepts fake', () => {
     process.env.LN_BACKEND = 'fake'
@@ -217,57 +233,6 @@ describe('loadConfig — LN_BACKEND', () => {
   it('carries the network the Arkade server must report from the profile', () => {
     process.env.SWAP_NETWORK = 'bitcoin'
     expect(configFromKnobs(process.env).arkade.expectedArkdNetwork).toBe('bitcoin')
-  })
-})
-
-/**
- * Gated on mainnet, not on loopback alone: a regtest stack reaches covclaimd
- * over a container network, where http is the only option there is.
- */
-describe('loadConfig — COVCLAIMD_URL', () => {
-  it('is undefined when unset — the client claims its own lockup', () => {
-    expect(configFromKnobs(process.env).covclaimdUrl).toBeUndefined()
-  })
-
-  it('accepts https on mainnet', () => {
-    process.env.SWAP_NETWORK = 'bitcoin'
-    process.env.COVCLAIMD_URL = 'https://covclaimd.example.com'
-    expect(configFromKnobs(process.env).covclaimdUrl).toBe('https://covclaimd.example.com')
-  })
-
-  it('accepts http to loopback on mainnet — nothing reaches a wire', () => {
-    process.env.SWAP_NETWORK = 'bitcoin'
-    for (const url of ['http://localhost:7271', 'http://127.0.0.1:7271', 'http://[::1]:7271']) {
-      process.env.COVCLAIMD_URL = url
-      expect(configFromKnobs(process.env).covclaimdUrl).toBe(url)
-    }
-  })
-
-  it('refuses http to a remote host on mainnet — a suppressed reveal strands the lockup', () => {
-    process.env.SWAP_NETWORK = 'bitcoin'
-    process.env.COVCLAIMD_URL = 'http://covclaimd.example.com'
-    expect(() => configFromKnobs(process.env)).toThrow(/COVCLAIMD_URL must use https on mainnet/)
-  })
-
-  it('accepts http to a container host off mainnet — the regtest stack has no TLS', () => {
-    process.env.COVCLAIMD_URL = 'http://covclaimd:7071'
-    expect(configFromKnobs(process.env).covclaimdUrl).toBe('http://covclaimd:7071')
-  })
-
-  it('refuses a value that is not a URL rather than failing at the first reveal', () => {
-    process.env.COVCLAIMD_URL = 'not-a-url'
-    expect(() => configFromKnobs(process.env)).toThrow(/COVCLAIMD_URL must be an absolute URL/)
-  })
-
-  it('refuses a host that merely starts with 127. — it is a name, not the loopback range', () => {
-    process.env.SWAP_NETWORK = 'bitcoin'
-    process.env.COVCLAIMD_URL = 'http://127.evil.com'
-    expect(() => configFromKnobs(process.env)).toThrow(/COVCLAIMD_URL must use https on mainnet/)
-  })
-
-  it('refuses a scheme that is neither http nor https, on any network', () => {
-    process.env.COVCLAIMD_URL = 'ftp://covclaimd.example.com'
-    expect(() => configFromKnobs(process.env)).toThrow(/COVCLAIMD_URL must be http or https/)
   })
 })
 
@@ -396,6 +361,38 @@ describe('loadConfig — ARKADE_ESPLORA_URL', () => {
     process.env.LND_ESPLORA_URL = 'http://lightning-side/api'
     delete process.env.ARKADE_ESPLORA_URL
     expect(configFromKnobs(process.env).arkade.esploraUrl).toBeUndefined()
+  })
+})
+
+describe('onchain Esplora endpoints', () => {
+  const knobs = { ...BASE_ENV, LN_BACKEND: 'lnd', LND_SOCKET: 'localhost:10009', LND_CERT: 'c', LND_MACAROON: 'm' }
+
+  it.each(['bitcoin', 'signet', 'mutinynet', 'regtest'] as const)('uses the SDK %s default', (network) => {
+    const config = configFromKnobs({ ...knobs, SWAP_NETWORK: network })
+    expect(resolveOnchainEsploraUrl(config)).toBe(ESPLORA_URL[network])
+    expect(resolveOnchainEsploraUrl(config, config.chainTipEsploraUrl)).toBe(ESPLORA_URL[network])
+  })
+
+  it('preserves separate onchain and chain-tip overrides', () => {
+    const onchain = 'http://onchain.test/api'
+    const tip = 'http://tip.test/api'
+    const config = configFromKnobs({ ...knobs, LND_ESPLORA_URL: onchain, CHAIN_TIP_ESPLORA_URL: tip })
+    expect(resolveOnchainEsploraUrl(config)).toBe(onchain)
+    expect(resolveOnchainEsploraUrl(config, config.chainTipEsploraUrl)).toBe(tip)
+
+    const shared = configFromKnobs({ ...knobs, LND_ESPLORA_URL: onchain })
+    expect(resolveOnchainEsploraUrl(shared, shared.chainTipEsploraUrl)).toBe(onchain)
+  })
+
+  it('treats blank overrides as omitted and keeps the Arkade wallet endpoint independent', () => {
+    const config = configFromKnobs({
+      ...knobs,
+      LND_ESPLORA_URL: ' ',
+      CHAIN_TIP_ESPLORA_URL: ' ',
+      ARKADE_ESPLORA_URL: 'http://wallet.test/api',
+    })
+    expect(resolveOnchainEsploraUrl(config)).toBe(ESPLORA_URL.regtest)
+    expect(resolveOnchainEsploraUrl(config, config.chainTipEsploraUrl)).toBe(ESPLORA_URL.regtest)
   })
 })
 
@@ -667,28 +664,26 @@ describe('loadConfig — EVM corridors', () => {
     expect(corridors.every((c) => c.enabled)).toBe(true)
   })
 
-  it('inherits the NARROWED house limits, not the raw environment', () => {
-    // The subtle one. `limits` here is already the result of `resolveLimits`,
-    // which refuses to widen — so a per-token knob inherits a bound an override
-    // may have tightened rather than whatever the environment originally said.
+  it('inherits the resolved house limits, MAX_SWAP_SATS included, where a token sets none', () => {
     process.env.EVM_TOKENS = `USDC:${USDC}:6`
     process.env.EVM_USDC_PRICE_FEED = 'http://pricefeed/btc-usdc'
     process.env.EVM_USDC_PRICE_PATH = '/btc/usdc'
+    process.env.MAX_SWAP_SATS = '7000000'
     const config = configFromKnobs(process.env)
-    for (const corridor of config.evmCorridors) {
-      expect(corridor.limits.maxSats).toBeLessThanOrEqual(config.limits.maxSats)
-      expect(corridor.limits.minSats).toBeGreaterThanOrEqual(config.limits.minSats)
-    }
+    const house = { minSats: config.limits.minSats, maxSats: 7_000_000 }
+    expect(config.evmCorridors.map((c) => [c.direction, c.limits])).toEqual([
+      ['send', house],
+      ['receive', house],
+    ])
   })
 
-  it('refuses at startup when a token knob would widen the house bound', () => {
-    // Loud at startup, where an operator is watching, rather than quietly
-    // quoting a swap the deployment-wide bound should have refused.
+  it('lets a token knob set a bound past the house range', () => {
     process.env.EVM_TOKENS = `USDC:${USDC}:6`
     process.env.EVM_USDC_PRICE_FEED = 'http://pricefeed/btc-usdc'
     process.env.EVM_USDC_PRICE_PATH = '/btc/usdc'
-    process.env.EVM_SEND_USDC_MAX_SATS = String(Number(configFromKnobs(process.env).limits.maxSats) + 1)
-    expect(() => configFromKnobs(process.env)).toThrow(/may not exceed/)
+    const house = configFromKnobs(process.env).limits.maxSats
+    process.env.EVM_SEND_USDC_MAX_SATS = String(house + 1)
+    expect(configFromKnobs(process.env).evmCorridors[0]!.limits.maxSats).toBe(house + 1)
   })
 
   it('refuses at startup a token with no price feed', () => {
@@ -957,6 +952,60 @@ describe('OFFER_MARKETS', () => {
     process.env.OFFER_MAX_FILL_AMOUNT = '1000'
     expect(() => configFromKnobs(process.env)).toThrow(/OFFER_MAX_FILL_AMOUNT/)
   })
+
+  it('accepts both contract versions by default, including for a deployment serving no offers', () => {
+    expect(configFromKnobs(process.env).offerContractVersions).toEqual(['offer-v1', 'offer-v2'])
+  })
+
+  it('reads the contract versions the operator enables', () => {
+    process.env.OFFER_CONTRACT_VERSIONS = 'offer-v2'
+    expect(configFromKnobs(process.env).offerContractVersions).toEqual(['offer-v2'])
+  })
+
+  it('reads a blank list as unset, like every other knob', () => {
+    process.env.OFFER_CONTRACT_VERSIONS = ' '
+    expect(configFromKnobs(process.env).offerContractVersions).toEqual(['offer-v1', 'offer-v2'])
+  })
+
+  it.each(['offer-v1,offer-v3', 'offer-v2,offer-v2', '1,2', 'offer-v1,'])(
+    'refuses the contract version list %j',
+    (value) => {
+      process.env.OFFER_CONTRACT_VERSIONS = value
+      expect(() => configFromKnobs(process.env)).toThrow(/OFFER_CONTRACT_VERSIONS/)
+    },
+  )
+})
+
+describe('RFQ_CONTRACT_VERSIONS', () => {
+  it.each([undefined, ' '])('leaves %j unset, so the build defaults and injected corridors apply', (value) => {
+    if (value !== undefined) process.env.RFQ_CONTRACT_VERSIONS = value
+    expect(configFromKnobs(process.env).rfqContractVersions).toBeNull()
+  })
+
+  it('reads the cutover allowlist with unified HTLCs, assets and EVM', () => {
+    process.env.RFQ_CONTRACT_VERSIONS =
+      'unified-htlc-v1,asset-swap-directed-nonce,asset-swap-directed,evm-send-v1,evm-receive-v1'
+    expect(configFromKnobs(process.env).rfqContractVersions).toEqual([
+      'unified-htlc-v1',
+      'asset-swap-directed-nonce',
+      'asset-swap-directed',
+      'evm-send-v1',
+      'evm-receive-v1',
+    ])
+  })
+
+  it('accepts a custom method name or content hash', () => {
+    process.env.RFQ_CONTRACT_VERSIONS = 'my-method-v9,sha256:' + 'ab'.repeat(32)
+    expect(configFromKnobs(process.env).rfqContractVersions).toEqual(['my-method-v9', 'sha256:' + 'ab'.repeat(32)])
+  })
+
+  it.each(['bad version', 'asset-swap-v2,asset-swap-v2', 'asset-swap-v2,,evm-send-v1'])(
+    'refuses the RFQ contract version list %j',
+    (value) => {
+      process.env.RFQ_CONTRACT_VERSIONS = value
+      expect(() => configFromKnobs(process.env)).toThrow(/RFQ_CONTRACT_VERSIONS/)
+    },
+  )
 })
 
 /**

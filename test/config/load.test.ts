@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, vi } from 'vitest'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -10,6 +10,7 @@ import {
   NoConfigDocument,
 } from '@arkade-os/solver-app/config/load.js'
 import type { SolverDocument } from '@arkade-os/solver-app/config/document.js'
+import { registerLightningRail } from '@arkade-os/solver-app/ops/rails.js'
 
 const minimalDoc = {
   network: 'regtest',
@@ -48,6 +49,29 @@ const tempFile = (content: string): string => {
   writeFileSync(path, content)
   return path
 }
+
+describe('loadConfig — amount bounds', () => {
+  registerLightningRail('unbuilt-rail', {
+    create: async () => {
+      throw new Error('never built here')
+    },
+  })
+
+  it('applies a mainnet range past the network default in either direction, the default total cap with it', () => {
+    const config = loadConfig({
+      env: inline({
+        ...minimalDoc,
+        network: 'bitcoin',
+        rails: { ...minimalDoc.rails, lightning: { backend: 'unbuilt-rail' } },
+        limits: { maxSwapSats: 2_000_000 },
+        corridors: { 'lightning:BTC->arkade:BTC': { minSats: 100 } },
+      }),
+    })
+    expect(config.limits).toEqual({ minSats: 500, maxSats: 2_000_000 })
+    expect(config.corridorLimits['lightning:BTC->arkade:BTC']).toEqual({ minSats: 100, maxSats: 2_000_000 })
+    expect(config.maxExposedSats).toBe(6_000_000)
+  })
+})
 
 describe('loadConfig — where the document comes from', () => {
   it('refuses both sources', () => {
@@ -102,6 +126,34 @@ describe('loadConfig — where the document comes from', () => {
     expect(() => loadConfig({ env: { SOLVER_CONFIG: '/no/such/solver.json' } })).toThrow(
       /SOLVER_CONFIG \/no\/such\/solver\.json: cannot be read/,
     )
+  })
+})
+
+describe('obsolete rebalance recovery config', () => {
+  it('warns without logging the unused URL or credential', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const rebalanceRecovery = { adminUrl: 'https://private.example', readMacaroon: 'sample-credential' }
+    try {
+      loadConfig({
+        env: inline({
+          ...minimalDoc,
+          rails: { ...minimalDoc.rails, arkade: { ...minimalDoc.rails.arkade, rebalanceRecovery } },
+        }),
+      })
+      expect(warn.mock.calls).toEqual([
+        ['rails.arkade.rebalanceRecovery is obsolete and ignored. Remove this block from the solver config.'],
+      ])
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('names leftover admin environment variables without printing their values', () => {
+    const error = errorOf(() =>
+      loadConfig({ env: inline(minimalDoc, { ARKADE_REBALANCE_READ_MACAROON: 'sample-credential' }) }),
+    )
+    expect(error).toContain('ARKADE_REBALANCE_READ_MACAROON')
+    expect(error).not.toContain('sample-credential')
   })
 })
 

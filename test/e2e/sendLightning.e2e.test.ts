@@ -14,7 +14,7 @@
  * a compromised or wrong backend, and the client must fund nothing.
  *
  * LIGHTNING IS REAL ON BOTH SIDES HERE. The solver pays through the shipped
- * `LndLightningBackendAdapter` against its own node (boltz-lnd), and the payee
+ * `LndLightningBackendAdapter` against its own node (lnd-peer), and the payee
  * is arkade-regtest's SECOND LND node (`lnd`, alias "arkade-counterparty"),
  * driven from `support/counterparty.ts`. The sats cross a real channel.
  *
@@ -289,7 +289,7 @@ describe('e2e arkade:BTC->lightning:BTC (send)', () => {
     // The LND adapter holds one raw gRPC client per subservice. Leaving them
     // open crashes the fork on exit on Windows — see `SendBackend.close`.
     await ln?.close()
-    arkade?.close()
+    await arkade?.close()
   })
 
   it(

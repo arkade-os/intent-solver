@@ -30,36 +30,6 @@ The vendored one is a build of the still-open upstream PR `arkade-os/ts-sdk#613`
 (`feat/nic`). The receive leg therefore depends on unmerged upstream code, and
 that is a decision to make deliberately rather than discover later.
 
-## covclaimd wire protocol
-
-Recovered from the vendored build rather than invented.
-
-`GET /v1/preimage/covclaimd-pubkey` → `{ covclaimd_pub_key, emulator_pub_key }`
-(both hex).
-
-`POST /v1/reveal`:
-
-```json
-{
-  "swap_address": "<arkade address>",
-  "packet": {
-    "ciphertext": "<base64>",
-    "arkade_script": "<base64>"
-  },
-  "taptree": "<hex>"
-}
-```
-
-The preimage is ECIES-encrypted to covclaimd's key, never sent in the clear:
-ephemeral secp256k1 key, ECDH, HKDF-SHA256 with info `covclaimd/preimage/v1` and
-the ephemeral public key as salt, then AES-GCM with that same key as additional
-data. Wire layout is `ephPub(33) || nonce(12) || ciphertext`.
-
-This is what keeps the provider out of the preimage's path: the client encrypts
-to covclaimd directly, and the provider only ever sees the preimage once it
-appears in a claim witness — which cannot exist until the funding output has been
-spent to the user's script.
-
 ## Sandbox notes
 
 - The local stack's block explorer (mempool backend) refuses to boot without
@@ -77,7 +47,7 @@ send, but each is a real edge an operator must know before scaling.
 
 - **The server-independent exit is operator-driven, not automatic.** The swap
   script carries a `unilateralClaim` leaf (provider-only, behind a CSV) and
-  `cli unilateral-exit` now spends it, so a *censoring* server is a delay and a
+  `cli unilateral-exit` now spends it, so a _censoring_ server is a delay and a
   fee bill rather than the unmitigated full-amount loss it once was. The two
   forms differ in what they touch, and the difference is the whole safety
   boundary:
@@ -105,7 +75,7 @@ send, but each is a real edge an operator must know before scaling.
 
 - **Covenant refund is a hard 2-of-2 of Arkade server + emulator.** The client-key
   refund leaf was traded away for a stateless client. Permanent loss or key
-  rotation of *either* service strands failed-swap lockups forever (a temporary
+  rotation of _either_ service strands failed-swap lockups forever (a temporary
   outage only defers — the CLTV leaf has no expiry and the sweep retries). The
   emulator key is snapshotted per swap at quote time, so a rotation only breaks
   swaps quoted before it; the fix if this becomes real is to add the client-key
@@ -158,17 +128,17 @@ timestamp. MTP lags wall clock by roughly an hour on mainnet.
 Observed live: a covenant funded with a 15-minute refund deadline was still
 rejected with `FORFEIT_CLOSURE_LOCKED` well past the wall-clock deadline. At that
 moment the tip block's timestamp was already ~250s past the locktime, yet MTP was
-~80 minutes *behind* it. The refund only matures once MTP crosses the locktime,
+~80 minutes _behind_ it. The refund only matures once MTP crosses the locktime,
 ~8 blocks later.
 
 Two consequences:
 
 - **For the real send leg this is safe and immaterial.** `refundLocktimeFor`
   quotes a deadline ~7 days out; an MTP lag of ~1h against that is negligible, and
-  it moves the client's refund *later* in wall-clock terms, never earlier — the
+  it moves the client's refund _later_ in wall-clock terms, never earlier — the
   safe direction for the provider, whose own claim path is collaborative (no
   locktime) and unaffected.
 - **For testing, a near-future locktime is unusable.** `test-refund` therefore
-  defaults its deadline to three hours in the *past*, which MTP has already
+  defaults its deadline to three hours in the _past_, which MTP has already
   crossed, so the refund is spendable immediately and exercises the identical
   leaf. A positive offset can still be passed to exercise the waiting path.

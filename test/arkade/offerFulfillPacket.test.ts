@@ -15,13 +15,20 @@
 import { describe, it, expect, vi } from 'vitest'
 import { base64, hex } from '@scure/base'
 import { schnorr } from '@noble/curves/secp256k1.js'
-import { fulfillOffer, OfferNotSubmittedError } from '@arkade-os/solver-arkade/arkade/offerFulfill.js'
+import {
+  fulfillOffer,
+  OfferNotSubmittedError,
+  OfferSubmitRejectedError,
+} from '@arkade-os/solver-arkade/arkade/offerFulfill.js'
 import { createReservationLedger } from '@arkade-os/solver-arkade/arkade/reservations.js'
 import type { ArkadeContext } from '@arkade-os/solver-arkade/arkade/wallet.js'
+import { RFQ_ASSET_SWAP_DIRECTED, RFQ_ASSET_SWAP_DIRECTED_NONCE_V2 } from '@arkade-os/solver-core/core/rfqContract.js'
 
 const state = vi.hoisted(() => ({
   vtxos: [] as unknown[],
   arkTx: undefined as string | undefined,
+  arkdTx: undefined as string | undefined,
+  checkpointTxs: [] as string[],
   prevTxs: new Map<string, string>(),
   submitError: undefined as Error | undefined,
 }))
@@ -29,21 +36,29 @@ const state = vi.hoisted(() => ({
 vi.mock('@arkade-os/sdk', async (importOriginal) => {
   const mod = await importOriginal<typeof import('@arkade-os/sdk')>()
   const SERVER = hex.decode('4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa')
+  // The SDK's `fillOffer` builds `RestOperatorProvider`; older SDKs named it `RestArkProvider`.
+  class OperatorProvider {
+    async getInfo() {
+      return {
+        signerPubkey: `02${hex.encode(SERVER)}`,
+        checkpointTapscript: hex.encode(
+          mod.CSVMultisigTapscript.encode({
+            timelock: { type: 'seconds', value: 512n },
+            pubkeys: [SERVER],
+          }).script,
+        ),
+      }
+    }
+    async submitTx(arkTx: string): Promise<never> {
+      state.arkdTx = arkTx
+      throw new Error('stub arkd refuses every submission')
+    }
+    async finalizeTx() {}
+  }
   return {
     ...mod,
-    RestArkProvider: class {
-      async getInfo() {
-        return {
-          signerPubkey: `02${hex.encode(SERVER)}`,
-          checkpointTapscript: hex.encode(
-            mod.CSVMultisigTapscript.encode({
-              timelock: { type: 'blocks', value: 10n },
-              pubkeys: [SERVER],
-            }).script,
-          ),
-        }
-      }
-    },
+    RestArkProvider: OperatorProvider,
+    RestOperatorProvider: OperatorProvider,
     RestIndexerProvider: class {
       async getVtxos() {
         return { vtxos: state.vtxos }
@@ -57,14 +72,21 @@ vi.mock('@arkade-os/sdk', async (importOriginal) => {
       async submitTx(arkTx: string, checkpointTxs: string[]) {
         if (state.submitError) throw state.submitError
         state.arkTx = arkTx
+        state.checkpointTxs = checkpointTxs
         return { signedArkTx: arkTx, signedCheckpointTxs: checkpointTxs }
       }
     },
   }
 })
 
+// Calls through, so every fill below still runs the real builder.
+vi.mock('@arkade-os/swap/protocol', async (importOriginal) => {
+  const mod = await importOriginal<typeof import('@arkade-os/swap/protocol')>()
+  return { ...mod, fillOffer: vi.fn(mod.fillOffer) }
+})
+
 const { ArkAddress, Extension, MultisigTapscript, Transaction, VtxoScript, asset } = await import('@arkade-os/sdk')
-const { offerVtxoScript } = await import('@arkade-os/swap/protocol')
+const { fillOffer, offerVtxoScript } = await import('@arkade-os/swap/protocol')
 type Offer = import('@arkade-os/swap/protocol').Offer
 
 const SERVER_KEY = hex.decode('4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa')
@@ -93,12 +115,13 @@ const ctx = (spendable: unknown[], read: () => Promise<unknown[]> = async () => 
   }) as unknown as ArkadeContext
 
 let minted = 0
-const mintCoin = (value: number) => {
+const mintCoin = (value: number, siblingValue?: number) => {
   const seed = ++minted
   const key = new Uint8Array([0x51, 0x20, ...schnorr.getPublicKey(new Uint8Array(32).fill(seed))])
   const tx = new Transaction({ version: 3 })
   tx.addInput({ txid: new Uint8Array(32).fill(seed), index: seed, witnessUtxo: { script: key, amount: BigInt(value) } })
   tx.addOutput({ script: key, amount: BigInt(value) })
+  if (siblingValue !== undefined) tx.addOutput({ script: key, amount: BigInt(siblingValue) })
   state.prevTxs.set(tx.id, base64.encode(tx.toPSBT()))
   return { txid: tx.id, vout: 0, value }
 }
@@ -115,7 +138,7 @@ const fundingCoin = (value: number, assets?: { assetId: string; amount: bigint }
   }
 }
 
-const offerFor = (over: Record<string, unknown>): Offer => {
+const offerFor = (over: Record<string, unknown>, version?: Parameters<typeof offerVtxoScript>[2]): Offer => {
   const terms = {
     wantAmount: 500n,
     makerPkScript: hex.decode(`5120${MAKER_KEY}`),
@@ -123,7 +146,7 @@ const offerFor = (over: Record<string, unknown>): Offer => {
     emulatorPubkey: hex.decode(EMULATOR_KEY),
     ...over,
   } as Omit<Offer, 'swapPkScript'>
-  return { ...terms, swapPkScript: offerVtxoScript(terms, SERVER_KEY).pkScript } as Offer
+  return { ...terms, swapPkScript: offerVtxoScript(terms, SERVER_KEY, version).pkScript } as Offer
 }
 
 /**
@@ -201,6 +224,23 @@ describe('the asset packet fulfillOffer submits', () => {
     )
 
     expect(packetGroups()).toEqual([ASSET_B])
+  })
+
+  it('spends the checked outpoint when two deposits share a funding transaction', async () => {
+    const first = mintCoin(60_000, 70_000)
+    const deposit = { ...first, vout: 1, value: 70_000 }
+    state.vtxos = [first, deposit]
+    await fulfillOffer(
+      ctx([fundingCoin(80_000, [{ assetId: ASSET_A, amount: 600n }])]),
+      'http://emulator.test',
+      offerFor({ wantAsset: asset.AssetId.fromString(ASSET_A) }),
+      deposit,
+    )
+    const checkpoint = Transaction.fromPSBT(base64.decode(state.checkpointTxs[0]!))
+    expect(checkpoint.getInput(0).index).toBe(deposit.vout)
+    expect(vi.mocked(fillOffer).mock.lastCall?.[3]).toMatchObject({
+      fundingOutpoint: { txid: deposit.txid, vout: deposit.vout },
+    })
   })
 
   it('submits once, and refuses the other fill, when two race for one coin', async () => {
@@ -322,5 +362,283 @@ describe('the asset packet fulfillOffer submits', () => {
     } finally {
       state.submitError = undefined
     }
+  })
+})
+
+/** The bodies are arkd's own shape, `vtxo_outpoints` included. @see outpointsIn */
+const SUBMIT_PREFIX = 'Failed to submit tx to emulator: '
+
+describe('a submission arkd refused as already spent', () => {
+  const refusalBody = (outpoints: string[], over: Record<string, unknown> = {}) =>
+    JSON.stringify({
+      code: 3,
+      message: 'VTXO_ALREADY_SPENT (6): vtxo(s) already spent',
+      details: [
+        {
+          '@type': 'type.googleapis.com/ark.v1.ErrorDetails',
+          code: 6,
+          name: 'VTXO_ALREADY_SPENT',
+          message: 'vtxo(s) already spent',
+          metadata: { vtxo_outpoint: outpoints[0] ?? '', vtxo_outpoints: `[${outpoints.join(' ')}]` },
+          ...over,
+        },
+      ],
+    })
+
+  const submitting = async (body: string, coins: ReturnType<typeof fundingCoin>[], at: ReturnType<typeof deposit>) => {
+    state.arkTx = undefined
+    const spending = ctx(coins)
+    state.submitError = new Error(`Failed to submit tx to emulator: ${body}`)
+    try {
+      const outcome = await fulfillOffer(
+        spending,
+        'http://emulator.test',
+        offerFor({ offerAsset: asset.AssetId.fromString(ASSET_B) }),
+        at,
+      ).then(
+        () => null,
+        (error: unknown) => error,
+      )
+      return { outcome, spending, sent: state.submitError }
+    } finally {
+      state.submitError = undefined
+    }
+  }
+
+  const deposit = (assets?: { assetId: string; amount: bigint }[]) => {
+    const coin = { ...mintCoin(60_000), ...(assets ? { assets } : {}) }
+    state.vtxos = [coin]
+    return { txid: coin.txid, vout: coin.vout, value: coin.value }
+  }
+
+  /** Row d13acd93's stored `failure_reason`, byte for byte; its deposit reads
+   * `isSpent: true, spentBy: 76ff78fd…` at the public indexer. */
+  const INCIDENT_BODY =
+    'Failed to submit tx to emulator: {"code":3,"message":"VTXO_ALREADY_SPENT (6): vtxo(s) already spent","details":[{"@type":"type.googleapis.com/ark.v1.ErrorDetails","code":6,"name":"VTXO_ALREADY_SPENT","message":"VTXO_ALREADY_SPENT (6): vtxo(s) already spent","metadata":{"vtxo_outpoint":"7da3508518eb5fec43370d26fb85e2fe105796f1869d183e16a38dbe41e05730:0","vtxo_outpoints":"[7da3508518eb5fec43370d26fb85e2fe105796f1869d183e16a38dbe41e05730:0]"}}]}'
+  const INCIDENT_DEPOSIT = '7da3508518eb5fec43370d26fb85e2fe105796f1869d183e16a38dbe41e05730:0'
+
+  it('parses the stored body from row d13acd93 verbatim, Go-slice metadata and all', async () => {
+    const at = deposit([{ assetId: ASSET_B, amount: 900n }])
+    const { outcome } = await submitting(INCIDENT_BODY.slice(SUBMIT_PREFIX.length), [fundingCoin(80_000)], at)
+
+    expect(outcome).toBeInstanceOf(OfferSubmitRejectedError)
+    // Read out of `[<txid>:0]`, unquoted.
+    expect(outcome).toMatchObject({ spentOutpoints: [INCIDENT_DEPOSIT] })
+    expect(outcome).toMatchObject({ depositSpent: false })
+  })
+
+  it('calls it the deposit when that stored body names the outpoint we were given', async () => {
+    const at = deposit([{ assetId: ASSET_B, amount: 900n }])
+    // Only the txid swapped: the SDK needs a deposit whose prevout it can resolve.
+    const body = INCIDENT_BODY.slice(SUBMIT_PREFIX.length).replaceAll(INCIDENT_DEPOSIT.split(':')[0] as string, at.txid)
+    const { outcome } = await submitting(body, [fundingCoin(80_000)], at)
+
+    expect(outcome).toMatchObject({ depositSpent: true, spentOutpoints: [`${at.txid}:0`] })
+  })
+
+  it('refuses to build the fill when the deposit is gone, and says nothing was sent', async () => {
+    // After the latch, before any submission — and no claim the deposit is spent.
+    state.arkTx = undefined
+    state.vtxos = []
+    const at = { txid: 'c'.repeat(64), vout: 0, value: 900 }
+    const spending = ctx([fundingCoin(80_000)])
+    const latched: string[] = []
+
+    const outcome = await fulfillOffer(
+      spending,
+      'http://emulator.test',
+      offerFor({ offerAsset: asset.AssetId.fromString(ASSET_B) }),
+      at,
+      {
+        markSubmitting: async () => {
+          latched.push('latched')
+          return true
+        },
+      },
+    ).then(
+      () => null,
+      (error: unknown) => error,
+    )
+
+    expect(outcome).toBeInstanceOf(OfferSubmitRejectedError)
+    // The latch HAD flipped, which is why the 'selecting' walk-back cannot serve.
+    expect(latched).toEqual(['latched'])
+    expect(outcome).toMatchObject({ depositSpent: false, spentOutpoints: [] })
+    expect(state.arkTx).toBeUndefined()
+    expect(spending.reservations.reserved().size).toBe(0)
+  })
+
+  it('names the DEPOSIT when that is the outpoint arkd refused over', async () => {
+    const at = deposit([{ assetId: ASSET_B, amount: 900n }])
+    const outpoint = `${at.txid}:${at.vout}`
+    const { outcome, spending } = await submitting(refusalBody([outpoint]), [fundingCoin(80_000)], at)
+
+    expect(outcome).toBeInstanceOf(OfferSubmitRejectedError)
+    expect(outcome).toMatchObject({ depositSpent: true, spentOutpoints: [outpoint.toLowerCase()] })
+    expect(spending.reservations.reserved().size).toBe(0)
+  })
+
+  it('says the deposit is NOT spent when one of our own coins is the one named', async () => {
+    const at = deposit([{ assetId: ASSET_B, amount: 900n }])
+    const coin = fundingCoin(80_000)
+    const outpoint = `${coin.txid}:${coin.vout}`
+    const { outcome } = await submitting(refusalBody([outpoint]), [coin], at)
+
+    expect(outcome).toBeInstanceOf(OfferSubmitRejectedError)
+    expect(outcome).toMatchObject({ depositSpent: false, spentOutpoints: [outpoint.toLowerCase()] })
+  })
+
+  it('reads every outpoint out of the space-separated slice, not just the first', async () => {
+    const at = deposit([{ assetId: ASSET_B, amount: 900n }])
+    const coin = fundingCoin(80_000)
+    const theirs = `${'9'.repeat(64)}:3`
+    const { outcome } = await submitting(refusalBody([theirs, `${at.txid}:${at.vout}`]), [coin], at)
+
+    expect(outcome).toMatchObject({
+      depositSpent: true,
+      spentOutpoints: [theirs, `${at.txid}:${at.vout}`.toLowerCase()],
+    })
+  })
+
+  /** The deposit named BESIDE a coin of ours is also what a fill of ours that
+   * landed looks like. @see spec/tla OfferFill_RejectedProof.cfg */
+  it('refuses to classify the deposit and one of our own coins named TOGETHER', async () => {
+    const at = deposit([{ assetId: ASSET_B, amount: 900n }])
+    const coin = fundingCoin(80_000)
+    const body = refusalBody([`${at.txid}:${at.vout}`, `${coin.txid}:${coin.vout}`])
+    const { outcome, sent } = await submitting(body, [coin], at)
+
+    expect(outcome).toBe(sent)
+    expect(outcome).not.toBeInstanceOf(OfferSubmitRejectedError)
+  })
+
+  it('leaves another arkd refusal exactly as it was', async () => {
+    const at = deposit([{ assetId: ASSET_B, amount: 900n }])
+    const body = refusalBody([`${at.txid}:${at.vout}`], { code: 11, name: 'ASSET_NOT_FOUND' })
+    const { outcome, sent } = await submitting(body, [fundingCoin(80_000)], at)
+
+    expect(outcome).toBe(sent)
+    expect(outcome).not.toBeInstanceOf(OfferSubmitRejectedError)
+  })
+
+  it('leaves a body it cannot parse alone, because an unreadable refusal proves nothing', async () => {
+    const at = deposit([{ assetId: ASSET_B, amount: 900n }])
+    const { outcome, sent } = await submitting('<html>502 Bad Gateway</html>', [fundingCoin(80_000)], at)
+
+    expect(outcome).toBe(sent)
+    expect(outcome).not.toBeInstanceOf(OfferSubmitRejectedError)
+  })
+
+  it('leaves a VTXO_ALREADY_SPENT carrying no outpoint alone: nothing identifies what was spent', async () => {
+    const at = deposit([{ assetId: ASSET_B, amount: 900n }])
+    const { outcome, sent } = await submitting(refusalBody([]), [fundingCoin(80_000)], at)
+
+    expect(outcome).toBe(sent)
+    expect(outcome).not.toBeInstanceOf(OfferSubmitRejectedError)
+  })
+})
+
+/** The same probe one step lower, where `resolveDeposit` refuses to build. */
+describe('the deposit-gone probe under the latch', () => {
+  const DEPOSIT_TXID = 'c'.repeat(64)
+  const gone = (vtxos: unknown[]) => ({ getVtxos: async () => ({ vtxos: vtxos as never }) })
+
+  const building = async (probe?: { getVtxos: () => Promise<{ vtxos: never }> }) => {
+    state.arkTx = undefined
+    state.vtxos = []
+    const at = { txid: DEPOSIT_TXID, vout: 0, value: 900 }
+    const spending = ctx([fundingCoin(80_000)])
+    const outcome = await fulfillOffer(
+      spending,
+      'http://emulator.test',
+      offerFor({ offerAsset: asset.AssetId.fromString(ASSET_B) }),
+      at,
+      { markSubmitting: async () => true, ...(probe ? { probe } : {}) },
+    ).then(
+      () => null,
+      (error: unknown) => error,
+    )
+    return { outcome, at, spending }
+  }
+
+  it('claims the deposit spent when the indexer names a foreign spender', async () => {
+    const { outcome } = await building(
+      gone([{ txid: DEPOSIT_TXID, vout: 0, isSpent: true, spentBy: 'e5'.repeat(32), isUnrolled: false }]),
+    )
+    expect(outcome).toMatchObject({
+      depositSpent: true,
+      spentOutpoints: [`${DEPOSIT_TXID}:0`],
+      spentBy: 'e5'.repeat(32),
+    })
+  })
+
+  it('withholds the claim when the indexer names no spender', async () => {
+    const { outcome, spending } = await building(
+      gone([{ txid: DEPOSIT_TXID, vout: 0, isSpent: true, spentBy: '', isUnrolled: false }]),
+    )
+    expect(outcome).toBeInstanceOf(OfferSubmitRejectedError)
+    expect(outcome).toMatchObject({ depositSpent: false, spentOutpoints: [] })
+    expect(spending.reservations.reserved().size).toBe(0)
+  })
+
+  it('withholds the claim when no indexer is wired', async () => {
+    const { outcome } = await building()
+    expect(outcome).toMatchObject({ depositSpent: false, spentOutpoints: [] })
+  })
+})
+
+describe('a directed deposit', () => {
+  const OTHER_TAKER = schnorr.getPublicKey(new Uint8Array(32).fill(0x7b))
+  const directed = (taker: Uint8Array) => offerFor({ offerAsset: asset.AssetId.fromString(ASSET_B), taker })
+  const deposit = () => {
+    const coin = { ...mintCoin(60_000), assets: [{ assetId: ASSET_B, amount: 900n }] }
+    state.vtxos = [coin]
+    return { txid: coin.txid, vout: coin.vout, value: coin.value }
+  }
+
+  it('fills it through a binding that carries the taker', async () => {
+    state.arkTx = undefined
+    vi.mocked(fillOffer).mockClear()
+
+    await fulfillOffer(ctx([fundingCoin(80_000)]), 'http://emulator.test', directed(takerKey), deposit())
+
+    expect(vi.mocked(fillOffer).mock.calls[0]![2]).toMatchObject({ version: RFQ_ASSET_SWAP_DIRECTED, taker: takerKey })
+    expect(state.arkTx).toBeDefined()
+  })
+
+  it('submits a single-key nonce fill to arkd, never to the emulator', async () => {
+    state.arkTx = undefined
+    state.arkdTx = undefined
+    vi.mocked(fillOffer).mockClear()
+    const singleKey = offerFor(
+      { offerAsset: asset.AssetId.fromString(ASSET_B), taker: takerKey, nonce: new Uint8Array(32).fill(9) },
+      RFQ_ASSET_SWAP_DIRECTED_NONCE_V2,
+    )
+
+    await expect(
+      fulfillOffer(ctx([fundingCoin(80_000)]), 'http://emulator.test', singleKey, deposit()),
+    ).rejects.toThrow('stub arkd refuses')
+
+    expect(vi.mocked(fillOffer).mock.calls[0]![2]).toMatchObject({ version: RFQ_ASSET_SWAP_DIRECTED_NONCE_V2 })
+    expect(state.arkdTx).toBeDefined()
+    expect(state.arkTx).toBeUndefined()
+  })
+
+  it('refuses a deposit quoted for another taker above the latch, sending nothing', async () => {
+    state.arkTx = undefined
+    const spending = ctx([fundingCoin(80_000)])
+    const markSubmitting = vi.fn(async () => true)
+
+    const outcome = await fulfillOffer(spending, 'http://emulator.test', directed(OTHER_TAKER), deposit(), {
+      markSubmitting,
+    }).then(
+      () => null,
+      (error: unknown) => error,
+    )
+
+    expect(outcome).toBeInstanceOf(OfferNotSubmittedError)
+    expect(markSubmitting).not.toHaveBeenCalled()
+    expect(state.arkTx).toBeUndefined()
+    expect(spending.reservations.reserved().size).toBe(0)
   })
 })

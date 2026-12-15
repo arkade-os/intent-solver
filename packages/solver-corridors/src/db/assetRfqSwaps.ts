@@ -22,11 +22,12 @@
  * - `funded`   a deposit matching the quoted terms is at the offer's script;
  *              NOTHING submitted, and no solver capital is committed yet
  * - `filling`  an attempt holds the row — the one EXPOSED state — and
- *              `fill_phase` says how far it got (@see FillPhase). Only
- *              `selecting` may be walked back, by the one refusal above the
- *              submission; @see AssetRfqSwapStore.revertUnsubmitted
+ *              `fill_phase` says how far it got (@see FillPhase). Walked back
+ *              only where nothing was sent: @see revertUnsubmitted above the
+ *              submission, @see revertRejectedSubmit on a refused one
  * - `filled`   the fill landed; the client is paid and the deposit is ours
- * - `refused`  declined, or the quote lapsed unfunded; no exposure ever existed
+ * - `refused`  declined, the quote lapsed unfunded, or the deposit was spent
+ *              elsewhere before a fill arkd then refused; no exposure either way
  * - `stuck`    `fulfill` failed or its outcome is unknown; needs a human
  *
  * THERE IS NO `refunded` STATE, and its absence is the point. § 7.2's refund is
@@ -48,43 +49,19 @@ import {
   type RawRow,
   type StoreShape,
 } from './baseSwapStore.js'
+import * as sql from './assetRfqSwaps.sql.js'
 import { pageQuery, takePage, type PageOptions, type PageRawFields } from '@arkade-os/solver-core/core/page.js'
+import { RFQ_ASSET_SWAP_DIRECTED } from '@arkade-os/solver-core/core/rfqContract.js'
 import { nowSeconds } from '@arkade-os/solver-core/util/poll.js'
 import { announceTransition } from '@arkade-os/solver-core/core/businessEvent.js'
+import { AssetRfqMachine, type AssetRfqSwapState } from '../machines/assetRfq.js'
 import { clampLedgerLimit, type LedgerWindow } from '@arkade-os/solver-core/analytics/economics.js'
 
-export type AssetRfqSwapState = 'quoted' | 'funded' | 'filling' | 'filled' | 'refused' | 'stuck'
+export type { AssetRfqSwapState }
 
-export const NON_TERMINAL: readonly AssetRfqSwapState[] = ['quoted', 'funded', 'filling']
-
-/**
- * The one state where this solver's own capital is committed and not yet
- * recovered.
- *
- * Only `filling`. Before it nothing has been submitted; after it the fill has
- * landed, and `fulfill` pays the client and takes the deposit in the SAME
- * transaction — so there is no interval where the payout is gone and the
- * deposit is not yet ours. `quoted` and `funded` hold no exposure at all: the
- * money at the offer address is the CLIENT's until a fill spends it.
- */
-export const EXPOSED: readonly AssetRfqSwapState[] = ['filling']
-
-const LEGAL_EDGES: Record<AssetRfqSwapState, readonly AssetRfqSwapState[]> = {
-  // `refused` from `quoted` is the lapsed-quote path (§ 5's late funding), and
-  // from `funded` too: a deposit can be observed and the quote can still be
-  // found expired at action time, which must refuse rather than fill.
-  quoted: ['funded', 'refused'],
-  funded: ['filling', 'refused'],
-  // No edge back to `funded`. Once `fulfill` is submitted its outcome is either
-  // known or unknown, and "unknown" is `stuck` — never a retry, which is how a
-  // solver double-spends its own float. An edge cannot see the one phase that
-  // provably did not submit: `revertUnsubmitted` is that case, and stays OFF the
-  // graph for the reason stated there.
-  filling: ['filled', 'stuck'],
-  filled: [],
-  refused: [],
-  stuck: [],
-}
+export const NON_TERMINAL: readonly AssetRfqSwapState[] = AssetRfqMachine.live
+export const EXPOSED: readonly AssetRfqSwapState[] = AssetRfqMachine.exposed
+const LEGACY_DIRECTED_QUOTE = sql.legacyDirectedQuote(RFQ_ASSET_SWAP_DIRECTED)
 
 /**
  * Columns a transition may set.
@@ -108,9 +85,13 @@ export interface AssetRfqSwapRow {
   /** What the client deposits. `null` is BTC, matching the offer packet. */
   fromAssetId: string | null
   fromAmount: bigint
+  fromDecimals: number | null
+  fromFlatFee: bigint | null
   /** What the covenant obliges any spend to deliver. */
   toAssetId: string | null
   toAmount: bigint
+  toDecimals: number | null
+  toSpread: bigint | null
   /** The client's own two covenant parameters, from its request. */
   makerPkScript: string
   makerPublicKey: string
@@ -150,6 +131,10 @@ export interface AssetRfqSwapRow {
    */
   fillPriceMantissa: bigint | null
   fillPriceScale: number | null
+  /** The contract version negotiated for this quote; null is the baseline, asset-swap-v2. */
+  contractVersion: string | null
+  /** The offer's co-signer key, x-only. Null on rows quoted before it was stored: the deployment's own. */
+  emulatorPubkey: string | null
 }
 
 export interface AssetRfqQuoteRecord {
@@ -158,8 +143,12 @@ export interface AssetRfqQuoteRecord {
   pair: string
   fromAssetId: string | null
   fromAmount: bigint
+  fromDecimals?: number
+  fromFlatFee?: bigint
   toAssetId: string | null
   toAmount: bigint
+  toDecimals?: number
+  toSpread?: bigint
   makerPkScript: string
   makerPublicKey: string
   offerPkScript: string
@@ -175,66 +164,10 @@ export interface AssetRfqQuoteRecord {
    * @see AssetRfqSwapRow.quoteImpliedMantissa
    */
   quotePrice?: { impliedMantissa: bigint; scale: number; givesBase: boolean }
+  /** Omitted when the request named no `contract_versions`. */
+  contractVersion?: string
+  emulatorPubkey?: string | null
 }
-
-const COLUMNS = `
-  id               TEXT PRIMARY KEY,
-  state            TEXT NOT NULL,
-  created_at       INTEGER NOT NULL,
-  updated_at       INTEGER NOT NULL,
-  rfq_id           TEXT NOT NULL,
-  pair             TEXT NOT NULL,
-  from_asset_id    TEXT,
-  from_amount      TEXT NOT NULL,
-  to_asset_id      TEXT,
-  to_amount        TEXT NOT NULL,
-  maker_pk_script  TEXT NOT NULL,
-  maker_public_key TEXT NOT NULL,
-  offer_pk_script  TEXT NOT NULL,
-  offer_address    TEXT NOT NULL,
-  solver_pubkey    TEXT NOT NULL,
-  valid_until      INTEGER NOT NULL,
-  deposit_txid     TEXT,
-  deposit_vout     INTEGER,
-  fill_txid        TEXT,
-  failure_reason   TEXT,
-  quote_implied_mantissa TEXT,
-  quote_implied_scale    INTEGER,
-  quote_gives_base       INTEGER,
-  fill_price_mantissa    TEXT,
-  fill_price_scale       INTEGER,
-  fill_phase             TEXT
-`
-
-const SCHEMA = `
-CREATE TABLE IF NOT EXISTS asset_rfq_swap (${COLUMNS});
-CREATE INDEX IF NOT EXISTS idx_asset_rfq_swap_state ON asset_rfq_swap(state);
-
--- § 4.5's natural key. The atomic class has no payment hash, and the spec says
--- so outright: "a profile without one — the atomic class today — is identified
--- by rfq_id alone". UNIQUE across ALL states, not merely the live ones: a
--- reused rfq_id is a conflict whatever became of the first negotiation, which
--- is the rule the two send legs already enforce by looking the id up.
-CREATE UNIQUE INDEX IF NOT EXISTS idx_asset_rfq_swap_rfq_id ON asset_rfq_swap(rfq_id);
-
--- Two LIVE rows must never watch one offer address. Identical terms derive an
--- identical covenant (§ 7.2), so two negotiations can legitimately land on the
--- same script — and a single deposit there would then have two rows claiming
--- it, of which at most one fill can succeed. Partial, so a lapsed or stuck
--- negotiation does not block a later legitimate one at the same address.
-CREATE UNIQUE INDEX IF NOT EXISTS idx_asset_rfq_swap_live_offer
-  ON asset_rfq_swap(offer_pk_script) WHERE state IN ('quoted', 'funded', 'filling', 'filled');
-
-CREATE TABLE IF NOT EXISTS asset_rfq_swap_event (
-  id         INTEGER PRIMARY KEY AUTOINCREMENT,
-  swap_id    TEXT NOT NULL REFERENCES asset_rfq_swap(id),
-  at         INTEGER NOT NULL,
-  from_state TEXT,
-  to_state   TEXT NOT NULL,
-  detail     TEXT
-);
-CREATE INDEX IF NOT EXISTS idx_asset_rfq_swap_event_swap ON asset_rfq_swap_event(swap_id);
-`
 
 type Raw = Record<string, string | number | null>
 
@@ -253,8 +186,12 @@ const toRow = (raw: Raw): AssetRfqSwapRow => ({
   pair: String(raw.pair),
   fromAssetId: raw.from_asset_id === null ? null : String(raw.from_asset_id),
   fromAmount: BigInt(String(raw.from_amount)),
+  fromDecimals: numberOrNull(raw.from_decimals),
+  fromFlatFee: bigIntOrNull(raw.from_flat_fee),
   toAssetId: raw.to_asset_id === null ? null : String(raw.to_asset_id),
   toAmount: BigInt(String(raw.to_amount)),
+  toDecimals: numberOrNull(raw.to_decimals),
+  toSpread: bigIntOrNull(raw.to_spread),
   makerPkScript: String(raw.maker_pk_script),
   makerPublicKey: String(raw.maker_public_key),
   offerPkScript: String(raw.offer_pk_script),
@@ -274,6 +211,8 @@ const toRow = (raw: Raw): AssetRfqSwapRow => ({
     raw.quote_gives_base === null || raw.quote_gives_base === undefined ? null : Number(raw.quote_gives_base) === 1,
   fillPriceMantissa: bigIntOrNull(raw.fill_price_mantissa),
   fillPriceScale: numberOrNull(raw.fill_price_scale),
+  contractVersion: text(raw.contract_version),
+  emulatorPubkey: text(raw.emulator_pubkey),
 })
 
 const bigIntOrNull = (value: string | number | null | undefined): bigint | null =>
@@ -285,7 +224,7 @@ const SHAPE: StoreShape<AssetRfqSwapRow, AssetRfqSwapState> = {
   noun: 'asset rfq swap',
   lifecycleLabel: 'asset rfq lifecycle',
   searchColumns: [],
-  legalEdges: LEGAL_EDGES,
+  legalEdges: AssetRfqMachine.edges,
   transitionColumns: TRANSITION_COLUMNS,
   patchColumns: new Set(),
   live: NON_TERMINAL,
@@ -298,7 +237,7 @@ export class AssetRfqSwapStore extends BaseSwapStore<AssetRfqSwapRow, AssetRfqSw
 
   static async open(driver: SqlDriver | string, now: () => number = nowSeconds): Promise<AssetRfqSwapStore> {
     const store = new AssetRfqSwapStore(typeof driver === 'string' ? betterSqliteDriver(driver) : driver, now)
-    await store.driver.exec(SCHEMA)
+    await store.driver.exec(sql.schema(AssetRfqMachine.sqlList(AssetRfqMachine.where('holdsOfferScript'))))
     await store.migrate()
     return store
   }
@@ -308,13 +247,13 @@ export class AssetRfqSwapStore extends BaseSwapStore<AssetRfqSwapRow, AssetRfqSw
    * corridor. `PRAGMA table_info` answers empty for a missing table rather than
    * throwing, which `migrate` already relies on. */
   static async tableExists(driver: SqlDriver): Promise<boolean> {
-    return (await driver.all<{ name: string }>(`PRAGMA table_info(asset_rfq_swap)`)).length > 0
+    return (await driver.all<{ name: string }>(sql.tableInfo)).length > 0
   }
 
   /**
    * Additive migration, for the reason the other stores state: `CREATE TABLE IF
-   * NOT EXISTS` never alters an existing table, so a column added above must be
-   * added here too.
+   * NOT EXISTS` never alters an existing table, so a column added to the schema must be
+   * added to `ADDED_COLUMNS` too.
    *
    * This store's FIRST, and its failure mode is why it is tested rather than
    * assumed: `insertQuote` names its columns explicitly, so a missing ALTER
@@ -323,14 +262,8 @@ export class AssetRfqSwapStore extends BaseSwapStore<AssetRfqSwapRow, AssetRfqSw
    * operator told it was a duplicate-id problem.
    */
   private async migrate(): Promise<void> {
-    await addColumns(this.driver, 'asset_rfq_swap', [
-      ['quote_implied_mantissa', 'TEXT'],
-      ['quote_implied_scale', 'INTEGER'],
-      ['quote_gives_base', 'INTEGER'],
-      ['fill_price_mantissa', 'TEXT'],
-      ['fill_price_scale', 'INTEGER'],
-      ['fill_phase', 'TEXT'],
-    ])
+    await addColumns(this.driver, 'asset_rfq_swap', sql.ADDED_COLUMNS)
+    await this.driver.exec(sql.createLegacyDirectedOfferIndex(LEGACY_DIRECTED_QUOTE))
   }
 
   /**
@@ -350,11 +283,7 @@ export class AssetRfqSwapStore extends BaseSwapStore<AssetRfqSwapRow, AssetRfqSw
     // latency, and ONLY the marked ones, biasing exactly the rows being
     // compared. It also windows `ledgerRows` (a fill could fall out of the
     // window it settled in) and is published to the client in `rfq_status`.
-    await this.driver.run(`UPDATE asset_rfq_swap SET fill_price_mantissa = ?, fill_price_scale = ? WHERE id = ?`, [
-      mark.mantissa.toString(),
-      mark.scale,
-      id,
-    ])
+    await this.driver.run(sql.recordFillMark, [mark.mantissa.toString(), mark.scale, id])
   }
 
   /**
@@ -366,37 +295,39 @@ export class AssetRfqSwapStore extends BaseSwapStore<AssetRfqSwapRow, AssetRfqSw
    * against — the client would fund an address nothing is watching.
    */
   async insertQuote(record: AssetRfqQuoteRecord): Promise<AssetRfqSwapRow> {
+    return this.driver.transaction(() => this.insertQuoteRows(record))
+  }
+
+  private async insertQuoteRows(record: AssetRfqQuoteRecord): Promise<AssetRfqSwapRow> {
     const at = this.now()
-    await this.driver.run(
-      `INSERT INTO asset_rfq_swap (
-         id, state, created_at, updated_at, rfq_id, pair, from_asset_id, from_amount,
-         to_asset_id, to_amount, maker_pk_script, maker_public_key, offer_pk_script,
-         offer_address, solver_pubkey, valid_until, deposit_txid, deposit_vout, fill_txid, failure_reason,
-         quote_implied_mantissa, quote_implied_scale, quote_gives_base
-       ) VALUES (?, 'quoted', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, ?, ?, ?)`,
-      [
-        record.id,
-        at,
-        at,
-        record.rfqId,
-        record.pair,
-        record.fromAssetId,
-        record.fromAmount.toString(),
-        record.toAssetId,
-        record.toAmount.toString(),
-        record.makerPkScript,
-        record.makerPublicKey,
-        record.offerPkScript,
-        record.offerAddress,
-        record.solverPubkey,
-        record.validUntil,
-        // All three or none — the spread at the call site is all-or-nothing, so
-        // a half-recorded mark cannot reach the column.
-        record.quotePrice?.impliedMantissa.toString() ?? null,
-        record.quotePrice?.scale ?? null,
-        record.quotePrice === undefined ? null : record.quotePrice.givesBase ? 1 : 0,
-      ],
-    )
+    await this.driver.run(sql.insertQuote, [
+      record.id,
+      at,
+      at,
+      record.rfqId,
+      record.pair,
+      record.fromAssetId,
+      record.fromAmount.toString(),
+      record.fromDecimals ?? null,
+      record.fromFlatFee?.toString() ?? null,
+      record.toAssetId,
+      record.toAmount.toString(),
+      record.toDecimals ?? null,
+      record.toSpread?.toString() ?? null,
+      record.makerPkScript,
+      record.makerPublicKey,
+      record.offerPkScript,
+      record.offerAddress,
+      record.solverPubkey,
+      record.validUntil,
+      // All three or none — the spread at the call site is all-or-nothing, so
+      // a half-recorded mark cannot reach the column.
+      record.quotePrice?.impliedMantissa.toString() ?? null,
+      record.quotePrice?.scale ?? null,
+      record.quotePrice === undefined ? null : record.quotePrice.givesBase ? 1 : 0,
+      record.contractVersion ?? null,
+      record.emulatorPubkey ?? null,
+    ])
     await this.recordEvent(record.id, null, 'quoted', null)
     const row = await this.findById(record.id)
     if (!row) throw new Error(`asset rfq swap ${record.id} vanished immediately after insert`)
@@ -404,7 +335,7 @@ export class AssetRfqSwapStore extends BaseSwapStore<AssetRfqSwapRow, AssetRfqSw
   }
 
   async findById(id: string): Promise<AssetRfqSwapRow | undefined> {
-    const raw = await this.driver.get<Raw>(`SELECT * FROM asset_rfq_swap WHERE id = ?`, [id])
+    const raw = await this.driver.get<Raw>(sql.byId, [id])
     return raw ? toRow(raw) : undefined
   }
 
@@ -418,10 +349,25 @@ export class AssetRfqSwapStore extends BaseSwapStore<AssetRfqSwapRow, AssetRfqSw
   /** The live negotiation watching an offer script, if this solver has one. */
   async findLiveByOfferScript(offerPkScript: string): Promise<AssetRfqSwapRow | undefined> {
     const raw = await this.driver.get<Raw>(
-      `SELECT * FROM asset_rfq_swap WHERE offer_pk_script = ? AND state IN ('quoted', 'funded', 'filling', 'filled')`,
+      sql.liveByOfferScript(AssetRfqMachine.sqlList(AssetRfqMachine.where('holdsOfferScript'))),
       [offerPkScript],
     )
     return raw ? toRow(raw) : undefined
+  }
+
+  /** Narrower than `findLiveByOfferScript`, which counts `filled` — and a later
+   * offer at the same address (identical terms derive an identical covenant) is
+   * legitimate once our row is done. @see AssetOfferDeps.rfqHolds */
+  async heldByLiveNegotiation(offerPkScript: string): Promise<boolean> {
+    const raw = await this.driver.get<Raw>(sql.heldByLiveNegotiation(AssetRfqMachine.sqlList(AssetRfqMachine.live)), [
+      offerPkScript,
+    ])
+    return raw !== undefined && raw !== null
+  }
+
+  async hasLegacyDirectedQuote(offerPkScript: string): Promise<boolean> {
+    const raw = await this.driver.get(sql.hasLegacyDirectedQuote(LEGACY_DIRECTED_QUOTE), [offerPkScript])
+    return raw !== undefined && raw !== null
   }
 
   async listNonTerminal(): Promise<AssetRfqSwapRow[]> {
@@ -443,8 +389,7 @@ export class AssetRfqSwapStore extends BaseSwapStore<AssetRfqSwapRow, AssetRfqSw
    */
   override async committedSats(pair?: string): Promise<number> {
     const raws = await this.driver.all<Raw>(
-      `SELECT to_amount FROM asset_rfq_swap WHERE state = 'filling' AND to_asset_id IS NULL` +
-        (pair === undefined ? '' : ' AND pair = ?'),
+      sql.committedSats(AssetRfqMachine.sqlList(AssetRfqMachine.where('outgoing')), pair !== undefined),
       pair === undefined ? [] : [pair],
     )
     return raws.reduce((total, raw) => total + Number(String(raw.to_amount)), 0)
@@ -466,9 +411,7 @@ export class AssetRfqSwapStore extends BaseSwapStore<AssetRfqSwapRow, AssetRfqSw
   ): Promise<{ rows: AssetRfqSwapRow[]; truncated: boolean }> {
     const limit = clampLedgerLimit(window.limit)
     const raw = await this.driver.all<Raw>(
-      `SELECT * FROM asset_rfq_swap WHERE updated_at >= ? AND updated_at < ?` +
-        (pair === undefined ? '' : ' AND pair = ?') +
-        ` ORDER BY updated_at DESC LIMIT ?`,
+      sql.ledgerRows(pair !== undefined),
       pair === undefined ? [window.since, window.until, limit + 1] : [window.since, window.until, pair, limit + 1],
     )
     return { rows: raw.slice(0, limit).map(toRow), truncated: raw.length > limit }
@@ -476,9 +419,9 @@ export class AssetRfqSwapStore extends BaseSwapStore<AssetRfqSwapRow, AssetRfqSw
 
   // Not the base's, which would turn `searchTerm` into a search this store never ran.
   override async page(options: PageOptions = {}): Promise<{ rows: AssetRfqSwapRow[]; nextCursor: string | null }> {
-    const { sql, params, limit } = pageQuery('asset_rfq_swap', options)
-    const raw = await this.driver.all<Raw & PageRawFields>(sql, params)
-    const { page, nextCursor } = takePage(raw, limit)
+    const paged = pageQuery('asset_rfq_swap', options)
+    const raw = await this.driver.all<Raw & PageRawFields>(paged.sql, paged.params)
+    const { page, nextCursor } = takePage(raw, paged.limit)
     return { rows: page.map(toRow), nextCursor }
   }
 
@@ -486,15 +429,21 @@ export class AssetRfqSwapStore extends BaseSwapStore<AssetRfqSwapRow, AssetRfqSw
    * The ONE edge back out of `filling`, and sound only for its one caller: a fill
    * refused with `OfferNotSubmittedError`, raised above the call that submits.
    * Compare-and-swap on the state AND the phase, for the reason `OfferFillStore` gives. Deliberately
-   * absent from `LEGAL_EDGES`, so the generic `filling -> funded` keeps throwing —
+   * absent from `AssetRfqMachine.edges`, so the generic `filling -> funded` keeps throwing —
    * an edge cannot say "only when nothing was sent", so this is reached by name.
    */
   async revertUnsubmitted(id: string): Promise<boolean> {
-    const result = await this.driver.run(
-      `UPDATE asset_rfq_swap SET state = 'funded', fill_phase = NULL, updated_at = ?
-       WHERE id = ? AND state = 'filling' AND fill_phase = 'selecting'`,
-      [this.now(), id],
-    )
+    return this.revertFilling(id, 'selecting')
+  }
+
+  /** The SECOND off-graph edge out, for a fill arkd rejected over one of OUR
+   * coins. Gated on `submitting`: the latch has flipped. @see OfferSubmitRejectedError */
+  async revertRejectedSubmit(id: string): Promise<boolean> {
+    return this.revertFilling(id, 'submitting')
+  }
+
+  private async revertFilling(id: string, phase: FillPhase): Promise<boolean> {
+    const result = await this.driver.run(sql.revertFilling, [this.now(), id, phase])
     if (result.changes === 1) {
       await this.recordEvent(id, 'filling', 'funded', null)
       announceTransition(this.onTransition, id, 'filling', 'funded')
@@ -502,20 +451,29 @@ export class AssetRfqSwapStore extends BaseSwapStore<AssetRfqSwapRow, AssetRfqSw
     return result.changes === 1
   }
 
+  /** The deposit was spent elsewhere, so nothing was submitted and no exposure
+   * exists to unwind — the difference from `fail`. ON the graph: `refused` is
+   * where a negotiation that committed nothing belongs. */
+  async refuseRejectedSubmit(id: string, reason: string): Promise<boolean> {
+    return this.transitionWhere(
+      id,
+      'filling',
+      'refused',
+      { failure_reason: reason, fill_phase: null },
+      sql.phaseIsSubmitting,
+    )
+  }
+
   /** THE LATCH. @see OfferFillStore.markSubmitting */
   async markSubmitting(id: string): Promise<boolean> {
-    const result = await this.driver.run(
-      `UPDATE asset_rfq_swap SET fill_phase = 'submitting', updated_at = ?
-       WHERE id = ? AND state = 'filling' AND fill_phase = 'selecting'`,
-      [this.now(), id],
-    )
+    const result = await this.driver.run(sql.markSubmitting, [this.now(), id])
     return result.changes === 1
   }
 
-  override async fail(id: string, from: AssetRfqSwapState, reason: string): Promise<void> {
+  override async fail(id: string, from: AssetRfqSwapState, reason: string): Promise<boolean> {
     if (!NON_TERMINAL.includes(from)) {
       throw new Error(`fail() cannot act on ${from}: it is terminal, so there is nothing left to fail`)
     }
-    await super.fail(id, from, reason)
+    return super.fail(id, from, reason)
   }
 }

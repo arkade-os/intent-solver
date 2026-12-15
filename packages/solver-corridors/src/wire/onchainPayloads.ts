@@ -18,6 +18,8 @@
 import { z } from 'zod'
 import { WIRE_AMOUNT } from '@arkade-os/solver-core/core/wireAmount.js'
 import { MAX_PAIR_LENGTH } from '@arkade-os/solver-core/core/marketKey.js'
+import { isLockupRefusal, LOCKUP_REFUSAL } from '@arkade-os/solver-core/core/clientLockup.js'
+import { EMULATOR_PUBKEY } from '@arkade-os/solver-core/core/rfqProtocol.js'
 import type { OnchainSendSwapRow } from '../db/onchainSwaps.js'
 import type { RfqState } from './payloads.js'
 
@@ -52,6 +54,10 @@ export const OnchainRfqRequest = z
         payout_pubkey: XONLY_HEX,
         refund_address: z.string().min(1).max(200),
         client_refund_pubkey: XONLY_HEX,
+        emulator_pubkey: EMULATOR_PUBKEY,
+        // `unified-htlc-v1` only; its contract schema holds their exact shape.
+        payout_pk_script: z.string().max(200).optional(),
+        max_network_fee: z.string().max(20).optional(),
       })
       .strict(),
   })
@@ -75,6 +81,15 @@ export const onchainRfqQuotePayload = (
   valid_until: validUntil,
   refund_locktime: row.refundLocktime,
   profile: {
+    ...(row.unifiedHtlc
+      ? {
+          amount: String(row.amountSats),
+          htlc_refund_pk_script: row.unifiedHtlc.refundPkScript,
+          htlc_refund_delay: row.unifiedHtlc.refundDelay,
+          htlc_claim_delay: row.unifiedHtlc.claimDelay,
+          max_network_fee: String(row.unifiedHtlc.maxNetworkFeeSats),
+        }
+      : {}),
     payment_hash: row.paymentHash,
     htlc_pubkey: row.htlcPubkey,
     htlc_locktime: row.htlcLocktime,
@@ -92,7 +107,7 @@ export const onchainRfqQuotePayload = (
   },
 })
 
-const EXPIRY_REASONS = /^(lockup timeout)/
+const EXPIRY_REASONS = [LOCKUP_REFUSAL.timeout]
 
 export const onchainRfqStateFromRow = (row: OnchainSendSwapRow): RfqState => {
   switch (row.state) {
@@ -120,7 +135,7 @@ export const onchainRfqStateFromRow = (row: OnchainSendSwapRow): RfqState => {
       return 'stuck'
     case 'refused':
       if (row.refundOutcome !== null) return 'refunded'
-      if (row.failureReason !== null && EXPIRY_REASONS.test(row.failureReason)) return 'expired'
+      if (isLockupRefusal(row.failureReason, EXPIRY_REASONS)) return 'expired'
       return 'refused'
   }
 }

@@ -9,6 +9,7 @@ import {
   SendSwapService,
   type ArkadeOps,
   type CoupledReceiveRow,
+  type SendServiceDeps,
 } from '@arkade-os/solver-corridors/send/orchestrator.js'
 import { CovenantSwapScript } from '@arkade-os/solver-arkade/arkade/covenant.js'
 import { scriptHashFromPaymentHash } from '@arkade-os/solver-core/core/preimage.js'
@@ -16,6 +17,8 @@ import { decodeInvoice } from '@arkade-os/solver-core/invoice/decode.js'
 import { maxRoutingFeeSats } from '@arkade-os/solver-core/core/limits.js'
 import { forgeInvoice, forgeInvoiceWithPreimage } from '@arkade-os/solver-rails-fake/ln/fake/bolt11.js'
 import { SwapStore } from '@arkade-os/solver-corridors/db/swaps.js'
+import { betterSqliteDriver } from '@arkade-os/solver-corridors/db/driver.js'
+import { COLLATERAL_ALREADY_ASSIGNED, openSendCollateral } from '@arkade-os/solver-core/core/sendCollateral.js'
 import {
   DEFAULT_LOCKUP_TIMEOUT,
   MIN_CLAIM_WINDOW,
@@ -46,9 +49,14 @@ import {
   NO_RECORD_GRACE_SECONDS,
   ORPHANED_REGISTRATION_SECONDS,
 } from '@arkade-os/solver-corridors/send/orchestrator.js'
-import { rfqStateFromRow, rfqStatusPayload } from '@arkade-os/solver-corridors/wire/payloads.js'
+import { RFQ_PAIR_SEND, rfqStateFromRow, rfqStatusPayload } from '@arkade-os/solver-corridors/wire/payloads.js'
+import { respondToLightningRfqRequest } from '@arkade-os/solver-corridors/corridors/rfq.js'
 import { covenantScriptFromRow } from '@arkade-os/solver-corridors/send/arkadeOps.js'
 import { rawDelaySeconds, relativeDelayFrom, secondsForBlockRung } from '@arkade-os/solver-core/core/timelocks.js'
+import { giveSatsFor } from '@arkade-os/solver-core/core/corridorPolicy.js'
+import { RFQ_CONTRACT_VERSIONS, RFQ_UNIFIED_HTLC_V1 } from '@arkade-os/solver-core/core/rfqContract.js'
+import { openRfqPreview } from '@arkade-os/solver-app/ops/openRfq.js'
+import type { Services } from '@arkade-os/solver-app/ops/services.js'
 
 /**
  * The CLTV terms, with no route hint and an enforcing backend unless stated.
@@ -197,6 +205,7 @@ class FakeLn {
 
 interface FakeArkade extends ArkadeOps {
   lockups: FundedOutput[]
+  sweptLockups: FundedOutput[]
   /**
    * Whether the script's outputs are PROVABLY spent — set independently of
    * {@link lockups} going empty, because the two facts are exactly what the
@@ -229,6 +238,7 @@ const fakeArkade = (): FakeArkade => {
     },
     hrp: 'ark',
     lockups: [],
+    sweptLockups: [],
     lockupsSpent: false,
     claimCalls: [],
     refundCalls: [],
@@ -241,6 +251,10 @@ const fakeArkade = (): FakeArkade => {
       arkade.claimCalls.push({ rowId: row.id, outputs, preimage })
       return 'claim-txid'
     },
+    claimDetailed: async (row, outputs, preimage) => ({
+      txid: await arkade.claim(row, outputs, preimage),
+      inputsActuallySubmitted: outputs,
+    }),
     refund: async (row, outputs) => {
       arkade.refundCalls.push({ rowId: row.id, outputs })
       return 'refund-txid'
@@ -255,12 +269,8 @@ let ln: FakeLn
 let arkade: FakeArkade
 let service: SendSwapService
 
-beforeEach(async () => {
-  clock = INVOICE_TIMESTAMP + 100
-  store = await SwapStore.open(':memory:', () => clock)
-  ln = new FakeLn()
-  arkade = fakeArkade()
-  service = new SendSwapService({
+const makeService = (over: Partial<SendServiceDeps> = {}) =>
+  new SendSwapService({
     store,
     ln,
     arkade,
@@ -270,15 +280,74 @@ beforeEach(async () => {
     totalCommitted: () => store.committedSats(),
     admission: new AdmissionControl(),
     now: () => clock,
+    ...over,
   })
+
+beforeEach(async () => {
+  clock = INVOICE_TIMESTAMP + 100
+  store = await SwapStore.open(':memory:', () => clock)
+  ln = new FakeLn()
+  arkade = fakeArkade()
+  service = makeService()
 })
 afterEach(() => store.close())
 
 /** Quote the fixture invoice, asserting acceptance. */
-const quoted = async () => {
-  const outcome = await service.quote(INVOICE, REFUND_ADDRESS, { clientRefundPubkey: CLIENT_REFUND_PUBKEY })
+const quoted = async (contractVersion?: string) => {
+  const outcome = await service.quote(INVOICE, REFUND_ADDRESS, {
+    clientRefundPubkey: CLIENT_REFUND_PUBKEY,
+    contractVersion,
+  })
   if (!outcome.accepted) throw new Error(`fixture quote refused: ${outcome.reason}`)
   return outcome
+}
+
+const batchClaimFake = () => {
+  const calls: { rowId: string; outputs: FundedOutput[]; preimage: string; expectedSats: number }[] = []
+  const deleteCalls: string[] = []
+  let pending = false
+  let crashAfterCommitment = false
+  arkade.findSweptLockups = async () => arkade.sweptLockups
+  arkade.findLockupOutpoints = async () =>
+    [...arkade.lockups, ...arkade.sweptLockups].map((output) => ({
+      txid: output.txid,
+      vout: output.vout,
+      value: output.value,
+      spent: false,
+      unrolled: false,
+    }))
+  arkade.findClaimPreimage = async () => null
+  arkade.deleteSweptClaim = async (deleteProof) => {
+    deleteCalls.push(deleteProof)
+  }
+  arkade.verifySweptClaim = async (journal) =>
+    pending || !journal.commitmentTxid
+      ? { status: 'pending' }
+      : { status: 'claimed', commitmentTxid: journal.commitmentTxid }
+  arkade.claimSwept = async (row, outputs, preimage, expectedSats, onRegistered, onCommitmentValidated, onPrepared) => {
+    calls.push({ rowId: row.id, outputs: [...outputs], preimage, expectedSats })
+    const proofTxid = 'a'.repeat(64)
+    const commitmentTxid = 'b'.repeat(64)
+    const deleteProof = 'ZGVsZXRl'
+    const intentId = `batch-${calls.length}`
+    await onPrepared?.({ proofTxid, deleteProof })
+    await onRegistered({ intentId, proofTxid, deleteProof })
+    await onCommitmentValidated({
+      intentId,
+      proofTxid,
+      deleteProof,
+      commitmentTxid,
+      payoutOutpoints: outputs.map(({ value }, vout) => ({ txid: 'c'.repeat(64), vout, value })),
+    })
+    if (crashAfterCommitment) throw new Error('process stopped after batch commitment')
+    return commitmentTxid
+  }
+  return {
+    calls,
+    deleteCalls,
+    setPending: (value: boolean) => (pending = value),
+    setCrashAfterCommitment: (value: boolean) => (crashAfterCommitment = value),
+  }
 }
 
 describe('the solver spread', () => {
@@ -483,7 +552,125 @@ describe('the solver spread', () => {
   })
 })
 
+describe('an open-RFQ bid', () => {
+  const FEE = { bps: 30, flatSats: 0 }
+  const LIMITS = { minSats: 500, maxSats: 100_000 }
+  const SEND = 'arkade:BTC->lightning:BTC'
+  let hashes = 0
+
+  const sendService = (backend: FakeLn = ln) =>
+    new SendSwapService({
+      store,
+      ln: backend,
+      arkade,
+      limits: LIMITS,
+      invoicePrefix: 'bc',
+      maxExposedSats: 1_000_000,
+      totalCommitted: () => store.committedSats(),
+      admission: new AdmissionControl(),
+      now: () => clock,
+      fee: FEE,
+    })
+
+  const bidFor = async (svc: SendSwapService, amount: number, side: 'from' | 'to') => {
+    const source = {
+      config: { network: 'bitcoin' },
+      bootPolicy: { corridorFees: { [SEND]: FEE }, corridorLimits: { [SEND]: LIMITS } },
+      policy: { rfqContractVersions: [...RFQ_CONTRACT_VERSIONS] },
+      corridors: { get: () => ({}) },
+      service: svc,
+    }
+    const bid = await openRfqPreview(source as unknown as Services, { now: () => clock })({
+      v: 1,
+      type: 'rfq_open',
+      open_id: 'cd'.repeat(32),
+      pair: 'arkade:bitcoin/slip44:0->bolt11:bitcoin/slip44:0',
+      amount: String(amount),
+      amount_side: side,
+      bids_until: clock + 5,
+    })
+    if (!bid) throw new Error('no bid')
+    return { from: Number(bid.from_amount), to: Number(bid.to_amount) }
+  }
+
+  // The directed close for the bid's invoice, judged as the client's `quoteBid` judges it.
+  const closeKeeps = async (svc: SendSwapService, bid: { from: number; to: number }) => {
+    const invoice = forgeInvoice({
+      network: 'bc',
+      amountSats: bid.to,
+      paymentHash: new Uint8Array(32).fill(++hashes),
+      timestamp: INVOICE_TIMESTAMP,
+      expirySeconds: 43_200,
+      minFinalCltvBlocks: 180,
+    })
+    const close = await svc.quote(invoice, REFUND_ADDRESS, { clientRefundPubkey: CLIENT_REFUND_PUBKEY })
+    if (!close.accepted) throw new Error(`close refused: ${close.reason}`)
+    return close.swap.amountSats <= bid.from
+  }
+
+  for (const side of ['to', 'from'] as const) {
+    for (const amount of [2_100, 50_000]) {
+      it(`is never beaten by its close while routing stays under the cap (${side} ${amount})`, async () => {
+        const svc = sendService()
+        const cap = maxRoutingFeeSats(amount)
+        for (const estimate of [
+          null,
+          { feeSats: 0 },
+          { feeSats: Math.ceil(cap / 2) },
+          { feeSats: cap },
+          { feeSats: cap, billableFeeSats: 0 },
+        ]) {
+          ln.feeEstimate = estimate
+          expect(await closeKeeps(svc, await bidFor(svc, amount, side)), JSON.stringify(estimate)).toBe(true)
+        }
+      })
+    }
+  }
+
+  it('loses to a close whose routing estimate passes the cap, which the client then refuses', async () => {
+    const svc = sendService()
+    ln.feeEstimate = { feeSats: maxRoutingFeeSats(50_000) + 1 }
+    expect(await closeKeeps(svc, await bidFor(svc, 50_000, 'to'))).toBe(false)
+  })
+
+  it('bids the configured fee alone on a backend that cannot estimate routing', () => {
+    const svc = sendService(Object.assign(new FakeLn(), { estimateSendFee: undefined }))
+    expect(svc.previewAmounts(2_100, 'to')).toEqual({ fromAmount: giveSatsFor(2_100, FEE), toAmount: 2_100 })
+    expect(svc.previewAmounts(499, 'to')).toBeUndefined()
+  })
+})
+
 describe('quote', () => {
+  it('withdraws the row when the unified quote fails its schema, freeing the payment hash', async () => {
+    const quote = service.quote.bind(service)
+    const spy = vi.spyOn(service, 'quote').mockImplementation(async (...args) => {
+      const outcome = await quote(...args)
+      return outcome.accepted ? { ...outcome, lockupDeadline: 0 } : outcome
+    })
+    const rfqId = 'ab'.repeat(32)
+
+    await expect(
+      respondToLightningRfqRequest(
+        service,
+        store,
+        {
+          v: 1,
+          type: 'rfq_request',
+          rfq_id: rfqId,
+          pair: RFQ_PAIR_SEND,
+          amount_side: 'to',
+          profile: { invoice: INVOICE, refund_address: REFUND_ADDRESS, client_refund_pubkey: CLIENT_REFUND_PUBKEY },
+        },
+        { contractVersion: RFQ_UNIFIED_HTLC_V1 },
+      ),
+    ).rejects.toThrow(/quote schema: .*valid_until/)
+
+    expect((await store.findByRfqId(rfqId))?.state).toBe('refused')
+    expect(await store.committedSats()).toBe(0)
+    spy.mockRestore()
+    await quoted(RFQ_UNIFIED_HTLC_V1)
+  })
+
   it('refuses before creating a swap when Lightning float cannot cover the payment and routing fee', async () => {
     ln.feeEstimate = { feeSats: 278 }
     ln.balance = { availableSats: AMOUNT + 277, incomingSats: 1_000_000 }
@@ -797,6 +984,46 @@ describe('tick: the full drive', () => {
     expect(arkade.claimCalls.map((c) => c.outputs)).toEqual([[funding]])
   })
 
+  it('claims only the adopted funding when the client pays the lockup again after it was paid', async () => {
+    const outcome = await service.quote(FORGED.invoice, REFUND_ADDRESS, { clientRefundPubkey: CLIENT_REFUND_PUBKEY })
+    if (!outcome.accepted) throw new Error(`forged quote refused: ${outcome.reason}`)
+    const funding = { txid: 'f1', vout: 0, value: AMOUNT }
+    arkade.lockups = [funding]
+    ln.payments.set('pay-1', { id: 'pay-1', status: 'pending' })
+    expect((await service.tick(outcome.swap.id)).state).toBe('paid')
+
+    arkade.lockups = [funding, { txid: 'f2', vout: 0, value: AMOUNT }]
+    ln.payments.set('pay-1', { id: 'pay-1', status: 'succeeded', preimage: FORGED_PREIMAGE })
+    expect((await service.tick(outcome.swap.id)).state).toBe('claimed')
+    expect(arkade.claimCalls.map((c) => c.outputs)).toEqual([[funding]])
+  })
+
+  describe('a second payment to a paid lockup, found at claim time', () => {
+    const SECOND_PAYMENT = { txid: 'f2', vout: 0, value: AMOUNT }
+    const claimWithSecondPayment = async () => {
+      const outcome = await service.quote(FORGED.invoice, REFUND_ADDRESS, { clientRefundPubkey: CLIENT_REFUND_PUBKEY })
+      if (!outcome.accepted) throw new Error(`forged quote refused: ${outcome.reason}`)
+      const funding = { txid: 'f1', vout: 0, value: AMOUNT }
+      arkade.lockups = [funding]
+      ln.payments.set('pay-1', { id: 'pay-1', status: 'pending' })
+      expect((await service.tick(outcome.swap.id)).state).toBe('paid')
+
+      arkade.lockups = [funding, SECOND_PAYMENT]
+      ln.payments.set('pay-1', { id: 'pay-1', status: 'succeeded', preimage: FORGED_PREIMAGE })
+      return service.tick(outcome.swap.id)
+    }
+
+    it('goes back to the client at once', async () => {
+      expect((await claimWithSecondPayment()).state).toBe('claimed')
+      expect(arkade.refundCalls.map((c) => c.outputs)).toEqual([[SECOND_PAYMENT]])
+    })
+
+    it('does not hold the claim back when that refund fails', async () => {
+      arkade.refund = async () => Promise.reject(new Error('emulator down'))
+      expect((await claimWithSecondPayment()).state).toBe('claimed')
+    })
+  })
+
   it('claims the asset vtxo too when the asset-free outputs cannot cover what was paid', async () => {
     const outcome = await service.quote(FORGED.invoice, REFUND_ADDRESS, { clientRefundPubkey: CLIENT_REFUND_PUBKEY })
     if (!outcome.accepted) throw new Error(`forged quote refused: ${outcome.reason}`)
@@ -1096,7 +1323,7 @@ describe('tick: refusals before money moves', () => {
     )
   })
 
-  describe("the lockup's batch expiry is a deadline too", () => {
+  describe('without batch claim support, the lockup expiry still bounds payment', () => {
     it('caps the route so the HTLC ends a margin before the lockup is swept', async () => {
       const outcome = await quoted()
       const expiresAt = clock + 2 * 24 * 3600
@@ -1184,6 +1411,509 @@ describe('tick: refusals before money moves', () => {
         expect(row.state).toBe('refused')
         expect(ln.payCalls).toHaveLength(0)
       })
+    })
+  })
+
+  describe('batch claims for swept lockups', () => {
+    const first = { txid: '1'.repeat(64), vout: 0, value: AMOUNT }
+    const second = { txid: '2'.repeat(64), vout: 0, value: AMOUNT / 2 }
+    const third = { txid: '3'.repeat(64), vout: 0, value: AMOUNT / 2 }
+
+    const claimingAdopted = async (outputs: FundedOutput[]) => {
+      const { swap } = await quoted()
+      await store.transition(swap.id, 'quoted', 'funded', {
+        lockup_value: AMOUNT,
+        lockup_outpoints: JSON.stringify(outputs.map(({ txid, vout, value }) => ({ txid, vout, value }))),
+      })
+      await store.transition(swap.id, 'funded', 'paying', { idempotency_key: 'batch-test' })
+      await store.transition(swap.id, 'paying', 'paid', { payment_id: 'pay-1' })
+      await store.transition(swap.id, 'paid', 'claiming', { preimage: 'cc'.repeat(32) })
+      return store.get(swap.id)
+    }
+
+    it('pays a funded output whose remaining lifetime is shorter than the route', async () => {
+      batchClaimFake()
+      const { swap } = await quoted()
+      arkade.lockups = [{ ...first, expiresAt: clock + 60 }]
+      ln.payments.set('pay-1', { id: 'pay-1', status: 'pending' })
+
+      const row = await service.tick(swap.id)
+      expect(row.state).toBe('paid')
+      expect(ln.payCalls).toHaveLength(1)
+      expect(ln.payCalls[0]!.maxCltvBlocks * SECONDS_PER_BLOCK).toBeGreaterThan(60)
+      expect(row.lockupOutpoints).toContain(first.txid)
+    })
+
+    it('claims a swept output in a batch after the Lightning preimage arrives', async () => {
+      const batch = batchClaimFake()
+      const outcome = await service.quote(FORGED.invoice, REFUND_ADDRESS, { clientRefundPubkey: CLIENT_REFUND_PUBKEY })
+      if (!outcome.accepted) throw new Error(`quote refused: ${outcome.reason}`)
+      arkade.lockups = [{ ...first, expiresAt: clock + 60 }]
+      ln.payments.set('pay-1', { id: 'pay-1', status: 'pending' })
+      expect((await service.tick(outcome.swap.id)).state).toBe('paid')
+
+      arkade.lockups = []
+      arkade.sweptLockups = [first]
+      ln.payments.set('pay-1', { id: 'pay-1', status: 'succeeded', preimage: FORGED_PREIMAGE })
+      const row = await service.tick(outcome.swap.id)
+
+      expect(row.state).toBe('claimed')
+      expect(row.claimArkTxid).toBe('b'.repeat(64))
+      expect(batch.calls).toEqual([
+        { rowId: row.id, outputs: [first], preimage: FORGED_PREIMAGE, expectedSats: AMOUNT },
+      ])
+      expect(JSON.parse(row.claimBatch!)).toMatchObject([{ fundingOutpoints: [first], commitmentTxid: 'b'.repeat(64) }])
+      expect(arkade.claimCalls).toHaveLength(0)
+    })
+
+    it('claims a swept unified-htlc-v1 lockup in a batch', async () => {
+      const batch = batchClaimFake()
+      const outcome = await service.quote(FORGED.invoice, REFUND_ADDRESS, {
+        clientRefundPubkey: CLIENT_REFUND_PUBKEY,
+        contractVersion: RFQ_UNIFIED_HTLC_V1,
+      })
+      if (!outcome.accepted) throw new Error(`quote refused: ${outcome.reason}`)
+      const output = { txid: first.txid, vout: 0, value: outcome.swap.amountSats }
+      arkade.lockups = [{ ...output, expiresAt: clock + 60 }]
+      ln.payments.set('pay-1', { id: 'pay-1', status: 'pending' })
+      expect((await service.tick(outcome.swap.id)).state).toBe('paid')
+
+      arkade.lockups = []
+      arkade.sweptLockups = [output]
+      ln.payments.set('pay-1', { id: 'pay-1', status: 'succeeded', preimage: FORGED_PREIMAGE })
+      const row = await service.tick(outcome.swap.id)
+
+      expect(row.state).toBe('claimed')
+      expect(batch.calls).toMatchObject([{ outputs: [output], expectedSats: output.value }])
+    })
+
+    it('recovers a finalized batch after a crash without registering another claim', async () => {
+      const batch = batchClaimFake()
+      const row = await claimingAdopted([first])
+      arkade.sweptLockups = [first]
+      batch.setCrashAfterCommitment(true)
+
+      await expect(service.tick(row.id)).rejects.toThrow('process stopped after batch commitment')
+      expect((await store.get(row.id)).claimBatch).toContain('b'.repeat(64))
+      batch.setCrashAfterCommitment(false)
+      service = new SendSwapService({
+        store,
+        ln,
+        arkade,
+        limits: { minSats: 500, maxSats: 10_000 },
+        invoicePrefix: 'bc',
+        maxExposedSats: 5_000,
+        totalCommitted: () => store.committedSats(),
+        admission: new AdmissionControl(),
+        now: () => clock,
+      })
+
+      const done = await service.tick(row.id)
+      expect(done.state).toBe('claimed')
+      expect(batch.calls).toHaveLength(1)
+      expect(done.claimArkTxid).toBe('b'.repeat(64))
+    })
+
+    it('claims only the adopted swept and spendable outpoints in a mixed lockup', async () => {
+      const batch = batchClaimFake()
+      const row = await claimingAdopted([second, third])
+      arkade.lockups = [third, { txid: '4'.repeat(64), vout: 0, value: 1 }]
+      arkade.sweptLockups = [second]
+
+      const done = await service.tick(row.id)
+      expect(done.state).toBe('claimed')
+      expect(batch.calls[0]).toMatchObject({ outputs: [second], expectedSats: AMOUNT / 2 })
+      expect(arkade.claimCalls).toMatchObject([{ outputs: [third] }])
+      expect(done.claimBatch).toContain(second.txid)
+      expect(done.claimArkTxid).toBe('claim-txid')
+    })
+
+    it('keeps a pending L1 claim advancing when the Arkade claim fails past the refund deadline', async () => {
+      batchClaimFake()
+      const row = await claimingAdopted([second, third])
+      arkade.lockups = [third]
+      arkade.findLockupOutpoints = async () => [
+        { ...second, spent: false, unrolled: true },
+        { ...third, spent: false, unrolled: false },
+      ]
+      const unrolledCalls: string[] = []
+      arkade.claimUnrolled = async (_row, output, record, save) => {
+        unrolledCalls.push(output.txid)
+        const claim = record ?? { txid: 'l1-claim', tx: null, feeRate: 10, broadcastAt: clock, cpfpTxid: null }
+        if (!record) await save(claim)
+        return { kind: 'pending', record: claim }
+      }
+      clock = row.refundLocktime + 1
+      arkade.claim = async () => {
+        throw new Error('arkd down')
+      }
+
+      await expect(service.tick(row.id)).rejects.toThrow('arkd down')
+      expect((await store.get(row.id)).state).toBe('claiming')
+      expect(unrolledCalls).toEqual([second.txid])
+    })
+
+    it('claims only adopted spendable outputs when no batch is needed', async () => {
+      batchClaimFake()
+      const row = await claimingAdopted([first])
+      const later = { txid: '4'.repeat(64), vout: 0, value: 1 }
+      arkade.lockups = [first, later]
+      arkade.findLockupOutpoints = async () => [
+        { ...first, spent: false, unrolled: false },
+        { ...later, spent: false, unrolled: true },
+      ]
+      const unrolledCalls: string[] = []
+      arkade.claimUnrolled = async (_row, output) => {
+        unrolledCalls.push(output.txid)
+        return { kind: 'waiting' }
+      }
+      await store.patch(row.id, {
+        unrolled_claim: JSON.stringify({ [`${later.txid}:0`]: { kind: 'pending', record: {} } }),
+      })
+
+      const done = await service.tick(row.id)
+      expect(done.state).toBe('claimed')
+      expect(arkade.claimCalls).toMatchObject([{ outputs: [first] }])
+      expect(unrolledCalls).toHaveLength(0)
+    })
+
+    it('keeps a pending unrolled claim active at the refund deadline', async () => {
+      batchClaimFake()
+      const row = await claimingAdopted([first])
+      arkade.findLockupOutpoints = async () => [{ ...first, spent: false, unrolled: true }]
+      arkade.claimUnrolled = async function () {
+        expect(this).toBe(arkade)
+        return { kind: 'waiting' }
+      }
+      clock = row.refundLocktime + 1
+
+      expect((await service.tick(row.id)).state).toBe('claiming')
+      expect((await store.get(row.id)).failureReason).toBeNull()
+    })
+
+    it('does not credit an input the wallet omitted when it rechecked expiry', async () => {
+      batchClaimFake()
+      const row = await claimingAdopted([first])
+      arkade.lockups = [first]
+      arkade.claimDetailed = async () => ({ txid: 'claim-txid', inputsActuallySubmitted: [] })
+
+      await expect(service.tick(row.id)).rejects.toThrow(`lockup output(s) ${first.txid}:0 not yet collected`)
+      expect((await store.get(row.id)).state).toBe('claiming')
+    })
+
+    it('waits for a too-young output to sweep and then batch-claims it', async () => {
+      const batch = batchClaimFake()
+      const row = await claimingAdopted([first])
+      arkade.lockups = [{ ...first, expiresAt: clock + 60 }]
+
+      await expect(service.tick(row.id)).rejects.toThrow(`lockup output(s) ${first.txid}:0 not yet collected`)
+      arkade.lockups = []
+      arkade.sweptLockups = [first]
+      expect((await service.tick(row.id)).state).toBe('claimed')
+      expect(batch.calls).toHaveLength(1)
+      expect(arkade.claimCalls).toHaveLength(0)
+    })
+
+    it('does not mark a mixed lockup claimed when the other adopted output disappears', async () => {
+      batchClaimFake()
+      const row = await claimingAdopted([second, third])
+      arkade.sweptLockups = [second]
+
+      await expect(service.tick(row.id)).rejects.toThrow(`lockup output(s) ${third.txid}:0 not yet collected`)
+      expect((await store.get(row.id)).state).toBe('claiming')
+      expect((await store.get(row.id)).claimBatch).toContain(second.txid)
+      expect(arkade.claimCalls).toHaveLength(0)
+    })
+
+    it('refuses payment when an adopted lockup was spent and another deposit has the same value', async () => {
+      batchClaimFake()
+      const { swap } = await quoted()
+      await store.transition(swap.id, 'quoted', 'funded', {
+        lockup_value: AMOUNT,
+        lockup_outpoints: JSON.stringify([first]),
+      })
+      arkade.lockups = [{ txid: '5'.repeat(64), vout: 0, value: AMOUNT }]
+
+      const row = await service.tick(swap.id)
+      expect(row.state).toBe('refused')
+      expect(ln.payCalls).toHaveLength(0)
+    })
+
+    it('keeps the expiry cap on legacy funded rows without adopted outpoints', async () => {
+      batchClaimFake()
+      const { swap } = await quoted()
+      await store.transition(swap.id, 'quoted', 'funded', { lockup_value: AMOUNT })
+      arkade.lockups = [{ ...first, expiresAt: clock + 60 }]
+
+      const row = await service.tick(swap.id)
+      expect(row.state).toBe('refused')
+      expect(ln.payCalls).toHaveLength(0)
+    })
+
+    it('collects another adopted output while an earlier batch is pending', async () => {
+      const batch = batchClaimFake()
+      const row = await claimingAdopted([second, third])
+      arkade.sweptLockups = [second]
+      batch.setPending(true)
+      expect((await service.tick(row.id)).state).toBe('claiming')
+
+      arkade.sweptLockups = [second, third]
+      expect((await service.tick(row.id)).state).toBe('claiming')
+      expect(batch.calls.map((call) => call.outputs)).toEqual([[second], [third]])
+      expect(JSON.parse((await store.get(row.id)).claimBatch!)).toHaveLength(2)
+    })
+
+    it('keeps a registered journal when delete succeeds but selection may have raced it', async () => {
+      const batch = batchClaimFake()
+      const row = await claimingAdopted([first])
+      arkade.sweptLockups = [first]
+      arkade.claimSwept = async (_row, _outputs, _preimage, _expected, onRegistered) => {
+        await onRegistered({ intentId: 'registered-only', proofTxid: 'a'.repeat(64), deleteProof: 'ZGVsZXRl' })
+        throw new Error('stream ended before batch commitment')
+      }
+      await expect(service.tick(row.id)).rejects.toThrow('stream ended')
+
+      clock += 8 * 60
+      await expect(service.tick(row.id)).rejects.toThrow('cancellation is unverified')
+      expect(batch.deleteCalls).toEqual(['ZGVsZXRl'])
+      expect(batch.calls).toHaveLength(0)
+      const pending = await store.get(row.id)
+      expect(pending.state).toBe('claiming')
+      expect(pending.claimBatch).toContain('registered-only')
+    })
+
+    it('keeps an unknown registration reserved after an ambiguous delete response', async () => {
+      const batch = batchClaimFake()
+      const row = await claimingAdopted([first])
+      arkade.sweptLockups = [first]
+      arkade.claimSwept = async (_row, _outputs, _preimage, _expected, _registered, _committed, onPrepared) => {
+        await onPrepared?.({ proofTxid: 'a'.repeat(64), deleteProof: 'ZGVsZXRl' })
+        throw new Error('registration reply lost')
+      }
+      await expect(service.tick(row.id)).rejects.toThrow('registration reply lost')
+      expect(JSON.parse((await store.get(row.id)).claimBatch!)).toMatchObject([{ intentId: null }])
+
+      expect((await service.tick(row.id)).state).toBe('claiming')
+      expect(batch.calls).toHaveLength(0)
+      expect(batch.deleteCalls).toHaveLength(0)
+      clock += 8 * 60
+      await expect(service.tick(row.id)).rejects.toThrow('cancellation is unverified')
+      expect(batch.deleteCalls).toEqual(['ZGVsZXRl'])
+      expect(batch.calls).toHaveLength(0)
+      const pending = await store.get(row.id)
+      expect(pending.state).toBe('claiming')
+      expect(JSON.parse(pending.claimBatch!)).toMatchObject([{ intentId: null }])
+    })
+
+    it('keeps a prepared batch reserved when its cancellation cannot be confirmed', async () => {
+      const batch = batchClaimFake()
+      const row = await claimingAdopted([first])
+      arkade.sweptLockups = [first]
+      arkade.claimSwept = async (_row, _outputs, _preimage, _expected, _registered, _committed, onPrepared) => {
+        await onPrepared?.({ proofTxid: 'a'.repeat(64), deleteProof: 'ZGVsZXRl' })
+        throw new Error('registration reply lost')
+      }
+      await expect(service.tick(row.id)).rejects.toThrow('registration reply lost')
+      clock += 8 * 60
+      arkade.deleteSweptClaim = async () => {
+        throw new Error('delete intent unavailable')
+      }
+
+      await expect(service.tick(row.id)).rejects.toThrow('delete intent unavailable')
+      expect((await store.get(row.id)).state).toBe('claiming')
+      expect(JSON.parse((await store.get(row.id)).claimBatch!)).toMatchObject([{ intentId: null }])
+      expect(batch.calls).toHaveLength(0)
+    })
+
+    it('escalates a batch whose cancellation keeps failing PAST the refund deadline', async () => {
+      const batch = batchClaimFake()
+      const row = await claimingAdopted([first])
+      arkade.sweptLockups = [first]
+      arkade.claimSwept = async (_row, _outputs, _preimage, _expected, onRegistered) => {
+        await onRegistered({ intentId: 'registered-only', proofTxid: 'a'.repeat(64), deleteProof: 'ZGVsZXRl' })
+        throw new Error('stream ended before batch commitment')
+      }
+      await expect(service.tick(row.id)).rejects.toThrow('stream ended')
+      arkade.deleteSweptClaim = async () => {
+        throw new Error('delete intent unavailable')
+      }
+      clock = row.refundLocktime + 1
+
+      const done = await service.tick(row.id)
+      expect(done.state).toBe('stuck')
+      expect(done.failureReason).toContain('delete intent unavailable')
+      expect(done.failureReason).toContain('unilateralClaim')
+      expect(done.claimBatch).toContain('registered-only')
+      expect(batch.calls).toHaveLength(0)
+    })
+
+    it('collects another swept output when cancellation of the first batch fails', async () => {
+      const batch = batchClaimFake()
+      const row = await claimingAdopted([second, third])
+      arkade.sweptLockups = [second]
+      const healthyClaim = arkade.claimSwept!
+      arkade.claimSwept = async (_row, _outputs, _preimage, _expected, onRegistered) => {
+        await onRegistered({ intentId: 'registered-only', proofTxid: 'a'.repeat(64), deleteProof: 'ZGVsZXRl' })
+        throw new Error('stream ended')
+      }
+      await expect(service.tick(row.id)).rejects.toThrow('stream ended')
+
+      arkade.claimSwept = healthyClaim
+      arkade.deleteSweptClaim = async () => {
+        throw new Error('delete intent unavailable')
+      }
+      arkade.sweptLockups = [second, third]
+      clock += 8 * 60
+      await expect(service.tick(row.id)).rejects.toThrow('delete intent unavailable')
+      expect(batch.calls.map((call) => call.outputs)).toEqual([[third]])
+      expect(JSON.parse((await store.get(row.id)).claimBatch!)).toHaveLength(2)
+      expect((await store.get(row.id)).state).toBe('claiming')
+    })
+
+    it('retains a registered journal when cancellation or exact recovery evidence is uncertain', async () => {
+      const batch = batchClaimFake()
+      const row = await claimingAdopted([first])
+      arkade.sweptLockups = [first]
+      arkade.claimSwept = async (_row, _outputs, _preimage, _expected, onRegistered) => {
+        await onRegistered({ intentId: 'registered-only', proofTxid: 'a'.repeat(64), deleteProof: 'ZGVsZXRl' })
+        throw new Error('stream ended before batch commitment')
+      }
+      await expect(service.tick(row.id)).rejects.toThrow('stream ended')
+      clock += 8 * 60
+      arkade.deleteSweptClaim = async () => {
+        throw new Error('delete intent unavailable')
+      }
+
+      await expect(service.tick(row.id)).rejects.toThrow('delete intent unavailable')
+      expect((await store.get(row.id)).state).toBe('claiming')
+      expect((await store.get(row.id)).claimBatch).toContain('registered-only')
+      expect(batch.calls).toHaveLength(0)
+    })
+
+    it('keeps the journal when deletion succeeds but the swept input is no longer visible', async () => {
+      const batch = batchClaimFake()
+      const row = await claimingAdopted([first])
+      arkade.sweptLockups = [first]
+      arkade.claimSwept = async (_row, _outputs, _preimage, _expected, onRegistered) => {
+        await onRegistered({ intentId: 'registered-only', proofTxid: 'a'.repeat(64), deleteProof: 'ZGVsZXRl' })
+        throw new Error('stream ended before batch commitment')
+      }
+      await expect(service.tick(row.id)).rejects.toThrow('stream ended')
+      clock += 8 * 60
+      arkade.sweptLockups = []
+
+      await expect(service.tick(row.id)).rejects.toThrow('cancellation is unverified')
+      expect(batch.deleteCalls).toEqual(['ZGVsZXRl'])
+      expect((await store.get(row.id)).claimBatch).toContain('registered-only')
+    })
+
+    it('reports an unverified commitment after timeout without cancelling it', async () => {
+      const batch = batchClaimFake()
+      const row = await claimingAdopted([first])
+      arkade.sweptLockups = [first]
+      batch.setPending(true)
+      expect((await service.tick(row.id)).state).toBe('claiming')
+
+      clock += 8 * 60
+      await expect(service.tick(row.id)).rejects.toThrow('awaits exact payout evidence')
+      expect((await store.get(row.id)).state).toBe('claiming')
+      expect(batch.deleteCalls).toHaveLength(0)
+      expect(batch.calls).toHaveLength(1)
+    })
+
+    it('rejects a batch receipt whose funding is outside the adopted outpoints', async () => {
+      const batch = batchClaimFake()
+      const row = await claimingAdopted([first])
+      arkade.sweptLockups = [first]
+      batch.setPending(true)
+      expect((await service.tick(row.id)).state).toBe('claiming')
+      const kept = JSON.parse((await store.get(row.id)).claimBatch!)
+      kept[0].fundingOutpoints = [{ txid: second.txid, vout: 0, value: AMOUNT }]
+      await store.patch(row.id, { claim_batch: JSON.stringify(kept) })
+
+      const done = await service.tick(row.id)
+      expect(done.state).toBe('stuck')
+      expect(done.failureReason).toContain('does not match adopted')
+    })
+
+    it('advances a pending L1 claim across ticks while the swept claim fails before it journals anything', async () => {
+      batchClaimFake()
+      const row = await claimingAdopted([second, third])
+      arkade.sweptLockups = [second]
+      arkade.findLockupOutpoints = async () => [
+        { ...second, spent: false, unrolled: false },
+        { ...third, spent: false, unrolled: true },
+      ]
+      const unrolledCalls: string[] = []
+      arkade.claimUnrolled = async (_row, output, record, save) => {
+        unrolledCalls.push(output.txid)
+        const claim = record ?? { txid: 'l1-claim', tx: null, feeRate: 10, broadcastAt: clock, cpfpTxid: null }
+        if (!record) await save(claim)
+        return { kind: 'pending', record: claim }
+      }
+      arkade.claimSwept = async () => {
+        throw new Error('no fee coin can cover the batch')
+      }
+
+      await expect(service.tick(row.id)).rejects.toThrow('no fee coin')
+      clock = row.refundLocktime + 1
+      await expect(service.tick(row.id)).rejects.toThrow('no fee coin')
+      expect((await store.get(row.id)).state).toBe('claiming')
+      expect(unrolledCalls).toEqual([third.txid, third.txid])
+    })
+
+    it('stays claiming past the deadline when the swept claim fails and the outpoint read fails too', async () => {
+      batchClaimFake()
+      const row = await claimingAdopted([second, third])
+      arkade.sweptLockups = [second]
+      arkade.findLockupOutpoints = async () => {
+        throw new Error('indexer unavailable')
+      }
+      arkade.claimUnrolled = async () => ({ kind: 'waiting' })
+      arkade.claimSwept = async () => {
+        throw new Error('no fee coin can cover the batch')
+      }
+      clock = row.refundLocktime + 1
+
+      await expect(service.tick(row.id)).rejects.toThrow('no fee coin')
+      expect((await store.get(row.id)).state).toBe('claiming')
+    })
+
+    it('keeps a pending L1 claim advancing while a batch awaits evidence at the refund deadline', async () => {
+      const batch = batchClaimFake()
+      const row = await claimingAdopted([second, third])
+      arkade.sweptLockups = [second]
+      arkade.findLockupOutpoints = async () => [
+        { ...second, spent: false, unrolled: false },
+        { ...third, spent: false, unrolled: true },
+      ]
+      const unrolledCalls: string[] = []
+      arkade.claimUnrolled = async (_row, output, record, save) => {
+        unrolledCalls.push(output.txid)
+        const claim = record ?? { txid: 'l1-claim', tx: null, feeRate: 10, broadcastAt: clock, cpfpTxid: null }
+        if (!record) await save(claim)
+        return { kind: 'pending', record: claim }
+      }
+      batch.setPending(true)
+      expect((await service.tick(row.id)).state).toBe('claiming')
+
+      clock = row.refundLocktime + 1
+      await expect(service.tick(row.id)).rejects.toThrow('awaits exact payout evidence')
+      expect((await store.get(row.id)).state).toBe('claiming')
+      expect(unrolledCalls).toEqual([third.txid, third.txid])
+    })
+
+    it('never marks a journaled batch claimed from an empty indexer view', async () => {
+      const batch = batchClaimFake()
+      const row = await claimingAdopted([first])
+      arkade.sweptLockups = [first]
+      batch.setPending(true)
+      expect((await service.tick(row.id)).state).toBe('claiming')
+
+      arkade.sweptLockups = []
+      expect((await service.tick(row.id)).state).toBe('claiming')
+      expect((await store.get(row.id)).claimArkTxid).toBeNull()
+      expect(batch.calls).toHaveLength(1)
     })
   })
 
@@ -1414,6 +2144,48 @@ describe('tick: refusals before money moves', () => {
 })
 
 describe('tick: failure and recovery', () => {
+  it.each([false, true])(
+    'records a terminal failure despite a refund ownership failure (store error %s)',
+    async (unavailable) => {
+      const claimError = new Error('allocation store unavailable')
+      service = makeService({
+        claimCollateral: async () => {
+          if (ln.payCalls.length === 0) return true
+          if (unavailable) throw claimError
+          return false
+        },
+      })
+      const reported = vi.fn()
+      service.onTickError = reported
+      const { swap } = await quoted()
+      arkade.lockups = [{ txid: 'f1', vout: 0, value: AMOUNT }]
+      ln.payResult = { id: 'pay-1', status: 'failed' }
+
+      expect(await service.tick(swap.id)).toMatchObject({
+        state: 'stuck',
+        refundOutcome: null,
+        refundAttempt: unavailable ? null : 'collateral-assigned-elsewhere',
+      })
+      expect(arkade.refundCalls).toHaveLength(0)
+      if (unavailable) expect(reported).toHaveBeenCalledWith(swap.id, claimError)
+      else expect(reported).not.toHaveBeenCalled()
+    },
+  )
+
+  it('keeps an unpaid self-payment refused and reports that its refund was held', async () => {
+    service = makeService({ claimCollateral: async () => ln.payCalls.length === 0 })
+    const reported = vi.fn()
+    service.onTickError = reported
+    const { swap } = await quoted()
+    arkade.lockups = [{ txid: 'f1', vout: 0, value: AMOUNT }]
+    ln.payResult = { id: 'pay-1', status: 'failed' }
+    ln.ownInvoiceState = { status: 'pending', expiresAt: null, amountSats: AMOUNT }
+
+    expect(await service.tick(swap.id)).toMatchObject({ state: 'refused', refundOutcome: null })
+    expect(arkade.refundCalls).toHaveLength(0)
+    expect(reported).toHaveBeenCalledExactlyOnceWith(swap.id, new Error(COLLATERAL_ALREADY_ASSIGNED))
+  })
+
   it('CLOSES a terminally failed payment once the client has been refunded', async () => {
     const { swap } = await quoted()
     arkade.lockups = [{ txid: 'f1', vout: 0, value: AMOUNT }]
@@ -1945,6 +2717,136 @@ describe('tick: failure and recovery', () => {
     expect(row.failureReason).toContain('reconcile before retry')
   })
 
+  it('does not re-submit a mid-payment row while the live Lightning node cannot be identified', async () => {
+    const { swap } = await quoted()
+    Object.defineProperty(ln, 'walletFingerprint', {
+      value: async () => {
+        throw new Error('node unreachable')
+      },
+      configurable: true,
+    })
+    arkade.lockups = [{ txid: 'f1', vout: 0, value: AMOUNT }]
+    await store.transition(swap.id, 'quoted', 'funded', { lockup_value: AMOUNT })
+    await store.transition(swap.id, 'funded', 'paying', {
+      pay_attempted_at: clock - NO_RECORD_GRACE_SECONDS,
+      idempotency_key: `swap-${PAYMENT_HASH}`,
+      payment_wallet: 'wallet-a',
+    })
+    ln.payments.set('pay-1', { id: 'pay-1', status: 'pending' })
+
+    await expect(service.tick(swap.id)).rejects.toThrow()
+    expect(ln.payCalls).toHaveLength(0)
+    expect((await store.get(swap.id)).state).toBe('paying')
+  })
+
+  describe('a row with a payment id, polled as failed', () => {
+    const polledAsFailed = async (
+      state: 'paying' | 'paid',
+      stamped: { payment_backend?: string; payment_wallet?: string },
+      liveWallet?: () => Promise<string>,
+    ) => {
+      if (liveWallet) Object.defineProperty(ln, 'walletFingerprint', { value: liveWallet, configurable: true })
+      const svc = new SendSwapService({
+        store,
+        ln,
+        arkade,
+        backendName: 'node-b',
+        limits: { minSats: 500, maxSats: 10_000 },
+        invoicePrefix: 'bc',
+        maxExposedSats: 5_000,
+        totalCommitted: () => store.committedSats(),
+        admission: new AdmissionControl(),
+        now: () => clock,
+      })
+      const outcome = await svc.quote(FORGED.invoice, REFUND_ADDRESS, { clientRefundPubkey: CLIENT_REFUND_PUBKEY })
+      if (!outcome.accepted) throw new Error(`quote refused: ${outcome.reason}`)
+      const id = outcome.swap.id
+      arkade.lockups = [{ txid: 'f1', vout: 0, value: AMOUNT }]
+      await store.transition(id, 'quoted', 'funded', { lockup_value: AMOUNT })
+      await store.transition(id, 'funded', 'paying', {
+        pay_attempted_at: clock - NO_RECORD_GRACE_SECONDS,
+        idempotency_key: `swap-${outcome.swap.paymentHash}`,
+        payment_id: 'pay-1',
+        ...stamped,
+      })
+      if (state === 'paid') await store.transition(id, 'paying', 'paid')
+      ln.payments.set('pay-1', { id: 'pay-1', status: 'failed', evidence: 'no_record' })
+      return { svc, id }
+    }
+    const untouched = async (id: string, state: string) => {
+      const row = await store.get(id)
+      expect(arkade.refundCalls).toHaveLength(0)
+      expect(row.state).toBe(state)
+      expect(row.paymentEvidence).toBeNull()
+    }
+
+    it.each(['paying', 'paid'] as const)('waits in %s when a different backend answers', async (state) => {
+      const { svc, id } = await polledAsFailed(state, { payment_backend: 'node-a' })
+      await expect(svc.tick(id)).rejects.toThrow('not believing that the payment failed')
+      await untouched(id, state)
+    })
+
+    it('waits when the backend has the same name but another wallet', async () => {
+      const { svc, id } = await polledAsFailed(
+        'paid',
+        { payment_backend: 'node-b', payment_wallet: 'wallet-a' },
+        async () => 'wallet-b',
+      )
+      await expect(svc.tick(id)).rejects.toThrow('wallet-a')
+      await untouched(id, 'paid')
+    })
+
+    it('waits when the paying wallet is known and the live one cannot be read', async () => {
+      const { svc, id } = await polledAsFailed(
+        'paid',
+        { payment_backend: 'node-b', payment_wallet: 'wallet-a' },
+        async () => {
+          throw new Error('node unreachable')
+        },
+      )
+      await expect(svc.tick(id)).rejects.toThrow('cannot read which Lightning node is answering')
+      await untouched(id, 'paid')
+    })
+
+    it('resumes by itself once the paying node answers again', async () => {
+      let wallet = 'wallet-b'
+      const { svc, id } = await polledAsFailed(
+        'paid',
+        { payment_backend: 'node-b', payment_wallet: 'wallet-a' },
+        async () => wallet,
+      )
+      await expect(svc.tick(id)).rejects.toThrow('not believing')
+      wallet = 'wallet-a'
+      ln.payments.set('pay-1', { id: 'pay-1', status: 'succeeded', preimage: FORGED_PREIMAGE })
+
+      expect((await svc.tick(id)).state).toBe('claimed')
+    })
+
+    it('still refunds a failure reported by the node that paid', async () => {
+      const { svc, id } = await polledAsFailed(
+        'paid',
+        { payment_backend: 'node-b', payment_wallet: 'wallet-a' },
+        async () => 'wallet-a',
+      )
+      const row = await svc.tick(id)
+      expect(row.state).toBe('refused')
+      expect(arkade.refundCalls).toHaveLength(1)
+    })
+
+    it('still refunds a row that recorded neither backend nor wallet', async () => {
+      const { svc, id } = await polledAsFailed('paid', {}, async () => 'wallet-b')
+      const row = await svc.tick(id)
+      expect(row.state).toBe('refused')
+      expect(arkade.refundCalls).toHaveLength(1)
+    })
+
+    it('still claims on a success from a different backend, which its preimage proves', async () => {
+      const { svc, id } = await polledAsFailed('paid', { payment_backend: 'node-a' })
+      ln.payments.set('pay-1', { id: 'pay-1', status: 'succeeded', preimage: FORGED_PREIMAGE })
+      expect((await svc.tick(id)).state).toBe('claimed')
+    })
+  })
+
   it('does not re-submit a recovered row until its last submission is old enough to be absent', async () => {
     const { swap } = await quoted()
     arkade.lockups = [{ txid: 'f1', vout: 0, value: AMOUNT }]
@@ -2394,6 +3296,20 @@ describe('tick: failure and recovery', () => {
       expect(arkade.claimCalls).toHaveLength(1)
     })
 
+    it('keeps a pending L1 claim advancing when the Arkade claim fails past the refund deadline', async () => {
+      const row = await claiming()
+      arkade.lockups = [{ txid: 'f1', vout: 0, value: AMOUNT / 2 }]
+      outpoints = [{ txid: 'f1', vout: 0, unrolled: false }, ...outpoints]
+      clock = row.refundLocktime + 1
+      arkade.claim = async () => {
+        throw new Error('arkd down')
+      }
+
+      await expect(service.tick(row.id)).rejects.toThrow('arkd down')
+      expect((await store.get(row.id)).state).toBe('claiming')
+      expect(l1.calls.map((c) => c.lockup)).toEqual(['u1:0'])
+    })
+
     it('stays claiming while an adopted output is hidden by a lagging read, then claims it', async () => {
       const { swap } = await quoted()
       const adopted = [
@@ -2486,13 +3402,44 @@ describe('tick: failure and recovery', () => {
       l1.confirmed.add('u2:1')
       const done = await service.tick(row.id)
       expect(done.state).toBe('stuck')
-      expect(done.failureReason).toContain('u1:0 spent on L1 by a transaction that is not ours')
+      expect(done.failureReason).toContain('u1:0 spent on L1 by an unrecognized transaction; destination needs review')
       expect(done.failureReason).toContain('unilateralClaim')
+    })
+
+    it('advances a recorded claim when the outpoint read fails, then surfaces the error', async () => {
+      const row = await claiming()
+      expect((await service.tick(row.id)).state).toBe('claiming')
+      l1.calls.length = 0
+      arkade.findLockupOutpoints = async () => {
+        throw new Error('indexer unavailable')
+      }
+
+      await expect(service.tick(row.id)).rejects.toThrow('indexer unavailable')
+      expect(l1.calls.map((c) => c.lockup)).toEqual(['u1:0'])
     })
   })
 })
 
 describe('refundSweep', () => {
+  it.each([false, true])(
+    'reports a non-owner without refunding or booking external spend (spent %s)',
+    async (spent) => {
+      service = makeService({ claimCollateral: async () => false })
+      const reported = vi.fn()
+      service.onTickError = reported
+      const { swap } = await quoted()
+      await store.transition(swap.id, 'quoted', 'funded', { lockup_value: AMOUNT })
+      await store.fail(swap.id, 'funded', 'refund required')
+      arkade.lockups = spent ? [] : [{ txid: 'f1', vout: 0, value: AMOUNT }]
+      arkade.lockupsSpent = spent
+
+      expect(await service.refundSweep()).toEqual([])
+      expect((await store.get(swap.id)).refundOutcome).toBeNull()
+      expect(arkade.refundCalls).toHaveLength(0)
+      expect(reported).toHaveBeenCalledExactlyOnceWith(swap.id, new Error(COLLATERAL_ALREADY_ASSIGNED))
+    },
+  )
+
   /** Drive a quoted fixture swap into `refused` with money still at the script. */
   const refusedWithLockup = async () => {
     const { swap } = await quoted()
@@ -3376,6 +4323,24 @@ describe('a payment whose commitment outlived its id', () => {
     expect(ln.payCalls).toHaveLength(submitted)
   })
 
+  it.each([
+    ['settled', { status: 'settled', preimage: FORGED_PREIMAGE }],
+    ['returned', { status: 'returned' }],
+  ] as const)('acts on a %s commitment only as far as an unreadable node allows', async (_, htlc) => {
+    Object.defineProperty(ln, 'walletFingerprint', { value: async () => 'wallet-a', configurable: true })
+    const wedged = await wedgedInPaying()
+    Object.defineProperty(ln, 'walletFingerprint', {
+      value: async () => {
+        throw new Error('node unreachable')
+      },
+    })
+    ln.sendHtlc = htlc
+
+    if (htlc.status === 'settled') expect((await service.tick(wedged.id)).state).toBe('claimed')
+    else await expect(service.tick(wedged.id)).rejects.toThrow(/cannot read which Lightning node/)
+    expect(arkade.refundCalls).toHaveLength(0)
+  })
+
   it('refunds when the backend says the commitment was returned', async () => {
     const wedged = await wedgedInPaying()
     ln.sendHtlc = { status: 'returned' }
@@ -3586,6 +4551,51 @@ describe('a payment refused before submission', () => {
 
     expect(retry).toMatchObject({ accepted: false, reason: 'duplicate_swap' })
   })
+
+  it.each([undefined, RFQ_UNIFIED_HTLC_V1])(
+    'pays a same-clock %s retry after refunding the earlier quote',
+    async (version) => {
+      const collateral = betterSqliteDriver(':memory:')
+      try {
+        const reserve = await openSendCollateral(collateral, async () => [])
+        service = new SendSwapService({
+          store,
+          ln,
+          arkade,
+          limits: { minSats: 500, maxSats: 10_000 },
+          invoicePrefix: 'bc',
+          maxExposedSats: 5_000,
+          totalCommitted: () => store.committedSats(),
+          admission: new AdmissionControl(),
+          claimCollateral: (row) => reserve(row.pkScript, row.id),
+          now: () => clock,
+        })
+
+        ln.feeEstimate = { feeSats: 42 }
+        const first = (await quoted(version)).swap
+        expect(first.amountSats).toBe(AMOUNT + 42)
+        arkade.lockups = [{ txid: 'f1', vout: 0, value: first.amountSats }]
+        ln.payThrows = new PaymentNotStarted('route unavailable before submission')
+        expect(await service.tick(first.id)).toMatchObject({ state: 'refused', refundOutcome: 'pushed' })
+
+        const retry = (await quoted(version)).swap
+        expect(retry).toMatchObject({ contractVersion: version ?? null, amountSats: first.amountSats })
+        expect(retry.pkScript).not.toBe(first.pkScript)
+        expect(hex.encode(covenantScriptFromRow(retry).pkScript)).toBe(retry.pkScript)
+        expect(retry.refundLocktime).toBe(first.refundLocktime + 1)
+        expect(retry.quotedRefundDeadline).toBe(retry.refundLocktime)
+
+        arkade.lockups = [{ txid: 'f2', vout: 0, value: retry.amountSats }]
+        ln.payThrows = null
+        ln.payments.set('pay-1', ln.payResult)
+        expect((await service.tick(retry.id)).state).toBe('paid')
+        expect(ln.payCalls).toHaveLength(2)
+        expect(arkade.refundCalls.map((call) => call.rowId)).toEqual([first.id])
+      } finally {
+        await collateral.close()
+      }
+    },
+  )
 })
 
 /**
@@ -3914,6 +4924,20 @@ describe('SendSwapService — block-typed timelocks', () => {
     })
 
   const staticTip = { height: async () => TIP }
+
+  it('assigns a fresh height and matching wall-clock deadline to a retry', async () => {
+    const service = blockService(staticTip)
+    const options = { clientRefundPubkey: CLIENT_REFUND_PUBKEY }
+    const first = await service.quote(FORGED.invoice, REFUND_ADDRESS, options)
+    if (!first.accepted) throw new Error(`refused: ${first.reason}`)
+    await store.fail(first.swap.id, 'quoted', 'lockup timeout')
+
+    const retry = await service.quote(FORGED.invoice, REFUND_ADDRESS, options)
+    if (!retry.accepted) throw new Error(`refused: ${retry.reason}`)
+    expect(retry.swap.pkScript).not.toBe(first.swap.pkScript)
+    expect(retry.swap.refundLocktime).toBe(first.swap.refundLocktime + 1)
+    expect(retry.swap.quotedRefundDeadline! - first.swap.quotedRefundDeadline!).toBe(NOMINAL)
+  })
 
   it('writes the refund deadline as a HEIGHT that still carries the unilateral bound', async () => {
     const outcome = await blockService(staticTip).quote(FORGED.invoice, REFUND_ADDRESS, {

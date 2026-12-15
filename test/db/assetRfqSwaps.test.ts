@@ -11,9 +11,15 @@
  * Service — which this solver has no key for and cannot perform.
  */
 
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { AssetRfqSwapStore, type AssetRfqQuoteRecord } from '@arkade-os/solver-corridors/db/assetRfqSwaps.js'
 import { betterSqliteDriver } from '@arkade-os/solver-corridors/db/driver.js'
+import { schnorr } from '@noble/curves/secp256k1.js'
+import { hex } from '@scure/base'
+import { offerExitDelay, offerScriptFrom } from '@arkade-os/solver-arkade/arkade/offerTerms.js'
+import { quotedOfferSettleFor } from '@arkade-os/solver-arkade/arkade/quotedOfferSettle.js'
+import { OfferNotSubmittedError } from '@arkade-os/solver-arkade/arkade/offerFulfill.js'
+import { failingEventInserts, rowCount } from './failingEventInserts.js'
 
 const ASSET_A = `${'aa'.repeat(32)}0100`
 const ASSET_B = `${'bb'.repeat(32)}0100`
@@ -59,8 +65,13 @@ const fillingSats = async (store: AssetRfqSwapStore, id: string, pair: string, f
 describe('insertQuote', () => {
   it('records the terms as quoted, before anything is funded', async () => {
     const store = await open()
-    const row = await store.insertQuote(quote())
-    expect(row).toMatchObject({ state: 'quoted', offerPkScript: OFFER_SCRIPT, validUntil: 2_000 })
+    const row = await store.insertQuote(quote({ emulatorPubkey: 'ab'.repeat(32) }))
+    expect(row).toMatchObject({
+      state: 'quoted',
+      offerPkScript: OFFER_SCRIPT,
+      validUntil: 2_000,
+      emulatorPubkey: 'ab'.repeat(32),
+    })
     await store.close()
   })
 
@@ -76,6 +87,29 @@ describe('insertQuote', () => {
     const row = await store.insertQuote(quote({ toAmount: huge }))
     expect(row.toAmount).toBe(huge)
     expect((await store.findById('swap-1'))?.toAmount).toBe(huge)
+    await store.close()
+  })
+
+  it('round-trips the native fee split and each leg decimals', async () => {
+    const store = await open()
+    const row = await store.insertQuote(
+      quote({
+        pair: `arkade:${ASSET_A}->arkade:${ASSET_B}`,
+        fromAssetId: ASSET_A,
+        toAssetId: ASSET_B,
+        fromDecimals: 6,
+        toDecimals: 6,
+        fromFlatFee: 30_000_000n,
+        toSpread: 5_000_000n,
+      }),
+    )
+    expect(row).toMatchObject({
+      fromDecimals: 6,
+      toDecimals: 6,
+      fromFlatFee: 30_000_000n,
+      toSpread: 5_000_000n,
+    })
+    expect(await store.findById('swap-1')).toMatchObject({ fromFlatFee: 30_000_000n, toSpread: 5_000_000n })
     await store.close()
   })
 
@@ -336,10 +370,61 @@ describe('the fill phase', () => {
     )
 
     const legacy = await AssetRfqSwapStore.open(driver, () => 1_000)
-    expect(await legacy.get('old')).toMatchObject({ state: 'filling', fillPhase: null })
+    expect(await legacy.get('old')).toMatchObject({ state: 'filling', fillPhase: null, emulatorPubkey: null })
     await expect(AssetRfqSwapStore.open(driver, () => 1_000)).resolves.toBeInstanceOf(AssetRfqSwapStore)
     expect((await legacy.get('old')).fillPhase).toBeNull()
     await legacy.close()
+  })
+
+  it('reads a row from before contract_version as NULL, and settles it on the v2 tree', async () => {
+    const xonly = (fill: number) => schnorr.getPublicKey(new Uint8Array(32).fill(fill))
+    const derivation = {
+      serverPubkey: xonly(2),
+      emulatorPubkey: xonly(4),
+      hrp: 'tark',
+      exitDelay: offerExitDelay(605_184),
+      taker: xonly(5),
+    }
+    const maker = { script: `5120${'cc'.repeat(32)}`, key: hex.encode(xonly(3)) }
+    const v2 = offerScriptFrom(derivation)({
+      rfqId: 'r',
+      wantAmount: 2n,
+      wantAssetId: ASSET_A,
+      offerAssetId: null,
+      makerPkScript: maker.script,
+      makerPublicKey: maker.key,
+    })
+    const driver = betterSqliteDriver(':memory:')
+    await driver.exec(`CREATE TABLE asset_rfq_swap (
+      id TEXT PRIMARY KEY, state TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+      rfq_id TEXT NOT NULL, pair TEXT NOT NULL, from_asset_id TEXT, from_amount TEXT NOT NULL,
+      to_asset_id TEXT, to_amount TEXT NOT NULL, maker_pk_script TEXT NOT NULL, maker_public_key TEXT NOT NULL,
+      offer_pk_script TEXT NOT NULL, offer_address TEXT NOT NULL, solver_pubkey TEXT NOT NULL,
+      valid_until INTEGER NOT NULL, deposit_txid TEXT, deposit_vout INTEGER, fill_txid TEXT, failure_reason TEXT,
+      quote_implied_mantissa TEXT, quote_implied_scale INTEGER, quote_gives_base INTEGER,
+      fill_price_mantissa TEXT, fill_price_scale INTEGER, fill_phase TEXT
+    )`)
+    await driver.run(
+      `INSERT INTO asset_rfq_swap (id, state, created_at, updated_at, rfq_id, pair, from_amount, to_asset_id,
+         to_amount, maker_pk_script, maker_public_key, offer_pk_script, offer_address, solver_pubkey, valid_until,
+         deposit_txid, deposit_vout)
+       VALUES ('old', 'funded', 1, 1, 'r', 'p', '1', ?, '2', ?, ?, ?, ?, 'f', 2000, ?, 0)`,
+      [ASSET_A, maker.script, maker.key, v2.pkScript, v2.address, 'a'.repeat(64)],
+    )
+
+    const store = await AssetRfqSwapStore.open(driver, () => 1_000)
+    const row = await store.get('old')
+    expect(row.contractVersion).toBeNull()
+    const fulfill = async () => 'fill'.padEnd(64, '0')
+    const settle = quotedOfferSettleFor({
+      ctx: {} as never,
+      emulatorUrl: 'http://emulator.test',
+      derivation,
+      outpointsAt: async () => [{ txid: 'a'.repeat(64), vout: 0, sats: 1n, assets: [] }],
+      fulfill,
+    })
+    await expect(settle(row)).resolves.toBe('fill'.padEnd(64, '0'))
+    await store.close()
   })
 })
 
@@ -477,4 +562,143 @@ describe('reads the sweep and the console depend on', () => {
     await expect(store.get('nope')).rejects.toThrow(/no asset rfq swap/)
     await store.close()
   })
+
+  it.each(['quoted', 'funded', 'filling'] as const)('reports %s as holding the offer script', async (state) => {
+    const store = await open()
+    await store.insertQuote(quote())
+    if (state !== 'quoted') await store.transition('swap-1', 'quoted', 'funded')
+    if (state === 'filling') await store.transition('swap-1', 'funded', 'filling', { fill_phase: 'selecting' })
+    expect(await store.heldByLiveNegotiation(OFFER_SCRIPT)).toBe(true)
+    await store.close()
+  })
+
+  it.each(['filled', 'refused', 'stuck'] as const)('releases the offer script once %s', async (state) => {
+    const store = await open()
+    await store.insertQuote(quote())
+    if (state === 'refused') await store.fail('swap-1', 'quoted', 'declined')
+    else {
+      await store.transition('swap-1', 'quoted', 'funded')
+      await store.transition('swap-1', 'funded', 'filling', { fill_phase: 'selecting' })
+      await store.transition('swap-1', 'filling', state)
+    }
+    expect(await store.heldByLiveNegotiation(OFFER_SCRIPT)).toBe(false)
+    await store.close()
+  })
+})
+
+/** The phase is what makes each exit sound. */
+describe('a fill arkd rejected at submit', () => {
+  const latched = async () => {
+    const store = await open()
+    await store.insertQuote(quote())
+    await store.transition('swap-1', 'quoted', 'funded')
+    await store.transition('swap-1', 'funded', 'filling', { fill_phase: 'selecting' })
+    await store.markSubmitting('swap-1')
+    return store
+  }
+
+  it('refuses a latched row whose deposit was spent elsewhere, rather than sticking it', async () => {
+    const store = await latched()
+    const announced: string[] = []
+    store.onTransition = (event) => void announced.push(`${event.from}->${event.to}`)
+    expect(await store.refuseRejectedSubmit('swap-1', 'deposit gone')).toBe(true)
+    expect(await store.get('swap-1')).toMatchObject({
+      state: 'refused',
+      fillPhase: null,
+      failureReason: 'deposit gone',
+    })
+    expect(announced).toEqual(['filling->refused'])
+    expect((await store.history('swap-1')).map((e) => e.to)).toEqual(['quoted', 'funded', 'filling', 'refused'])
+    await store.close()
+  })
+
+  it('walks a latched row back to funded when one of our own coins was spent', async () => {
+    const store = await latched()
+    expect(await store.revertRejectedSubmit('swap-1')).toBe(true)
+    expect(await store.get('swap-1')).toMatchObject({ state: 'funded', fillPhase: null })
+    await store.close()
+  })
+
+  it.each(['selecting', null] as const)('leaves a %s row alone: it was never told anything', async (phase) => {
+    const store = await open()
+    await store.insertQuote(quote())
+    await store.transition('swap-1', 'quoted', 'funded')
+    await store.transition('swap-1', 'funded', 'filling', ...(phase ? [{ fill_phase: phase }] : []))
+    expect(await store.refuseRejectedSubmit('swap-1', 'deposit gone')).toBe(false)
+    expect(await store.revertRejectedSubmit('swap-1')).toBe(false)
+    expect((await store.get('swap-1')).state).toBe('filling')
+    await store.close()
+  })
+
+  it.each(['filled', 'stuck'] as const)('is a no-op once the row is %s, so a lost race changes nothing', async (to) => {
+    const store = await latched()
+    await store.transition('swap-1', 'filling', to)
+    expect(await store.refuseRejectedSubmit('swap-1', 'deposit gone')).toBe(false)
+    expect(await store.revertRejectedSubmit('swap-1')).toBe(false)
+    expect((await store.get('swap-1')).state).toBe(to)
+    await store.close()
+  })
+})
+
+/** The REAL adapter against the REAL store — the pair production runs. */
+describe('a deposit already gone when the adapter looked', () => {
+  const xonly = (fill: number) => schnorr.getPublicKey(new Uint8Array(32).fill(fill))
+  const derivation = {
+    serverPubkey: xonly(2),
+    emulatorPubkey: xonly(4),
+    hrp: 'tark',
+    exitDelay: offerExitDelay(605_184),
+    taker: xonly(5),
+  }
+  const maker = { script: `5120${'cc'.repeat(32)}`, key: hex.encode(xonly(3)) }
+
+  it('refuses typed, so the claimed row walks back instead of needing a human', async () => {
+    const terms = {
+      rfqId: 'a'.repeat(64),
+      wantAmount: 99_500_000_000n,
+      wantAssetId: ASSET_A,
+      offerAssetId: null,
+      makerPkScript: maker.script,
+      makerPublicKey: maker.key,
+    }
+    const derived = offerScriptFrom(derivation)(terms)
+    const store = await open()
+    await store.insertQuote(
+      quote({
+        offerPkScript: derived.pkScript,
+        offerAddress: derived.address,
+        makerPkScript: maker.script,
+        makerPublicKey: maker.key,
+      }),
+    )
+    await store.transition('swap-1', 'quoted', 'funded', { deposit_txid: 'a'.repeat(64), deposit_vout: 0 })
+    await store.transition('swap-1', 'funded', 'filling', { fill_phase: 'selecting' })
+
+    const fulfill = vi.fn()
+    const settle = quotedOfferSettleFor({
+      ctx: {} as never,
+      emulatorUrl: 'http://emulator.test',
+      derivation,
+      outpointsAt: async () => [],
+      fulfill: fulfill as never,
+    })
+    const error = await settle(await store.get('swap-1')).then(
+      () => null,
+      (e: unknown) => e,
+    )
+
+    expect(error).toBeInstanceOf(OfferNotSubmittedError)
+    expect(fulfill).not.toHaveBeenCalled()
+    expect(await store.revertUnsubmitted('swap-1')).toBe(true)
+    expect((await store.get('swap-1')).state).toBe('funded')
+    await store.close()
+  })
+})
+
+it('insertQuote() leaves no row behind when its event cannot be written', async () => {
+  const driver = failingEventInserts()
+  const broken = await AssetRfqSwapStore.open(driver, () => 1_000)
+  await expect(broken.insertQuote(quote())).rejects.toThrow('event insert failed')
+  expect(await rowCount(driver, 'asset_rfq_swap')).toBe(0)
+  await broken.close()
 })

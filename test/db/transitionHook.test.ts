@@ -119,8 +119,8 @@ describe('EvmSendSwapStore.onTransition', () => {
       nonInteractiveParameters: true,
       rfqId: 'rfq-1',
     })
-    await evm.transition('evm-1', 'quoted', 'funded')
-    expect(fired).toEqual([{ id: 'evm-1', from: 'quoted', to: 'funded' }])
+    await evm.transition('evm-1', 'quoted', 'locking_evm')
+    expect(fired).toEqual([{ id: 'evm-1', from: 'quoted', to: 'locking_evm' }])
     await evm.close()
   })
 })
@@ -136,6 +136,7 @@ describe('the asset stores announce their transitions', () => {
       offerTxid: 'a'.repeat(64),
       offerVout: 0,
       offerPkScript: '5120' + 'dd'.repeat(32),
+      contractVersion: 'offer-v1',
       wantAssetId: null,
       wantAmount: 1_000n,
       offerAssetId: 'asset-1',

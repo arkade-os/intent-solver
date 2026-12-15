@@ -49,7 +49,8 @@ try {
     onEvent: (name, data) => {
       if (name === 'decoded') console.log(`sending ${data.amountSats} sats to payment hash ${data.paymentHash}`)
       if (name === 'verified') console.log(`derivation matches solver's address: ${data.address}`)
-      if (name === 'funded') console.log(`funded ${data.amountSats} sats at own derivation, arkadeTxid ${data.fundTxid}`)
+      if (name === 'funded')
+        console.log(`funded ${data.amountSats} sats at own derivation, arkadeTxid ${data.fundTxid}`)
     },
   })
 } catch (error) {
@@ -77,5 +78,5 @@ if (status?.state === 'settled') {
   console.log(`returns the lockup to ${swap.refundAddress} after ${swap.quote.refund_locktime} — nothing for you to do`)
 }
 
-arkade.close()
+await arkade.close()
 process.exit(0)

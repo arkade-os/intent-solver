@@ -12,7 +12,15 @@
  */
 import { asset, type RelativeTimelock } from '@arkade-os/sdk'
 import { isEncodableRelativeDelay, relativeDelayFrom } from '@arkade-os/solver-core/core/timelocks.js'
-import { offerVtxoScript, type Offer } from '@arkade-os/swap/protocol'
+import {
+  RFQ_ASSET_SWAP_V2,
+  RFQ_ASSET_SWAP_DIRECTED,
+  RFQ_ASSET_SWAP_DIRECTED_NONCE,
+  RFQ_ASSET_SWAP_DIRECTED_NONCE_V2,
+  NONCE_RFQ_CONTRACT_VERSIONS,
+  bindsRfqNonce,
+} from '@arkade-os/solver-core/core/rfqContract.js'
+import { assetRfqNonce, offerVtxoScript, type AssetSwapContractVersion, type Offer } from '@arkade-os/swap/protocol'
 import { hex } from '@scure/base'
 
 /**
@@ -31,6 +39,9 @@ export interface QuotedOfferTerms {
   offerAssetId: string | null
   makerPkScript: string
   makerPublicKey: string
+  rfqId: string
+  /** The co-signer key, x-only hex. Absent or null: the derivation's own. */
+  emulatorPubkey?: string | null
 }
 
 export interface OfferDerivation {
@@ -42,6 +53,9 @@ export interface OfferDerivation {
   hrp: string
   /** The maker's solo exit leaf. @see offerExitDelay */
   exitDelay: RelativeTimelock
+  /** This solver's x-only identity key, the quote's `solver_pubkey`: the directed covenant's
+   * `fulfill` needs its signature. Without it a directed derivation throws. */
+  taker: Uint8Array
 }
 
 /** The exit closure a client's `createOffer` defaults to, from swap 0.0.12 on.
@@ -84,18 +98,35 @@ export const xOnlyPubkey = (pubkey: Uint8Array): Uint8Array => {
 
 /** The offer these terms describe, less the script. `exitDelay` is required, not optional: omitted, the tree moves. */
 export const offerFromTerms = (
-  terms: QuotedOfferTerms,
+  terms: Omit<QuotedOfferTerms, 'rfqId'>,
   emulatorPubkey: Uint8Array,
   exitDelay: RelativeTimelock,
+  taker?: Uint8Array,
 ): Omit<Offer, 'swapPkScript'> => ({
   wantAmount: terms.wantAmount,
   ...(terms.wantAssetId !== null ? { wantAsset: asset.AssetId.fromString(terms.wantAssetId) } : {}),
-  ...(terms.offerAssetId !== null ? { offerAsset: asset.AssetId.fromString(terms.offerAssetId) } : {}),
+  ...(terms.wantAssetId === null && terms.offerAssetId !== null
+    ? { offerAsset: asset.AssetId.fromString(terms.offerAssetId) }
+    : {}),
   makerPkScript: hex.decode(terms.makerPkScript),
   makerPublicKey: hex.decode(terms.makerPublicKey),
   emulatorPubkey,
   exitDelay,
+  ...(taker ? { taker } : {}),
 })
+
+// Keep the persisted baseline independent of the SDK's default.
+const derivableVersion = (id: string | undefined): AssetSwapContractVersion => {
+  if (id === undefined || id === RFQ_ASSET_SWAP_V2) return RFQ_ASSET_SWAP_V2
+  if (
+    id === RFQ_ASSET_SWAP_DIRECTED ||
+    id === RFQ_ASSET_SWAP_DIRECTED_NONCE ||
+    id === RFQ_ASSET_SWAP_DIRECTED_NONCE_V2
+  ) {
+    return id
+  }
+  throw new Error(`unsupported contract version ${id}`)
+}
 
 /**
  * Bind a derivation to this deployment's keys and network.
@@ -105,13 +136,35 @@ export const offerFromTerms = (
  */
 export const offerScriptFrom = (
   deps: OfferDerivation,
-): ((terms: QuotedOfferTerms) => { pkScript: string; address: string }) => {
-  const emulatorPubkey = xOnlyPubkey(deps.emulatorPubkey)
-  return (terms) => {
-    const script = offerVtxoScript(offerFromTerms(terms, emulatorPubkey, deps.exitDelay), deps.serverPubkey)
+): ((
+  terms: QuotedOfferTerms,
+  contractVersion?: string,
+) => { pkScript: string; address: string; offer: Offer; emulatorPubkey: string }) => {
+  const fallback = xOnlyPubkey(deps.emulatorPubkey)
+  return (terms, contractVersion) => {
+    const emulatorPubkey = terms.emulatorPubkey ? xOnlyPubkey(hex.decode(terms.emulatorPubkey)) : fallback
+    const version = derivableVersion(contractVersion)
+    if (terms.wantAssetId !== null && terms.offerAssetId !== null && !bindsRfqNonce(version)) {
+      throw new Error(`a two-asset quote requires ${NONCE_RFQ_CONTRACT_VERSIONS.join(' or ')}`)
+    }
+    const offer = offerFromTerms(
+      terms,
+      emulatorPubkey,
+      deps.exitDelay,
+      version === RFQ_ASSET_SWAP_V2 ? undefined : deps.taker,
+    )
+    if (bindsRfqNonce(version)) {
+      offer.nonce = assetRfqNonce(terms.rfqId)
+    }
+    const script = offerVtxoScript(offer, deps.serverPubkey, version)
     // Both from the SAME compiled script: the address is what the client is
     // told and the pkScript is what the deposit is recognised by, so two
     // compilations could disagree about one covenant.
-    return { pkScript: hex.encode(script.pkScript), address: script.address(deps.hrp, deps.serverPubkey).encode() }
+    return {
+      pkScript: hex.encode(script.pkScript),
+      address: script.address(deps.hrp, deps.serverPubkey).encode(),
+      offer: { ...offer, swapPkScript: script.pkScript },
+      emulatorPubkey: hex.encode(emulatorPubkey),
+    }
   }
 }

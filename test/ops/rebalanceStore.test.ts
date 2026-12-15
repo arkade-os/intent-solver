@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { betterSqliteDriver } from '@arkade-os/solver-db/driver.js'
 import type { SqlDriver } from '@arkade-os/solver-core/core/driver.js'
 import type { RebalanceTransfer } from '@arkade-os/solver-core/ports/rebalance.js'
@@ -70,6 +70,57 @@ describe('rebalance journal', () => {
     await expect(store.save({ ...row, requestKey: 'changed' })).rejects.toThrow()
     expect(await store.byKey(row.requestKey)).toEqual(row)
     await expect(store.save(transfer('missing'))).rejects.toThrow()
+  })
+
+  it('compares the exact journal at the failed-send update after another writer changes the evidence', async () => {
+    const forfeitInput = { txid: 'aa'.repeat(32), vout: 0 }
+    const row = transfer('1', {
+      state: 'needs_reconciliation',
+      chargedAt: 110,
+      updatedAt: 120,
+      failedSendWalletInput: forfeitInput,
+    })
+    await store.create(row)
+    await expect(store.save({ ...row, state: 'failed' })).rejects.toThrow(/unsafe state/)
+    const newer = { ...row, updatedAt: 121, error: 'new evidence' }
+    const run = driver.run.bind(driver)
+    vi.spyOn(driver, 'run').mockImplementationOnce(async (query, params) => {
+      await store.save(newer)
+      return run(query, params)
+    })
+    expect(
+      await store.resolveFailedSend(row, {
+        kind: 'arkade-wallet-stopped-before-forfeits',
+        forfeitInput,
+        confirmedAt: 122,
+      }),
+    ).toBeUndefined()
+    expect(await store.get(row.id)).toEqual(newer)
+    expect(await store.rollingDebit(122)).toBe(row.debitSats)
+  })
+
+  it('refuses release when the terminal evidence names a different input from the wallet record', async () => {
+    const txid = 'aa'.repeat(32)
+    const savedInput = { txid, vout: 0 }
+    const otherInput = { txid, vout: 1 }
+    const row = transfer('1', {
+      state: 'needs_reconciliation',
+      chargedAt: 110,
+      inputs: [
+        { ...savedInput, value: 1_000 },
+        { ...otherInput, value: 1_000 },
+      ],
+      failedSendWalletInput: savedInput,
+    })
+    await store.create(row)
+    expect(
+      await store.resolveFailedSend(row, {
+        kind: 'arkade-wallet-stopped-before-forfeits',
+        forfeitInput: otherInput,
+        confirmedAt: 120,
+      }),
+    ).toBeUndefined()
+    expect(await store.get(row.id)).toEqual(row)
   })
 
   it('permits pending transfers but atomically rejects a second critical submission', async () => {

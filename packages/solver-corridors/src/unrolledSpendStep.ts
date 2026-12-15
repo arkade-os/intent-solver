@@ -4,7 +4,7 @@ import type { SaveUnrolledSpend, UnrolledSpendStep } from '@arkade-os/solver-ark
 import type { BaseSwapStore } from './db/baseSwapStore.js'
 import { outpointKey, uncollected, type AdoptedOutput } from './legs/arkadeLockup.js'
 
-const SPENT_BY_ANOTHER = 'spent on L1 by a transaction that is not ours'
+const SPENT_BY_ANOTHER = 'spent on L1 by an unrecognized transaction; destination needs review'
 
 /**
  * Both receive legs' handling of one co-signed L1 refund step. `spent` and `closed` escalate
@@ -60,10 +60,22 @@ export const advanceUnrolledClaims = async (
 ): Promise<UnrolledClaims | null> => {
   if (!arkade.findLockupOutpoints || !arkade.claimUnrolled) return null
   const steps = (row.unrolledClaim === null ? {} : JSON.parse(row.unrolledClaim)) as Record<string, UnrolledSpendStep>
-  const found = (await arkade.findLockupOutpoints(row.pkScript)).filter((o) => o.unrolled)
+  let error: unknown
+  const found = await arkade.findLockupOutpoints(row.pkScript).then(
+    (outpoints) => outpoints.filter((o) => o.unrolled),
+    (thrown: unknown) => {
+      error = thrown
+      return []
+    },
+  )
+  // A failed read cannot show the set is complete, so the row does not settle on it.
+  const complete = error === undefined
   // A claim already under way is followed through, whatever a lagging read leaves out.
   const keys = new Set([...Object.keys(steps), ...found.map((o) => `${o.txid}:${o.vout}`)])
-  if (keys.size === 0) return null
+  if (keys.size === 0) {
+    if (!complete) throw error
+    return null
+  }
   const unrolled = [...keys].map((key) => {
     const [txid, vout] = key.split(':')
     return { txid: txid!, vout: Number(vout) }
@@ -73,7 +85,6 @@ export const advanceUnrolledClaims = async (
     steps[key] = step
     await store.patch(row.id, { unrolled_claim: JSON.stringify(steps) })
   }
-  let error: unknown
   for (const { txid, vout } of unrolled) {
     const key = `${txid}:${vout}`
     const known = steps[key]
@@ -89,7 +100,7 @@ export const advanceUnrolledClaims = async (
   }
   const lost: string[] = []
   const confirmed: string[] = []
-  let settled = true
+  let settled = complete
   for (const { txid, vout } of unrolled) {
     const step = steps[`${txid}:${vout}`]
     if (step?.kind === 'spent') lost.push(`${txid}:${vout} ${SPENT_BY_ANOTHER}`)
@@ -113,7 +124,11 @@ export const settleUnrolledClaims = async <S extends string>(
     return false
   }
   if (claims.lost.length === 0) return store.transition(id, edge.from, edge.to, {})
-  await store.fail(id, edge.from, `L1 claim of the unrolled lockup lost: ${claims.lost.join('; ')} — ${recourse()}`)
+  await store.fail(
+    id,
+    edge.from,
+    `L1 claim of the unrolled lockup needs review: ${claims.lost.join('; ')} — ${recourse()}`,
+  )
   return false
 }
 
@@ -154,9 +169,10 @@ const spentByUs = async (
 }
 
 /** Never `claimed` while an adopted output is out: retried until the refund deadline, then parked. */
-export const awaitLeftover = async (
-  store: Pick<BaseSwapStore<unknown, string>, 'patch' | 'fail'>,
+export const awaitLeftover = async <S extends string>(
+  store: Pick<BaseSwapStore<unknown, S>, 'patch' | 'fail'>,
   id: string,
+  from: S,
   claimTxid: string | null,
   leftover: readonly string[],
   pastDeadline: boolean,
@@ -166,7 +182,7 @@ export const awaitLeftover = async (
   if (!pastDeadline) throw new Error(`swap ${id}: lockup output(s) ${leftover.join(', ')} not yet collected`)
   await store.fail(
     id,
-    'claiming',
+    from,
     `lockup output(s) ${leftover.join(', ')} uncollected at the refund deadline — ${recourse()}`,
   )
   return false

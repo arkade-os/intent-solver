@@ -10,9 +10,9 @@ export const FULL_DOCUMENT = {
       emulatorUrl: 'http://localhost:7073',
       esploraUrl: 'http://localhost:3000/api',
       unilateralExitDelay: 260096,
-      covclaimdUrl: 'http://localhost:7080',
       poolAutoMint: false,
       contractRetentionDays: 30,
+      rebalanceRecovery: { adminUrl: 'http://localhost:7071', readMacaroon: 'a0b1' },
     },
     lightning: {
       backend: 'lnd',
@@ -81,11 +81,22 @@ export const FULL_DOCUMENT = {
   },
   offers: {
     markets: ['BTC/USDA'],
+    contractVersions: ['offer-v1', 'offer-v2'],
     minFillAmount: '1000',
     maxFillAmount: '500000000',
     chargeCarrier: false,
     carrierPricing: false,
     quoteValiditySeconds: 30,
+  },
+  rfq: {
+    contractVersions: [
+      'lightning-send-v2',
+      'lightning-receive-v2',
+      'onchain-send-v2',
+      'asset-swap-v2',
+      'evm-send-v1',
+      'evm-receive-v1',
+    ],
   },
   relay: {
     url: 'wss://relay.example',

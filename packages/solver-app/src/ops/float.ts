@@ -34,16 +34,18 @@ import {
   classifyAgainstSignerSet,
   isSubdust,
   signerSetFromInfo,
+  type SettleParams,
   type TimeHeight,
 } from '@arkade-os/sdk'
 import { log, nowSeconds } from '@arkade-os/solver-core/util/poll.js'
+import { COLLATERAL_ALREADY_ASSIGNED } from '@arkade-os/solver-core/core/sendCollateral.js'
 import {
   liveLockupRows,
   recoverableVtxosFrom,
   registeredLockupDeadlines,
   renewExpiringVtxos,
   runVtxoLifecycle,
-  LOCKUP_CONTRACT_TYPE,
+  LOCKUP_CONTRACT_TYPES,
   RENEWAL_THRESHOLD_MS,
   type BlockedLockupOutput,
   type LockupDeadline,
@@ -57,7 +59,26 @@ import { poolTarget } from '@arkade-os/solver-arkade/arkade/vtxoPool.js'
 import { pinInputs, poolPlan, resplitFloat } from './pool.js'
 import { summariseSignerMigration } from '@arkade-os/solver-arkade/arkade/signerMigration.js'
 import { planBoardingSettle } from '@arkade-os/solver-arkade/arkade/boardingSettle.js'
+import type { ArkadeContext } from '@arkade-os/solver-arkade/arkade/wallet.js'
 import type { Services } from './services.js'
+
+export const settleReservedRenewal = async (arkade: ArkadeContext, params: SettleParams): Promise<string> => {
+  const repository = arkade.wallet.intentRepository
+  if (!repository) throw new Error('renewal requires a durable batch registration repository')
+  const locked = new Set((await repository.getLockedVtxoOutpoints()).map((coin) => `${coin.txid}:${coin.vout}`))
+  const reserved = arkade.reservations.reserved()
+  if (
+    params.inputs.some((coin) => reserved.has(`${coin.txid}:${coin.vout}`) || locked.has(`${coin.txid}:${coin.vout}`))
+  ) {
+    throw new Error('renewal input is reserved by another operation')
+  }
+  const release = arkade.reservations.reserve(params.inputs)
+  try {
+    return await arkade.wallet.settle(params)
+  } finally {
+    release()
+  }
+}
 
 /**
  * Every registered lockup's refund deadline, for the recovery guard.
@@ -96,7 +117,7 @@ export const lockupDeadlinesOf = async (services: Services): Promise<readonly Lo
   // `getContracts`, never `getContractsWithVtxos`: that one re-syncs against
   // the indexer (every call, with `vtxoSyncMaxAgeMs` unset) and rethrows a
   // non-retryable answer. Only the stored params are read here, already local.
-  const registered = await manager.getContracts({ type: [LOCKUP_CONTRACT_TYPE] })
+  const registered = await manager.getContracts({ type: LOCKUP_CONTRACT_TYPES })
   return [
     ...rows.map((row) => ({
       script: row.pkScript,
@@ -211,10 +232,17 @@ const refundBlockingSweptLockups = async (
     ]
     try {
       let outcome: SweptLockupRefund = null
+      let assignedElsewhere: SweptLockupRefund = null
       for (const attempt of attempts) {
         outcome = await attempt()
+        if (outcome && 'heldInState' in outcome && outcome.why === COLLATERAL_ALREADY_ASSIGNED) {
+          assignedElsewhere ??= outcome
+          outcome = null
+          continue
+        }
         if (outcome) break
       }
+      outcome ??= assignedElsewhere
       if (!outcome) {
         note(`swept lockup at ${script} blocks recovery and no send swap of ours owns it`)
         continue
@@ -283,8 +311,10 @@ const floatLifecycle = async (services: Services): Promise<VtxoLifecycleReport> 
     // Pinning the active signer's coins too would hold every funding off for the call.
     let release: ReleaseReservation | null = null
     try {
+      const manager = await wallet.getContractManager()
+      await manager.reconcilePendingBatchRegistrations?.()
       const [contracts, info] = await Promise.all([
-        (await wallet.getContractManager()).getContractsWithVtxos({ type: ['default', 'delegate'] }),
+        manager.getContractsWithVtxos({ type: ['default', 'delegate'] }),
         wallet.arkProvider.getInfo(),
       ])
       const signers = signerSetFromInfo(info)
@@ -340,8 +370,8 @@ const floatLifecycle = async (services: Services): Promise<VtxoLifecycleReport> 
           return { intentFee: info.fees.intentFee, vtxoMaxAmount: info.vtxoMaxAmount, dust: info.dust }
         },
         expiringVtxos: async () => {
-          const reserved = services.arkade.reservations.reserved()
           const expiring = await vtxoManager.getExpiringVtxos(RENEWAL_THRESHOLD_MS)
+          const reserved = services.arkade.reservations.reserved()
           return expiring.filter((vtxo) => !reserved.has(`${vtxo.txid}:${vtxo.vout}`))
         },
         destination: () => wallet.getAddress(),
@@ -349,15 +379,8 @@ const floatLifecycle = async (services: Services): Promise<VtxoLifecycleReport> 
         // reads the ledger two network calls before selection is final, and a funding
         // can pin a coin in between. The renewal yields: a failed funding is a dead
         // swap, a deferred renewal one coin closer to expiry.
-        settle: async (inputs, outputs) => {
-          const release = pinInputs(services, inputs)
-          if (release === null) throw new Error('inputs pinned by a funding since selection')
-          try {
-            return await wallet.settle({ inputs: [...inputs], outputs: [...outputs] })
-          } finally {
-            release()
-          }
-        },
+        settle: (inputs, outputs) =>
+          settleReservedRenewal(services.arkade, { inputs: [...inputs], outputs: [...outputs] }),
         // The shape a renewal should carve its proceeds into, so the float
         // comes back able to fund several swaps at once rather than one.
         // Same target `pool`/`mintPool` work from, so the two cannot drift.

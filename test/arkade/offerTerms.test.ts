@@ -22,6 +22,7 @@ import {
   xOnlyPubkey,
   type QuotedOfferTerms,
 } from '@arkade-os/solver-arkade/arkade/offerTerms.js'
+import { RFQ_ASSET_SWAP_V2, RFQ_ASSET_SWAP_DIRECTED } from '@arkade-os/solver-core/core/rfqContract.js'
 
 const xonly = (fill: number): Uint8Array => schnorr.getPublicKey(new Uint8Array(32).fill(fill))
 const SERVER = xonly(2)
@@ -31,9 +32,10 @@ const USDA = '11'.repeat(34)
 const MAKER_SCRIPT = '5120' + 'cc'.repeat(32)
 
 const EXIT = offerExitDelay(605_184)
-const derivation = { serverPubkey: SERVER, emulatorPubkey: EMULATOR, hrp: 'tark', exitDelay: EXIT }
+const derivation = { serverPubkey: SERVER, emulatorPubkey: EMULATOR, hrp: 'tark', exitDelay: EXIT, taker: xonly(9) }
 
 const terms = (over: Partial<QuotedOfferTerms> = {}): QuotedOfferTerms => ({
+  rfqId: 'a'.repeat(64),
   wantAmount: 1_000n,
   wantAssetId: USDA,
   offerAssetId: null,
@@ -56,6 +58,7 @@ describe('offerScriptFrom', () => {
         exitDelay: EXIT,
       },
       SERVER,
+      'asset-swap-v2',
     )
     expect(derive(terms()).pkScript).toBe(hex.encode(direct.pkScript))
     expect(derive(terms()).address).toBe(direct.address('tark', SERVER).encode())
@@ -109,6 +112,44 @@ describe('offerScriptFrom', () => {
     expect(offerScriptFrom({ ...derivation, serverPubkey: xonly(9) })(terms()).pkScript).not.toBe(
       derive(terms()).pkScript,
     )
+  })
+})
+
+describe('contract version', () => {
+  const sdkV2 = hex.encode(
+    offerVtxoScript(
+      {
+        wantAmount: 1_000n,
+        wantAsset: asset.AssetId.fromString(USDA),
+        makerPkScript: hex.decode(MAKER_SCRIPT),
+        makerPublicKey: MAKER_KEY,
+        emulatorPubkey: EMULATOR,
+        exitDelay: EXIT,
+      },
+      SERVER,
+      RFQ_ASSET_SWAP_V2,
+    ).pkScript,
+  )
+
+  it('refuses a version it does not derive instead of falling back to v2', () => {
+    expect(() => derive(terms(), 'asset-swap-v9')).toThrow(/unsupported contract version asset-swap-v9/)
+  })
+
+  it('reads a stored asset-swap-v3 as unsupported rather than deriving it', () => {
+    expect(() => derive(terms(), 'asset-swap-v3')).toThrow(/unsupported contract version asset-swap-v3/)
+  })
+
+  it('derives v2 for the baseline and when it is named', () => {
+    expect(derive(terms()).pkScript).toBe(sdkV2)
+    expect(derive(terms(), RFQ_ASSET_SWAP_V2).pkScript).toBe(sdkV2)
+  })
+
+  it('derives the directed tree from the taker key, and never hands v2 one', () => {
+    const directed = (taker: Uint8Array) =>
+      offerScriptFrom({ ...derivation, taker })(terms(), RFQ_ASSET_SWAP_DIRECTED).pkScript
+    expect(directed(xonly(6))).not.toBe(directed(xonly(7)))
+    expect(directed(xonly(6))).not.toBe(sdkV2)
+    expect(offerScriptFrom({ ...derivation, taker: xonly(7) })(terms()).pkScript).toBe(sdkV2)
   })
 })
 

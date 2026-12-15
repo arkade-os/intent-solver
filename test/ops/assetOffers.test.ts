@@ -14,20 +14,29 @@ import {
   MAX_FILL_DEFERRALS,
   type AssetOfferDeps,
 } from '@arkade-os/solver-app/ops/assetOffers.js'
-import { OfferNotSubmittedError } from '@arkade-os/solver-arkade/arkade/offerFulfill.js'
+import {
+  DEPOSIT_SPENT_REASON,
+  OfferNotSubmittedError,
+  OfferSubmitRejectedError,
+} from '@arkade-os/solver-arkade/arkade/offerFulfill.js'
 import { approvalGateFor } from '@arkade-os/solver-app/ops/approvals.js'
 import type { SwapApprovalRequest } from '@arkade-os/solver-app/admin/db.js'
 import { OfferFillStore } from '@arkade-os/solver-corridors/db/offerFills.js'
+import { AssetRfqSwapStore } from '@arkade-os/solver-corridors/db/assetRfqSwaps.js'
 import { betterSqliteDriver } from '@arkade-os/solver-db/driver.js'
 import { priceFrom } from '@arkade-os/solver-core/core/priceFeed.js'
-import { encodeOffer, OFFER_PACKET_TYPE, type Offer } from '@arkade-os/swap/protocol'
+import { encodeOffer, OFFER_PACKET_TYPE, offerVtxoScript, type Offer } from '@arkade-os/swap/protocol'
 import { Extension, UnknownPacket, asset } from '@arkade-os/sdk'
 import { Transaction } from '@scure/btc-signer'
-import { base64 } from '@scure/base'
+import { base64, hex } from '@scure/base'
+import { schnorr } from '@noble/curves/secp256k1.js'
+import { OFFER_CONTRACT_V1, OFFER_CONTRACT_V2 } from '@arkade-os/solver-core/core/offerContract.js'
+import { RFQ_ASSET_SWAP_DIRECTED } from '@arkade-os/solver-core/core/rfqContract.js'
 
 const USDT = '11'.repeat(34)
 const SCRIPT = new Uint8Array(34).fill(0xab)
 const SCRIPT_HEX = 'ab'.repeat(34)
+const SOLVER = 'e1'.repeat(32)
 
 const servicesSource = readFileSync(
   fileURLToPath(new URL('../../packages/solver-app/src/ops/services.ts', import.meta.url)),
@@ -40,7 +49,7 @@ const offer = (over: Partial<Offer> = {}): Offer =>
     swapPkScript: SCRIPT,
     wantAmount: 1_000n,
     wantAsset: undefined,
-    offerAsset: { toString: () => USDT },
+    offerAsset: asset.AssetId.fromString(USDT),
     ...over,
   }) as unknown as Offer
 
@@ -49,6 +58,7 @@ const build = async (over: Partial<AssetOfferDeps> = {}) => {
   let n = 0
   const deps: AssetOfferDeps = {
     store,
+    solverPubkey: SOLVER,
     carrierSats: 0n,
     markets: [{ a: USDT, b: null }],
     minFillAmount: 10n,
@@ -104,6 +114,23 @@ describe('consider', () => {
     expect(await service.consider(found)).toEqual({ fill: false, reason: 'offer_unfunded' })
   })
 
+  it('records the deposit asset of an offer that swaps one asset for another', async () => {
+    const EURT = '33'.repeat(34)
+    const { store, service } = await build({
+      markets: [{ a: USDT, b: EURT }],
+      pricing: [{ ...pricing[0]!, quote: EURT }],
+      fetchPrice: async () => priceFrom('1.12'),
+      balance: async () => ({ available: 0, availableAssets: [{ assetId: EURT, amount: 5_000n }] }),
+    })
+    const wantsEur = offer({ offerAsset: undefined, wantAsset: asset.AssetId.fromString(EURT) })
+    expect(await service.consider({ ...found, offer: wantsEur })).toEqual({ fill: true, id: 'fill-1' })
+    expect(await store.findById('fill-1')).toMatchObject({
+      wantAssetId: EURT,
+      offerAssetId: USDT,
+      offerAmount: 900n,
+    })
+  })
+
   it('does not open a second intent against the same outpoint', async () => {
     const { store, service } = await build()
     await service.consider(found)
@@ -157,6 +184,131 @@ describe('offer consistency — Swap Protocol V1 § 5.1', () => {
     // Documented as skipping a protocol MUST rather than silently passing it.
     const { service } = await build()
     expect(await service.consider(found)).toEqual({ fill: true, id: 'fill-1' })
+  })
+})
+
+describe('offer contract versions', () => {
+  const xonly = (fill: number): Uint8Array => schnorr.getPublicKey(new Uint8Array(32).fill(fill))
+  const serverPubkey = xonly(2)
+  const terms = {
+    wantAmount: 1_000n,
+    wantAsset: undefined,
+    offerAsset: asset.AssetId.fromString(USDT),
+    makerPkScript: new Uint8Array([0x51, 0x20, ...xonly(3)]),
+    makerPublicKey: xonly(4),
+    emulatorPubkey: xonly(5),
+  }
+  const honest = (exit: boolean): Offer => {
+    const withoutScript = {
+      ...terms,
+      ...(exit ? { exitDelay: { type: 'seconds' as const, value: 4096n } } : {}),
+    }
+    return {
+      ...withoutScript,
+      swapPkScript: offerVtxoScript(withoutScript, serverPubkey).pkScript,
+    } as Offer
+  }
+  const at = (offer: Offer): typeof found => ({ ...found, offer })
+  const funded = (offer: Offer) => ({
+    ...found,
+    get offer() {
+      return offer
+    },
+    outputsAt: async () => [
+      { script: hex.encode(offer.swapPkScript), value: 500, assets: [{ assetId: USDT, amount: 900n }] },
+    ],
+  })
+
+  it('accepts both versions by default and records which one was priced', async () => {
+    const legacy = honest(false)
+    const current = honest(true)
+    const legacyRun = await build({ serverPubkey, outputsAt: funded(legacy).outputsAt })
+    const currentRun = await build({ serverPubkey, outputsAt: funded(current).outputsAt })
+
+    expect(await legacyRun.service.consider(at(legacy))).toEqual({ fill: true, id: 'fill-1' })
+    expect(await currentRun.service.consider(at(current))).toEqual({ fill: true, id: 'fill-1' })
+    expect(await legacyRun.store.findById('fill-1')).toMatchObject({ contractVersion: OFFER_CONTRACT_V1 })
+    expect(await currentRun.store.findById('fill-1')).toMatchObject({ contractVersion: OFFER_CONTRACT_V2 })
+  })
+
+  it('refuses a version the operator switched off', async () => {
+    const legacy = honest(false)
+    const { store, service } = await build({
+      serverPubkey,
+      contractVersions: new Set([OFFER_CONTRACT_V2]),
+      outputsAt: funded(legacy).outputsAt,
+    })
+
+    expect(await service.consider(at(legacy))).toEqual({
+      fill: false,
+      reason: 'offer_version_disabled',
+    })
+    expect(await store.listNonTerminal()).toHaveLength(0)
+  })
+
+  it('refuses an already-recorded intent when its version is no longer enabled', async () => {
+    const settle = vi.fn(async () => 'fill-txid')
+    const { store, service } = await build({
+      contractVersions: new Set([OFFER_CONTRACT_V2]),
+      settle,
+    })
+    await store.insertIntent({
+      id: 'legacy-intent',
+      offerTxid: found.txid,
+      offerVout: found.vout,
+      offerPkScript: SCRIPT_HEX,
+      contractVersion: OFFER_CONTRACT_V1,
+      wantAssetId: null,
+      wantAmount: 1_000n,
+      offerAssetId: USDT,
+      offerAmount: 900n,
+    })
+
+    expect(await service.tickAll()).toBe(0)
+    expect(settle).not.toHaveBeenCalled()
+    expect(await store.findById('legacy-intent')).toMatchObject({
+      state: 'refused',
+      failureReason: expect.stringContaining('offer_version_disabled'),
+    })
+  })
+
+  it('refuses an unversioned fillable row while still fillable when the rollout is narrowed', async () => {
+    const settle = vi.fn(async () => 'fill-txid')
+    const { store, service } = await build({
+      contractVersions: new Set([OFFER_CONTRACT_V2]),
+      settle,
+    })
+    await store.insertIntent({
+      id: 'unversioned-intent',
+      offerTxid: found.txid,
+      offerVout: found.vout,
+      offerPkScript: SCRIPT_HEX,
+      contractVersion: null as never,
+      wantAssetId: null,
+      wantAmount: 1_000n,
+      offerAssetId: USDT,
+      offerAmount: 900n,
+    })
+
+    expect(await service.tickAll()).toBe(0)
+    expect(settle).not.toHaveBeenCalled()
+    expect(await store.findById('unversioned-intent')).toMatchObject({
+      state: 'refused',
+      failureReason: expect.stringContaining('offer_version_unverified'),
+    })
+  })
+
+  it('refuses a narrowed rollout when script identity cannot be verified', async () => {
+    const withExit = honest(true)
+    const { service } = await build({
+      contractVersions: new Set([OFFER_CONTRACT_V2]),
+      outputsAt: funded(withExit).outputsAt,
+    })
+
+    expect(await service.consider(at(withExit))).toEqual({
+      fill: false,
+      reason: 'offer_version_unverified',
+    })
   })
 })
 
@@ -975,5 +1127,426 @@ describe('the approval gate on offer fills', () => {
     await service.consider(found)
     expect(await service.tickAll()).toBe(1)
     expect(settle).toHaveBeenCalledTimes(1)
+  })
+})
+
+/** The fake `settle` latches before it throws, or the walk-backs no-op. */
+describe('tickAll classifies a fill arkd rejected as already spent', () => {
+  const rejecting = async (error: () => Error, over: Partial<AssetOfferDeps> = {}) => {
+    const errors: { id: string; error: unknown }[] = []
+    const deferred: { id: string; error: unknown }[] = []
+    const settle = vi.fn(async (_row: unknown, options?: { markSubmitting?: () => Promise<boolean> }) => {
+      await options?.markSubmitting?.()
+      throw error()
+    })
+    const built = await build({
+      settle: settle as unknown as AssetOfferDeps['settle'],
+      onError: (id, e) => void errors.push({ id, error: e }),
+      onDeferred: (id, e) => void deferred.push({ id, error: e }),
+      ...over,
+    })
+    await built.service.consider(found)
+    return { ...built, settle, errors, deferred }
+  }
+
+  const spent = (outpoints: string[], depositSpent: boolean) =>
+    new OfferSubmitRejectedError(
+      `arkd refused the fill: ${outpoints.join(', ')} already spent`,
+      outpoints,
+      depositSpent,
+    )
+
+  it('marks the row lost — not stuck — when the offer deposit was spent elsewhere', async () => {
+    const { store, service, errors } = await rejecting(() => spent([`${'a'.repeat(64)}:0`], true))
+    expect(await service.tickAll()).toBe(0)
+    expect(await store.findById('fill-1')).toMatchObject({
+      state: 'lost',
+      fillTxid: null,
+      failureReason: DEPOSIT_SPENT_REASON,
+    })
+    expect(errors).toEqual([])
+  })
+
+  it('stays silent when another writer moved the row before the exit lands', async () => {
+    const errors: unknown[] = []
+    let store!: Awaited<ReturnType<typeof build>>['store']
+    const built = await build({
+      settle: async (_row, options) => {
+        await options?.markSubmitting?.()
+        await store.fail('fill-1', 'filling', 'parked by recovery')
+        throw spent([`${'a'.repeat(64)}:0`], true)
+      },
+      onError: (_id, e) => void errors.push(e),
+    })
+    store = built.store
+    await built.service.consider(found)
+    expect(await built.service.tickAll()).toBe(0)
+    expect(await store.findById('fill-1')).toMatchObject({ state: 'stuck', failureReason: 'parked by recovery' })
+    expect(errors).toEqual([])
+  })
+
+  it('walks the row back to fillable when one of OUR coins was the one spent', async () => {
+    const { store, service, deferred, errors } = await rejecting(() => spent([`${'9'.repeat(64)}:1`], false))
+    expect(await service.tickAll()).toBe(0)
+    expect(await store.findById('fill-1')).toMatchObject({ state: 'fillable', fillTxid: null, failureReason: null })
+    expect(deferred).toHaveLength(1)
+    expect(errors).toEqual([])
+  })
+
+  it('fills it on a later sweep once the coin race is over', async () => {
+    let racing = true
+    const { store, service } = await build({
+      settle: async (_row, options) => {
+        await options?.markSubmitting?.()
+        if (racing) throw spent([`${'9'.repeat(64)}:1`], false)
+        return '0xfill'
+      },
+    })
+    await service.consider(found)
+    await service.tickAll()
+    racing = false
+    expect(await service.tickAll()).toBe(1)
+    expect(await store.findById('fill-1')).toMatchObject({ state: 'filled', fillTxid: '0xfill' })
+  })
+
+  it('spends the same retry budget, so a coin race cannot loop forever', async () => {
+    const { store, service } = await rejecting(() => spent([`${'9'.repeat(64)}:1`], false))
+    for (let sweep = 0; sweep < MAX_FILL_DEFERRALS; sweep += 1) await service.tickAll()
+    expect(await store.findById('fill-1')).toMatchObject({ state: 'fillable' })
+    await service.tickAll()
+    const row = await store.findById('fill-1')
+    expect(row).toMatchObject({ state: 'stuck' })
+    expect(row!.failureReason).toMatch(/retries exhausted/)
+  })
+
+  it('still sticks every other submission failure', async () => {
+    const { store, service } = await rejecting(
+      () => new Error('Failed to submit tx to emulator: something else entirely'),
+    )
+    await service.tickAll()
+    expect(await store.findById('fill-1')).toMatchObject({ state: 'stuck' })
+  })
+})
+
+describe('an offer an RFQ negotiation already holds', () => {
+  const quoted = async (contractVersion?: string, offerPkScript = SCRIPT_HEX) => {
+    const rfq = await AssetRfqSwapStore.open(betterSqliteDriver(':memory:'))
+    await rfq.insertQuote({
+      id: 'rfq-1',
+      rfqId: 'a'.repeat(64),
+      pair: `arkade:${USDT}->arkade:BTC`,
+      fromAssetId: USDT,
+      fromAmount: 900n,
+      toAssetId: null,
+      toAmount: 1_000n,
+      makerPkScript: `5120${'c'.repeat(64)}`,
+      makerPublicKey: 'b'.repeat(64),
+      offerPkScript,
+      offerAddress: 'ark1qoffer',
+      solverPubkey: 'e'.repeat(64),
+      validUntil: 2_000,
+      contractVersion,
+    })
+    return rfq
+  }
+
+  it('is skipped silently, with no row and no refusal recorded', async () => {
+    const refused: unknown[] = []
+    const { store, service } = await build({
+      rfqHolds: async () => true,
+      onRefused: (outpoint, reason, detail) => void refused.push({ outpoint, reason, detail }),
+    })
+    expect(await service.consider(found)).toEqual({ fill: false, reason: 'offer_held_by_rfq' })
+    expect(await store.findById('fill-1')).toBeUndefined()
+    expect(refused).toEqual([])
+  })
+
+  it('asks about the offer script the packet names', async () => {
+    const asked: string[] = []
+    const { service } = await build({
+      rfqHolds: async (pkScript) => {
+        asked.push(pkScript)
+        return true
+      },
+    })
+    await service.consider(found)
+    expect(asked).toEqual([SCRIPT_HEX])
+  })
+
+  it('is considered normally once the negotiation is no longer live', async () => {
+    const { store, service } = await build({ rfqHolds: async () => false })
+    expect(await service.consider(found)).toEqual({ fill: true, id: 'fill-1' })
+    expect(await store.findById('fill-1')).toMatchObject({ state: 'fillable' })
+  })
+
+  it('is considered normally when nothing was wired at all', async () => {
+    const { service } = await build()
+    expect(await service.consider(found)).toEqual({ fill: true, id: 'fill-1' })
+  })
+
+  it('reads liveness from the RFQ machine, so a filled negotiation releases the script', async () => {
+    const rfq = await quoted()
+    const { service, store } = await build({
+      rfqOwnsLegacyScript: (pkScript) => rfq.hasLegacyDirectedQuote(pkScript),
+      rfqHolds: (pkScript) => rfq.heldByLiveNegotiation(pkScript),
+    })
+    expect(await service.consider(found)).toEqual({ fill: false, reason: 'offer_held_by_rfq' })
+
+    await rfq.transition('rfq-1', 'quoted', 'funded')
+    await rfq.transition('rfq-1', 'funded', 'filling', { fill_phase: 'selecting' })
+    await rfq.transition('rfq-1', 'filling', 'filled')
+    expect(await rfq.findLiveByOfferScript(SCRIPT_HEX)).toBeDefined()
+    expect(await service.consider(found)).toEqual({ fill: true, id: 'fill-1' })
+    await store.close()
+    await rfq.close()
+  })
+
+  it('leaves a late legacy directed RFQ deposit for client recovery', async () => {
+    const rfq = await quoted(RFQ_ASSET_SWAP_DIRECTED)
+    await rfq.fail('rfq-1', 'quoted', 'quote expired before the deposit was observed')
+    const { service, store } = await build({
+      rfqOwnsLegacyScript: (pkScript) => rfq.hasLegacyDirectedQuote(pkScript),
+      rfqHolds: (pkScript) => rfq.heldByLiveNegotiation(pkScript),
+    })
+    const packet = { ...found, offer: offer({ taker: hex.decode(SOLVER) }) }
+    expect(await service.consider(packet)).toEqual({ fill: false, reason: 'offer_held_by_rfq' })
+    expect(await store.listNonTerminal()).toHaveLength(0)
+    await store.close()
+    await rfq.close()
+  })
+
+  it('accepts a standalone directed offer at a script the RFQ corridor never quoted', async () => {
+    const rfq = await quoted(RFQ_ASSET_SWAP_DIRECTED, 'ef'.repeat(34))
+    await rfq.fail('rfq-1', 'quoted', 'quote expired before the deposit was observed')
+    const { service, store } = await build({
+      rfqOwnsLegacyScript: (pkScript) => rfq.hasLegacyDirectedQuote(pkScript),
+      rfqHolds: (pkScript) => rfq.heldByLiveNegotiation(pkScript),
+    })
+    const packet = { ...found, offer: offer({ taker: hex.decode(SOLVER) }) }
+    expect(await service.consider(packet)).toEqual({ fill: true, id: 'fill-1' })
+    await store.close()
+    await rfq.close()
+  })
+
+  it('does not submit a public intent previously opened for a late legacy RFQ deposit', async () => {
+    const rfq = await quoted(RFQ_ASSET_SWAP_DIRECTED)
+    await rfq.fail('rfq-1', 'quoted', 'quote expired before the deposit was observed')
+    const settle = vi.fn(async () => 'f'.repeat(64))
+    const { deps, service, store } = await build({
+      rfqOwnsLegacyScript: (pkScript) => rfq.hasLegacyDirectedQuote(pkScript),
+      rfqHolds: (pkScript) => rfq.heldByLiveNegotiation(pkScript),
+      settle,
+    })
+    const oldWatcher = new AssetOfferService({ ...deps, rfqOwnsLegacyScript: undefined })
+    const packet = { ...found, offer: offer({ taker: hex.decode(SOLVER) }) }
+    expect(await oldWatcher.consider(packet)).toEqual({ fill: true, id: 'fill-1' })
+    expect(await service.tickAll()).toBe(0)
+    expect(settle).not.toHaveBeenCalled()
+    expect(await store.findById('fill-1')).toMatchObject({ state: 'refused', failureReason: 'offer_held_by_rfq' })
+    await store.close()
+    await rfq.close()
+  })
+})
+
+describe('a directed offer packet', () => {
+  const directedTo = (taker: string) => ({ ...found, offer: offer({ taker: hex.decode(taker) }) })
+
+  it('is skipped silently when it names another taker: no row, no refusal, no fill', async () => {
+    const refused: unknown[] = []
+    const settle = vi.fn(async () => 'f'.repeat(64))
+    const { store, service } = await build({
+      settle,
+      onRefused: (outpoint, reason) => void refused.push({ outpoint, reason }),
+    })
+
+    expect(await service.consider(directedTo('d2'.repeat(32)))).toEqual({
+      fill: false,
+      reason: 'offer_directed_elsewhere',
+    })
+    await service.tickAll()
+
+    expect(await store.listNonTerminal()).toHaveLength(0)
+    expect(refused).toEqual([])
+    expect(settle).not.toHaveBeenCalled()
+  })
+
+  it('is considered like any other offer when it names this solver', async () => {
+    const { service } = await build()
+    expect(await service.consider(directedTo(SOLVER))).toEqual({ fill: true, id: 'fill-1' })
+  })
+
+  it('leaves a nonce-bound RFQ deposit to the RFQ corridor even without a live row', async () => {
+    const rfqHolds = vi.fn(async () => false)
+    const { service, store } = await build({ rfqHolds })
+    const directed = directedTo(SOLVER)
+    const rfq = { ...directed, offer: { ...directed.offer, nonce: new Uint8Array(32).fill(1) } }
+    expect(await service.consider(rfq)).toEqual({ fill: false, reason: 'offer_held_by_rfq' })
+    expect(await store.listNonTerminal()).toHaveLength(0)
+    expect(rfqHolds).not.toHaveBeenCalled()
+    await store.close()
+  })
+
+  it('is wired the identity key the card advertises', () => {
+    expect(servicesSource).toMatch(/rfqHolds: [^\n]+\n\s+solverPubkey: arkadeOps\.providerPubkey,/)
+  })
+})
+
+/** Both remaining timings rejoin the deferral budget: this loop has no
+ * action-time deposit gate, and `lost` here cannot be undone. */
+describe('tickAll on a lost race caught before the submission', () => {
+  const INCIDENT_DEPOSIT = '7da3508518eb5fec43370d26fb85e2fe105796f1869d183e16a38dbe41e05730:0'
+
+  const throwing = async (error: () => Error, latch = false) => {
+    const errors: { id: string; error: unknown }[] = []
+    const deferred: { id: string; error: unknown }[] = []
+    const settle = vi.fn(async (_row: unknown, options?: { markSubmitting?: () => Promise<boolean> }) => {
+      if (latch) await options?.markSubmitting?.()
+      throw error()
+    })
+    const built = await build({
+      settle: settle as unknown as AssetOfferDeps['settle'],
+      onError: (id, e) => void errors.push({ id, error: e }),
+      onDeferred: (id, e) => void deferred.push({ id, error: e }),
+    })
+    await built.service.consider(found)
+    return { ...built, settle, errors, deferred }
+  }
+
+  it('defers the adapter liveness refusal instead of parking it stuck', async () => {
+    const { store, service, deferred, errors } = await throwing(
+      () => new OfferNotSubmittedError(`${INCIDENT_DEPOSIT} is no longer live at ${SCRIPT_HEX}; nothing was submitted`),
+    )
+    expect(await service.tickAll()).toBe(0)
+    expect(await store.findById('fill-1')).toMatchObject({ state: 'fillable', failureReason: null })
+    expect(deferred).toHaveLength(1)
+    expect(errors).toEqual([])
+  })
+
+  it('defers the SDK pre-send refusal from under the latch', async () => {
+    const { store, service, deferred } = await throwing(
+      () => new OfferSubmitRejectedError('the deposit was not spendable when the fill was built', [], false),
+      true,
+    )
+    expect(await service.tickAll()).toBe(0)
+    expect(await store.findById('fill-1')).toMatchObject({ state: 'fillable', fillPhase: null })
+    expect(deferred).toHaveLength(1)
+  })
+
+  it('still ends lost — not stuck — when arkd named the incident outpoint as spent', async () => {
+    const { store, service, errors } = await throwing(
+      () =>
+        new OfferSubmitRejectedError(
+          `arkd refused the fill: ${INCIDENT_DEPOSIT} already spent`,
+          [INCIDENT_DEPOSIT],
+          true,
+        ),
+      true,
+    )
+    expect(await service.tickAll()).toBe(0)
+    expect(await store.findById('fill-1')).toMatchObject({ state: 'lost', failureReason: DEPOSIT_SPENT_REASON })
+    expect(errors).toEqual([])
+  })
+
+  it('exhausts the budget into stuck, since absence from a list never proves the deposit gone', async () => {
+    const { store, service } = await throwing(
+      () => new OfferNotSubmittedError(`${INCIDENT_DEPOSIT} is no longer live; nothing was submitted`),
+    )
+    for (let sweep = 0; sweep < MAX_FILL_DEFERRALS; sweep += 1) await service.tickAll()
+    expect(await store.findById('fill-1')).toMatchObject({ state: 'fillable' })
+    await service.tickAll()
+    expect(await store.findById('fill-1')).toMatchObject({ state: 'stuck' })
+  })
+})
+
+/** The payoff: an offer another taker took ends `lost` on the first sweep. */
+describe('tickAll on a deposit the indexer proves spent', () => {
+  const SPENDER = 'f1'.repeat(32)
+
+  const settling = async (error: () => Error, latch: boolean) => {
+    const errors: { id: string; error: unknown }[] = []
+    const settle = vi.fn(async (_row: unknown, options?: { markSubmitting?: () => Promise<boolean> }) => {
+      if (latch) await options?.markSubmitting?.()
+      throw error()
+    })
+    const built = await build({
+      settle: settle as unknown as AssetOfferDeps['settle'],
+      onError: (id, e) => void errors.push({ id, error: e }),
+    })
+    await built.service.consider(found)
+    return { ...built, errors }
+  }
+
+  const proven = () =>
+    new OfferSubmitRejectedError(
+      `${'a'.repeat(64)}:0 was spent by ${SPENDER}; nothing was submitted`,
+      [`${'a'.repeat(64)}:0`],
+      true,
+      {
+        spentBy: SPENDER,
+      },
+    )
+
+  it.each([
+    ['above the latch, at selecting', false],
+    ['under the latch, at submitting', true],
+  ] as const)('ends lost on the first sweep %s', async (_where, latch) => {
+    const { store, service, errors } = await settling(proven, latch)
+    expect(await service.tickAll()).toBe(0)
+    expect(await store.findById('fill-1')).toMatchObject({ state: 'lost', failureReason: DEPOSIT_SPENT_REASON })
+    expect(errors).toEqual([])
+  })
+
+  /** A spender that IS our fill means a filled row would be misread as lost. */
+  it('refuses to call it lost when the named spender is our own fill', async () => {
+    const { store, service } = await build({
+      settle: async (_row, options) => {
+        await options?.markSubmitting?.()
+        throw new OfferSubmitRejectedError('spent by us', [`${'a'.repeat(64)}:0`], true, { spentBy: '0xfill' })
+      },
+    })
+    await service.consider(found)
+    await store.transition('fill-1', 'fillable', 'filling', { fill_phase: 'selecting', fill_txid: '0xfill' })
+    await store.revertUnsubmitted('fill-1')
+    await service.tickAll()
+    expect((await store.findById('fill-1'))?.state).not.toBe('lost')
+  })
+})
+
+/** The exhausted tail is the last place a lost CAS could still alert. */
+describe('tickAll at the end of the retry budget', () => {
+  it('stays silent when another writer parked the row before the tail lands', async () => {
+    const errors: unknown[] = []
+    let store!: Awaited<ReturnType<typeof build>>['store']
+    let sweeps = 0
+    const built = await build({
+      settle: async () => {
+        sweeps += 1
+        // On the sweep that spends the budget, recovery gets there first.
+        if (sweeps > MAX_FILL_DEFERRALS) await store.fail('fill-1', 'filling', 'parked by recovery')
+        throw new OfferNotSubmittedError('no spendable coins to pay the maker 1000 sats')
+      },
+      onError: (_id, e) => void errors.push(e),
+    })
+    store = built.store
+    await built.service.consider(found)
+    for (let sweep = 0; sweep <= MAX_FILL_DEFERRALS; sweep += 1) await built.service.tickAll()
+
+    expect(await store.findById('fill-1')).toMatchObject({ state: 'stuck', failureReason: 'parked by recovery' })
+    expect(errors).toEqual([])
+  })
+
+  it('still alerts when this attempt is the one that parks it', async () => {
+    const errors: unknown[] = []
+    const { store, service } = await build({
+      settle: async () => {
+        throw new OfferNotSubmittedError('no spendable coins to pay the maker 1000 sats')
+      },
+      onError: (_id, e) => void errors.push(e),
+    })
+    await service.consider(found)
+    for (let sweep = 0; sweep <= MAX_FILL_DEFERRALS; sweep += 1) await service.tickAll()
+
+    expect((await store.findById('fill-1'))?.failureReason).toMatch(/retries exhausted/)
+    expect(errors).toHaveLength(1)
   })
 })

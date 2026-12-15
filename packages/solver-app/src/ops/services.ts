@@ -30,11 +30,12 @@ import { RebalanceStore } from './rebalanceStore.js'
 import { createArkadeRebalanceSource } from './rebalanceRoutes.js'
 import { createLndRebalanceBackend } from '@arkade-os/solver-rails-lnd/rebalance.js'
 import { arkadeFundableSats, arkadeFundingOwed } from './pool.js'
+import { covenantCosignerKey } from './cosigner.js'
 import { RestEmulatorProvider } from '@arkade-os/sdk'
 import { hex } from '@scure/base'
 import { Address, OutScript } from '@scure/btc-signer'
-import { corridorSetFromDeps, readerSetFromDeps } from './corridorSet.js'
-import type { Config } from '../config.js'
+import { corridorSetFromDeps, readerSetFromDeps, servedContractVersions } from './corridorSet.js'
+import { resolveOnchainEsploraUrl, type Config } from '../config.js'
 import type { PricingStrategy } from '@arkade-os/solver-core/core/pricing.js'
 import { onchainCorridorPricing, onchainFeeRateSampler } from './onchainPricing.js'
 import { onchainFloatSampler, type FloatSampler } from './floatSampler.js'
@@ -55,6 +56,7 @@ import { probeTimelockClock } from '@arkade-os/solver-rails-evm/evm/timelockCloc
 import { assertEvmClaimTraceSupport } from '@arkade-os/solver-rails-evm/evm/claimTraceProbe.js'
 import { createEvmBroadcaster, nonceSourceFor } from '@arkade-os/solver-rails-evm/evm/broadcast.js'
 import { createPriceFeed } from '@arkade-os/solver-core/price/feed.js'
+import { clampedBefore } from '@arkade-os/solver-core/core/limits.js'
 import { addressFromPrivateKey } from '@arkade-os/solver-rails-evm/evm/transaction.js'
 import { EvmSendSwapService } from '@arkade-os/solver-corridors-evm/send/evmOrchestrator.js'
 import { EvmReceiveSwapService } from '@arkade-os/solver-corridors-evm/receive/evmOrchestrator.js'
@@ -97,6 +99,8 @@ import { createSwapSummaryReader } from './swapSummary.js'
 import { fundSources, type FundSource } from './fundSources.js'
 import { assetSource, describeAssetId } from '../admin/assets.js'
 import { approvalGateFor } from './approvals.js'
+import { sendCollateralFor } from './sendCollateral.js'
+import type { ClaimCollateral } from '@arkade-os/solver-core/core/sendCollateral.js'
 import { formatSats, type CorridorStates, type TransitionHook } from '@arkade-os/solver-core/core/businessEvent.js'
 import { LN_SEND } from '@arkade-os/solver-corridors/corridors/lnSend.js'
 import { LN_RECEIVE } from '@arkade-os/solver-corridors/corridors/lnReceive.js'
@@ -113,7 +117,6 @@ import { createOfferRefusalTail, type OfferRefusalRecorder } from '../admin/offe
 import { createRfqRefusalTail, type RfqRefusalRecorder } from '../admin/rfqRefusals.js'
 import { ReceiveSwapService } from '@arkade-os/solver-corridors/receive/orchestrator.js'
 import { driveCoupledPeers } from '@arkade-os/solver-corridors/coupledHandoff.js'
-import { createCovclaimdClient } from '@arkade-os/solver-corridors/receive/covclaimd.js'
 import { receiveArkadeOpsFromContext } from '@arkade-os/solver-corridors/receive/arkadeOps.js'
 import { json, log, messageOf, nowSeconds } from '@arkade-os/solver-core/util/poll.js'
 import { watchRail, type RailWatch } from './railWatch.js'
@@ -141,20 +144,21 @@ import {
 import { marketServingDivergence } from './marketDivergence.js'
 import { offerInventoryFrom } from '@arkade-os/solver-arkade/arkade/offerInventory.js'
 import { offerExitDelay, offerScriptFrom, xOnlyPubkey } from '@arkade-os/solver-arkade/arkade/offerTerms.js'
+import { quoteCosignerKey } from '@arkade-os/solver-arkade/arkade/cosignerKey.js'
 import { largestOfferOutpoint, liveOfferOutpoints } from '@arkade-os/solver-arkade/arkade/offerOutpoints.js'
 import { quotedOfferSettleFor } from '@arkade-os/solver-arkade/arkade/quotedOfferSettle.js'
 
 export interface Services {
+  claimLightningCollateral?: ClaimCollateral
   /**
    * The ENVIRONMENT's configuration, exactly as `loadConfig()` read it.
    *
-   * Deliberately not the effective policy — see {@link Services.policy}. This
-   * is the ceiling `validateOverride` measures against, so an override can
-   * always be relaxed back toward what the environment permits.
+   * Deliberately not the effective policy — see {@link Services.policy}. An
+   * override is reverted to it, and may not enable a corridor it disables.
    */
   config: Config
   /**
-   * What this process actually quotes: {@link Services.config} narrowed by the
+   * What this process actually quotes: {@link Services.config} with the
    * console's stored overrides. {@link Services.replacePolicy} moves this.
    *
    * The services were constructed from these values and nothing re-reads them,
@@ -365,7 +369,7 @@ const createRail = async (
     // loadConfig() only produces lnBackend: 'lnd' together with a populated lnd config. Opened, not probed: a
     // node that is down leaves its corridors refusing (`watchRail`) instead of the whole solver crash-looping.
     const ln = LndLightningBackendAdapter.open(config.lnd!)
-    const onchain = LndOnchainAdapter.open(config.lnd!)
+    const onchain = LndOnchainAdapter.open({ ...config.lnd!, esploraUrl: resolveOnchainEsploraUrl(config) })
     return { ln, onchain, rebalance: createLndRebalanceBackend(ln, onchain), probe: () => ln.probe() }
   }
   // Non-null: the caller only reaches this for a configured rail.
@@ -505,9 +509,8 @@ export const createServices = async (
   // never open a second connection to a file this process already has open.
   const swapFile = betterSqliteDriver(config.swapDbPath)
   // Consolidated, every store shares ONE connection. Safe because no two
-  // stores name the same table or index, and the only `driver.transaction()`
-  // in the codebase runs inside `open()`, which is awaited store by store — so
-  // no two of them are ever mid-transaction on this handle at the same time.
+  // stores name the same table or index, and the driver makes every other
+  // statement wait while a `driver.transaction()` is open on this handle.
   // Each store still gets its own `close()`; better-sqlite3's is a no-op after
   // the first, and `Services.close()` isolates each step anyway.
   const shared = layout.consolidated ? swapFile : undefined
@@ -519,8 +522,10 @@ export const createServices = async (
     throw new Error(undrainedOnchainReceiveMessage(undrained))
   }
   const store = await SwapStore.open(swapFile)
-  const onchainStore = await OnchainSendSwapStore.open(shared ?? layout.onchainSend)
-  const receiveStore = await ReceiveSwapStore.open(shared ?? layout.receive)
+  const onchainFile = shared ?? betterSqliteDriver(layout.onchainSend)
+  const receiveFile = shared ?? betterSqliteDriver(layout.receive)
+  const onchainStore = await OnchainSendSwapStore.open(onchainFile)
+  const receiveStore = await ReceiveSwapStore.open(receiveFile)
   // NOT opened unconditionally, unlike the three above. A deployment serving no
   // token would otherwise get EVM tables it never asked for, which is a visible
   // change for a solver that has never heard of an ERC20. One store per
@@ -528,6 +533,8 @@ export const createServices = async (
   const servesEvm = config.evmCorridors.length > 0
   const evmSendStore = servesEvm ? await EvmSendSwapStore.open(swapFile) : null
   const evmReceiveStore = servesEvm ? await EvmReceiveSwapStore.open(swapFile) : null
+  const claimCollateral = await sendCollateralFor(swapFile, onchainFile, receiveFile)
+  const evmSendPeers = evmSendStore ? [evmSendStore] : []
   // Opened unconditionally, even when the console is off: the audit log is
   // written by operator actions the CLI can run too, and a store that exists
   // only sometimes is a branch every caller would have to think about.
@@ -535,7 +542,9 @@ export const createServices = async (
     // `config`, not `policy`: neither field is override-able, and `policy` is not resolved until below this.
     offerMarkets: config.offerMarkets,
     tokens: config.assetRfqTokens,
+    markets: config.documentMarkets,
   })
+  for (const line of adminStore.seededMarkets) log(`market — ${line}`)
   for (const line of adminStore.repairedServing) log(`market serving repaired — ${line}`)
   // Empty sinks make `post` a no-op, so a deployment that configures nothing
   // gets today's behaviour exactly: no timer, no network call, no failure.
@@ -700,27 +709,34 @@ export const createServices = async (
     service.onTickSuccess = (id) => tickErrors.clear(id)
     service.shouldSkipTick = (id) => tickErrors.shouldSkip(id)
   }
-  /**
-   * What this process will ACTUALLY quote: the environment, narrowed by any
-   * overrides the console has stored.
-   *
-   * Read once, here, and never again — the services below are handed their
-   * policy at construction and nothing re-reads it, which is exactly why a
-   * settings change needs a restart to take effect.
-   *
-   * `config` stays the ENVIRONMENT's values and is what `Services.config`
-   * carries. The distinction is load-bearing: `validateOverride` uses it as
-   * the ceiling an override may not widen past, so if it were the already
-   * narrowed policy an operator could only ever ratchet limits downward and
-   * could never restore what the environment actually allows.
-   *
-   * `applyOverrides` is pure and can only narrow limits and the exposure cap,
-   * cannot enable a corridor the environment disabled, and bounds fees to the
-   * same range `config.ts` validates — so this can lower the amount at risk
-   * but never raise it above what the deployment already permitted.
-   */
   const bootOverrides = await adminStore.getOverrides()
   const policy = applyOverrides(config, bootOverrides)
+  const rangesOf = (of: Config) => ({
+    ...of.corridorLimits,
+    ...Object.fromEntries(of.evmCorridors.map((evm) => [evm.corridor, evm.limits])),
+  })
+  const liveRanges = rangesOf(policy)
+  const unclamped = clampedBefore(config.network, config.limits, rangesOf(config))
+  if (unclamped.length > 0) {
+    // stderr, so it outlives a boot log nobody reads: these bounds were capped until this release.
+    console.warn(
+      `[${new Date().toISOString()}] WARNING limits — ${unclamped.length} configured bound(s) were capped by releases before this and now apply as set: ` +
+        `${unclamped.map(({ corridor, field }) => `${corridor ?? 'deployment'}.${field}`).join(', ')}; re-check them against limits.maxExposedSats`,
+    )
+  }
+  for (const { corridor, field, now, was } of unclamped) {
+    const [bound, before] = field === 'maxSats' ? ['max', 'at most'] : ['min', 'at least']
+    const live = (corridor === null ? policy.limits : liveRanges[corridor]!)[field]
+    log(
+      `limits — the config sets ${corridor ?? 'the deployment (limits.maxSwapSats)'} ${bound} to ${now} sats; releases before this allowed ${before} ${was}` +
+        (live === now ? '' : `; a console override makes it ${live}`),
+    )
+  }
+  if (unclamped.length > 0) {
+    log(
+      `limits — admission caps the total in flight at ${policy.maxExposedSats} sats (limits.maxExposedSats or its console override; unset, 3 × the deployment max)`,
+    )
+  }
 
   const assetThresholds = new Map<string, bigint>(
     config.assetRfqTokens.flatMap((token) =>
@@ -823,7 +839,11 @@ export const createServices = async (
   // The emulator key is read at startup and snapshotted per swap; a rotation
   // only affects new quotes, never the reconstruction of funded scripts.
   const emulatorInfo = await new RestEmulatorProvider(config.emulatorUrl).getInfo()
-  const arkadeOps = await arkadeOpsFromContext(arkade, { url: config.emulatorUrl, pubkey: emulatorInfo.signerPubkey })
+  const emulatorPubkey = covenantCosignerKey(config.network, emulatorInfo.signerPubkey)
+  if (emulatorPubkey !== emulatorInfo.signerPubkey) {
+    log(`emulator reports ${emulatorInfo.signerPubkey}; covenants keep the pinned ${emulatorPubkey}`)
+  }
+  const arkadeOps = await arkadeOpsFromContext(arkade, { url: config.emulatorUrl, pubkey: emulatorPubkey })
 
   /**
    * The offer-packet path. Off unless a market is named, like the EVM pair, and
@@ -881,6 +901,7 @@ export const createServices = async (
         chargesDeliveredCarrier: policy.offerChargesDeliveredCarrier,
         minFillAmount: policy.offerMinFillAmount,
         maxFillAmount: policy.offerMaxFillAmount,
+        contractVersions: new Set(policy.offerContractVersions),
         // AVAILABLE, never total, and read fresh per decision. @see offerInventory.ts
         balance: () => arkade.wallet.getBalance(),
         outputsAt: (offerPkScript) => offerOutputsAt(arkade, offerPkScript),
@@ -890,8 +911,16 @@ export const createServices = async (
         serverPubkey: arkade.wallet.arkServerPublicKey,
         // THE SPEND. Wired here because this is where the wallet and the
         // emulator meet; every guard on it lives in `arkade/offerSettle.ts`.
-        settle: offerSettleFor({ ctx: arkade, emulatorUrl: config.emulatorUrl }),
+        settle: offerSettleFor({
+          ctx: arkade,
+          emulatorUrl: config.emulatorUrl,
+          contractVersions: new Set(policy.offerContractVersions),
+        }),
         approvalGate: gateFor('arkade offer fill'),
+        // A store opened below on purpose (markets resolve before any file); called only after discovery.
+        rfqOwnsLegacyScript: (pkScript) => assetRfqStore.hasLegacyDirectedQuote(pkScript),
+        rfqHolds: (pkScript) => assetRfqStore.heldByLiveNegotiation(pkScript),
+        solverPubkey: arkadeOps.providerPubkey,
         onError: (id, error) => log(`offer ${id} failed:`, error instanceof Error ? error.message : String(error)),
         // Not a failure either: nothing was submitted, so the row waits a sweep.
         onDeferred: (id, error) => log(`offer ${id} deferred:`, error instanceof Error ? error.message : String(error)),
@@ -936,21 +965,31 @@ export const createServices = async (
     serverPubkey: arkade.wallet.arkServerPublicKey,
     // X-ONLY. The emulator advertises a compressed key and the covenant takes
     // 32 bytes, so the wrong spelling compiles an address no client derives.
-    emulatorPubkey: xOnlyPubkey(hex.decode(emulatorInfo.signerPubkey)),
+    emulatorPubkey: xOnlyPubkey(hex.decode(emulatorPubkey)),
     hrp: arkade.hrp,
     // Boot-captured beside the two keys above, all three from one `getInfo()`.
     exitDelay: offerExitDelay(arkade.advertisedExitDelay),
+    // The same key the quote names as `solver_pubkey` below, so the client derives this covenant.
+    taker: hex.decode(arkadeOps.providerPubkey),
   }
   const assetRfqService = new AssetRfqSwapService({
     quoteLimiter,
     store: assetRfqStore,
     markets: assetRfqMarkets,
-    solverPubkey: hex.encode(await arkade.identity.xOnlyPublicKey()),
+    solverPubkey: arkadeOps.providerPubkey,
     quoteValiditySeconds: policy.assetQuoteValiditySeconds,
     dustSats: arkade.dustSats,
+    minOutputSats: arkade.dustSats > arkade.vtxoMinSats ? arkade.dustSats : arkade.vtxoMinSats,
     deriveOffer: offerScriptFrom(assetRfqDerivation),
-    depositAt: async (offerPkScript, depositLeg) =>
-      largestOfferOutpoint(await liveOfferOutpoints(arkade, offerPkScript), depositLeg),
+    // Nonce and directed fills still go through the emulator, which cannot co-sign arkd's key, so only the
+    // default is accepted here. v2 never asks: its leaves name no co-signer key, and arkd co-signs its fills.
+    cosignerKey: async (requested) => {
+      const key = await quoteCosignerKey({ emulatorPubkey: arkadeOps.emulatorPubkey }, requested)
+      // x-only, as the offer carries it; the hash-lock corridors store the compressed form instead.
+      return key === null ? null : hex.encode(xOnlyPubkey(hex.decode(key)))
+    },
+    depositAt: async (offerPkScript, depositLeg, acceptDeposit) =>
+      largestOfferOutpoint(await liveOfferOutpoints(arkade, offerPkScript), depositLeg, acceptDeposit),
     // AVAILABLE, never total, and read fresh per decision. @see offerInventory.ts
     balance: async () => offerInventoryFrom(await arkade.wallet.getBalance()),
     fetchPrice: createPriceFeed(),
@@ -1055,19 +1094,14 @@ export const createServices = async (
    * Built once and shared by both Lightning services so every swap in a tick resolves
    * its deadlines against ONE height — two swaps in a tick deciding against different
    * heights is how one refund gets pushed and its neighbour does not.
-   *
-   * Undefined on a seconds-typed deployment, which never asks for a height. The
-   * orchestrators throw a named error rather than guessing if a block-typed row ever
-   * reaches them without one.
    */
-  const chainTip = config.chainTipEsploraUrl
-    ? esploraChainTip(createEsploraClient(config.chainTipEsploraUrl))
-    : undefined
+  const chainTip = esploraChainTip(createEsploraClient(resolveOnchainEsploraUrl(config, config.chainTipEsploraUrl)))
 
   const service = enabled('arkade:BTC->lightning:BTC')
     ? new SendSwapService({
         quoteLimiter,
         store,
+        claimCollateral: claimCollateral('lightning'),
         chainTip,
         ln: rail!.ln,
         arkade: arkadeOps,
@@ -1093,7 +1127,9 @@ export const createServices = async (
         // at once, the loop would re-refuse every coupling. In neither, the
         // duplicate check against that store would silently disappear, so with
         // coupling off it stays here, exactly as it always was.
-        peerStores: selfPaymentCoupling ? [onchainStore] : [onchainStore, receiveStore],
+        peerStores: selfPaymentCoupling
+          ? [onchainStore, ...evmSendPeers]
+          : [onchainStore, receiveStore, ...evmSendPeers],
         // Recognise-and-collect, wired as one unit: the store that spots a
         // coupling, plus the two indexer reads that later recover `P` from the
         // client's claim on our payout. Half of this would mean accepting
@@ -1140,13 +1176,14 @@ export const createServices = async (
   let onchainRefundAddress: string | undefined
   const buildOnchainSend = async (): Promise<void> => {
     if (!enabled('arkade:BTC->onchain:BTC') || onchainService) return
-    onchainRefundAddress ??= await rail!.onchain.newReceiveAddress()
+    onchainRefundAddress ??= await rail!.onchain.newReceiveAddress({ taproot: true })
     const onchainRefundDestinationScript = OutScript.encode(
       Address(ONCHAIN_NETWORKS[config.network]).decode(onchainRefundAddress),
     )
     onchainService = new OnchainSendSwapService({
       quoteLimiter,
       store: onchainStore,
+      claimCollateral: claimCollateral('onchain'),
       onchain: rail!.onchain,
       arkade: arkadeOps,
       limits: policy.corridorLimits['arkade:BTC->onchain:BTC'],
@@ -1169,7 +1206,7 @@ export const createServices = async (
       signer: { sign: (tx, inputIndexes) => arkade.identity.sign(tx, inputIndexes) },
       refundDestinationScript: onchainRefundDestinationScript,
       approvalGate: gateFor('arkade:BTC->onchain:BTC'),
-      peerStores: [store, receiveStore],
+      peerStores: [store, receiveStore, ...evmSendPeers],
       feeRate: onchainFeeRate ?? undefined,
       float: onchainFloat && {
         read: () => onchainFloat.read(),
@@ -1195,19 +1232,12 @@ export const createServices = async (
   // emulator info as the send legs' — the difference between the two is which
   // covenant role the solver plays (funder here, receiver there), which the
   // ops factories encode, not a second wallet.
-  //
-  // Wired when the deployment names a covclaimd (COVCLAIMD_URL). The receive legs
-  // reveal each funded lockup's sealed claim packet to it so offline clients get
-  // claimed; unset keeps the client-claims-its-own-lockup default, which costs
-  // only the client being online. See both orchestrators' `covclaimd` docs, and
-  // `docs/runbook.md` § covclaimd for which release is safe to point this at.
-  const covclaimd = config.covclaimdUrl ? createCovclaimdClient(config.covclaimdUrl) : undefined
   // Hoisted rather than built inline, because the EVM receive leg below needs
   // the SAME ops. Two calls would derive two identical objects from the same
   // context, which works and gives the corridors two places to drift apart.
   const receiveOps = await receiveArkadeOpsFromContext(arkade, {
     url: config.emulatorUrl,
-    pubkey: emulatorInfo.signerPubkey,
+    pubkey: emulatorPubkey,
   })
   const receiveService = enabled('lightning:BTC->arkade:BTC')
     ? new ReceiveSwapService({
@@ -1217,8 +1247,7 @@ export const createServices = async (
         ln: rail!.ln,
         backendName: config.lnBackend ?? undefined,
         arkade: receiveOps,
-        // LND reads a third party's spend through Esplora alone; without one that read throws every tick.
-        ...(config.lnBackend === 'lnd' && !config.lnd?.esploraUrl ? {} : { onchain: rail!.onchain }),
+        onchain: rail!.onchain,
         limits: policy.corridorLimits['lightning:BTC->arkade:BTC'],
         fee: policy.corridorFees['lightning:BTC->arkade:BTC'],
         // From `config`, not `policy`: this is not a console-editable knob and
@@ -1229,7 +1258,6 @@ export const createServices = async (
         maxExposedSats: policy.maxExposedSats,
         totalCommitted,
         admission,
-        covclaimd,
         // The send store leaves this list on exactly the same condition, and
         // for the same reason, as `receiveStore` leaves the send corridor's:
         // with coupling on, a live send row on our hash is the coupled leg,
@@ -1239,6 +1267,7 @@ export const createServices = async (
         // Gated on the SAME value the send corridor's `coupling` is, so the
         // pay half can never be wired without the collect half.
         coupledSendStore: selfPaymentCoupling ? store : undefined,
+        claimCoupledCollateral: selfPaymentCoupling ? claimCollateral('lightning') : undefined,
       })
     : undefined
   if (receiveService) wireTickErrors(receiveService, 'receive tick')
@@ -1394,6 +1423,7 @@ export const createServices = async (
     evmSendService = new EvmSendSwapService({
       quoteLimiter,
       store: evmSendStore,
+      claimCollateral: claimCollateral('evm'),
       evm,
       broadcast,
       payoutFunding: payoutFundingRegistration?.adapter,
@@ -1438,7 +1468,7 @@ export const createServices = async (
       broadcast,
       blockHeight,
       timelockHeight,
-      ...evmReceiveArkadeDeps(receiveOps),
+      ...evmReceiveArkadeDeps(receiveOps, rail?.onchain, tickErrorLogger('evm receive tick')),
       arkade: receiveOps,
       markets: marketsFor('receive'),
       fetchPrice: createPriceFeed(),
@@ -1493,6 +1523,7 @@ export const createServices = async (
       evmCorridors: livePolicy.evmCorridors,
       assetRfqService,
       assetRfqStore,
+      rfqContractVersions: servedContractVersions(livePolicy.rfqContractVersions, extraCorridors),
       railUp: rail?.probe ? () => railWatch?.up() ?? false : undefined,
     }
     return {
@@ -1621,6 +1652,7 @@ export const createServices = async (
     policy,
     bootPolicy: policy,
     bootOverrides,
+    claimLightningCollateral: claimCollateral('lightning'),
     assetMarkets: assetMarkets.pricing,
     store,
     onchainStore,
@@ -1663,7 +1695,7 @@ export const createServices = async (
     onBalanceCheckpoint:
       notifySinks.length > 0 ? checkpointNotices(config.network, (text) => notifier.post(text)) : undefined,
     tickErrors,
-    emulatorPubkey: emulatorInfo.signerPubkey,
+    emulatorPubkey,
     providerPubkey: arkadeOps.providerPubkey,
     close: async () => {
       // Each step isolated: one resource's close() throwing must never skip

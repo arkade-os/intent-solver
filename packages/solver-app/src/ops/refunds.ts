@@ -13,10 +13,19 @@
  */
 
 import { hex } from '@scure/base'
-import { findLockups, findSweptLockups, refundSwapScript } from '@arkade-os/solver-arkade/arkade/wallet.js'
+import {
+  findLockups,
+  findSweptLockups,
+  refundRecord,
+  refundSwapScript,
+} from '@arkade-os/solver-arkade/arkade/wallet.js'
 import { refundSweptSwapScript } from '@arkade-os/solver-arkade/arkade/sweptRefund.js'
+import { assertCovenantScriptRow } from '@arkade-os/solver-arkade/arkade/covenantRow.js'
 import { covenantScriptFromRow } from '@arkade-os/solver-corridors/send/arkadeOps.js'
 import { EXPOSED } from '@arkade-os/solver-corridors/db/swaps.js'
+import { RFQ_UNIFIED_HTLC_V1 } from '@arkade-os/solver-core/core/rfqContract.js'
+import { nowSeconds } from '@arkade-os/solver-core/util/poll.js'
+import { COLLATERAL_ALREADY_ASSIGNED } from '@arkade-os/solver-core/core/sendCollateral.js'
 import { paymentVerdict } from './paymentVerdict.js'
 import type { Services } from './services.js'
 
@@ -25,6 +34,18 @@ export type RefundOutcome = { txid: string } | { skipped: string }
 
 /** Nothing at the covenant script: already spent, or never funded. */
 export const NOTHING_AT_SCRIPT = 'nothing-at-script'
+
+/** Sats the indexer still shows at a swap's lockup script, spendable or swept. */
+export const satsLeftAtLockup = async (services: Services, corridor: string, id: string): Promise<number> => {
+  const held = await services.readers.get(corridor)?.lockupFor?.(id)
+  if (!held) throw new Error(`${corridor} cannot describe the lockup of swap ${id}, so it cannot be shown empty`)
+  const { pkScript } = assertCovenantScriptRow(held.lockup, corridor)
+  const outputs = [
+    ...(await findLockups(services.arkade, pkScript)),
+    ...(await findSweptLockups(services.arkade, pkScript)),
+  ]
+  return outputs.reduce((sum, output) => sum + output.value, 0)
+}
 
 /**
  * Push the covenant refund for ONE Lightning-corridor swap now, bypassing
@@ -38,7 +59,7 @@ export const NOTHING_AT_SCRIPT = 'nothing-at-script'
  */
 export const refundNow = async (services: Services, id: string): Promise<RefundOutcome> => {
   const row = await services.store.get(id)
-  if (!row.refundPkScript || !row.emulatorPubkey) {
+  if (!row.refundPkScript || (!row.emulatorPubkey && row.contractVersion !== RFQ_UNIFIED_HTLC_V1)) {
     throw new Error(`swap ${id} is not a covenant swap: missing refund destination or emulator key`)
   }
   // An exposed or claimed row may have paid the client already; the backend
@@ -58,6 +79,9 @@ export const refundNow = async (services: Services, id: string): Promise<RefundO
   const script = covenantScriptFromRow(row)
   const pkScript = hex.encode(script.pkScript)
   const claimRefund = async (found: readonly { value: number }[]) => {
+    if (services.claimLightningCollateral && !(await services.claimLightningCollateral(row))) {
+      throw new Error(COLLATERAL_ALREADY_ASSIGNED)
+    }
     if (row.state === 'refused') return
     // Claim before spending so a funded tick cannot start paying after the verdict.
     const observed = found.reduce((total, output) => total + output.value, 0)
@@ -104,7 +128,7 @@ export const refundNow = async (services: Services, id: string): Promise<RefundO
     outputs,
     hex.decode(row.refundPkScript),
   )
-  await services.store.patch(row.id, { refund_outcome: 'pushed', refund_ark_txid: txid })
+  await services.store.patch(row.id, refundRecord(outputs, txid, nowSeconds()))
 
   return { txid }
 }

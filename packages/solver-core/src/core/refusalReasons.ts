@@ -22,6 +22,7 @@
 import type { SendAcceptanceRefusal, SendPaymentRefusal } from './send.js'
 import type { ReceiveFundingRefusal } from './receive.js'
 import type { InvoiceRejection } from '../invoice/decode.js'
+import { LOCKUP_REFUSAL } from './clientLockup.js'
 
 export interface RefusalExplanation {
   /** What the gate actually checked, and what it found. */
@@ -40,10 +41,13 @@ export interface RefusalExplanation {
  */
 type OrchestratorRefusal =
   | 'duplicate_swap'
+  | 'contract_version_unsupported'
   | 'provider_at_capacity'
   | 'insufficient_float'
   | 'invalid_refund_address'
   | 'invalid_payout_address'
+  | 'invalid_claim_packet'
+  | 'unsupported_emulator_pubkey'
   | 'rate_limited'
   | 'coupled_deadline_unsafe'
   | 'coupled_invoice_mismatch'
@@ -180,6 +184,21 @@ export const REFUSAL_EXPLANATIONS: Record<RefusalReason, RefusalExplanation> = {
     meaning: 'The payout address the client asked to be paid at did not decode for this network.',
     whatToDo: 'Nothing. The client supplied an address we could not pay.',
   },
+  invalid_claim_packet: {
+    meaning:
+      'The supplied claim packet could not be attached to the Arkade funding transaction, or the quote is `unified-htlc-v1`, which takes none.',
+    whatToDo:
+      'Ask the client for a valid sealed claim packet or have them omit it for a collaborative claim. On `unified-htlc-v1` they must omit it.',
+  },
+  contract_version_unsupported: {
+    meaning: 'This corridor cannot quote the requested settlement contracts.',
+    whatToDo: 'Request a contract version that this corridor serves.',
+  },
+  unsupported_emulator_pubkey: {
+    meaning:
+      "The client named a covenant co-signer key that is neither this deployment's default nor one arkd signs for: its current signer, or a deprecated signer with no cutoff. A deprecated signer with any cutoff, even a future one, is refused: arkd rejects its inputs once the cutoff passes, which could fall before the refund. The asset RFQ corridor accepts only the default.",
+    whatToDo: "Nothing, unless the client named arkd's key: then check that it and this solver use the same arkd.",
+  },
   rate_limited: {
     meaning: 'This requester key exceeded the quote quota for the current window.',
     whatToDo:
@@ -190,7 +209,8 @@ export const REFUSAL_EXPLANATIONS: Record<RefusalReason, RefusalExplanation> = {
     whatToDo: 'Expected at small amounts. If it is blocking real traffic, lower the corridor fee or raise its minimum.',
   },
   payout_below_dust: {
-    meaning: 'After fees the onchain payout would be below the dust threshold, so it could not be spent.',
+    meaning:
+      'After fees the payout would be below the smallest output its destination accepts — onchain dust, or Arkade’s dust and minimum VTXO amount — so it could not be funded or spent.',
     whatToDo:
       'Nothing. Raise the corridor minimum if you want to refuse these earlier, with a clearer answer to the client.',
   },
@@ -220,9 +240,9 @@ export const REFUSAL_EXPLANATIONS: Record<RefusalReason, RefusalExplanation> = {
   },
   uncapped_route_deadline_too_short: {
     meaning:
-      'This deployment’s Lightning rail cannot cap the CLTV of the route it picks — its pay call exposes no max-CLTV control — and the refund deadline stored on the swap cannot contain the longest HTLC such a route could build. Not the same as cltv_budget_too_short: there the deadline was sized correctly for this rail and the clock ran down; here the deadline was never sized for the rail now paying it. The ordinary cause is a deployment moved from LND to an uncapped rail with rows already quoted and funded — LND sizes the deadline off the best route hint because it can decline the worst, and an uncapped rail can decline nothing. A row funded more than REFUND_SAFETY_MARGIN before payment, typically after a crash, reaches it too.',
+      'The Lightning backend cannot limit the route’s CLTV, and the time available to claim this lockup no longer covers the longest possible payment. For older swaps this can be the VTXO expiry; for newer batch-claim swaps it is the scripted refund deadline.',
     whatToDo:
-      'Nothing for the swap itself — it refunds, and paying it is exactly the case where the outbound HTLC outlives the client refund and both sides get taken. If it appeared right after a `rails.lightning.backend` change, that is the cause and it clears once the rows quoted under the old rail have drained; the alternative is to move back to LND until they have. Seeing it on a settled deployment means swaps are being funded long after they were quoted — check for a stalled worker.',
+      'Check that this lockup was refunded, then request a new quote. If this recurs, check for delayed funding or a changed Lightning backend.',
   },
 
   // --- receive-leg funding gates ---
@@ -252,7 +272,7 @@ export const REFUSAL_EXPLANATIONS: Record<RefusalReason, RefusalExplanation> = {
  */
 const FREE_TEXT_FAILURES: readonly (readonly [string, RefusalExplanation])[] = [
   [
-    'overfunded lockup',
+    LOCKUP_REFUSAL.overfunded,
     {
       meaning:
         'More arrived at the swap address than the swap asked for. The claim leaf sweeps WHOLE vtxos, so paying this would hand us the excess with no path for the client to recover it.',
@@ -260,14 +280,14 @@ const FREE_TEXT_FAILURES: readonly (readonly [string, RefusalExplanation])[] = [
     },
   ],
   [
-    'invoice expired before funding completed',
+    LOCKUP_REFUSAL.invoiceExpired,
     {
       meaning: 'The client funded, or part-funded, but the invoice lapsed before we could pay it.',
       whatToDo: 'Nothing. The sweep refunds whatever arrived.',
     },
   ],
   [
-    'lockup arrived after the funding deadline',
+    LOCKUP_REFUSAL.arrivedLate,
     {
       meaning:
         'A full lockup was first seen after the quote’s funding window closed. The refund deadline is anchored at quote time, so paying a late lockup eats the claim window we quoted against.',
@@ -275,7 +295,7 @@ const FREE_TEXT_FAILURES: readonly (readonly [string, RefusalExplanation])[] = [
     },
   ],
   [
-    'lockup timeout',
+    LOCKUP_REFUSAL.timeout,
     {
       meaning: 'The quote was never funded (or only partly) before its funding window closed, so it was abandoned.',
       whatToDo:

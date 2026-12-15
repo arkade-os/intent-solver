@@ -118,7 +118,7 @@ beforeAll(async () => {
 afterAll(async () => {
   // Guarded, not optional-chained: unset, the executor never calls `resolve`.
   if (feed) await new Promise<void>((resolve) => feed.close(() => resolve()))
-  arkade?.close()
+  await arkade?.close()
 })
 
 const market = (over: Partial<AssetRfqMarket> = {}): AssetRfqMarket => ({
@@ -144,6 +144,7 @@ const derivation = (): OfferDerivation => ({
   emulatorPubkey: emulatorXOnly(),
   hrp: arkade.profile.arkadeHrp,
   exitDelay: offerExitDelay(arkade.ctx.advertisedExitDelay),
+  taker: hex.decode(makerPublicKey),
 })
 
 const offerFrom = (terms: OfferTerms): Omit<Offer, 'swapPkScript'> => {
@@ -154,6 +155,7 @@ const offerFrom = (terms: OfferTerms): Omit<Offer, 'swapPkScript'> => {
 const deriveOffer = (terms: OfferTerms): { pkScript: string; address: string } => offerScriptFrom(derivation())(terms)
 
 const termsOf = (row: AssetRfqSwapRow): OfferTerms => ({
+  rfqId: row.rfqId,
   wantAmount: row.toAmount,
   wantAssetId: row.toAssetId,
   offerAssetId: row.fromAssetId,
@@ -257,8 +259,13 @@ const requestFor = (pair: string, amount: bigint, rfqId = randomBytes(32).toStri
  * an earlier run's unspent deposit read as this one's funding. */
 const depositSats = (base: number): bigint => BigInt(base + randomInt(1, 400))
 
+// The SDK defaults new covenants to arkd's own key, which this stack's arkd cannot co-sign.
 const clientOffer = async (wantAmount: bigint) =>
-  createOffer(arkade.ctx.wallet, { wantAmount, wantAsset: asset.AssetId.fromString(assetId) })
+  createOffer(arkade.ctx.wallet, {
+    wantAmount,
+    wantAsset: asset.AssetId.fromString(assetId),
+    emulatorPubkey: arkade.emulator.pubkey,
+  })
 
 describe('e2e arkade asset RFQ — quote, deposit, fill', () => {
   it(

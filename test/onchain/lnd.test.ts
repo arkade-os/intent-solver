@@ -249,6 +249,14 @@ describe('LndOnchainAdapter.newReceiveAddress', () => {
     // must come back to the same wallet sendToChainAddress paid the HTLC from.
     expect(createChainAddress).toHaveBeenCalledWith({ lnd: {} })
   })
+
+  it('asks for a Taproot address when one is needed', async () => {
+    createChainAddress.mockResolvedValue({ address: 'bcrt1psolverownwallet' })
+    const lnd = await LndOnchainAdapter.create({ socket: 'x', cert: 'y', macaroon: 'z' })
+
+    await lnd.newReceiveAddress({ taproot: true })
+    expect(createChainAddress).toHaveBeenCalledWith({ lnd: {}, format: 'p2tr' })
+  })
 })
 
 describe('LndOnchainAdapter.findSpendWitness', () => {
@@ -320,6 +328,10 @@ describe('LndOnchainAdapter.findSpendWitness', () => {
     )
     expect(await adapter.findSpendWitness(outpoint)).toHaveLength(2)
     expect(subscribeToChainSpend).not.toHaveBeenCalled()
+    const spend = await adapter.findSpend(outpoint)
+    const tx = Transaction.fromRaw(hex.decode(raw), { allowUnknownOutputs: true })
+    expect(spend).toMatchObject({ txid: tx.id, witness: [...tx.getInput(0).finalScriptWitness!] })
+    expect(spend?.outputs).toEqual([{ pkScript: tx.getOutput(0).script, valueSats: Number(tx.getOutput(0).amount) }])
   })
 
   it('falls back to the plural endpoint when the singular one is absent', async () => {

@@ -1,6 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { NON_TERMINAL, SwapStore, type QuoteRecord } from '@arkade-os/solver-corridors/db/swaps.js'
+import { betterSqliteDriver } from '@arkade-os/solver-corridors/db/driver.js'
 import { UniqueConstraintError } from '@arkade-os/solver-core/core/driver.js'
+import { failingEventInserts, rowCount } from './failingEventInserts.js'
 
 let store: SwapStore
 let clock = 1_800_000_000
@@ -84,7 +86,8 @@ describe('insertQuote', () => {
     // still-valid invoice must not be burned forever.
     await store.insertQuote(quote())
     await store.fail('swap-1', 'quoted', 'lockup timeout')
-    const again = await store.insertQuote(quote({ id: 'swap-2' }))
+    await expect(store.insertQuote(quote({ id: 'same-script' }))).rejects.toBeInstanceOf(UniqueConstraintError)
+    const again = await store.insertQuote(quote({ id: 'swap-2', pkScript: '5120' + 'bc'.repeat(32) }))
     expect(again.id).toBe('swap-2')
     // The live lookup sees the new one; the hash is blocked again while it lives.
     expect((await store.findLiveByPaymentHash(again.paymentHash))?.id).toBe('swap-2')
@@ -191,6 +194,21 @@ describe('transition', () => {
 })
 
 describe('patch', () => {
+  it('atomically reserves a claim journal against a stale writer', async () => {
+    await store.insertQuote(quote())
+    await store.transition('swap-1', 'quoted', 'funded')
+    await store.transition('swap-1', 'funded', 'claiming', { preimage: 'aa'.repeat(32) })
+    const first = '[{"intentId":"first"}]'
+    const second = '[{"intentId":"second"}]'
+    expect(await store.compareAndSwapClaimBatch('swap-1', null, first)).toBe(true)
+    expect(await store.compareAndSwapClaimBatch('swap-1', null, second)).toBe(false)
+    expect((await store.get('swap-1')).claimBatch).toBe(first)
+    expect(await store.compareAndSwapClaimBatch('swap-1', first, second)).toBe(true)
+    expect((await store.get('swap-1')).claimBatch).toBe(second)
+    await store.transition('swap-1', 'claiming', 'claimed')
+    expect(await store.compareAndSwapClaimBatch('swap-1', second, null)).toBe(false)
+  })
+
   it('refuses to touch a column outside its allowlist — never state', async () => {
     await store.insertQuote(quote())
     await expect(store.patch('swap-1', { state: 'claimed' })).rejects.toThrow(/may not set/)
@@ -198,6 +216,34 @@ describe('patch', () => {
     // A permitted column still works.
     await store.patch('swap-1', { lockup_value: 500 })
     expect((await store.get('swap-1')).lockupValue).toBe(500)
+  })
+
+  it('round-trips a swept-claim journal while the swap is claiming', async () => {
+    await store.insertQuote(quote())
+    await store.transition('swap-1', 'quoted', 'funded')
+    await store.transition('swap-1', 'funded', 'claiming', { preimage: 'aa'.repeat(32) })
+    const journal = JSON.stringify({ intentId: 'intent-1', commitmentTxid: 'bb'.repeat(32) })
+    await store.patch('swap-1', { claim_batch: journal })
+    expect((await store.get('swap-1')).claimBatch).toBe(journal)
+    expect((await store.findRecoverable())[0]?.claimBatch).toBe(journal)
+  })
+})
+
+describe('claim batch migration', () => {
+  it('adds the journal column to an existing send table without losing its row', async () => {
+    const driver = betterSqliteDriver(':memory:')
+    const previous = await SwapStore.open(driver, () => clock)
+    await previous.insertQuote(quote({ id: 'old-swap', paymentHash: 'b'.repeat(64) }))
+    await driver.exec('ALTER TABLE send_swap DROP COLUMN claim_batch')
+
+    const migrated = await SwapStore.open(driver, () => clock)
+    try {
+      expect((await migrated.get('old-swap')).claimBatch).toBeNull()
+      await migrated.patch('old-swap', { claim_batch: '{"intentId":"intent-2"}' })
+      expect((await migrated.get('old-swap')).claimBatch).toBe('{"intentId":"intent-2"}')
+    } finally {
+      await migrated.close()
+    }
   })
 })
 
@@ -310,6 +356,21 @@ describe('findByStates', () => {
     expect(await store.findByStates(['quoted'], { limit: 1 })).toHaveLength(1)
     expect(await store.countByStates(['paying'])).toBe(0)
     expect(await store.countByStates([])).toBe(0)
+  })
+
+  it('leaves excluded ids out of both the page and the count, in the same query', async () => {
+    for (const [n, hash] of [
+      ['1', 'a'],
+      ['2', 'b'],
+      ['3', 'c'],
+    ] as const) {
+      await store.insertQuote(quote({ id: `swap-${n}`, paymentHash: hash.repeat(64) }))
+    }
+
+    const page = await store.findByStates(['quoted'], { limit: 1, excludeIds: ['swap-1', 'swap-2'] })
+    expect(page.map((r) => r.id)).toEqual(['swap-3'])
+    expect(await store.countByStates(['quoted'], ['swap-1', 'swap-2'])).toBe(1)
+    expect(await store.countByStates(['quoted'], [])).toBe(3)
   })
 })
 
@@ -667,4 +728,31 @@ describe('the wallet a payment was made from', () => {
     expect(row.paymentBackend).toBeNull()
     expect(row.paymentWallet).toBeNull()
   })
+})
+
+it('insertQuote() leaves no row behind when its event cannot be written', async () => {
+  const driver = failingEventInserts()
+  const broken = await SwapStore.open(driver, () => clock)
+  await expect(broken.insertQuote(quote())).rejects.toThrow('event insert failed')
+  expect(await rowCount(driver, 'send_swap')).toBe(0)
+  await broken.close()
+})
+
+it('insertQuote() takes its turn when three arrive together', async () => {
+  const rows = await Promise.all(
+    ['a', 'b', 'c'].map((id) => store.insertQuote(quote({ id, paymentHash: id.repeat(64) }))),
+  )
+  expect(rows.map((row) => row.state)).toEqual(['quoted', 'quoted', 'quoted'])
+})
+
+it('insertQuote() that loses to a duplicate does not undo a transition waiting behind it', async () => {
+  await store.insertQuote(quote({ id: 'earlier', paymentHash: 'e'.repeat(64) }))
+  const first = store.insertQuote(quote({ id: 'first', paymentHash: 'f'.repeat(64) }))
+  const duplicate = store.insertQuote(quote({ id: 'duplicate', paymentHash: 'f'.repeat(64) }))
+  const moved = store.transition('earlier', 'quoted', 'funded')
+
+  await expect(duplicate).rejects.toBeInstanceOf(UniqueConstraintError)
+  await first
+  expect(await moved).toBe(true)
+  expect((await store.get('earlier')).state).toBe('funded')
 })

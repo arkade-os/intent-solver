@@ -24,12 +24,14 @@
  *
  * - `fillable`  we decided to fill and recorded the intent; NOTHING submitted
  * - `filling`   an attempt holds the row; `fill_phase` says how far it got (@see
- *               FillPhase). Only `selecting` may be walked back, by the one
- *               refusal above the submission; @see OfferFillStore.revertUnsubmitted
+ *               FillPhase). Walked back only where nothing was sent: @see
+ *               revertUnsubmitted above the submission, @see
+ *               revertRejectedSubmit on one arkd refused
  * - `filled`    the spend confirmed and `classifySpend` read it as a fill
  * - `lost`      the offer output was spent by someone else, or cancelled by its
  *               funder — either way it is gone and this service committed
- *               nothing (see the note on why these are one state)
+ *               nothing (see the note on why these are one state). @see
+ *               loseRejectedSubmit for the same fact learned at submit
  * - `refused`   a client asked and this service declined
  * - `stuck`     `fulfill` failed, or the spend classified as `indeterminate`;
  *               needs a human
@@ -37,9 +39,15 @@
 
 import { betterSqliteDriver, type SqlDriver } from './driver.js'
 import { addColumns, assertColumns, text, type FillPhase } from './baseSwapStore.js'
+import * as sql from './offerFills.sql.js'
 import { pageQuery, takePage, type PageOptions, type PageRawFields } from '@arkade-os/solver-core/core/page.js'
 import { nowSeconds } from '@arkade-os/solver-core/util/poll.js'
 import { announceTransition, type TransitionHook } from '@arkade-os/solver-core/core/businessEvent.js'
+import {
+  OFFER_CONTRACT_V1,
+  OFFER_CONTRACT_V2,
+  type OfferContractVersion,
+} from '@arkade-os/solver-core/core/offerContract.js'
 
 // List first, union derived: `LEGAL_EDGES` stops compiling if the two separate.
 export const OFFER_FILL_STATES = ['fillable', 'filling', 'filled', 'lost', 'refused', 'stuck'] as const
@@ -81,6 +89,8 @@ export interface OfferFillRow {
   offerVout: number
   /** The offer covenant's script, hex. What a spend must come from. */
   offerPkScript: string
+  /** Null only on rows written before contract versioning. */
+  contractVersion: OfferContractVersion | null
   /** What the covenant obliges a filler to pay, and to whom. */
   wantAssetId: string | null
   wantAmount: bigint
@@ -100,6 +110,7 @@ export interface OfferFillRecord {
   offerTxid: string
   offerVout: number
   offerPkScript: string
+  contractVersion: OfferContractVersion
   wantAssetId: string | null
   wantAmount: bigint
   offerAssetId: string | null
@@ -107,50 +118,20 @@ export interface OfferFillRecord {
   rfqId?: string | null
 }
 
-const OFFER_FILL_COLUMNS = `
-  id              TEXT PRIMARY KEY,
-  state           TEXT NOT NULL,
-  created_at      INTEGER NOT NULL,
-  updated_at      INTEGER NOT NULL,
-  offer_txid      TEXT NOT NULL,
-  offer_vout      INTEGER NOT NULL,
-  offer_pk_script TEXT NOT NULL,
-  want_asset_id   TEXT,
-  want_amount     TEXT NOT NULL,
-  offer_asset_id  TEXT,
-  offer_amount    TEXT NOT NULL,
-  fill_txid       TEXT,
-  failure_reason  TEXT,
-  rfq_id          TEXT,
-  fill_phase      TEXT
-`
-
-const SCHEMA = `
-CREATE TABLE IF NOT EXISTS offer_fill (${OFFER_FILL_COLUMNS});
-CREATE INDEX IF NOT EXISTS idx_offer_fill_state ON offer_fill(state);
-
--- The whole reason a row exists before anything is submitted. Two workers that
--- both like the same offer must not both send fulfill for it: the second insert
--- loses here, before either spends. Partial on the live states so a lost or
--- stuck row does not block a later, legitimate re-attempt at the same outpoint.
-CREATE UNIQUE INDEX IF NOT EXISTS idx_offer_fill_live_outpoint
-  ON offer_fill(offer_txid, offer_vout) WHERE state IN ('fillable', 'filling', 'filled');
-
-CREATE INDEX IF NOT EXISTS idx_offer_fill_rfq_id
-  ON offer_fill(rfq_id) WHERE rfq_id IS NOT NULL;
-
-CREATE TABLE IF NOT EXISTS offer_fill_event (
-  id         INTEGER PRIMARY KEY AUTOINCREMENT,
-  fill_id    TEXT NOT NULL REFERENCES offer_fill(id),
-  at         INTEGER NOT NULL,
-  from_state TEXT,
-  to_state   TEXT NOT NULL,
-  detail     TEXT
-);
-CREATE INDEX IF NOT EXISTS idx_offer_fill_event_fill ON offer_fill_event(fill_id);
-`
-
 type Raw = Record<string, string | number | null>
+
+/**
+ * Identifiers are strings, but a database created by an intermediate build of
+ * this branch can hold the old numeric discriminator. Read those forward so an
+ * operator's local state survives the change; new rows are always written as
+ * the string identifier.
+ */
+const contractVersionFrom = (raw: string | number | null | undefined): OfferContractVersion | null => {
+  if (raw === null || raw === undefined) return null
+  if (raw === 1) return OFFER_CONTRACT_V1
+  if (raw === 2) return OFFER_CONTRACT_V2
+  return String(raw)
+}
 
 // Amounts are TEXT, not INTEGER. An asset amount is a bigint in atomic units
 // (`docs/rfq-protocol.md` § 2.1) and SQLite's INTEGER is a signed 64-bit, so a
@@ -165,6 +146,7 @@ const toRow = (raw: Raw): OfferFillRow => ({
   offerTxid: String(raw.offer_txid),
   offerVout: Number(raw.offer_vout),
   offerPkScript: String(raw.offer_pk_script),
+  contractVersion: contractVersionFrom(raw.contract_version),
   wantAssetId: raw.want_asset_id === null ? null : String(raw.want_asset_id),
   wantAmount: BigInt(String(raw.want_amount)),
   offerAssetId: raw.offer_asset_id === null ? null : String(raw.offer_asset_id),
@@ -182,14 +164,14 @@ export class OfferFillStore {
 
   static async open(driver: SqlDriver | string, now: () => number = nowSeconds): Promise<OfferFillStore> {
     const store = new OfferFillStore(typeof driver === 'string' ? betterSqliteDriver(driver) : driver, now)
-    await store.driver.exec(SCHEMA)
+    await store.driver.exec(sql.SCHEMA)
     await store.migrate()
     return store
   }
 
   /** Additive: `CREATE TABLE IF NOT EXISTS` never alters an existing table. No backfill. */
   private async migrate(): Promise<void> {
-    await addColumns(this.driver, 'offer_fill', [['fill_phase', 'TEXT']])
+    await addColumns(this.driver, 'offer_fill', sql.ADDED_COLUMNS)
   }
 
   /**
@@ -207,25 +189,20 @@ export class OfferFillStore {
    */
   async insertIntent(record: OfferFillRecord): Promise<OfferFillRow> {
     const at = this.now()
-    await this.driver.run(
-      `INSERT INTO offer_fill (
-         id, state, created_at, updated_at, offer_txid, offer_vout, offer_pk_script,
-         want_asset_id, want_amount, offer_asset_id, offer_amount, fill_txid, failure_reason, rfq_id
-       ) VALUES (?, 'fillable', ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)`,
-      [
-        record.id,
-        at,
-        at,
-        record.offerTxid,
-        record.offerVout,
-        record.offerPkScript,
-        record.wantAssetId,
-        record.wantAmount.toString(),
-        record.offerAssetId,
-        record.offerAmount.toString(),
-        record.rfqId ?? null,
-      ],
-    )
+    await this.driver.run(sql.insertIntent, [
+      record.id,
+      at,
+      at,
+      record.offerTxid,
+      record.offerVout,
+      record.offerPkScript,
+      record.contractVersion,
+      record.wantAssetId,
+      record.wantAmount.toString(),
+      record.offerAssetId,
+      record.offerAmount.toString(),
+      record.rfqId ?? null,
+    ])
     await this.recordEvent(record.id, null, 'fillable', null)
     const row = await this.findById(record.id)
     if (!row) throw new Error(`offer fill ${record.id} vanished immediately after insert`)
@@ -237,16 +214,13 @@ export class OfferFillStore {
   }
 
   async findById(id: string): Promise<OfferFillRow | undefined> {
-    const raw = await this.driver.get<Raw>(`SELECT * FROM offer_fill WHERE id = ?`, [id])
+    const raw = await this.driver.get<Raw>(sql.byId, [id])
     return raw ? toRow(raw) : undefined
   }
 
   /** The live row for an outpoint, if this service is already acting on it. */
   async findLiveByOutpoint(txid: string, vout: number): Promise<OfferFillRow | undefined> {
-    const raw = await this.driver.get<Raw>(
-      `SELECT * FROM offer_fill WHERE offer_txid = ? AND offer_vout = ? AND state IN ('fillable', 'filling', 'filled')`,
-      [txid, vout],
-    )
+    const raw = await this.driver.get<Raw>(sql.liveByOutpoint, [txid, vout])
     return raw ? toRow(raw) : undefined
   }
 
@@ -254,7 +228,7 @@ export class OfferFillStore {
    * The most recent row for an RFQ id.
    *
    * `rfq_id` is NOT unique, and the ordering is what makes this correct rather
-   * than a tidy-up. The partial index above deliberately admits a re-attempt at
+   * than a tidy-up. The partial index in the schema deliberately admits a re-attempt at
    * an outpoint whose earlier row went `lost`, and a re-attempt carries the same
    * RFQ id — so a dead row and a live one legitimately share it. Without an
    * order SQLite returns whichever it likes, and a caller asking "is this RFQ
@@ -269,27 +243,21 @@ export class OfferFillStore {
    * orders by `created_at DESC, rowid DESC`; this is that, not a new idea.
    */
   async findByRfqId(rfqId: string): Promise<OfferFillRow | undefined> {
-    const raw = await this.driver.get<Raw>(
-      `SELECT * FROM offer_fill WHERE rfq_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1`,
-      [rfqId],
-    )
+    const raw = await this.driver.get<Raw>(sql.byRfqId, [rfqId])
     return raw ? toRow(raw) : undefined
   }
 
   /** Rows a tick must still resolve. */
   async listNonTerminal(): Promise<OfferFillRow[]> {
     const placeholders = NON_TERMINAL.map(() => '?').join(', ')
-    const raws = await this.driver.all<Raw>(
-      `SELECT * FROM offer_fill WHERE state IN (${placeholders}) ORDER BY created_at ASC`,
-      [...NON_TERMINAL],
-    )
+    const raws = await this.driver.all<Raw>(sql.nonTerminal(placeholders), [...NON_TERMINAL])
     return raws.map(toRow)
   }
 
   async page(options: PageOptions = {}): Promise<{ rows: OfferFillRow[]; nextCursor: string | null }> {
-    const { sql, params, limit } = pageQuery('offer_fill', options)
-    const raw = await this.driver.all<Raw & PageRawFields>(sql, params)
-    const { page, nextCursor } = takePage(raw, limit)
+    const paged = pageQuery('offer_fill', options)
+    const raw = await this.driver.all<Raw & PageRawFields>(paged.sql, paged.params)
+    const { page, nextCursor } = takePage(raw, paged.limit)
     return { rows: page.map(toRow), nextCursor }
   }
 
@@ -309,7 +277,7 @@ export class OfferFillStore {
     const columns = Object.keys(fields)
     assertColumns(columns, TRANSITION_COLUMNS, 'transition()')
     const assignments = ['state = ?', 'updated_at = ?', ...columns.map((c) => `${c} = ?`)].join(', ')
-    const result = await this.driver.run(`UPDATE offer_fill SET ${assignments} WHERE id = ? AND state = ?`, [
+    const result = await this.driver.run(sql.transition(assignments), [
       to,
       this.now(),
       ...columns.map((c) => fields[c]),
@@ -333,14 +301,33 @@ export class OfferFillStore {
    * an edge cannot say "only when nothing was sent", so this is reached by name.
    */
   async revertUnsubmitted(id: string): Promise<boolean> {
-    const result = await this.driver.run(
-      `UPDATE offer_fill SET state = 'fillable', fill_phase = NULL, updated_at = ?
-       WHERE id = ? AND state = 'filling' AND fill_phase = 'selecting'`,
-      [this.now(), id],
-    )
+    return this.revertFilling(id, 'selecting')
+  }
+
+  /** The SECOND off-graph edge out, for a fill arkd rejected over one of OUR
+   * coins. Gated on `submitting`: the latch has flipped. @see OfferSubmitRejectedError */
+  async revertRejectedSubmit(id: string): Promise<boolean> {
+    return this.revertFilling(id, 'submitting')
+  }
+
+  private async revertFilling(id: string, phase: FillPhase): Promise<boolean> {
+    const result = await this.driver.run(sql.revertFilling, [this.now(), id, phase])
     if (result.changes === 1) {
       await this.recordEvent(id, 'filling', 'fillable', null)
       announceTransition(this.onTransition, id, 'filling', 'fillable')
+    }
+    return result.changes === 1
+  }
+
+  /** The deposit was spent elsewhere — exactly what `lost` already means here.
+   * A legal edge, so only the phase guard is extra. @see OfferSubmitRejectedError */
+  async loseRejectedSubmit(id: string, reason: string): Promise<boolean> {
+    // EITHER phase: the proof is the named spender, not the phase, and both callers read it
+    // before anything is sent — the liveness guard at `selecting`, arkd's refusal at `submitting`.
+    const result = await this.driver.run(sql.loseRejectedSubmit, [reason, this.now(), id])
+    if (result.changes === 1) {
+      await this.recordEvent(id, 'filling', 'lost', null)
+      announceTransition(this.onTransition, id, 'filling', 'lost')
     }
     return result.changes === 1
   }
@@ -351,11 +338,7 @@ export class OfferFillStore {
    * transition — the row does not move, so no event row and nothing announced.
    */
   async markSubmitting(id: string): Promise<boolean> {
-    const result = await this.driver.run(
-      `UPDATE offer_fill SET fill_phase = 'submitting', updated_at = ?
-       WHERE id = ? AND state = 'filling' AND fill_phase = 'selecting'`,
-      [this.now(), id],
-    )
+    const result = await this.driver.run(sql.markSubmitting, [this.now(), id])
     return result.changes === 1
   }
 
@@ -374,12 +357,12 @@ export class OfferFillStore {
    * stuck", which sends a reader looking at the lifecycle graph rather than at
    * the call that asked a finished row to fail.
    */
-  async fail(id: string, from: OfferFillState, reason: string): Promise<void> {
+  async fail(id: string, from: OfferFillState, reason: string): Promise<boolean> {
     if (!NON_TERMINAL.includes(from)) {
       throw new Error(`fail() cannot act on ${from}: it is terminal, so there is nothing left to fail`)
     }
     const to: OfferFillState = from === 'fillable' ? 'refused' : 'stuck'
-    await this.transition(id, from, to, { failure_reason: reason })
+    return this.transition(id, from, to, { failure_reason: reason })
   }
 
   private async recordEvent(
@@ -388,9 +371,6 @@ export class OfferFillStore {
     to: OfferFillState,
     detail: string | null,
   ): Promise<void> {
-    await this.driver.run(
-      `INSERT INTO offer_fill_event (fill_id, at, from_state, to_state, detail) VALUES (?, ?, ?, ?, ?)`,
-      [id, this.now(), from, to, detail],
-    )
+    await this.driver.run(sql.recordEvent, [id, this.now(), from, to, detail])
   }
 }

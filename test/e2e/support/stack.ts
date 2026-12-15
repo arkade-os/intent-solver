@@ -38,11 +38,10 @@ import { LndOnchainAdapter } from '@arkade-os/solver-rails-lnd/onchain/lnd/adapt
 import type { OnchainSendBackend } from '@arkade-os/solver-core/ports/onchain.js'
 import { FakeLightningBackend } from '@arkade-os/solver-rails-fake/ln/fake/backend.js'
 import { LndLightningBackendAdapter } from '@arkade-os/solver-rails-lnd/ln/lnd/adapter.js'
-import { createCovclaimdClient, type CovclaimdClient } from '@arkade-os/solver-corridors/receive/covclaimd.js'
 import type { EmulatorInfo } from '@arkade-os/solver-corridors/send/arkadeOps.js'
 import { nowSeconds } from '@arkade-os/solver-core/util/poll.js'
 import { nodeBlockHeight, solverInvoice, solverContainer } from './counterparty.js'
-import { covclaimdUrl, esploraUrl, loadE2eEnv } from './preflight.js'
+import { esploraUrl, loadE2eEnv } from './preflight.js'
 
 /**
  * Wall-clock budgets. E2E swaps wait on a real chain, a real indexer and a
@@ -101,7 +100,7 @@ export interface E2eArkade {
   limits: Limits
   /** Cap passed to every service — generous, so a shared regtest wallet's other rows never refuse a test quote. */
   maxExposedSats: number
-  close(): void
+  close(): Promise<void>
 }
 
 /**
@@ -122,6 +121,7 @@ export const openArkade = async (): Promise<E2eArkade> => {
     isMainnet: profile.isMainnet,
     arkadeHrp: profile.arkadeHrp,
     expectedArkdNetwork: profile.arkdNetwork,
+    esploraUrl: process.env.ARKADE_ESPLORA_URL ?? process.env.ESPLORA_URL,
   })
   // The same rule the service applies: no network profile ships an emulator, so
   // whoever runs this suite supplies one.
@@ -185,7 +185,7 @@ const BALANCE_SETTLE_ATTEMPTS = 20
 const BALANCE_SETTLE_INTERVAL_MS = 3000
 
 /**
- * The solver's own Bitcoin L1 wallet, via boltz-lnd.
+ * The solver's own Bitcoin L1 wallet, via lnd-peer.
  *
  * LND for the same reason `docs/runbook.md`'s onchain walkthrough uses it: it
  * is the only shipped rail with a real onchain wallet on arkade-regtest's own
@@ -213,7 +213,7 @@ export const openOnchainBackend = async (): Promise<OnchainSendBackend & { close
  * The SOLVER's own Lightning node — the real, shipped LND adapter.
  *
  * The same `LndLightningBackendAdapter` `createServices` builds when
- * `LN_BACKEND=lnd`, against the same `LND_SOCKET` (boltz-lnd), sharing the
+ * `LN_BACKEND=lnd`, against the same `LND_SOCKET` (lnd-peer), sharing the
  * credentials {@link openOnchainBackend} already uses for that node. So the
  * code exercised by a corridor built on this IS the production Lightning path,
  * not a double of it.
@@ -281,6 +281,3 @@ export const holdSettleDeadline = async (paymentHash: string): Promise<number> =
  */
 export const openFakeLightning = (dir: string, network: SwapNetwork): FakeLightningBackend =>
   new FakeLightningBackend(join(dir, 'fake-ln.json'), NETWORKS[network].invoicePrefix)
-
-/** covclaimd, at `COVCLAIMD_URL`. Only the receive corridors need it. */
-export const openCovclaimd = (): CovclaimdClient => createCovclaimdClient(covclaimdUrl())

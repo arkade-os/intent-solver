@@ -25,7 +25,6 @@ import type { EvmBroadcaster } from '../send/evmOrchestrator.js'
 import type { EvmHtlcBackend, EvmTransactionOutcome, TimelockHeight } from '@arkade-os/solver-core/ports/evm.js'
 import type { Erc20SwapLock } from '@arkade-os/solver-rails-evm/evm/erc20Swap.js'
 import { hex } from '@scure/base'
-import { ArkAddress } from '@arkade-os/sdk'
 import type { ReceiveArkadeOps } from '@arkade-os/solver-arkade/arkade/arkadeOps.js'
 import { provenDepth } from '@arkade-os/solver-rails-evm/evm/lockDepth.js'
 import { AdmissionControl } from '@arkade-os/solver-core/core/admission.js'
@@ -43,6 +42,8 @@ import {
 } from '@arkade-os/solver-core/core/evmReceive.js'
 import { deadlineSecondsForBlock, type EvmBlockCadence } from '@arkade-os/solver-rails-evm/evm/blockTime.js'
 import { CovenantSwapScript } from '@arkade-os/solver-arkade/arkade/covenant.js'
+import { arkadeAddressPkScript } from '@arkade-os/solver-arkade/arkade/quoteLockup.js'
+import { quoteCosignerKey } from '@arkade-os/solver-arkade/arkade/cosignerKey.js'
 import { scriptHashFromPaymentHash } from '@arkade-os/solver-core/core/preimage.js'
 import { UniqueConstraintError } from '@arkade-os/solver-core/core/driver.js'
 import { nowSeconds } from '@arkade-os/solver-core/util/poll.js'
@@ -139,6 +140,8 @@ export interface EvmReceiveQuoteRequest {
   payoutAddress: string
   /** The client's Arkade x-only key. */
   payoutPubkey: string
+  /** The co-signer key the client derived with, x-only. Absent: the default. */
+  emulatorPubkey?: string
   /**
    * The transport's requester identity (socket IP, relay author), for quote
    * admission control. Absent for operator-local callers, who are never
@@ -152,8 +155,10 @@ export type EvmReceiveQuoteRefusal =
   | EvmReceiveFundRefusal
   | 'unsupported_token'
   | 'invalid_payout_address'
+  | 'unsupported_emulator_pubkey'
   | 'amount_out_of_range'
   | 'fee_consumes_swap'
+  | 'payout_below_dust'
   | 'duplicate_swap'
   | 'provider_at_capacity'
   | 'price_unavailable'
@@ -336,15 +341,10 @@ export class EvmReceiveSwapService {
     if (served === undefined) return { accepted: false, reason: 'unsupported_token' }
     const { token, market, limits, fee } = served
 
-    let payoutPkScript: Uint8Array
-    try {
-      payoutPkScript = ArkAddress.decode(request.payoutAddress).pkScript
-      if (!request.payoutAddress.toLowerCase().startsWith(`${arkade.hrp}1`)) {
-        return { accepted: false, reason: 'invalid_payout_address' }
-      }
-    } catch {
-      return { accepted: false, reason: 'invalid_payout_address' }
-    }
+    const payoutPkScript = arkadeAddressPkScript(request.payoutAddress, arkade.hrp, null)
+    if (payoutPkScript === null) return { accepted: false, reason: 'invalid_payout_address' }
+    const emulatorPubkey = await quoteCosignerKey(arkade, request.emulatorPubkey)
+    if (emulatorPubkey === null) return { accepted: false, reason: 'unsupported_emulator_pubkey' }
 
     // The client's own figure, parsed rather than trusted: a non-decimal would
     // otherwise reach `BigInt` and throw out of the quote instead of being
@@ -395,6 +395,7 @@ export class EvmReceiveSwapService {
     }
     const payoutSats = payoutSatsFor(grossSats, fee)
     if (payoutSats <= 0) return { accepted: false, reason: 'fee_consumes_swap' }
+    if (payoutSats < (arkade.minOutputSats ?? 0)) return { accepted: false, reason: 'payout_below_dust' }
 
     const spokenFor = await Promise.all([
       store.findLiveByPaymentHash(request.paymentHash),
@@ -444,7 +445,7 @@ export class EvmReceiveSwapService {
       refundWithoutServerDelay: arkade.delays.unilateralRefundDelay,
       // Every quote from here on carries the current, full covenant suite.
       nonInteractiveParameters: {
-        emulatorPubkey: hex.decode(arkade.emulatorPubkey),
+        emulatorPubkey: hex.decode(emulatorPubkey),
         receiverPkScript: payoutPkScript,
         senderPkScript: hex.decode(arkade.solverRefundPkScript),
       },
@@ -485,7 +486,7 @@ export class EvmReceiveSwapService {
         pkScript: hex.encode(arkadeScript.pkScript),
         lockupAddress: arkadeScript.address(arkade.hrp, serverKey).encode(),
         refundPkScript: arkade.solverRefundPkScript,
-        emulatorPubkey: arkade.emulatorPubkey,
+        emulatorPubkey,
         clientRefundPubkey: arkade.solverPubkey,
         receiverPkScript: hex.encode(payoutPkScript),
         payoutPubkey: request.payoutPubkey,

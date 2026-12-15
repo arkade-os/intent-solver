@@ -94,6 +94,7 @@ const services = (over: Record<string, unknown> = {}) =>
       getOverrides: vi.fn().mockResolvedValue({}),
       listMarkets: vi.fn().mockResolvedValue([]),
       listPendingApprovals: vi.fn().mockResolvedValue([]),
+      listStuckResolutions: vi.fn().mockResolvedValue([]),
       repairedServing: [],
     },
     ln: { getBalance: vi.fn().mockResolvedValue({ availableSats: 1, incomingSats: 0 }) },
@@ -206,6 +207,7 @@ describe('GET /api/overview — pendingRestart', () => {
         getOverrides: vi.fn().mockResolvedValue({}),
         listMarkets: vi.fn().mockResolvedValue([market()]),
         listPendingApprovals: vi.fn().mockResolvedValue([]),
+        listStuckResolutions: vi.fn().mockResolvedValue([]),
         repairedServing: [],
       },
     })
@@ -218,6 +220,7 @@ describe('GET /api/overview — pendingRestart', () => {
         getOverrides: vi.fn().mockResolvedValue({ LN_SEND_FEE_BPS: '25' }),
         listMarkets: vi.fn().mockResolvedValue([]),
         listPendingApprovals: vi.fn().mockResolvedValue([]),
+        listStuckResolutions: vi.fn().mockResolvedValue([]),
         repairedServing: [],
       },
     })
@@ -232,6 +235,7 @@ describe('GET /api/overview — pendingRestart', () => {
         getOverrides: vi.fn().mockResolvedValue({ MAX_EXPOSED_SATS: '900000' }),
         listMarkets: vi.fn().mockResolvedValue([market()]),
         listPendingApprovals: vi.fn().mockResolvedValue([]),
+        listStuckResolutions: vi.fn().mockResolvedValue([]),
         repairedServing: [],
       },
     })
@@ -250,6 +254,7 @@ describe('GET /api/overview — pendingRestart', () => {
         getOverrides: vi.fn().mockResolvedValue({ LN_SEND_FEE_BPS: '25' }),
         listMarkets: vi.fn().mockResolvedValue([]),
         listPendingApprovals: vi.fn().mockResolvedValue([]),
+        listStuckResolutions: vi.fn().mockResolvedValue([]),
         repairedServing: [],
       },
     })
@@ -394,9 +399,10 @@ describe('the console renders it', () => {
     expect(appSource).toContain("d.overrideTitle ?? 'This is not the action the last check supports.'")
   })
 
-  it('still renders above every panel, not only the overview', () => {
+  it('still renders beside every panel, in the status sidebar, not only on the overview', () => {
     const render = appSource.slice(appSource.indexOf('const render ='), appSource.indexOf('/* ---- live updates'))
-    expect(render).toMatch(/h\('div\.content', restartBanner\(\)/)
+    expect(render).toMatch(/const restart = restartBanner\(\)/)
+    expect(render).toMatch(/h\('aside\.sidebar', statusBar\(\), restart, nav\(\)\)/)
   })
 
   it('puts what is in flight in front of the operator before they confirm', () => {

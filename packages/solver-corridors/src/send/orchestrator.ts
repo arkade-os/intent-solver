@@ -20,9 +20,12 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import type { AdmissionStrategy } from '@arkade-os/solver-core/core/admissionStrategy.js'
+import type {
+  AdmissionRequest,
+  AdmissionStrategy,
+  FloatRequirement,
+} from '@arkade-os/solver-core/core/admissionStrategy.js'
 import { RFQ_PAIR_SEND } from '../wire/payloads.js'
-import { ArkAddress } from '@arkade-os/sdk'
 import { hex } from '@scure/base'
 import {
   DEFAULT_LOCKUP_TIMEOUT,
@@ -30,19 +33,20 @@ import {
   evaluateCouplingDeadlines,
   evaluateSendAcceptance,
   evaluateSendPayment,
-  lockupDeadlineFor,
-  payableCltvBlocks,
-  deadlineContainsHtlc,
-  hintCltvBlocks,
   unilateralLadderFor,
-  refundWithoutReceiverDelayCovers,
   type SendAcceptanceRefusal,
 } from '@arkade-os/solver-core/core/send.js'
 import { maxRoutingFeeSats, type Limits } from '@arkade-os/solver-core/core/limits.js'
 import { askApproval, type ApprovalCheck } from '@arkade-os/solver-core/core/approvalGate.js'
 import { QUOTE_RATE_LIMIT, QUOTE_RATE_WINDOW_SECONDS, RateLimiter } from '@arkade-os/solver-core/core/rateLimit.js'
-import { FREE, giveSatsFor, type Fee } from '@arkade-os/solver-core/core/corridorPolicy.js'
-import type { UnilateralDelays } from '@arkade-os/solver-core/core/timelocks.js'
+import { FREE, giveSatsFor, payoutSatsFor, type Fee } from '@arkade-os/solver-core/core/corridorPolicy.js'
+import { COLLATERAL_ALREADY_ASSIGNED, type ClaimCollateral } from '@arkade-os/solver-core/core/sendCollateral.js'
+import {
+  absoluteLocktimeUnit,
+  NOMINAL_BLOCK_SECONDS,
+  relativeDelayFrom,
+  type UnilateralDelays,
+} from '@arkade-os/solver-core/core/timelocks.js'
 import type { SwapNetwork } from '@arkade-os/solver-core/core/networks.js'
 import type { ChainTipProvider } from '@arkade-os/solver-rails/onchain/chainTip.js'
 import { capture, unwrap } from '@arkade-os/solver-core/util/capture.js'
@@ -53,21 +57,44 @@ import {
   paymentHashOf,
   type DroppedHint,
 } from '@arkade-os/solver-core/invoice/decode.js'
-import { preimageMatchesHash, scriptHashFromPaymentHash } from '@arkade-os/solver-core/core/preimage.js'
-import { CovenantSwapScript } from '@arkade-os/solver-arkade/arkade/covenant.js'
+import { preimageMatchesHash } from '@arkade-os/solver-core/core/preimage.js'
+import { RFQ_UNIFIED_HTLC_V1 } from '@arkade-os/solver-core/core/rfqContract.js'
+import { arkadeAddressPkScript, clientFundedLockupScript } from '@arkade-os/solver-arkade/arkade/quoteLockup.js'
+import { quoteCosignerKey } from '@arkade-os/solver-arkade/arkade/cosignerKey.js'
 import { claimOutputs, satsOutputs } from '@arkade-os/solver-arkade/arkade/wallet.js'
+import type { FundedOutput } from '@arkade-os/solver-arkade/arkade/wallet.js'
+import {
+  parseSweptClaimJournal,
+  type ClaimBatchOutpoint,
+  type SweptClaimJournal,
+} from '@arkade-os/solver-arkade/arkade/sweptClaimEvidence.js'
+import { SWEPT_REFUND_BATCH_TIMEOUT_MS } from '@arkade-os/solver-arkade/arkade/sweptRefund.js'
 import { unilateralExitRecourse } from '@arkade-os/solver-arkade/arkade/unilateralExit.js'
 import { advanceUnrolledClaims, awaitLeftover, lockupLeftover, settleUnrolledClaims } from '../unrolledSpendStep.js'
-import { boundedSpendInputs, MAX_LOCKUP_SPEND_INPUTS } from '@arkade-os/solver-arkade/arkade/wallet.js'
+import { boundedSpendInputs, MAX_LOCKUP_SPEND_INPUTS, refundRecord } from '@arkade-os/solver-arkade/arkade/wallet.js'
 import type { HoldState, ReceiveBackend, SendBackend, SendHtlcState } from '@arkade-os/solver-core/ports/lightning.js'
 import { PaymentHashRegistered, PaymentNotStarted } from '@arkade-os/solver-core/ports/lightning.js'
 import type { ReceiveSwapRow } from '../db/receiveSwaps.js'
 import type { SendSwapRow, SendSwapState, SwapStore } from '../db/swaps.js'
 import { nowSeconds } from '@arkade-os/solver-core/util/poll.js'
 import { sweep } from '@arkade-os/solver-core/util/sweep.js'
+import { wasRead } from '@arkade-os/solver-core/util/wasRead.js'
+import {
+  closeFailedPayment,
+  NO_RECORD_GRACE_SECONDS,
+  ownNodeMayCollect,
+  planPayment,
+  planPolledPayment,
+  planSend,
+  submittedWithinGrace,
+  type FailedPaymentRecourse,
+  type SendReads,
+} from '@arkade-os/solver-core/core/sendPlan.js'
 import { UniqueConstraintError } from '@arkade-os/solver-core/core/driver.js'
 
 import type { CovenantScriptRow } from '@arkade-os/solver-arkade/arkade/covenantRow.js'
+import { adoptedOnly, outpointKey, unadopted } from '../legs/arkadeLockup.js'
+import { claimClientLockup } from '../legs/clientLockupClaim.js'
 export type { CovenantScriptRow }
 
 import type { ArkadeOps } from '@arkade-os/solver-arkade/arkade/arkadeOps.js'
@@ -87,6 +114,49 @@ const SEND_FEE_ESTIMATE_TIMEOUT_MS = 5_000
 
 const DEADLINE_SECONDS_PURPOSE = 'size the remaining claim window'
 
+const adoptedOutpoints = (row: SendSwapRow): ClaimBatchOutpoint[] | null => {
+  if (row.lockupOutpoints === null) return null
+  const parsed: unknown = JSON.parse(row.lockupOutpoints)
+  if (
+    !Array.isArray(parsed) ||
+    parsed.length === 0 ||
+    parsed.some(
+      (point) =>
+        typeof point !== 'object' ||
+        point === null ||
+        typeof point.txid !== 'string' ||
+        !Number.isSafeInteger(point.vout) ||
+        point.vout < 0 ||
+        !Number.isSafeInteger(point.value) ||
+        point.value <= 0,
+    )
+  ) {
+    throw new Error(`swap ${row.id}: invalid adopted lockup outpoints`)
+  }
+  const points = parsed as ClaimBatchOutpoint[]
+  if (new Set(points.map(outpointKey)).size !== points.length) {
+    throw new Error(`swap ${row.id}: duplicate adopted lockup outpoints`)
+  }
+  return points
+}
+
+const matchingLockups = (
+  adopted: readonly ClaimBatchOutpoint[],
+  available: readonly FundedOutput[],
+): FundedOutput[] | null => {
+  const byKey = new Map(available.map((output) => [outpointKey(output), output]))
+  const matches = adopted.map((point) => byKey.get(outpointKey(point)))
+  return matches.every((output, index) => output?.value === adopted[index]!.value && !output.assets?.length)
+    ? (matches as FundedOutput[])
+    : null
+}
+
+const claimBatches = (raw: string | null): SweptClaimJournal[] => {
+  if (raw === null) return []
+  const parsed: unknown = JSON.parse(raw)
+  return (Array.isArray(parsed) ? parsed : [parsed]).map((entry) => parseSweptClaimJournal(JSON.stringify(entry)))
+}
+
 /**
  * What this corridor needs to read off a coupled RECEIVE row: whether it is
  * still awaiting payment, which bolt11 it minted, when the htlc it took
@@ -102,6 +172,7 @@ export type CoupledReceiveRow = Pick<
 > & { invoiceWalletFingerprint?: string | null; invoiceBackendName?: string | null }
 
 export interface SendServiceDeps {
+  claimCollateral?: ClaimCollateral
   store: SwapStore
   /**
    * The send half drives payments; `getOwnInvoiceState` is the receive half's
@@ -295,12 +366,7 @@ const HOT_STATES: readonly SendSwapState[] = ['paying', 'paid']
  */
 export const ORPHANED_REGISTRATION_SECONDS = 3600
 
-/**
- * `payInvoice` answers `pending` for an unrecognised error because the request may
- * still be executing, and a lookup inside that window reports "never heard of this
- * hash" either way — acting on it refunds a client whose payment then settles.
- */
-export const NO_RECORD_GRACE_SECONDS = 60
+export { NO_RECORD_GRACE_SECONDS }
 
 /** The pure acceptance gate's refusals, plus the ones only the orchestrator can decide. */
 export type QuoteRefusal =
@@ -309,6 +375,7 @@ export type QuoteRefusal =
   | 'provider_at_capacity'
   | 'insufficient_float'
   | 'invalid_refund_address'
+  | 'unsupported_emulator_pubkey'
   | 'rate_limited'
   // A coupled self-payment whose two refund deadlines are too close together
   // to be claimed safely. See `evaluateCouplingDeadlines`.
@@ -349,16 +416,9 @@ type SelfPaymentVerdict =
    */
   | 'unknown'
 
-/**
- * Why a terminally-failed row is being handed to a human, in the row's own words.
- * Three cases wanting three different actions, all of which used to write the one
- * sentence a genuinely un-refunded row writes. Ordered by urgency: withheld is
- * money still in play, unlanded is a client still short, unasked is neither.
- */
-const stuckBecause = (refunded: boolean, verdict: SelfPaymentVerdict): string => {
-  if (verdict === 'withhold') return 'refund withheld — our own node may still collect against this hash'
-  if (!refunded) return 'the refund did not land — see refund_attempt'
-  return 'client refunded, but the self-payment probe could not be asked'
+/** The planner's reads for one tick, and the lockup outputs it read, which adopting them needs in full. */
+interface TickReads extends SendReads {
+  lockupOutputs: FundedOutput[] | null
 }
 
 export class SendSwapService {
@@ -395,6 +455,49 @@ export class SendSwapService {
     this.sendHintScidDenylist = deps.sendHintScidDenylist ?? new Set()
   }
 
+  /** The co-signer key a quote builds on for the client's `emulator_pubkey`, or null to refuse. Public for the RFQ re-serve. */
+  cosignerKey(requested?: string): Promise<string | null> {
+    return quoteCosignerKey(this.deps.arkade, requested)
+  }
+
+  /**
+   * An open-RFQ bid: the most {@link quote} charges, so the binding quote can only meet or beat it. An estimated
+   * quote swaps the flat for the routing estimate, priced here at the routing cap; past that cap the quote can lose.
+   * An exact-in bid sizes the cap on the give, which bounds the invoice it buys.
+   */
+  previewAmounts(amount: number, side: 'from' | 'to'): { fromAmount: number; toAmount: number } | undefined {
+    if (!Number.isSafeInteger(amount) || amount <= 0) return undefined
+    const fee =
+      this.deps.ln.estimateSendFee === undefined
+        ? this.fee
+        : { bps: this.fee.bps, flatSats: Math.max(this.fee.flatSats, maxRoutingFeeSats(amount)) }
+    const fromAmount = side === 'from' ? amount : giveSatsFor(amount, fee)
+    const toAmount = side === 'to' ? amount : payoutSatsFor(amount, fee)
+    const { minSats, maxSats } = this.deps.limits
+    if (!Number.isSafeInteger(fromAmount) || toAmount <= 0 || toAmount < minSats || toAmount > maxSats) return undefined
+    return { fromAmount, toAmount }
+  }
+
+  async canBid(fromAmount: number, toAmount: number): Promise<boolean> {
+    if (!this.admission.canAdmit) return false
+    // An estimate can charge routing against the spread. The invoice that determines it is private at bid time.
+    const routingFeeSats = this.deps.ln.estimateSendFee
+      ? fromAmount - toAmount
+      : Math.min(maxRoutingFeeSats(toAmount), fromAmount - toAmount)
+    const float = await this.lightningFloatRequirement(toAmount + routingFeeSats)
+    return this.admission.canAdmit(this.admissionRequest(fromAmount, float))
+  }
+
+  private admissionRequest(giveSats: number, float?: FloatRequirement): AdmissionRequest {
+    return {
+      pair: RFQ_PAIR_SEND,
+      giveSats,
+      capSats: this.deps.maxExposedSats,
+      committedSats: this.deps.totalCommitted,
+      ...(float ? { float } : {}),
+    }
+  }
+
   /**
    * Quote a send swap and persist it BEFORE returning the lockup address.
    *
@@ -424,7 +527,13 @@ export class SendSwapService {
   async quote(
     rawInvoice: string,
     refundAddress: string,
-    options: { rfqId?: string; requesterKey?: string; clientRefundPubkey: string },
+    options: {
+      rfqId?: string
+      requesterKey?: string
+      clientRefundPubkey: string
+      emulatorPubkey?: string
+      contractVersion?: string
+    },
   ): Promise<QuoteOutcome> {
     const { store, arkade, limits, invoicePrefix } = this.deps
 
@@ -448,24 +557,9 @@ export class SendSwapService {
       })
     }
 
-    let refundPkScript: Uint8Array
-    try {
-      const address = ArkAddress.decode(refundAddress)
-      refundPkScript = address.pkScript
-      if (!refundAddress.toLowerCase().startsWith(`${arkade.hrp}1`)) {
-        return { accepted: false, reason: 'invalid_refund_address' }
-      }
-      // An Arkade address embeds the server its vtxo lives on. A covenant
-      // refund pushed to an address of a DIFFERENT deployment lands somewhere
-      // the client can only spend with that other server's cooperation — the
-      // "anyone can push it back" story silently stops holding. Only refunds to
-      // THIS server are recoverable, so anything else is refused at quote time.
-      if (hex.encode(address.serverPubKey) !== arkade.serverPubkey) {
-        return { accepted: false, reason: 'invalid_refund_address' }
-      }
-    } catch {
-      return { accepted: false, reason: 'invalid_refund_address' }
-    }
+    // Only a refund to THIS server is recoverable without another deployment's cooperation.
+    const refundPkScript = arkadeAddressPkScript(refundAddress, arkade.hrp, arkade.serverPubkey)
+    if (refundPkScript === null) return { accepted: false, reason: 'invalid_refund_address' }
 
     const quotedAt = this.now()
     let acceptance = evaluateSendAcceptance({
@@ -518,6 +612,12 @@ export class SendSwapService {
     if (options.requesterKey !== undefined && !this.quoteLimiter.take(options.requesterKey)) {
       return { accepted: false, reason: 'rate_limited' }
     }
+    const unifiedHtlc = options.contractVersion === RFQ_UNIFIED_HTLC_V1
+    if (unifiedHtlc && options.emulatorPubkey !== undefined) {
+      return { accepted: false, reason: 'unsupported_emulator_pubkey' }
+    }
+    const emulatorPubkey = unifiedHtlc ? null : await this.cosignerKey(options.emulatorPubkey)
+    if (!unifiedHtlc && emulatorPubkey === null) return { accepted: false, reason: 'unsupported_emulator_pubkey' }
     // The Lightning receive corridor, asked FIRST and by name, because its
     // answer is the one that can be something other than a refusal: a live row
     // there means this client is refreshing Arkade funds through us.
@@ -552,13 +652,10 @@ export class SendSwapService {
     // the receive store is handled above and deliberately kept OUT of it.
     // The fee probe stays AFTER this: `estimateSendFee` sends real HTLCs.
     if (unwrap(await peerHits).some(Boolean)) return { accepted: false, reason: 'duplicate_swap' }
-    // The quote's own ladder, not the deployment base: when the horizon
-    // overflows a block-typed ladder the whole thing re-clocks to seconds,
-    // and the script, the row and the absolute locktime below must all run
-    // on the flipped clock — a rung taken from base here would mix units.
+    let quotedRefundDeadline = acceptance.refundLocktime
     let ladder: UnilateralDelays
     try {
-      ladder = unilateralLadderFor(arkade.delays, acceptance.refundLocktime, quotedAt)
+      ladder = unilateralLadderFor(arkade.delays, quotedRefundDeadline, quotedAt)
     } catch (error) {
       return {
         accepted: false,
@@ -566,6 +663,58 @@ export class SendSwapService {
         detail: error instanceof Error ? error.message : String(error),
       }
     }
+    let refundLocktime = await absoluteLocktimeFor(
+      quotedRefundDeadline,
+      ladder.unilateralClaimDelay,
+      this.now,
+      this.deps.chainTip,
+    )
+    const prepareLockup = async (minimumClaimSats?: number) => {
+      const buildLockup = () =>
+        clientFundedLockupScript(
+          { ...arkade, emulatorPubkey },
+          {
+            paymentHash: decoded.paymentHash,
+            refundLocktime,
+            delays: ladder,
+            clientRefundPubkey: options.clientRefundPubkey,
+            refundPkScript,
+          },
+          minimumClaimSats,
+        )
+      let script = buildLockup()
+      let pkScript = hex.encode(script.pkScript)
+      const history = await store.quoteScriptHistory(decoded.paymentHash, pkScript)
+      if (history.used) {
+        // Older refused rows can still refund late deposits at their own script.
+        const unit = absoluteLocktimeUnit(refundLocktime)
+        const next = Math.max(history[unit] ?? refundLocktime, refundLocktime) + 1
+        if (absoluteLocktimeUnit(next) !== unit) return { accepted: false, reason: 'cltv_too_large' } as const
+        quotedRefundDeadline += (next - refundLocktime) * (unit === 'blocks' ? NOMINAL_BLOCK_SECONDS : 1)
+        try {
+          ladder = unilateralLadderFor(arkade.delays, quotedRefundDeadline, quotedAt)
+          if (unit === 'blocks' && relativeDelayFrom(ladder.unilateralClaimDelay).unit === 'seconds') {
+            quotedRefundDeadline = Math.max(quotedRefundDeadline, (history.seconds ?? 0) + 1)
+            ladder = unilateralLadderFor(arkade.delays, quotedRefundDeadline, quotedAt)
+            refundLocktime = quotedRefundDeadline
+          } else {
+            refundLocktime = next
+          }
+        } catch (error) {
+          return {
+            accepted: false,
+            reason: 'cltv_too_large',
+            detail: error instanceof Error ? error.message : String(error),
+          } as const
+        }
+        script = buildLockup()
+        pkScript = hex.encode(script.pkScript)
+      }
+      return { accepted: true, script, pkScript } as const
+    }
+    // The unified script binds the amount priced by the Lightning fee probe.
+    const baselineLockup = unifiedHtlc ? undefined : await prepareLockup()
+    if (baselineLockup?.accepted === false) return baselineLockup
     const feeEstimate = coupled
       ? null
       : ((await this.deps.ln.estimateSendFee?.({
@@ -603,6 +752,9 @@ export class SendSwapService {
             ),
           }
     const lockupSats = giveSatsFor(decoded.amountSats, quoteFee)
+    const lockup = baselineLockup ?? (await prepareLockup(lockupSats))
+    if (!lockup.accepted) return lockup
+    const { script, pkScript } = lockup
     // RESERVED, not merely observed: the row below is what makes this swap
     // visible to `totalCommitted()`, and until it lands a concurrent quote
     // reads the same headroom and takes it too. Handed back in the
@@ -613,11 +765,10 @@ export class SendSwapService {
       feeEstimate?.feeSats ?? Math.min(maxRoutingFeeSats(decoded.amountSats), lockupSats - decoded.amountSats)
     const refusal: { ceiling?: 'exposure' | 'float' } = {}
     const reservation = await this.admission.admit({
-      pair: RFQ_PAIR_SEND,
-      giveSats: lockupSats,
-      capSats: this.deps.maxExposedSats,
-      committedSats: this.deps.totalCommitted,
-      ...(coupled ? {} : { float: await this.lightningFloatRequirement(decoded.amountSats + routingFeeSats) }),
+      ...this.admissionRequest(
+        lockupSats,
+        coupled ? undefined : await this.lightningFloatRequirement(decoded.amountSats + routingFeeSats),
+      ),
       onRefused: (ceiling) => {
         refusal.ceiling = ceiling
       },
@@ -627,37 +778,6 @@ export class SendSwapService {
     }
     try {
       const serverKey = hex.decode(arkade.serverPubkey)
-      // `acceptance.refundLocktime` is reasoned about in seconds, like every deadline in
-      // this service. It is converted to the unit the script is actually written in
-      // exactly HERE, once, and the SAME value goes into both the covenant and the row —
-      // they derive each other, so a second conversion anywhere would produce a script
-      // the row cannot spend.
-      const refundLocktime = await absoluteLocktimeFor(
-        acceptance.refundLocktime,
-        // The ladder's rung, not the base: on a flipped quote the deadline is
-        // written in seconds, on an unflipped one in the deployment's unit.
-        ladder.unilateralClaimDelay,
-        this.now,
-        this.deps.chainTip,
-      )
-      const script = new CovenantSwapScript({
-        receiver: hex.decode(arkade.providerPubkey),
-        server: serverKey,
-        preimageHash: scriptHashFromPaymentHash(decoded.paymentHash),
-        refundLocktime,
-        claimDelay: ladder.unilateralClaimDelay,
-        client: hex.decode(options.clientRefundPubkey),
-        clientRefundDelay: ladder.unilateralRefundWithoutReceiverDelay,
-        refundWithoutServerDelay: ladder.unilateralRefundDelay,
-        // Every quote from here on carries the current, full covenant suite —
-        // no legacy selector. See `NonInteractiveParameters.legacy`'s own doc comment
-        // for why that is not simply always omitted.
-        nonInteractiveParameters: {
-          emulatorPubkey: hex.decode(arkade.emulatorPubkey),
-          receiverPkScript: hex.decode(arkade.receiverPkScript),
-          senderPkScript: refundPkScript,
-        },
-      })
 
       try {
         // Awaited inside the try, so the driver's rejection lands in the catch.
@@ -672,7 +792,7 @@ export class SendSwapService {
           // own invoice, which is authoritative for that.
           amountSats: lockupSats,
           invoiceExpiresAt: decoded.expiresAt,
-          quotedRefundDeadline: acceptance.refundLocktime,
+          quotedRefundDeadline,
           refundLocktime,
           // No sender key exists in the covenant script; the provider key fills
           // the legacy column so old rows and new rows read the same way.
@@ -682,13 +802,14 @@ export class SendSwapService {
           claimDelay: ladder.unilateralClaimDelay,
           refundDelay: ladder.unilateralRefundDelay,
           refundWithoutReceiverDelay: ladder.unilateralRefundWithoutReceiverDelay,
-          pkScript: hex.encode(script.pkScript),
+          pkScript,
           lockupAddress: script.address(arkade.hrp, serverKey).encode(),
           refundPkScript: hex.encode(refundPkScript),
-          emulatorPubkey: arkade.emulatorPubkey,
+          emulatorPubkey,
+          contractVersion: unifiedHtlc ? RFQ_UNIFIED_HTLC_V1 : undefined,
           clientRefundPubkey: options.clientRefundPubkey,
           receiverPkScript: arkade.receiverPkScript,
-          nonInteractiveParameters: true,
+          nonInteractiveParameters: !unifiedHtlc,
           quotedRoutingFeeSats: coupled ? undefined : routingFeeSats,
           rfqId: options.rfqId,
         })
@@ -703,6 +824,11 @@ export class SendSwapService {
     } finally {
       reservation.release()
     }
+  }
+
+  /** For a quote that never reached the client. */
+  async withdrawQuote(swap: SendSwapRow, reason: string): Promise<void> {
+    await this.deps.store.fail(swap.id, 'quoted', reason)
   }
 
   private async lightningFloatRequirement(requiredSats: number) {
@@ -901,14 +1027,16 @@ export class SendSwapService {
   private async pushRefund(row: SendSwapRow): Promise<boolean> {
     const { store, arkade } = this.deps
     const outputs = await arkade.findLockups(row.pkScript)
+    if (outputs.length === 0 && !(await arkade.lockupProvablySpent(row.pkScript))) return false
+    if (this.deps.claimCollateral && !(await this.deps.claimCollateral(row))) {
+      throw new Error(COLLATERAL_ALREADY_ASSIGNED)
+    }
     if (outputs.length === 0) {
-      if (await arkade.lockupProvablySpent(row.pkScript)) await store.patch(row.id, { refund_outcome: 'external' })
+      await store.patch(row.id, { refund_outcome: 'external' })
       return false
     }
     const txid = await arkade.refund(row, outputs)
-    // The wallet spends only what boundedSpendInputs selects: the row stays refundable for what it left.
-    const all = boundedSpendInputs(outputs, this.now()).length === outputs.length
-    await store.patch(row.id, all ? { refund_outcome: 'pushed', refund_ark_txid: txid } : { refund_ark_txid: txid })
+    await store.patch(row.id, refundRecord(outputs, txid, this.now()))
     return true
   }
 
@@ -925,8 +1053,9 @@ export class SendSwapService {
     const { store, arkade } = this.deps
     const ops = sweptOpsFrom<SendSwapRow>(arkade, (row) => row)
     if (!ops) return null
-    return refundSweptLockupFor(pkScript, {
+    return refundSweptLockupFor<SendSwapRow>(pkScript, {
       ...ops,
+      claimCollateral: this.deps.claimCollateral,
       find: (script) => store.findByPkScript(script),
       record: (row, fields) => store.patch(row.id, { ...fields }),
       ...(decide ? { decide } : {}),
@@ -955,211 +1084,93 @@ export class SendSwapService {
     }
   }
 
+  private readsFor(row: SendSwapRow): TickReads {
+    const { ln, arkade, coupling } = this.deps
+    const reads: TickReads = {
+      lockupOutputs: null,
+      now: this.now,
+      lockupTimeout: () => this.lockupTimeout,
+      maxLockupOutputs: () => MAX_LOCKUP_SPEND_INPUTS,
+      providerKeyCurrent: () => row.receiverPubkey === arkade.providerPubkey,
+      invoiceProbe: () => (ln.getOwnInvoiceState ? 'own' : ln.getKnownInvoiceState ? 'known' : 'none'),
+      backendName: () => this.deps.backendName,
+      routeCltvBudgetBlocks: () => ln.routeCltvBudgetBlocks,
+      enforcesRouteCltv: () => ln.enforcesRouteCltv,
+      hintDenylist: () => this.sendHintScidDenylist,
+      lockups: async () => {
+        const all = await this.availableLockups(row)
+        const spendable = satsOutputs(all)
+        reads.lockupOutputs = spendable
+        return { held: all.reduce((sum, o) => sum + o.value, 0), spendable }
+      },
+      refundDeadline: () =>
+        refundDeadlineSeconds(row.refundLocktime, this.now, this.deps.chainTip, DEADLINE_SECONDS_PURPOSE),
+      coupledReceive: async () => (await coupling?.receiveStore.findLiveByPaymentHash(row.paymentHash)) ?? null,
+      coupledPreimage: async (receive) => {
+        if (!coupling) throw new Error(`swap ${row.id}: no coupling to look for a claim through`)
+        const outpoints = await coupling.findLockupOutpoints(receive.pkScript)
+        const preimage = outpoints.length > 0 ? await coupling.findClaimPreimage(outpoints, row.paymentHash) : null
+        return preimage ? hex.encode(preimage) : null
+      },
+      failedReceive: async () => (await coupling?.receiveStore.findByPaymentHash(row.paymentHash)) ?? null,
+      currentWallet: async () => (await ln.walletFingerprint?.()) ?? null,
+      ownInvoice: async () => {
+        if (!ln.getOwnInvoiceState && !ln.getKnownInvoiceState) {
+          throw new Error(`swap ${row.id}: this backend cannot be asked about its own invoice`)
+        }
+        const own: HoldState | null | undefined = ln.getOwnInvoiceState
+          ? await ln.getOwnInvoiceState(row.paymentHash)
+          : await ln.getKnownInvoiceState?.(row.paymentHash)
+        return own?.status ?? null
+      },
+      payDeadline: (refundDeadline) => this.payDeadline(row, refundDeadline),
+      approved: async () => Boolean(await askApproval(this.deps.approvalGate, row.id, row.amountSats)),
+    }
+    return reads
+  }
+
   private async whenQuoted(row: SendSwapRow): Promise<boolean> {
-    const { store, arkade } = this.deps
-    const all = await arkade.findLockups(row.pkScript)
-    const outputs = satsOutputs(all)
-    const locked = outputs.reduce((sum, o) => sum + o.value, 0)
-    const held = all.reduce((sum, o) => sum + o.value, 0)
-
-    const timedOut = this.now() >= lockupDeadlineFor(row.createdAt, row.invoiceExpiresAt, this.lockupTimeout)
-    const expired = this.now() >= row.invoiceExpiresAt
-
-    // Overfunding is refused, never paid. The claim leaf sweeps WHOLE vtxos to
-    // the provider (an Arkade spend cannot take part of a vtxo), so paying an
-    // overfunded lockup would hand us the excess with no path for the client to
-    // recover it. Refusing instead routes the entire lockup to the refund path,
-    // so the client gets all of it back. Arkade vtxos are exact-value, so a correct
-    // single funding is exactly `amountSats`.
-    if (locked > row.amountSats) {
-      await store.patch(row.id, { lockup_value: locked })
-      await store.fail(row.id, 'quoted', `overfunded lockup: ${locked} > ${row.amountSats} sats`)
+    const { store } = this.deps
+    const reads = this.readsFor(row)
+    const next = await planSend(row, reads)
+    if (next.do === 'fail') {
+      if (next.lockupValue !== undefined) await store.patch(row.id, { lockup_value: next.lockupValue })
+      await store.fail(row.id, 'quoted', next.reason)
       return false
     }
-    // One claim spends at most this many; the rest would stay for the client to refund.
-    if (locked === row.amountSats && outputs.length > MAX_LOCKUP_SPEND_INPUTS) {
-      await store.patch(row.id, { lockup_value: locked })
-      await store.fail(row.id, 'quoted', `lockup funded in ${outputs.length} outputs, over ${MAX_LOCKUP_SPEND_INPUTS}`)
-      return false
-    }
-
-    // Funded, but (some of) the value sits on an asset vtxo a claim can never
-    // spend — so we would never collect even after paying. Refuse at once rather
-    // than wait out the lockup timeout for the same end: the refund sweep then
-    // returns the WHOLE lockup, asset included, through the cooperative leaf.
-    // `held >= amountSats` is what separates this from a client still funding.
-    if (locked < row.amountSats && held >= row.amountSats) {
-      await store.patch(row.id, { lockup_value: held })
-      await store.fail(
-        row.id,
-        'quoted',
-        `lockup funded on an asset vtxo a claim cannot spend: ${held} held, ${locked} spendable`,
-      )
-      return false
-    }
-
-    if (locked === row.amountSats && !timedOut && !expired) {
-      const [first] = outputs
-      // Every funding output gets its own history entry, including this first
-      // one. The transition marks the STATE change and cannot name an outpoint;
-      // an operator chasing a deposit wants the transaction, and a later
-      // deposit at the same script is recorded the same way (see
-      // `noteFundings`). Before the transition, so a crash between them leaves
-      // a recorded funding rather than an unrecorded one.
-      await store.noteFundings(row.id, outputs)
-      return store.transition(row.id, 'quoted', 'funded', {
-        lockup_txid: first?.txid ?? null,
-        lockup_vout: first?.vout ?? null,
-        lockup_value: locked,
-        lockup_outpoints: JSON.stringify(outputs.map(({ txid, vout, value }) => ({ txid, vout, value }))),
-      })
-    }
-
-    // Either nothing (or only part) has arrived, or a full lockup arrived too
-    // late to pay. Late funding is refused, not paid: `refundLocktime` is
-    // anchored at quote time, so a lockup that lands well after the deadline
-    // shrinks the claim window we quoted against — and past the safety margin it
-    // would open the client's refund before our recourse. The deadline is thus a
-    // hard precondition enforced whenever we first OBSERVE funding, so the
-    // drive-later and crash-recovery paths cannot smuggle in a stale lockup that
-    // an always-on watcher would have timed out.
-    if (timedOut || expired) {
-      // Record whatever is there so the refund sweep can return it — including
-      // an asset vtxo's value, which `satsOutputs` drops from `locked` but the
-      // refund still takes.
-      if (held > 0) await store.patch(row.id, { lockup_value: held })
-      const reason = expired
-        ? 'invoice expired before funding completed'
-        : locked >= row.amountSats
-          ? 'lockup arrived after the funding deadline'
-          : locked > 0
-            ? `lockup timeout with partial ${locked} sats`
-            : 'lockup timeout'
-      await store.fail(row.id, 'quoted', reason)
-    }
-    return false
+    if (next.do !== 'adopt_lockup') return false
+    const outputs = wasRead(reads.lockupOutputs, 'lockups')
+    const [first] = outputs
+    // Every funding output gets its own history entry: the transition marks the state change and cannot
+    // name an outpoint. Before the transition, so a crash between them leaves a recorded funding.
+    await store.noteFundings(row.id, outputs)
+    return store.transition(row.id, 'quoted', 'funded', {
+      lockup_txid: first?.txid ?? null,
+      lockup_vout: first?.vout ?? null,
+      lockup_value: outputs.reduce((sum, o) => sum + o.value, 0),
+      lockup_outpoints: JSON.stringify(outputs.map(({ txid, vout, value }) => ({ txid, vout, value }))),
+    })
   }
 
   private async whenFunded(row: SendSwapRow): Promise<boolean> {
     const { store } = this.deps
-    // The claim leaf of the funded script needs the provider key that was live
-    // at QUOTE time. If the configured key has rotated since, paying would buy
-    // a lockup this key can never claim — refuse instead and let the lockup
-    // take the covenant refund back to the client.
-    if (row.receiverPubkey !== this.deps.arkade.providerPubkey) {
-      await store.fail(row.id, 'funded', 'provider key rotated since quote; refusing to pay an unclaimable lockup')
+    const next = await planSend(row, this.readsFor(row))
+    if (next.do === 'wait' && next.alert !== undefined) this.onTickError?.(row.id, new Error(next.alert))
+    if (next.do === 'fail') {
+      await store.fail(row.id, 'funded', next.reason)
       return false
     }
-    const refundDeadline = await refundDeadlineSeconds(
-      row.refundLocktime,
-      this.now,
-      this.deps.chainTip,
-      DEADLINE_SECONDS_PURPOSE,
-    )
-    if (
-      !refundWithoutReceiverDelayCovers(
-        row.refundWithoutReceiverDelay,
-        row.quotedRefundDeadline ?? refundDeadline,
-        row.createdAt,
-      )
-    ) {
-      await store.fail(row.id, 'funded', 'refused to proceed: client solo refund opens before the quoted refund')
-      return false
-    }
-    // A COUPLED row can never be paid: the invoice is one we minted, and a node
-    // cannot pay its own invoice. Its preimage arrives on-chain instead, when
-    // the client claims the payout we already made on the receive leg — so this
-    // corridor's job here is to collect, not to pay.
-    //
-    // Answered before `evaluateSendPayment` because every gate in there decides
-    // whether to PAY, and the answer on this path is "never". The state
-    // machine agrees: `funded -> claiming` skips `paying`/`paid` entirely.
-    const coupling = this.deps.coupling
-    const coupled = await coupling?.receiveStore.findLiveByPaymentHash(row.paymentHash)
-    if (coupling && coupled) {
-      if (coupled.htlcExpiresAt !== null) {
-        await store.fail(row.id, 'funded', 'refused to collect: receive took a real htlc')
-        return false
-      }
-      const outpoints = await coupling.findLockupOutpoints(coupled.pkScript)
-      const preimage = outpoints.length > 0 ? await coupling.findClaimPreimage(outpoints, row.paymentHash) : null
-      // Nothing provable yet. Routine on every tick before the client acts, so
-      // the row simply waits in `funded` rather than failing.
-      if (!preimage) return false
-      return this.claimWithPreimage(row.id, row.paymentHash, hex.encode(preimage), 'funded')
-    }
-    const failedReceive = await coupling?.receiveStore.findByPaymentHash(row.paymentHash)
-    if (failedReceive?.invoice.toLowerCase() === row.invoice.toLowerCase() && failedReceive.state === 'refused') {
-      // A held funding lease may have submitted a payout that the indexer has not shown yet.
-      if (failedReceive.fundStartedAt !== null || failedReceive.htlcExpiresAt !== null) return false
-      if (!this.deps.ln.getOwnInvoiceState && !this.deps.ln.getKnownInvoiceState) {
-        this.onTickError?.(row.id, new Error('coupled refund blocked: Lightning backend cannot probe its own invoice'))
-        return false
-      }
-      let own: HoldState | null | undefined
-      if (this.deps.ln.getOwnInvoiceState) {
-        own = await this.deps.ln.getOwnInvoiceState(row.paymentHash)
-      } else {
-        const issuedBy = failedReceive.invoiceWalletFingerprint
-        const issuedThrough = failedReceive.invoiceBackendName
-        const currentWallet = await this.deps.ln.walletFingerprint?.()
-        if (
-          !issuedBy ||
-          !currentWallet ||
-          issuedBy !== currentWallet ||
-          !issuedThrough ||
-          issuedThrough !== this.deps.backendName
-        ) {
-          this.onTickError?.(
-            row.id,
-            new Error('coupled refund blocked: invoice wallet or backend identity unavailable or changed'),
-          )
-          return false
-        }
-        own = await this.deps.ln.getKnownInvoiceState?.(row.paymentHash)
-      }
-      if (own?.status !== 'pending' && own?.status !== 'cancelled') return false
-      const won = await store.transition(row.id, 'funded', 'refused', {
-        failure_reason: 'coupled receive refused before funding; client refund pending',
-      })
+    if (next.do === 'collect') return this.claimWithPreimage(row.id, row.paymentHash, next.preimage, 'funded')
+    if (next.do === 'refuse_coupled') {
+      const won = await store.transition(row.id, 'funded', 'refused', { failure_reason: next.reason })
       if (won) await this.refundAfterTerminalFailure(row)
       return false
     }
-
-    // Re-evaluated HERE, immediately before the money moves — not at quote time,
-    // not when the lockup was first seen. They can be minutes apart.
-    //
-    // Decoded ONCE and reused below. The point of re-deriving these from
-    // `row.invoice` is that there is no second copy to go stale against
-    // `refundLocktime`; that holds just as well parsing the verbatim string
-    // once per pass as parsing it per field, and `decodeInvoice` is pure.
-    const invoice = decodeInvoice(row.invoice, this.sendHintScidDenylist)
-    // Resolved to seconds first: `evaluateSendPayment` measures the remaining claim
-    // window against MIN_CLAIM_WINDOW, and a raw height there reads as a deadline in 1970.
-    const decision = evaluateSendPayment({
-      invoiceExpiresAt: row.invoiceExpiresAt,
-      refundLocktime: await this.payDeadline(row, refundDeadline),
-      lockedSats: row.lockupValue ?? 0,
-      expectedSats: row.amountSats,
-      // Re-decoded from the row's own invoice, for the reason `submitPayment`
-      // gives: it is the verbatim string the deadline was priced from, so this
-      // cannot go stale against `refundLocktime`.
-      minFinalCltvBlocks: invoice.minFinalCltvBlocks,
-      worstRouteHintCltvBlocks: invoice.worstRouteHintCltvBlocks,
-      bestRouteHintCltvBlocks: invoice.bestRouteHintCltvBlocks,
-      routeCltvBudgetBlocks: this.deps.ln.routeCltvBudgetBlocks,
-      enforcesRouteCltv: this.deps.ln.enforcesRouteCltv,
-      now: this.now(),
-    })
-    if (!decision.pay) {
-      // Nothing has been paid, so this is a refusal, not an incident.
-      await store.fail(row.id, 'funded', `refused to pay: ${decision.reason}`)
+    if (next.do !== 'start_paying') return false
+    if (this.deps.claimCollateral && !(await this.deps.claimCollateral(row))) {
+      await store.fail(row.id, 'funded', COLLATERAL_ALREADY_ASSIGNED)
       return false
     }
-
-    // AFTER the payment decision, BEFORE the CAS: a held swap whose invoice lapses
-    // meets `decision.pay === false` on a later tick and is refused to the refund sweep.
-    if (!(await askApproval(this.deps.approvalGate, row.id, row.amountSats))) return false
 
     // Commit intent before the irreversible call. The idempotency key is
     // derived from the payment hash, so even a retry from a different process
@@ -1183,6 +1194,38 @@ export class SendSwapService {
     return this.submitPayment(await store.get(row.id), true)
   }
 
+  /** The live Lightning node compared with the one this row paid on. */
+  private async payingNode(row: SendSwapRow): Promise<{ other: string | null; unconfirmed: boolean }> {
+    const liveWallet = await this.deps.ln.walletFingerprint?.().catch(() => undefined)
+    // A side that recorded nothing cannot be compared, so it does not count as different.
+    const foreignBackend = Boolean(
+      row.paymentBackend && this.deps.backendName && row.paymentBackend !== this.deps.backendName,
+    )
+    const foreignWallet = Boolean(row.paymentWallet && liveWallet && row.paymentWallet !== liveWallet)
+    const other =
+      foreignBackend || foreignWallet
+        ? `payment attempted on ${row.paymentBackend ?? '?'}/${row.paymentWallet ?? '?'}, ` +
+          `now on ${this.deps.backendName ?? '?'}/${liveWallet ?? '?'}; a payment there is invisible here`
+        : null
+    return { other, unconfirmed: Boolean(row.paymentWallet && !liveWallet) }
+  }
+
+  /**
+   * Throws unless the node answering is the one that paid. Thrown, not parked: `stuck` has no way back, and
+   * a node that was wrong for a minute would strand every payment in flight.
+   */
+  private async believeFailureOnlyFromPayingNode(row: SendSwapRow): Promise<void> {
+    const { other, unconfirmed } = await this.payingNode(row)
+    if (other !== null) {
+      throw new Error(`swap ${row.id}: not believing that the payment failed: ${other}`)
+    }
+    if (unconfirmed) {
+      throw new Error(
+        `swap ${row.id}: not believing that the payment failed: cannot read which Lightning node is answering`,
+      )
+    }
+  }
+
   /** Recovery path: the process died (or the call threw) somewhere around payInvoice. */
   private async whenPaying(row: SendSwapRow): Promise<boolean> {
     if (row.paymentId) return this.settleFromBackend(row, 'paying')
@@ -1192,18 +1235,9 @@ export class SendSwapService {
     // human — the same identity guard the coupled refund and `paymentVerdict`
     // apply, here on a row that has no id yet. `stuck`, not `refused`: a payment
     // may exist on the other node, so a refund is not safe.
-    const liveWallet = await this.deps.ln.walletFingerprint?.().catch(() => undefined)
-    const foreignBackend = Boolean(
-      row.paymentBackend && this.deps.backendName && row.paymentBackend !== this.deps.backendName,
-    )
-    const foreignWallet = Boolean(row.paymentWallet && liveWallet && row.paymentWallet !== liveWallet)
-    if (foreignBackend || foreignWallet) {
-      await this.deps.store.fail(
-        row.id,
-        'paying',
-        `refused to re-submit: payment attempted on ${row.paymentBackend ?? '?'}/${row.paymentWallet ?? '?'}, ` +
-          `now on ${this.deps.backendName ?? '?'}/${liveWallet ?? '?'}; a payment there is invisible here — reconcile before retry`,
-      )
+    const { other, unconfirmed } = await this.payingNode(row)
+    if (other !== null) {
+      await this.deps.store.fail(row.id, 'paying', `refused to re-submit: ${other} — reconcile before retry`)
       return false
     }
     // No payment id on disk: the payInvoice call may or may not have gone out.
@@ -1222,17 +1256,16 @@ export class SendSwapService {
     // classes and the method reads its own instance state.
     const { ln } = this.deps
     const committed = await ln.getSendHtlcState?.(row.paymentHash)
+    // A settled answer proves itself with its preimage; anything else needs to know which node answered.
+    // Thrown, not parked, for the reason `believeFailureOnlyFromPayingNode` gives.
+    if (unconfirmed && committed?.status !== 'settled') {
+      throw new Error(`swap ${row.id}: not re-submitting: cannot read which Lightning node is answering`)
+    }
     if (committed) return this.recoverCommitted(row, committed)
     // A probe that reaches the backend before the submission it follows is
     // recorded answers null either way, so inside the grace it is not yet the
     // proof the gates in `submitPayment` treat it as.
-    if (
-      ln.getSendHtlcState !== undefined &&
-      row.payAttemptedAt !== null &&
-      this.now() - row.payAttemptedAt < NO_RECORD_GRACE_SECONDS
-    ) {
-      return false
-    }
+    if (ln.getSendHtlcState !== undefined && submittedWithinGrace(row.payAttemptedAt, this.now)) return false
 
     try {
       // The probe above answering falsy is only PROOF on a backend that has a
@@ -1342,12 +1375,25 @@ export class SendSwapService {
    */
   private async refundAfterTerminalFailure(row: SendSwapRow): Promise<boolean> {
     const { store, arkade } = this.deps
+    let ownsCollateral: boolean
+    try {
+      ownsCollateral = !this.deps.claimCollateral || (await this.deps.claimCollateral(row))
+    } catch (error) {
+      this.onTickError?.(row.id, error)
+      return false
+    }
+    if (!ownsCollateral) {
+      await store.patch(row.id, { refund_attempt: 'collateral-assigned-elsewhere' }).catch((error: unknown) => {
+        this.onTickError?.(row.id, error)
+      })
+      return false
+    }
     // Only the two ARKADE calls belong in the try. A store fault is not a
     // refund failure, and recording it as one describes the opposite of what
     // happened — an empty script written up as a broken refund, or worse, a
     // refund that broadcast written up as failed.
     let txid: string
-    let all = false
+    let record: { refund_ark_txid: string; refund_outcome?: 'pushed' }
     try {
       const outputs = await arkade.findLockups(row.pkScript)
       if (outputs.length === 0) {
@@ -1361,7 +1407,7 @@ export class SendSwapService {
         return false
       }
       txid = await arkade.refund(row, outputs)
-      all = boundedSpendInputs(outputs, this.now()).length === outputs.length
+      record = refundRecord(outputs, txid, this.now())
     } catch (error) {
       // Recorded on the row: `stuck` is excluded from `findRefundable`, so the
       // operator is the retry, and a bare `refund_outcome` null would read as
@@ -1378,17 +1424,10 @@ export class SendSwapService {
     // human reads it and acts. The txid goes into the log instead, which is the
     // only other durable place it can go.
     // Only a full refund earns the one-way `refund_outcome`; a partial one stays refundable for the sweep.
-    await store
-      .patch(
-        row.id,
-        all
-          ? { refund_outcome: 'pushed', refund_ark_txid: txid, refund_attempt: 'pushed' }
-          : { refund_ark_txid: txid, refund_attempt: 'pushed' },
-      )
-      .catch((error: unknown) => {
-        const reason = error instanceof Error ? error.message : String(error)
-        this.onTickError?.(row.id, new Error(`refund ${txid} broadcast but could not be recorded: ${reason}`))
-      })
+    await store.patch(row.id, { ...record, refund_attempt: 'pushed' }).catch((error: unknown) => {
+      const reason = error instanceof Error ? error.message : String(error)
+      this.onTickError?.(row.id, new Error(`refund ${txid} broadcast but could not be recorded: ${reason}`))
+    })
     return true
   }
 
@@ -1409,7 +1448,7 @@ export class SendSwapService {
    * verdict therefore means terminal, and a terminal payment cannot later
    * settle. The refund is safe and the row is finished.
    *
-   * The cases that DO still need a human keep `stuck`, and {@link stuckBecause}
+   * The cases that DO still need a human keep `stuck`, and `closeFailedPayment`
    * writes which one onto the row:
    *   - the refund did not land (`refunded` false) — the client is not whole;
    *   - the self-payment probe withheld it — our own node may still collect,
@@ -1428,93 +1467,40 @@ export class SendSwapService {
     row: SendSwapRow,
     from: 'paying' | 'paid',
     refunded: boolean,
-    verdict: SelfPaymentVerdict,
+    verdict: FailedPaymentRecourse,
   ): Promise<void> {
     const { store } = this.deps
-    if (!(refunded && verdict === 'not-ours')) {
-      await store.fail(row.id, from, `lightning payment failed terminally; ${stuckBecause(refunded, verdict)}`)
-      return
-    }
-    await store.transition(row.id, from, 'refused', {
-      failure_reason: 'lightning payment failed terminally; client refunded',
-    })
+    const close = closeFailedPayment(refunded, verdict)
+    if (close.do === 'fail') await store.fail(row.id, from, close.reason)
+    else await store.transition(row.id, from, 'refused', { failure_reason: close.reason })
   }
 
   /**
    * @param nothingCommitted proof, held by the caller, that no payment is
-   * committed against this row's hash — see the route-deadline gate below,
-   * which is the only thing that reads it.
+   * committed against this row's hash — read by `planPayment`'s gates and by
+   * the `PaymentNotStarted` catch below.
    */
   private async submitPayment(row: SendSwapRow, nothingCommitted: boolean): Promise<boolean> {
     const { store, ln } = this.deps
-    if (!row.idempotencyKey) {
-      // Unreachable by construction; refusing to pay without one is the point.
-      await store.fail(row.id, row.state, 'paying state with no idempotency key')
+    if (this.deps.claimCollateral && !(await this.deps.claimCollateral(row))) {
+      throw new Error(COLLATERAL_ALREADY_ASSIGNED)
+    }
+    const next = await planPayment(row, nothingCommitted, this.readsFor(row))
+    if (next.do === 'fail') {
+      await store.fail(row.id, row.state, next.reason)
       return false
     }
-    // A row recovered in `paying` re-submits on whatever key is configured now, and
-    // `ArkadeOps.claim` throws on a mismatch rather than reaching for a retained key.
-    if (row.receiverPubkey !== this.deps.arkade.providerPubkey) {
-      const reason = 'refused to pay: provider key rotated since quote'
-      if (nothingCommitted) await store.transition(row.id, row.state, 'refused', { failure_reason: reason })
-      else await store.fail(row.id, row.state, reason)
-      return false
-    }
-    const refundDeadlineForCltv = await refundDeadlineSeconds(
-      row.refundLocktime,
-      this.now,
-      this.deps.chainTip,
-      DEADLINE_SECONDS_PURPOSE,
-    )
-    if (
-      !refundWithoutReceiverDelayCovers(
-        row.refundWithoutReceiverDelay,
-        row.quotedRefundDeadline ?? refundDeadlineForCltv,
-        row.createdAt,
-      )
-    ) {
-      const reason = 'refused to pay: client_solo_refund_too_soon'
-      if (nothingCommitted) await store.transition(row.id, row.state, 'refused', { failure_reason: reason })
-      else await store.fail(row.id, row.state, reason)
-      return false
-    }
-    // Decoded once for every field below — same reasoning as `whenFunded`'s.
-    const invoice = decodeInvoice(row.invoice, this.sendHintScidDenylist)
-    const cltv = {
-      minFinalCltvBlocks: invoice.minFinalCltvBlocks,
-      worstRouteHintCltvBlocks: invoice.worstRouteHintCltvBlocks,
-      bestRouteHintCltvBlocks: invoice.bestRouteHintCltvBlocks,
-      routeCltvBudgetBlocks: ln.routeCltvBudgetBlocks,
-      enforcesRouteCltv: ln.enforcesRouteCltv,
-    }
-    // The rail-change gate's second door: `whenPaying` re-submits a row that died
-    // before `payInvoice` on whatever backend runs NOW, without re-asking pay-time
-    // gates. Refuse only on `nothingCommitted` (the caller's proof nothing was paid);
-    // a backend with no probe has proved nothing, so that row still parks `stuck`.
-    // Seconds, as in `whenFunded`: the CLTV budget is Lightning's wall clock.
-    const payDeadline = await this.payDeadline(row, refundDeadlineForCltv)
-    if (!ln.enforcesRouteCltv && !deadlineContainsHtlc(cltv, payDeadline, this.now())) {
-      const reason = 'refused to pay: uncapped_route_deadline_too_short'
-      if (nothingCommitted) await store.transition(row.id, row.state, 'refused', { failure_reason: reason })
-      else await store.fail(row.id, row.state, reason)
-      return false
-    }
-    const maxCltvBlocks = payableCltvBlocks(cltv, payDeadline, this.now())
-    // `evaluateSendPayment`'s floor, which `whenPaying` never asks: a budget this short is
-    // a refusal, not a ceiling (see `payableCltvBlocks`).
-    if (maxCltvBlocks <= cltv.minFinalCltvBlocks + hintCltvBlocks(cltv)) {
-      const reason = 'refused to pay: cltv_budget_too_short'
-      if (nothingCommitted) await store.transition(row.id, row.state, 'refused', { failure_reason: reason })
-      else await store.fail(row.id, row.state, reason)
+    if (next.do === 'refuse') {
+      await store.transition(row.id, row.state, 'refused', { failure_reason: next.reason })
       return false
     }
     let result
     try {
       result = await ln.payInvoice({
         invoice: row.invoice,
-        maxFeeSats: row.quotedRoutingFeeSats ?? maxRoutingFeeSats(invoice.amountSats),
-        idempotencyKey: row.idempotencyKey,
-        maxCltvBlocks,
+        maxFeeSats: next.maxFeeSats,
+        idempotencyKey: next.idempotencyKey,
+        maxCltvBlocks: next.maxCltvBlocks,
       })
     } catch (error) {
       if (!(error instanceof PaymentNotStarted) || !nothingCommitted) throw error
@@ -1574,28 +1560,52 @@ export class SendSwapService {
     return true
   }
 
-  /**
-   * The refund deadline, or the lockup's batch expiry when that comes first. A swept lockup
-   * is recoverable only through the client's leaf, so a client holding our HTLC past the
-   * sweep would keep both sides.
-   */
+  private batchClaimReady(row: SendSwapRow): boolean {
+    const arkade = this.deps.arkade
+    return !!(
+      row.receiverPkScript &&
+      (row.nonInteractiveParameters === true || row.contractVersion === RFQ_UNIFIED_HTLC_V1) &&
+      arkade.findSweptLockups &&
+      arkade.claimSwept &&
+      arkade.verifySweptClaim &&
+      arkade.deleteSweptClaim &&
+      arkade.findLockupOutpoints &&
+      arkade.findClaimPreimage
+    )
+  }
+
+  private async availableLockups(row: SendSwapRow): Promise<FundedOutput[]> {
+    const spendable = await this.deps.arkade.findLockups(row.pkScript)
+    if (!this.batchClaimReady(row) || row.lockupOutpoints === null) return spendable
+    const swept = await this.deps.arkade.findSweptLockups!(row.pkScript)
+    const seen = new Set(spendable.map(outpointKey))
+    return [...spendable, ...swept.filter((output) => !seen.has(outpointKey(output)))]
+  }
+
   private async payDeadline(row: SendSwapRow, refundDeadline: number): Promise<number> {
-    const outputs = await this.deps.arkade.findLockups(row.pkScript)
+    const outputs = await this.availableLockups(row)
     const held = outputs.reduce((sum, o) => sum + o.value, 0)
     const funded = row.lockupValue ?? held
-    // Swept or spent before we paid, in whole or part: no deadline protects that, so refuse.
-    if (outputs.length === 0 || held < funded) return this.now()
-    if (this.deps.network === 'regtest') return refundDeadline
-    // Only the latest-expiring outputs that cover the funding: anyone can add a soon-swept
-    // output to the public lockup address, and the claim leaves out one that has expired.
-    let deadline = refundDeadline
-    let covered = 0
-    for (const output of [...outputs].sort((a, b) => (b.expiresAt ?? Infinity) - (a.expiresAt ?? Infinity))) {
-      if (covered >= funded) break
-      covered += output.value
-      if (output.expiresAt !== undefined) deadline = Math.min(deadline, output.expiresAt)
+    const adopted = adoptedOutpoints(row)
+    if (
+      funded !== row.amountSats ||
+      (adopted &&
+        (!matchingLockups(adopted, outputs) || adopted.reduce((sum, point) => sum + point.value, 0) !== funded)) ||
+      (!adopted && (outputs.length === 0 || held < funded))
+    ) {
+      return this.now()
     }
-    return deadline
+    if ((!this.batchClaimReady(row) || adopted === null) && this.deps.network !== 'regtest') {
+      let deadline = refundDeadline
+      let covered = 0
+      for (const output of [...outputs].sort((a, b) => (b.expiresAt ?? Infinity) - (a.expiresAt ?? Infinity))) {
+        if (covered >= funded) break
+        covered += output.value
+        if (output.expiresAt !== undefined) deadline = Math.min(deadline, output.expiresAt)
+      }
+      return deadline
+    }
+    return refundDeadline
   }
 
   private async refuseUnsubmittedPayment(row: SendSwapRow, detail: string): Promise<void> {
@@ -1650,7 +1660,7 @@ export class SendSwapService {
     // the lockup back while the payee side may still collect would pay twice.
     // So this verdict withholds the ordinary refund as well — the only case
     // that is stricter than the rule it sits in front of.
-    if (own.status !== 'pending' && own.status !== 'cancelled') return 'withhold'
+    if (ownNodeMayCollect(own.status)) return 'withhold'
 
     // Provably unpaid. Refused, not stuck: nothing of the payee's ever moved,
     // which is exactly the fact `refused` already records everywhere else.
@@ -1733,6 +1743,8 @@ export class SendSwapService {
       return row.preimage ? this.claimWithPreimage(row.id, row.paymentHash, row.preimage) : false
     }
     const polled = await ln.getPayment(row.paymentId)
+    // Before anything of this answer is recorded. A success needs no such check: its preimage proves it.
+    if (polled.status === 'failed') await this.believeFailureOnlyFromPayingNode(row)
     // Record what the backend knew before acting on it, so a fill that has
     // stalled is legible to an operator and to the client instead of reading
     // exactly like a healthy one. Only on a CHANGE: this poll runs every tick,
@@ -1763,14 +1775,9 @@ export class SendSwapService {
     if (polled.feePaidSats !== undefined && polled.feePaidSats !== row.routingFeePaidSats) {
       await store.patch(row.id, { routing_fee_paid_sats: polled.feePaidSats })
     }
-    if (polled.status === 'failed') {
-      if (
-        polled.evidence === 'no_record' &&
-        row.payAttemptedAt !== null &&
-        this.now() - row.payAttemptedAt < NO_RECORD_GRACE_SECONDS
-      ) {
-        return false
-      }
+    const next = planPolledPayment(row, polled, this.now)
+    if (next === 'wait') return false
+    if (next === 'settle_failure') {
       // The self-payment exception applies to the polled failure exactly as to
       // the immediate one: from either non-terminal payment state, "failed"
       // plus our own node saying it was never paid is the same provable fact.
@@ -1812,61 +1819,272 @@ export class SendSwapService {
       await store.fail(row.id, 'claiming', 'claiming state with no preimage')
       return false
     }
-    // An unrolled output is already off Arkade, so its claim is not parked behind the vtxo read.
-    const lockupsP = capture(arkade.findLockups(row.pkScript))
-    const unrolled = await advanceUnrolledClaims(store, row, arkade, row, row.preimage)
-    const outputs = claimOutputs(unwrap(await lockupsP), row.amountSats)
-    // claimOutputs falls back to EVERY output when the asset-free ones fall short, so a
-    // dust asset vtxo left after the clean funding was swept reads non-empty yet still
-    // cannot cover the amount. Guard on value, not emptiness — held 0 is the empty case.
-    const held = outputs.reduce((sum, o) => sum + o.value, 0)
-    if (held < row.amountSats && unrolled === null) {
-      // We hold no claim txid, so NO positive proof our claim landed, and not enough to
-      // deliver even if we swept what is here. `findLockups` returns [] for a swept,
-      // renewed or lagging vtxo exactly as after our own spend (`spendableOnly` excludes a
-      // swept-but-unspent vtxo, and an empty indexer page maps to []), so a short read is
-      // NOT "claimed". Recording success here — or claiming a leftover dust asset vtxo and
-      // recording it — buries a full-amount loss as `claimed`. Route to `stuck`: a false
-      // `stuck` costs a glance, a false `claimed` costs the funds. The only paths that
-      // record `claimed` are below, each with our own claim txids in hand — not a lagging
-      // view (`stuck` is terminal, so parking it ends collection we are owed).
-      const evidenceP = arkade.lockupSpendEvidence(row.pkScript)
-      const deadlineP = capture(refundDeadlineReached(row.refundLocktime, this.now, this.deps.chainTip))
-      const evidence = await evidenceP
-      if (evidence !== 'spent' && !unwrap(await deadlineP)) {
-        throw new Error(
-          `swap ${row.id}: lockup holds ${held} < ${row.amountSats} while claiming but no spend is provable (${evidence})`,
-        )
+    if (row.claimBatch !== null && !this.batchClaimReady(row)) {
+      throw new Error(`swap ${row.id}: batch claim recovery is unavailable in this Arkade adapter`)
+    }
+    if (this.batchClaimReady(row) && row.lockupOutpoints !== null) {
+      const adopted = adoptedOutpoints(row)!
+      const seenSwept = await arkade.findSweptLockups!(row.pkScript)
+      return this.whenClaimingSwept(row, adopted, seenSwept)
+    }
+    return claimClientLockup({
+      store,
+      arkade,
+      row,
+      covenantRow: row,
+      preimage: row.preimage,
+      edge: { from: 'claiming', to: 'claimed' },
+      now: this.now,
+      refundDeadlineReached: () => refundDeadlineReached(row.refundLocktime, this.now, this.deps.chainTip),
+      readsDeadlineWithEvidence: true,
+      recognisesOwnClaim: false,
+      onTickError: (id, error) => this.onTickError?.(id, error),
+    })
+  }
+
+  private async whenClaimingSwept(
+    row: SendSwapRow,
+    adopted: readonly ClaimBatchOutpoint[],
+    seenSwept: readonly FundedOutput[],
+  ): Promise<boolean> {
+    const { arkade, store } = this.deps
+    if (!row.preimage || !row.receiverPkScript || !arkade.findLockupOutpoints || !arkade.findClaimPreimage) {
+      throw new Error(`swap ${row.id}: swept claim lacks preimage, committed recipient, or spend evidence`)
+    }
+    if (adopted.reduce((sum, point) => sum + point.value, 0) !== row.amountSats) {
+      throw new Error(`swap ${row.id}: adopted lockup value does not match the paid amount`)
+    }
+    const batches = claimBatches(row.claimBatch)
+    let journalRaw = row.claimBatch
+    const persistBatches = async () => {
+      const next = batches.length > 0 ? JSON.stringify(batches) : null
+      if (!(await store.compareAndSwapClaimBatch(row.id, journalRaw, next))) {
+        throw new Error(`swap ${row.id}: batch claim journal changed concurrently; retry from the stored row`)
       }
-      // A throw keeps the row claiming, so the sweep retries a finalize arkd refused.
-      const pending = evidence === 'spent' ? await arkade.finalizePendingClaim?.(row, row.preimage) : null
-      if (pending) return store.transition(row.id, 'claiming', 'claimed', { claim_ark_txid: pending })
-      await store.fail(
-        row.id,
-        'claiming',
-        `lockup holds ${held} < amount ${row.amountSats} while claiming; no claim txid recorded; needs review`,
+      journalRaw = next
+    }
+    const claimedInBatch: ClaimBatchOutpoint[] = []
+    const adoptedValues = new Map(adopted.map((point) => [outpointKey(point), point.value]))
+    const reservedKeys = new Set<string>()
+    const pendingBatches: SweptClaimJournal[] = []
+    let batchError: unknown
+    const selected = new Set(adopted.map(outpointKey))
+    let unrolledClaim = row.unrolledClaim
+    if (unrolledClaim !== null) {
+      const parsed: unknown = JSON.parse(unrolledClaim)
+      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+        throw new Error(`swap ${row.id}: invalid unrolled claim journal`)
+      }
+      unrolledClaim = JSON.stringify(Object.fromEntries(Object.entries(parsed).filter(([key]) => selected.has(key))))
+    }
+    const advanceL1 = () =>
+      advanceUnrolledClaims(
+        store,
+        { id: row.id, pkScript: row.pkScript, unrolledClaim },
+        {
+          findLockupOutpoints: async (script) =>
+            (await arkade.findLockupOutpoints!(script)).filter((output) => selected.has(outpointKey(output))),
+          claimUnrolled: arkade.claimUnrolled?.bind(arkade),
+        },
+        row,
+        row.preimage!,
       )
-      return false
+    const currentSwept = seenSwept
+    for (let index = 0; index < batches.length;) {
+      const batch = batches[index]!
+      if (
+        batch.lockupPkScript !== row.pkScript ||
+        batch.recipientPkScript !== row.receiverPkScript ||
+        batch.fundingOutpoints.reduce((sum, point) => sum + point.value, 0) !== batch.expectedSats ||
+        new Set(batch.fundingOutpoints.map(outpointKey)).size !== batch.fundingOutpoints.length ||
+        batch.fundingOutpoints.some(
+          (point) => adoptedValues.get(outpointKey(point)) !== point.value || reservedKeys.has(outpointKey(point)),
+        )
+      ) {
+        await store.fail(row.id, 'claiming', 'batch claim journal does not match adopted lockup outputs')
+        return false
+      }
+      if (!batch.commitmentTxid && this.now() - batch.registeredAt >= (2 * SWEPT_REFUND_BATCH_TIMEOUT_MS) / 1000) {
+        const label = batch.intentId ?? `prepared batch ${batch.proofTxid}`
+        if (!batch.deleteProof) {
+          await store.fail(row.id, 'claiming', `batch claim ${label} has no signed cancellation proof; needs review`)
+          return false
+        }
+        try {
+          await arkade.deleteSweptClaim!(batch.deleteProof)
+        } catch (error) {
+          batchError ??= error
+        }
+        batchError ??= new Error(`swap ${row.id}: batch ${label} cancellation is unverified; needs review`)
+        for (const point of batch.fundingOutpoints) reservedKeys.add(outpointKey(point))
+        pendingBatches.push(batch)
+        index += 1
+        continue
+      }
+      for (const point of batch.fundingOutpoints) reservedKeys.add(outpointKey(point))
+      const evidence = await arkade.verifySweptClaim!(batch)
+      if (evidence.status === 'conflict') {
+        await store.fail(row.id, 'claiming', `batch claim evidence conflicts: ${evidence.reason}`)
+        return false
+      }
+      if (evidence.status === 'pending') {
+        pendingBatches.push(batch)
+        index += 1
+        continue
+      }
+      claimedInBatch.push(...batch.fundingOutpoints)
+      index += 1
+    }
+    const remaining = adopted.filter((point) => !reservedKeys.has(outpointKey(point)))
+    const expected = new Map(remaining.map((point) => [outpointKey(point), point.value]))
+    const sweptNow = currentSwept.filter((output) => expected.has(outpointKey(output)))
+    if (sweptNow.some((output) => expected.get(outpointKey(output)) !== output.value || output.assets?.length)) {
+      throw new Error(`swap ${row.id}: swept lockup value or assets changed`)
+    }
+    if (sweptNow.length > 0) {
+      const fundingOutpoints = sweptNow.map(({ txid, vout, value }) => ({ txid, vout, value }))
+      const expectedSats = fundingOutpoints.reduce((sum, point) => sum + point.value, 0)
+      let journaledThisCall = false
+      const onPrepared = async ({ proofTxid, deleteProof }: { proofTxid: string; deleteProof: string }) => {
+        batches.push({
+          intentId: null,
+          proofTxid,
+          deleteProof,
+          registeredAt: this.now(),
+          fundingOutpoints,
+          lockupPkScript: row.pkScript,
+          recipientPkScript: row.receiverPkScript!,
+          expectedSats,
+        })
+        await persistBatches()
+        journaledThisCall = true
+      }
+      const onRegistered = async ({
+        intentId,
+        proofTxid,
+        deleteProof,
+      }: {
+        intentId: string
+        proofTxid: string
+        deleteProof: string
+      }) => {
+        const prepared = batches.at(-1)
+        if (prepared?.intentId === null && prepared.proofTxid === proofTxid && prepared.deleteProof === deleteProof) {
+          batches[batches.length - 1] = { ...prepared, intentId }
+        } else if (!journaledThisCall) {
+          batches.push({
+            intentId,
+            proofTxid,
+            deleteProof,
+            registeredAt: this.now(),
+            fundingOutpoints,
+            lockupPkScript: row.pkScript,
+            recipientPkScript: row.receiverPkScript!,
+            expectedSats,
+          })
+        } else {
+          throw new Error(`swap ${row.id}: registered batch does not match its prepared proof`)
+        }
+        await persistBatches()
+        journaledThisCall = true
+      }
+      const onCommitmentValidated = async ({
+        intentId,
+        proofTxid,
+        deleteProof,
+        commitmentTxid,
+        payoutOutpoints,
+      }: {
+        intentId: string
+        proofTxid: string
+        deleteProof: string
+        commitmentTxid: string
+        payoutOutpoints: ClaimBatchOutpoint[]
+      }) => {
+        const journal = batches.at(-1)
+        if (
+          !journal ||
+          journal.intentId !== intentId ||
+          journal.proofTxid !== proofTxid ||
+          journal.deleteProof !== deleteProof
+        ) {
+          throw new Error(`swap ${row.id}: batch commitment did not match its registration`)
+        }
+        batches[batches.length - 1] = { ...journal, commitmentTxid, payoutOutpoints }
+        await persistBatches()
+      }
+      try {
+        await arkade.claimSwept!(
+          row,
+          sweptNow,
+          row.preimage,
+          expectedSats,
+          onRegistered,
+          onCommitmentValidated,
+          onPrepared,
+        )
+      } catch (error) {
+        if (!journaledThisCall && (await store.get(row.id)).claimBatch === journalRaw) {
+          // Nothing was journaled, so this tick still advances the L1 claims the failure would hold back.
+          // A failed read leaves them unknown, which keeps the row claiming.
+          const unrolled = await advanceL1().catch(() => undefined)
+          if (
+            unrolled !== undefined &&
+            (unrolled === null || unrolled.settled) &&
+            (await refundDeadlineReached(row.refundLocktime, this.now, this.deps.chainTip))
+          ) {
+            const detail = error instanceof Error ? error.message : String(error)
+            const recourse = unilateralExitRecourse(row, { solverPubkey: arkade.providerPubkey })
+            await store.fail(
+              row.id,
+              'claiming',
+              `batch claim failing past the refund deadline: ${detail} — ${recourse}`,
+            )
+            return false
+          }
+        }
+        throw error
+      }
+      const journal = batches.at(-1)
+      if (!journal) throw new Error(`swap ${row.id}: batch claim has no registration journal`)
+      const evidence = await arkade.verifySweptClaim!(journal)
+      if (evidence.status === 'conflict') {
+        await store.fail(row.id, 'claiming', `batch claim evidence conflicts: ${evidence.reason}`)
+        return false
+      }
+      for (const point of journal.fundingOutpoints) reservedKeys.add(outpointKey(point))
+      if (evidence.status === 'pending') pendingBatches.push(journal)
+      else {
+        claimedInBatch.push(...journal.fundingOutpoints)
+      }
     }
 
-    // Funds still present. Try the collaborative claim.
+    const found = (await arkade.findLockups(row.pkScript)).filter(
+      (output) => selected.has(outpointKey(output)) && !reservedKeys.has(outpointKey(output)),
+    )
+    if (found.some((output) => adoptedValues.get(outpointKey(output)) !== output.value || output.assets?.length)) {
+      throw new Error(`swap ${row.id}: spendable lockup value or assets changed`)
+    }
+    const spendable = boundedSpendInputs(found, this.now())
+    const unrolled = await advanceL1()
     let txid: string | null = null
+    let spendableClaimed: FundedOutput[] = []
     try {
-      if (outputs.length > 0) txid = await arkade.claim(row, outputs, row.preimage)
+      if (spendable.length > 0) {
+        if (arkade.claimDetailed) {
+          const submitted = await arkade.claimDetailed(row, spendable, row.preimage)
+          txid = submitted.txid
+          spendableClaimed = submitted.inputsActuallySubmitted
+        } else {
+          txid = await arkade.claim(row, spendable, row.preimage)
+        }
+      }
     } catch (error) {
-      // Past the deadline, a persistently failing claim means the Arkade Service
-      // is censoring or down while the client's refund is open and racing us.
-      // Nothing COLLABORATIVE is left to retry that could win, so escalate to a
-      // human rather than loop silently. Before the deadline the failure is
-      // transient: rethrow so tickAll records it and the next sweep retries.
-      //
-      // What IS left is the server-independent exit, and the parked row names
-      // it. On this leg the client funds and the solver is the covenant
-      // receiver, so the solo path is `unilateralClaim` — the leaf that reveals
-      // the preimage this row already holds. `unilateralExitRecourse` reads that
-      // off the row's own roles rather than assuming the leg, and never throws,
-      // so it cannot turn an escalation into an error about the escalation.
-      if (await refundDeadlineReached(row.refundLocktime, this.now, this.deps.chainTip)) {
+      // An L1 claim still out keeps the row claiming, as in `claimClientLockup`.
+      if (
+        (unrolled === null || unrolled.settled) &&
+        (await refundDeadlineReached(row.refundLocktime, this.now, this.deps.chainTip))
+      ) {
         const detail = error instanceof Error ? error.message : String(error)
         const recourse = unilateralExitRecourse(row, { solverPubkey: arkade.providerPubkey })
         await store.fail(row.id, 'claiming', `claim failing past the refund deadline: ${detail} — ${recourse}`)
@@ -1874,23 +2092,63 @@ export class SendSwapService {
       }
       throw error
     }
-    const recourse = () => unilateralExitRecourse(row, { solverPubkey: arkade.providerPubkey })
-    if (unrolled === null || unrolled.settled) {
-      const leftover = await lockupLeftover(
-        arkade,
-        row,
-        txid === null ? [] : boundedSpendInputs(outputs, this.now()),
-        unrolled,
-      )
-      if (leftover.length > 0) {
-        const pastDeadline = await refundDeadlineReached(row.refundLocktime, this.now, this.deps.chainTip)
-        return awaitLeftover(store, row.id, txid, leftover, pastDeadline, recourse)
+    if (pendingBatches.length > 0) {
+      if (txid !== null) await store.patch(row.id, { claim_ark_txid: txid })
+      // Deadline first: past it a retry cannot beat the client's refund, so the row must name its recourse.
+      // An L1 claim still out keeps the row claiming, as above.
+      if (
+        (unrolled === null || unrolled.settled) &&
+        (await refundDeadlineReached(row.refundLocktime, this.now, this.deps.chainTip))
+      ) {
+        const detail =
+          batchError === undefined ? '' : `: ${batchError instanceof Error ? batchError.message : String(batchError)}`
+        const recourse = unilateralExitRecourse(row, { solverPubkey: arkade.providerPubkey })
+        await store.fail(
+          row.id,
+          'claiming',
+          `batch claim commitment has no verified payout at the refund deadline${detail} — ${recourse}`,
+        )
+        return false
       }
-    }
-    if (unrolled === null) {
-      await store.transition(row.id, 'claiming', 'claimed', { claim_ark_txid: txid })
+      if (batchError !== undefined) throw batchError
+      if (
+        pendingBatches.some(
+          (batch) =>
+            batch.commitmentTxid && this.now() - batch.registeredAt >= (2 * SWEPT_REFUND_BATCH_TIMEOUT_MS) / 1000,
+        )
+      ) {
+        throw new Error(`swap ${row.id}: batch commitment awaits exact payout evidence from the indexer`)
+      }
       return false
     }
+    const recourse = () => unilateralExitRecourse(row, { solverPubkey: arkade.providerPubkey })
+    if (unrolled !== null && !unrolled.settled) {
+      if (txid !== null) await store.patch(row.id, { claim_ark_txid: txid })
+      return settleUnrolledClaims(store, row.id, { from: 'claiming', to: 'claimed' }, unrolled, recourse)
+    }
+    const leftover = await lockupLeftover(arkade, row, [...claimedInBatch, ...spendableClaimed], unrolled)
+    if (leftover.length > 0) {
+      return awaitLeftover(
+        store,
+        row.id,
+        'claiming',
+        txid,
+        leftover,
+        await refundDeadlineReached(row.refundLocktime, this.now, this.deps.chainTip),
+        recourse,
+      )
+    }
+    if ((await store.get(row.id)).claimBatch !== journalRaw) {
+      throw new Error(`swap ${row.id}: batch claim journal changed while collecting; retry from the stored row`)
+    }
+    let claimTxid = txid ?? row.claimArkTxid ?? batches.at(-1)?.commitmentTxid ?? null
+    if (claimTxid === null && unrolled === null) {
+      claimTxid = (await arkade.finalizePendingClaim?.(row, row.preimage)) ?? null
+    }
+    if (claimTxid === null && unrolled === null) {
+      throw new Error(`swap ${row.id}: no positive claim evidence`)
+    }
+    if (unrolled === null) return store.transition(row.id, 'claiming', 'claimed', { claim_ark_txid: claimTxid })
     if (txid !== null) await store.patch(row.id, { claim_ark_txid: txid })
     return settleUnrolledClaims(store, row.id, { from: 'claiming', to: 'claimed' }, unrolled, recourse)
   }

@@ -25,11 +25,19 @@
  *   because this is the function that spends.
  */
 import { selectVirtualCoins, selectCoinsWithAsset, type ExtendedVirtualCoin } from '@arkade-os/sdk'
-import { ASSET_CARRIER_SATS, encodeOffer, fillOffer, type FillFunding, type Offer } from '@arkade-os/swap/protocol'
+import {
+  ASSET_CARRIER_SATS,
+  bindingFromOffer,
+  fillOffer,
+  NoSpendableDepositError,
+  type FillFunding,
+  type Offer,
+} from '@arkade-os/swap/protocol'
 import { hex } from '@scure/base'
 import { type ArkadeContext } from './wallet.js'
 import { outpointKey } from './lockupFunding.js'
 import { offerIsConsistent } from './offerConsistency.js'
+import { depositSpentBy, type DepositSpendProbe } from './depositSpend.js'
 
 /** The dust carrier output[0] takes when the maker is paid in an ASSET, not sats.
  * Re-exported from the SDK rather than restated: it is a covenant constant, and a
@@ -38,10 +46,11 @@ export { ASSET_CARRIER_SATS }
 
 /**
  * A fill refusal that provably submitted nothing, so a caller holding the row in
- * `filling` may walk it back. Raised ONLY at the two coin-selection refusals
- * below, both above `fillOffer` — the call that builds AND submits. The other
- * guards here stay plain on purpose: they mean the row disagrees with the chain,
- * which needs a human. @see FundNotSubmittedError, the same boundary on receive.
+ * `filling` may walk it back. Raised only ABOVE `fillOffer` — the call that
+ * builds AND submits — at the taker check, the two coin-selection refusals below and at each
+ * settle adapter's deposit-liveness guard. The other guards stay plain on
+ * purpose: they mean the row disagrees with the chain, which needs a human.
+ * @see FundNotSubmittedError, the same boundary on receive.
  */
 export class OfferNotSubmittedError extends Error {
   constructor(message: string, options?: { cause?: unknown }) {
@@ -50,7 +59,74 @@ export class OfferNotSubmittedError extends Error {
   }
 }
 
+/** A fill that provably reached no chain from BELOW the latch — arkd refusing it, or the SDK
+ * refusing to build it. `depositSpent` is the stronger claim on top: arkd NAMED the deposit as
+ * already spent. NOT a subclass of {@link OfferNotSubmittedError}, whose walk-back no-ops here,
+ * so the callers' existing arms would catch it and stick the row. */
+export class OfferSubmitRejectedError extends Error {
+  /** Named by a probe, never by arkd's refusal. The row's owner rules out our own
+   * fill before ending the row on it. @see depositSpentBy */
+  readonly spentBy?: string
+  constructor(
+    message: string,
+    readonly spentOutpoints: readonly string[],
+    readonly depositSpent: boolean,
+    options?: { cause?: unknown; spentBy?: string },
+  ) {
+    super(message, options)
+    this.name = 'OfferSubmitRejectedError'
+    this.spentBy = options?.spentBy
+  }
+}
+
+/** Names no culprit (another taker, the maker's `cancel`, our other watcher): the RFQ
+ * path publishes it to the client verbatim. */
+export const DEPOSIT_SPENT_REASON = 'the deposit was already spent by another transaction; this fill sent nothing'
+
+const SUBMIT_FAILURE_PREFIX = 'Failed to submit tx to emulator: '
+
+/** arkd flattens metadata through `fmt.Sprintf("%v", …)`, so `vtxo_outpoints` arrives as a
+ * Go slice, `[txid:0 txid:1]`, unquoted. A JSON array parses too. */
+const outpointsIn = (metadata: Record<string, unknown> | undefined): string[] => {
+  const many = metadata?.vtxo_outpoints
+  const listed = Array.isArray(many)
+    ? many.map((entry) => String(entry))
+    : typeof many === 'string'
+      ? many.replace(/^\[|\]$/g, '').split(/[\s,]+/)
+      : []
+  const cleaned = listed.map((entry) => entry.trim().toLowerCase()).filter((entry) => entry !== '')
+  if (cleaned.length > 0) return cleaned
+  const one = metadata?.vtxo_outpoint
+  return typeof one === 'string' && one.trim() !== '' ? [one.trim().toLowerCase()] : []
+}
+
+/** Null for anything but a parsed `VTXO_ALREADY_SPENT` entry: it is read off the structured
+ * detail, never the prose, which is a format string in arkd. */
+const spentOutpointsIn = (error: unknown): string[] | null => {
+  if (!(error instanceof Error) || !error.message.startsWith(SUBMIT_FAILURE_PREFIX)) return null
+  let body: unknown
+  try {
+    body = JSON.parse(error.message.slice(SUBMIT_FAILURE_PREFIX.length))
+  } catch {
+    return null
+  }
+  const details = (body as { details?: unknown } | null)?.details
+  if (!Array.isArray(details)) return null
+  for (const detail of details) {
+    const entry = detail as { code?: unknown; name?: unknown; metadata?: Record<string, unknown> } | null
+    // BOTH: arkd sets the two off one registry entry, and codes 4, 7, 8 and 9
+    // carry this very metadata shape for entirely different facts.
+    if (entry?.name !== 'VTXO_ALREADY_SPENT' || Number(entry?.code) !== 6) continue
+    const outpoints = outpointsIn(entry?.metadata)
+    if (outpoints.length > 0) return outpoints
+  }
+  return null
+}
+
 export interface FulfillOptions {
+  minAssetOutputSats?: bigint
+  /** Overrides the wallet's own indexer for the spend probe. @see depositSpentBy */
+  probe?: DepositSpendProbe
   /**
    * Claimed immediately before the submission: `false` means another attempt
    * holds the row and nothing may be sent. A throw is left untyped — a failed
@@ -97,6 +173,18 @@ export const fulfillOffer = async (
   if (offer.wantAsset !== undefined && offer.offerAsset !== undefined) {
     throw new Error('an offer names an asset on exactly one leg, not both')
   }
+  // A directed deposit's `fulfill` needs this wallet's signature. Under the latch the SDK
+  // refuses a foreign taker with an untyped throw, which sticks the row for a fill never sent.
+  if (offer.taker !== undefined) {
+    const ours = hex.encode(await ctx.wallet.identity.xOnlyPublicKey())
+    if (hex.encode(offer.taker) !== ours) {
+      throw new OfferNotSubmittedError(
+        `${deposit.txid}:${deposit.vout} was quoted for taker ${hex.encode(offer.taker)}, not this wallet's ${ours}; nothing was submitted`,
+      )
+    }
+  }
+  // Checked against `swapPkScript` HERE: `fillOffer` compares a binding with nothing.
+  const binding = bindingFromOffer(offer, serverPubkey)
 
   // What the covenant obliges output[0] to carry, and the whole reason the
   // emulator will co-sign.
@@ -115,7 +203,8 @@ export const fulfillOffer = async (
 
   // What output[0] must carry in SATS. An asset-wanting maker is paid through
   // the asset packet, so its BTC leg is only this server's own dust (§ 4.1).
-  const carrierSats = ctx.dustSats
+  const changeFloor = options?.minAssetOutputSats
+  const carrierSats = changeFloor ?? ctx.dustSats
   const makerSats = wantedAssetId === undefined ? wantAmount : carrierSats
 
   // Coins that carry the wanted ASSET when there is one, otherwise coins that
@@ -130,6 +219,16 @@ export const fulfillOffer = async (
       // taker's side from what the declared inputs carry — a subtraction here
       // would duplicate a job already discharged there.
       funding = selectCoinsWithAsset(free, wantedAssetId, wantAmount).selected
+      if (changeFloor !== undefined) {
+        const inputsSats = funding.reduce((total, coin) => total + BigInt(coin.value), BigInt(deposit.value))
+        // The maker payout and solver change each carry assets and need the same sats minimum.
+        const missingSats = makerSats + changeFloor - inputsSats
+        if (missingSats > 0n) {
+          const used = new Set(funding.map((coin) => outpointKey(coin.txid, coin.vout)))
+          const rest = free.filter((coin) => !used.has(outpointKey(coin.txid, coin.vout)))
+          funding = [...funding, ...selectVirtualCoins(rest, assertSafeAmount(missingSats)).inputs]
+        }
+      }
     }
   } catch (error) {
     const held = free.reduce((total, coin) => total + BigInt(coin.value), 0n)
@@ -151,7 +250,7 @@ export const fulfillOffer = async (
         `another attempt already holds the fill for ${deposit.txid}:${deposit.vout}; nothing was submitted`,
       )
     }
-    return await fillOffer(ctx.wallet, ctx.operatorUrl, hex.encode(encodeOffer(offer)), {
+    return await fillOffer(ctx.wallet, ctx.operatorUrl, binding, {
       // Inputs 1..n, in this order. Every asset a coin carries is declared, not
       // just the two the swap is about: arkd refuses with ASSET_NOT_FOUND when an
       // input owns an asset the packet does not mention, and selection picks for
@@ -164,9 +263,7 @@ export const fulfillOffer = async (
         tapTree: coin.tapTree,
         assets: assetsOn(coin),
       })),
-      // The deposit this fill was admitted against. Identical offers share one
-      // address, so without it `fillOffer` refuses rather than guessing.
-      fundingTxid: deposit.txid,
+      fundingOutpoint: { txid: deposit.txid, vout: deposit.vout },
       assetCarrierSats: carrierSats,
       emulator: emulatorUrl,
       // No `emulatorPubkey`: that override is 33-byte COMPRESSED and an offer
@@ -174,6 +271,38 @@ export const fulfillOffer = async (
       // it. It only ever names the client's own key anyway; the covenant here is
       // rebuilt from the offer's, and a mismatch fails loudly against
       // `swapPkScript` rather than silently.
+    }).catch(async (error: unknown) => {
+      // `resolveDeposit`, inside `fillOffer` nine lines above its only `send()`: nothing was
+      // built, let alone sent. Absence is no proof, so ask the indexer; uncertainty leaves
+      // `depositSpent` false and the caller walks the row back.
+      if (error instanceof NoSpendableDepositError) {
+        const outpoint = outpointKey(deposit.txid, deposit.vout)
+        const spentBy = await depositSpentBy(options?.probe ?? ctx.wallet?.indexerProvider, deposit)
+        throw new OfferSubmitRejectedError(
+          spentBy === null
+            ? `the deposit ${outpoint} was not spendable when the fill was built; nothing was submitted`
+            : `the deposit ${outpoint} was spent by ${spentBy}; nothing was submitted`,
+          spentBy === null ? [] : [outpoint],
+          spentBy !== null,
+          { cause: error, ...(spentBy === null ? {} : { spentBy }) },
+        )
+      }
+      const spent = spentOutpointsIn(error)
+      // Rethrown as it was: unclassified keeps meaning "outcome unknown".
+      if (spent === null) throw error
+      const depositSpent = spent.includes(outpointKey(deposit.txid, deposit.vout).toLowerCase())
+      // THE SHAPE THAT PROVES NOTHING: arkd lists every already-spent input, so
+      // the deposit named BESIDE a coin of ours is also what a fill of ours that
+      // landed looks like. @see spec/tla OfferFill_RejectedProof.cfg
+      const oursToo = funding.some((coin) => spent.includes(outpointKey(coin.txid, coin.vout).toLowerCase()))
+      if (depositSpent && oursToo) throw error
+      // Any other shape sent nothing, whichever input it named; only a named deposit ends the row.
+      throw new OfferSubmitRejectedError(
+        `arkd refused the fill: ${spent.join(', ')} already spent; nothing was submitted`,
+        spent,
+        depositSpent,
+        { cause: error },
+      )
     })
   } finally {
     // Freed on failure too, where nothing else would release the pin.
@@ -183,6 +312,11 @@ export const fulfillOffer = async (
 
 /** The maker's script, hex, for logging a fill against its offer. */
 export const makerScriptHex = (offer: Offer): string => hex.encode(offer.makerPkScript)
+
+const assertSafeAmount = (sats: bigint): number => {
+  if (sats > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error(`required funding of ${sats} sats exceeds a safe integer`)
+  return Number(sats)
+}
 
 /**
  * Assets a coin carries, normalised.

@@ -1,9 +1,11 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { AdmissionControl } from '@arkade-os/solver-core/core/admission.js'
+import { COLLATERAL_ALREADY_ASSIGNED, type ClaimCollateral } from '@arkade-os/solver-core/core/sendCollateral.js'
 import { schnorr } from '@noble/curves/secp256k1.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { hex } from '@scure/base'
 import { SigHash, Transaction } from '@scure/btc-signer'
+import { RFQ_UNIFIED_HTLC_V1 } from '@arkade-os/solver-core/core/rfqContract.js'
 import {
   OnchainSendSwapService,
   covenantRowFor,
@@ -12,17 +14,21 @@ import {
 } from '@arkade-os/solver-corridors/send/onchainOrchestrator.js'
 import { FEE_BUMP_ALL_IN_SECONDS, FEE_BUMP_INTERVAL_SECONDS } from '@arkade-os/solver-rails/onchain/feeBump.js'
 import { deriveUnilateralDelays } from '@arkade-os/solver-core/core/timelocks.js'
-import { onchainRefundConfirmDeadline } from '@arkade-os/solver-core/core/onchainSend.js'
+import { BIP68_ARM_MARGIN_SECONDS, onchainRefundConfirmDeadline } from '@arkade-os/solver-core/core/onchainSend.js'
+import { onchainRegisteredRefund } from '@arkade-os/solver-core/core/onchainSendPlan.js'
+import { buildUnifiedOnchainHtlc } from '@arkade-os/solver-corridors/send/unifiedOnchainHtlc.js'
 import {
   ARKADE_CLAIM_WINDOW_SECONDS,
   CLIENT_LOCKUP_RELEASE_DELAY_SECONDS,
   arkadeClaimDeadline,
+  lockupExpiryFloor,
   DEFAULT_ONCHAIN_LOCKUP_TIMEOUT,
   ONCHAIN_DUST_SATS,
   ONCHAIN_CLAIM_MARGIN_SECONDS,
   ONCHAIN_SECONDS_PER_BLOCK,
 } from '@arkade-os/solver-core/core/onchainSend.js'
 import type { Fee } from '@arkade-os/solver-core/core/corridorPolicy.js'
+import { networkFeePricing } from '@arkade-os/solver-core/core/pricing.js'
 import {
   FUND_LEASE_TTL_SECONDS,
   OnchainSendSwapStore,
@@ -223,6 +229,68 @@ describe('OnchainSendSwapService', () => {
     return quoted.swap
   }
 
+  it('refuses direct onchain UnifiedHTLC quotes', async () => {
+    const request = { paymentHash, amountSats: 50_000, payoutPubkey, refundAddress: REFUND_ADDRESS, clientRefundPubkey }
+    expect(await service.quote({ ...request, contractVersion: RFQ_UNIFIED_HTLC_V1 })).toEqual({
+      accepted: false,
+      reason: 'contract_version_unsupported',
+    })
+    expect(await deps.store.committedSats()).toBe(0)
+  })
+
+  it('quotes unified-htlc-v1 on UnifiedHTLC for both legs', async () => {
+    const request = { paymentHash, amountSats: 50_000, payoutPubkey, refundAddress: REFUND_ADDRESS, clientRefundPubkey }
+    const unifiedHtlc = { payoutPkScript: `5120${payoutPubkey}`, maxNetworkFeeSats: 300 }
+    expect(await service.quote({ ...request, contractVersion: RFQ_UNIFIED_HTLC_V1 })).toEqual({
+      accepted: false,
+      reason: 'contract_version_unsupported',
+    })
+    const segwitWallet = new OnchainSendSwapService({
+      store: deps.store,
+      onchain: deps.onchain,
+      arkade: deps.arkade,
+      limits: { minSats: 1_000, maxSats: 1_000_000 },
+      maxExposedSats: 1_000_000,
+      totalCommitted: () => deps.store.committedSats(),
+      admission: new AdmissionControl(),
+      network: 'regtest',
+      signer,
+      refundDestinationScript: Uint8Array.from([0x00, 0x14, ...new Uint8Array(20).fill(1)]),
+      now: clock,
+    })
+    expect(await segwitWallet.quote({ ...request, contractVersion: RFQ_UNIFIED_HTLC_V1, unifiedHtlc })).toEqual({
+      accepted: false,
+      reason: 'contract_version_unsupported',
+    })
+    const greedy = { ...unifiedHtlc, maxNetworkFeeSats: 50_000 }
+    expect(await service.quote({ ...request, contractVersion: RFQ_UNIFIED_HTLC_V1, unifiedHtlc: greedy })).toEqual({
+      accepted: false,
+      reason: 'payout_below_dust',
+    })
+
+    const outcome = await service.quote({ ...request, contractVersion: RFQ_UNIFIED_HTLC_V1, unifiedHtlc })
+    if (!outcome.accepted) throw new Error(`quote refused: ${outcome.reason}`)
+    const row = await deps.store.get(outcome.swap.id)
+    expect(row).toMatchObject({ contractVersion: RFQ_UNIFIED_HTLC_V1, emulatorPubkey: null, unifiedHtlc })
+    expect(hex.encode(covenantScriptFromRow(covenantRowFor(row)).pkScript)).toBe(row.pkScript)
+    const { refundDelay, claimDelay } = row.unifiedHtlc!
+    expect(row.htlcRefundDelay).toBe(refundDelay)
+    expect(row.refundLocktime).toBeGreaterThan(row.htlcLocktime + refundDelay)
+    expect(row.refundWithoutReceiverDelay).toBeGreaterThanOrEqual(row.refundLocktime - now)
+    expect(onchainRfqQuotePayload(row, outcome.lockupDeadline, 'rfq-1').profile).toMatchObject({
+      amount: '50000',
+      max_network_fee: '300',
+      htlc_refund_delay: refundDelay,
+      htlc_claim_delay: claimDelay,
+      htlc_refund_pk_script: hex.encode(refundDestinationScript),
+    })
+
+    await deps.store.transition(row.id, 'quoted', 'refused', { failure_reason: 'test' })
+    const baseline = await service.quote(request)
+    if (!baseline.accepted) throw new Error(`baseline refused: ${baseline.reason}`)
+    expect(baseline.swap.onchainAddress).not.toBe(row.onchainAddress)
+  })
+
   it("keeps the client's solo refund shut until the last Arkade claim, however short the base ladder", async () => {
     const swap = await quoteSwap()
     expect(swap.refundWithoutReceiverDelay).toBeGreaterThanOrEqual(arkadeClaimDeadline(swap.htlcLocktime) - now)
@@ -334,6 +402,31 @@ describe('OnchainSendSwapService', () => {
       expect(outcome.swap.state).toBe('quoted')
       expect(outcome.swap.onchainAddress).toMatch(/^tb|^bcrt|^bc/)
     }
+  })
+
+  it("derives, persists and rebuilds the lockup on the client's co-signer key", async () => {
+    const operator = `02${hex.encode(keyBytes(12))}`
+    deps.arkade.cosignerKeyFor = async (requested) => (requested === operator.slice(2) ? operator : null)
+    const request = (key: string) => ({
+      paymentHash,
+      amountSats: 50_000,
+      payoutPubkey,
+      refundAddress: REFUND_ADDRESS,
+      clientRefundPubkey,
+      emulatorPubkey: key,
+    })
+
+    expect(await service.quote(request('cd'.repeat(32)))).toEqual({
+      accepted: false,
+      reason: 'unsupported_emulator_pubkey',
+    })
+    const outcome = await service.quote(request(operator.slice(2)))
+    expect(outcome.accepted).toBe(true)
+    if (!outcome.accepted) return
+    const row = covenantRowFor(await deps.store.get(outcome.swap.id))
+    expect(row.emulatorPubkey).toBe(operator)
+    expect(hex.encode(covenantScriptFromRow(row).pkScript)).toBe(outcome.swap.pkScript)
+    expect(hex.encode(covenantScriptFromRow({ ...row, emulatorPubkey }).pkScript)).not.toBe(outcome.swap.pkScript)
   })
 
   describe('the corridor fee', () => {
@@ -630,7 +723,7 @@ describe('OnchainSendSwapService', () => {
       clientRefundPubkey,
     })
     if (!outcome.accepted) throw new Error('expected acceptance')
-    const expiresAt = expiry(arkadeClaimDeadline(outcome.swap.htlcLocktime))
+    const expiresAt = expiry(lockupExpiryFloor(outcome.swap.htlcLocktime))
     deps.outputs.set(outcome.swap.pkScript, [
       { txid: 'lockup-tx', vout: 0, value: 50_000, ...(expiresAt === undefined ? {} : { expiresAt }) },
     ])
@@ -654,6 +747,7 @@ describe('OnchainSendSwapService', () => {
   })
 
   it.each([
+    ['expires exactly at the floor', (deadline: number) => deadline],
     ['outlives the deadline', (deadline: number) => deadline + 86_400],
     ['carries no expiry at all', () => undefined],
   ])('still adopts a lockup that %s', async (_case, expiry) => {
@@ -922,6 +1016,29 @@ describe('OnchainSendSwapService', () => {
     expect((await deps.store.get(outcome.swap.id)).state).toBe('awaiting_claim')
   })
 
+  it('does not broadcast a fresh funding once the claim window closes while it is being signed', async () => {
+    const outcome = await service.quote({
+      paymentHash,
+      amountSats: 50_000,
+      payoutPubkey,
+      refundAddress: REFUND_ADDRESS,
+      clientRefundPubkey,
+    })
+    if (!outcome.accepted) throw new Error('expected acceptance')
+    deps.outputs.set(outcome.swap.pkScript, [{ txid: 'lockup-tx', vout: 0, value: 50_000 }])
+    const signForReal = deps.onchain.signFunding.bind(deps.onchain)
+    deps.onchain.signFunding = async (params) => {
+      now =
+        outcome.swap.htlcLocktime -
+        (outcome.swap.minConfirmations * ONCHAIN_SECONDS_PER_BLOCK + ONCHAIN_CLAIM_MARGIN_SECONDS)
+      return signForReal(params)
+    }
+
+    const row = await service.tick(outcome.swap.id)
+    expect(row.state).toBe('refused')
+    expect(await deps.onchain.findOutputs({ address: row.onchainAddress })).toHaveLength(0)
+  })
+
   describe('refusing before anything is broadcast', () => {
     const lockedQuote = async (svc: OnchainSendSwapService = service) => {
       const outcome = await svc.quote({
@@ -1106,11 +1223,12 @@ describe('OnchainSendSwapService', () => {
       expect(attempts).toHaveLength(0)
     })
 
-    const secondWorker = () =>
+    const secondWorker = (claimCollateral?: ClaimCollateral) =>
       new OnchainSendSwapService({
         store: deps.store,
         onchain: deps.onchain,
         arkade: deps.arkade,
+        claimCollateral,
         limits: { minSats: 1_000, maxSats: 1_000_000 },
         maxExposedSats: 1_000_000,
         totalCommitted: () => deps.store.committedSats(),
@@ -1240,6 +1358,85 @@ describe('OnchainSendSwapService', () => {
       expect(await deps.onchain.findOutputs({ address: row.onchainAddress })).toHaveLength(1)
     })
 
+    it('parks an unrecorded payout when the lockup is assigned elsewhere', async () => {
+      const { row, attempts } = await stalled()
+      const denied = secondWorker(async () => false)
+      const parked = await denied.tick(row.id)
+      expect(parked.state).toBe('stuck')
+      expect(parked.failureReason).toBe(COLLATERAL_ALREADY_ASSIGNED)
+      expect(parked.fundingTxid).toBeNull()
+      expect(attempts).toHaveLength(0)
+      expect(await denied.tickAll()).toEqual([])
+      expect(await denied.refundSweep()).toEqual([])
+    })
+
+    it('keeps the signed transaction for recovery when its payout is held', async () => {
+      const { row, signForReal } = await stalled()
+      deps.onchain.signFunding = signForReal
+      const broadcast = vi.spyOn(deps.onchain, 'broadcastRaw').mockRejectedValueOnce(new Error('ECONNRESET'))
+      await expect(service.tick(row.id)).rejects.toThrow('ECONNRESET')
+      const journaled = await deps.store.get(row.id)
+
+      const parked = await secondWorker(async () => false).tick(row.id)
+      const tx = Transaction.fromRaw(hex.decode(journaled.fundingTx!), {
+        allowUnknownInputs: true,
+        allowUnknownOutputs: true,
+      })
+      expect(parked.state).toBe('stuck')
+      expect(parked.failureReason).toContain(COLLATERAL_ALREADY_ASSIGNED)
+      expect(parked.fundingTx).toBe(journaled.fundingTx)
+      expect(parked.fundingTxid).toBe(tx.id)
+      expect(parked.fundingVout).toBe(0)
+      expect(broadcast).toHaveBeenCalledTimes(1)
+    })
+
+    it.each([
+      { ownsCollateral: false, reason: 'ownership denial' },
+      { ownsCollateral: true, reason: 'lockup shortfall' },
+    ])('preserves a concurrent funding record after $reason', async ({ ownsCollateral }) => {
+      const { row, signForReal } = await stalled()
+      const signed = await signForReal({
+        address: row.onchainAddress,
+        amountSats: row.payoutSats,
+        feeRateSatPerVbyte: 1,
+      })
+      vi.spyOn(deps.arkade, 'findLockups').mockResolvedValue([])
+      const recovering = secondWorker(
+        vi
+          .fn<ClaimCollateral>()
+          .mockImplementationOnce(async () => {
+            expect(await deps.store.recordFundingTx(row.id, signed.tx)).toBe(true)
+            return ownsCollateral
+          })
+          .mockResolvedValue(ownsCollateral),
+      )
+
+      expect((await recovering.tick(row.id)).state).toBe('funding_onchain')
+      const parked = await recovering.tick(row.id)
+      expect(parked.state).toBe('stuck')
+      expect(parked.fundingTx).toBe(signed.tx)
+      expect(parked.fundingTxid).toBe(signed.txid)
+      const failure = ownsCollateral ? 'lockup holds 0 of' : COLLATERAL_ALREADY_ASSIGNED
+      expect(parked.failureReason).toContain(failure)
+    })
+
+    it('recovers the outpoint of a known payout after an interrupted journal update', async () => {
+      const { row, signForReal } = await stalled()
+      deps.onchain.signFunding = signForReal
+      const broadcast = vi.spyOn(deps.onchain, 'broadcastRaw')
+      vi.spyOn(deps.store, 'transition').mockRejectedValueOnce(new Error('journal unavailable'))
+      await expect(service.tick(row.id)).rejects.toThrow('journal unavailable')
+      const [paid] = await deps.onchain.findOutputs({ address: row.onchainAddress })
+
+      const denied = secondWorker(async () => false)
+      const recovered = await denied.tick(row.id)
+      expect(recovered.state).toBe('awaiting_claim')
+      expect(recovered.fundingTxid).toBe(paid!.txid)
+      expect(recovered.fundingVout).toBe(paid!.vout)
+      expect(broadcast).toHaveBeenCalledTimes(1)
+      await expect(denied.refundNow(row.id)).rejects.toThrow(COLLATERAL_ALREADY_ASSIGNED)
+    })
+
     it('parks a recorded funding no chain has seen once the gates have closed, broadcasting nothing', async () => {
       const { row, signForReal } = await stalled()
       deps.onchain.signFunding = signForReal
@@ -1251,6 +1448,23 @@ describe('OnchainSendSwapService', () => {
       expect(parked.state).toBe('stuck')
       expect(parked.failureReason).toContain('was never seen on chain')
       expect(await deps.onchain.findOutputs({ address: row.onchainAddress })).toHaveLength(0)
+    })
+
+    it('keeps the funding outpoint on a recorded funding it parks, so that leg can still be reclaimed', async () => {
+      const { row, signForReal } = await stalled()
+      deps.onchain.signFunding = signForReal
+      vi.spyOn(deps.onchain, 'broadcastRaw').mockRejectedValueOnce(new Error('ECONNRESET'))
+      await expect(service.tick(row.id)).rejects.toThrow('ECONNRESET')
+
+      now = row.htlcLocktime - claimWindow(row)
+      const parked = await service.tick(row.id)
+      expect(parked.state).toBe('stuck')
+      const recorded = Transaction.fromRaw(hex.decode(parked.fundingTx!), {
+        allowUnknownInputs: true,
+        allowUnknownOutputs: true,
+      })
+      expect(parked.fundingTxid).toBe(recorded.id)
+      expect(parked.fundingVout).toBe(0)
     })
 
     /**
@@ -1397,6 +1611,82 @@ describe('OnchainSendSwapService', () => {
     row = await service.tick(outcome.swap.id)
     expect(row.state).toBe('claimed')
     expect(claimed).toEqual([[funding]])
+  })
+
+  it('claims only the adopted funding when the client pays the lockup again before the claim', async () => {
+    const outcome = await service.quote({
+      paymentHash,
+      amountSats: 50_000,
+      payoutPubkey,
+      refundAddress: REFUND_ADDRESS,
+      clientRefundPubkey,
+    })
+    if (!outcome.accepted) throw new Error('expected acceptance')
+    const funding = { txid: 'lockup-tx', vout: 0, value: 50_000 }
+    deps.outputs.set(outcome.swap.pkScript, [funding])
+    let row = await service.tick(outcome.swap.id)
+    expect(row.state).toBe('awaiting_claim')
+
+    deps.outputs.set(outcome.swap.pkScript, [funding, { txid: 'second-payment', vout: 0, value: 50_000 }])
+    const claimed: unknown[] = []
+    deps.arkade.claim = ((_row: unknown, outputs: unknown) => {
+      claimed.push(outputs)
+      return Promise.resolve('claim-ark-txid')
+    }) as typeof deps.arkade.claim
+    deps.onchain.spendClaim(row.fundingTxid!, 0, [
+      new Uint8Array([0xaa]),
+      P,
+      new Uint8Array([0xbb]),
+      new Uint8Array([0xcc]),
+    ])
+    row = await service.tick(outcome.swap.id)
+    expect(row.state).toBe('claimed')
+    expect(claimed).toEqual([[funding]])
+  })
+
+  describe('a second payment to the lockup, found at claim time', () => {
+    const SECOND_PAYMENT = { txid: 'second-payment', vout: 0, value: 50_000 }
+    const claimWithSecondPayment = async (refund: typeof deps.arkade.refund) => {
+      const outcome = await service.quote({
+        paymentHash,
+        amountSats: 50_000,
+        payoutPubkey,
+        refundAddress: REFUND_ADDRESS,
+        clientRefundPubkey,
+      })
+      if (!outcome.accepted) throw new Error('expected acceptance')
+      const funding = { txid: 'lockup-tx', vout: 0, value: 50_000 }
+      deps.outputs.set(outcome.swap.pkScript, [funding])
+      const row = await service.tick(outcome.swap.id)
+      expect(row.state).toBe('awaiting_claim')
+
+      deps.outputs.set(outcome.swap.pkScript, [funding, SECOND_PAYMENT])
+      deps.arkade.refund = refund
+      deps.onchain.spendClaim(row.fundingTxid!, 0, [
+        new Uint8Array([0xaa]),
+        P,
+        new Uint8Array([0xbb]),
+        new Uint8Array([0xcc]),
+      ])
+      return service.tick(outcome.swap.id)
+    }
+
+    it('goes back to the client at once', async () => {
+      const refunded: unknown[] = []
+      const row = await claimWithSecondPayment(async (_row, outputs) => {
+        refunded.push(outputs)
+        return 'refund-ark-txid'
+      })
+      expect(row.state).toBe('claimed')
+      expect(refunded).toEqual([[SECOND_PAYMENT]])
+    })
+
+    it('does not hold the claim back when that refund fails', async () => {
+      const row = await claimWithSecondPayment(async () => {
+        throw new Error('emulator down')
+      })
+      expect(row.state).toBe('claimed')
+    })
   })
 
   it('claims the asset vtxo too when the asset-free outputs cannot cover what was paid', async () => {
@@ -1875,6 +2165,144 @@ describe('OnchainSendSwapService', () => {
     expect((await service.tick(outcome.swap.id)).state).toBe('refunded')
   })
 
+  const unifiedAwaitingClaim = async () => {
+    const outcome = await service.quote({
+      paymentHash,
+      amountSats: 50_000,
+      payoutPubkey,
+      refundAddress: REFUND_ADDRESS,
+      clientRefundPubkey,
+      contractVersion: RFQ_UNIFIED_HTLC_V1,
+      unifiedHtlc: { payoutPkScript: `5120${payoutPubkey}`, maxNetworkFeeSats: 300 },
+    })
+    if (!outcome.accepted) throw new Error(`quote refused: ${outcome.reason}`)
+    deps.outputs.set(outcome.swap.pkScript, [{ txid: 'lockup-tx', vout: 0, value: 50_000 }])
+    const row = await service.tick(outcome.swap.id)
+    expect(row.state).toBe('awaiting_claim')
+    return row
+  }
+
+  it('refunds a unified HTLC through its solo CSV leaf, signed by the solver alone', async () => {
+    let row = await unifiedAwaitingClaim()
+    const broadcast = vi.spyOn(deps.onchain, 'broadcastRaw')
+    const refundDelay = row.htlcRefundDelay!
+
+    now = row.htlcLocktime + 4 * 3600
+    expect((await service.tick(row.id)).fundingConfirmedAt).toBeNull()
+    deps.onchain.mineBlocks(1)
+    const confirmedAt = now
+    expect((await service.tick(row.id)).fundingConfirmedAt).toBe(confirmedAt)
+
+    now = confirmedAt + refundDelay + BIP68_ARM_MARGIN_SECONDS - 1
+    expect((await service.tick(row.id)).state).toBe('awaiting_claim')
+    expect(broadcast).not.toHaveBeenCalled()
+    now += 1
+    row = await service.tick(row.id)
+    expect(row.state).toBe('refunding_onchain')
+
+    const refund = Transaction.fromRaw(hex.decode(broadcast.mock.calls[0]![0]), { allowUnknownOutputs: true })
+    expect(refund.id).toBe(row.onchainRefundTxid)
+    expect(refund.lockTime).toBe(0)
+    expect(refund.getInput(0).sequence).toBe((1 << 22) | (refundDelay / 512))
+    expect(refund.getInput(0).finalScriptWitness?.[0]).toHaveLength(64)
+    expect(refund.getInput(0).finalScriptWitness).toHaveLength(3)
+    expect(refund.getOutput(0).script).toEqual(refundDestinationScript)
+
+    deps.onchain.mineBlocks(1)
+    expect((await service.tick(row.id)).state).toBe('refunded')
+  })
+
+  it('records a covenant refund someone else broadcast as a refund once it confirms', async () => {
+    let row = await unifiedAwaitingClaim()
+    const covenantWitness = [new Uint8Array(64), new Uint8Array(40), new Uint8Array(65)]
+    deps.onchain.spendClaim(row.fundingTxid!, row.fundingVout!, covenantWitness, [
+      { pkScript: refundDestinationScript, valueSats: row.payoutSats },
+    ])
+
+    row = await service.tick(row.id)
+    expect(row.state).toBe('refunding_onchain')
+    expect(row.onchainRefundTxid).toBeNull()
+    deps.onchain.mineBlocks(1)
+    row = await service.tick(row.id)
+    expect(row.state).toBe('refunded')
+    expect(row.onchainRefundTxid).toBeTruthy()
+  })
+
+  it('replaces a covenant refund left unconfirmed once our own refund is due, and records either', async () => {
+    let row = await unifiedAwaitingClaim()
+    deps.onchain.mineBlocks(1)
+    row = await service.tick(row.id)
+    const confirmedAt = row.fundingConfirmedAt!
+    deps.onchain.spendClaim(
+      row.fundingTxid!,
+      row.fundingVout!,
+      [new Uint8Array(64)],
+      [{ pkScript: refundDestinationScript, valueSats: row.payoutSats }],
+    )
+    const broadcast = vi.spyOn(deps.onchain, 'broadcastRaw')
+    const alerts: string[] = []
+    service.onTickError = (_id, error) => alerts.push(String(error))
+
+    row = await service.tick(row.id)
+    expect(row.state).toBe('refunding_onchain')
+    expect(broadcast).not.toHaveBeenCalled()
+    const covenantTxid = (await deps.onchain.findSpend({
+      txid: row.fundingTxid!,
+      vout: row.fundingVout!,
+      outputScript: hex.decode(row.onchainPkScript),
+    }))!.txid
+
+    now = confirmedAt + row.htlcRefundDelay! + BIP68_ARM_MARGIN_SECONDS
+    row = await service.tick(row.id)
+    expect(broadcast).toHaveBeenCalledOnce()
+    expect(alerts).toEqual([expect.stringContaining(`covenant refund ${covenantTxid} still unconfirmed`)])
+    expect(row.onchainRefundTxid).toBeTruthy()
+    expect(row.onchainRefundPriorTxids).toEqual([covenantTxid])
+
+    deps.onchain.mineBlocks(1)
+    row = await service.tick(row.id)
+    expect(row.state).toBe('refunded')
+  })
+
+  it('names a covenant refund paid through a batch registration rather than calling it foreign', async () => {
+    let row = await unifiedAwaitingClaim()
+    const terms = row.unifiedHtlc!
+    const htlc = buildUnifiedOnchainHtlc({
+      network: ONCHAIN_NETWORKS.regtest,
+      paymentHash: row.paymentHash,
+      claimPubkey: hex.decode(row.payoutPubkey),
+      refundPubkey: hex.decode(row.htlcPubkey),
+      operatorPubkey: hex.decode(row.serverPubkey).subarray(-32),
+      refundLocktime: row.htlcLocktime,
+      refundDelay: terms.refundDelay,
+      claimDelay: terms.claimDelay,
+      payoutPkScript: hex.decode(terms.payoutPkScript),
+      refundPkScript: hex.decode(terms.refundPkScript),
+      amountSats: row.payoutSats,
+      maxNetworkFeeSats: terms.maxNetworkFeeSats,
+    })
+    const witness = [new Uint8Array(64), new Uint8Array(64), htlc.covenantRefundScripts[0]!, new Uint8Array(65)]
+    deps.onchain.spendClaim(row.fundingTxid!, row.fundingVout!, witness, [
+      { pkScript: new Uint8Array(34).fill(7), valueSats: 1_000_000 },
+    ])
+    row = await service.tick(row.id)
+    expect(row.state).toBe('stuck')
+    expect(row.failureReason).toBe(onchainRegisteredRefund(terms.refundPkScript))
+  })
+
+  it('still needs a human for a preimage-less spend that short-pays the solver', async () => {
+    let row = await unifiedAwaitingClaim()
+    deps.onchain.spendClaim(
+      row.fundingTxid!,
+      row.fundingVout!,
+      [new Uint8Array(64)],
+      [{ pkScript: refundDestinationScript, valueSats: row.payoutSats - 1 }],
+    )
+    row = await service.tick(row.id)
+    expect(row.state).toBe('stuck')
+    expect(row.failureReason).toMatch(/something other than a matching claim/)
+  })
+
   it('does not arm the refund at the bare htlcLocktime deadline — needs the MTP margin too', async () => {
     const outcome = await service.quote({
       paymentHash,
@@ -2094,6 +2522,35 @@ describe('OnchainSendSwapService', () => {
     expect(after.refundOutcome).toBeNull()
   })
 
+  it('refundNow() refuses while the preimage is on the row, even when the spend read comes back empty', async () => {
+    const outcome = await service.quote({
+      paymentHash,
+      amountSats: 50_000,
+      payoutPubkey,
+      refundAddress: REFUND_ADDRESS,
+      clientRefundPubkey,
+    })
+    if (!outcome.accepted) throw new Error('expected acceptance')
+    deps.outputs.set(outcome.swap.pkScript, [{ txid: 'lockup-tx', vout: 0, value: 50_000 }])
+    const funded = await service.tick(outcome.swap.id)
+    deps.onchain.spendClaim(funded.fundingTxid!, 0, [
+      new Uint8Array([0xaa]),
+      P,
+      new Uint8Array([0xbb]),
+      new Uint8Array([0xcc]),
+    ])
+    vi.spyOn(deps.arkade, 'claim').mockRejectedValue(new Error('arkd unreachable'))
+    await expect(service.tick(funded.id)).rejects.toThrow('arkd unreachable')
+    expect((await deps.store.get(funded.id)).preimage).toBe(hex.encode(P))
+
+    // The spend read falls behind the claim the row already recorded.
+    vi.spyOn(deps.onchain, 'findSpendWitness').mockResolvedValue(null)
+    await expect(service.refundNow(funded.id)).rejects.toThrow(hex.encode(P))
+    const after = await deps.store.get(funded.id)
+    expect(after.refundArkTxid).toBeNull()
+    expect(after.refundOutcome).toBeNull()
+  })
+
   it('refundNow() records an already-emptied lockup as external rather than inventing a txid', async () => {
     const row = await driveToStuck()
     // The client took it themselves, via the covenant's client-only
@@ -2234,6 +2691,22 @@ describe('OnchainSendSwapService', () => {
     expect(bumped.onchainRefundBroadcastAt).toBe(now)
   })
 
+  it('resends a replacement whose broadcast never reached the backend', async () => {
+    const first = await driveToBroadcastRefund(MAINNET_EXIT_DELAY)
+    now += FEE_BUMP_INTERVAL_SECONDS
+    deps.onchain.setFeeRate(8)
+    vi.spyOn(deps.onchain, 'broadcastRaw').mockRejectedValueOnce(new Error('ECONNRESET'))
+    await expect(service.tick(first.id)).rejects.toThrow('ECONNRESET')
+    const candidate = await deps.store.get(first.id)
+    expect(candidate.onchainRefundFeeRate).toBe(8)
+    expect(await deps.onchain.transactionOutcome(candidate.onchainRefundTxid!)).toBe('unknown')
+
+    const broadcasts = captureBroadcasts()
+    now += FEE_BUMP_INTERVAL_SECONDS
+    await service.tick(first.id)
+    expect(broadcasts).toHaveLength(1)
+  })
+
   it('refunds on an OLDER version when that is the one a miner took', async () => {
     const first = await driveToBroadcastRefund()
     now += FEE_BUMP_INTERVAL_SECONDS
@@ -2298,6 +2771,41 @@ describe('OnchainSendSwapService', () => {
       await service.tick(first.id)
     }
 
+    const last = Transaction.fromRaw(hex.decode(broadcasts.at(-1)!), {
+      allowUnknownOutputs: true,
+      allowUnknownInputs: true,
+    })
+    expect(last.getOutput(0).amount).toBe(BigInt(ONCHAIN_DUST_SATS))
+    expect(now).toBeLessThan(deadline)
+  })
+
+  it('pays everything above dust before the lockup batch expires, however far its refund deadline', async () => {
+    deps.arkade.delays = deriveUnilateralDelays(MAINNET_EXIT_DELAY)
+    const svc = gated()
+    const outcome = await svc.quote({
+      paymentHash,
+      amountSats: 50_000,
+      payoutPubkey,
+      refundAddress: REFUND_ADDRESS,
+      clientRefundPubkey,
+    })
+    if (!outcome.accepted) throw new Error('expected acceptance')
+    const expiresAt = outcome.swap.htlcLocktime + 5 * 3600 + 60
+    deps.outputs.set(outcome.swap.pkScript, [{ txid: 'lockup-tx', vout: 0, value: 50_000, expiresAt }])
+    let row = await svc.tick(outcome.swap.id)
+    expect(row.state).toBe('awaiting_claim')
+    now = row.htlcLocktime + HTLC_REFUND_MTP_MARGIN + 1
+    row = await svc.tick(row.id)
+    expect(row.state).toBe('refunding_onchain')
+    const broadcasts = captureBroadcasts()
+
+    const deadline = expiresAt - ARKADE_CLAIM_WINDOW_SECONDS
+    while (now < deadline - FEE_BUMP_ALL_IN_SECONDS) {
+      now += FEE_BUMP_INTERVAL_SECONDS
+      await svc.tick(row.id)
+    }
+
+    expect(broadcasts.length).toBeGreaterThan(0)
     const last = Transaction.fromRaw(hex.decode(broadcasts.at(-1)!), {
       allowUnknownOutputs: true,
       allowUnknownInputs: true,
@@ -2965,6 +3473,65 @@ describe('OnchainSendSwapService', () => {
       expect(serviceCharging({ bps: 100, flatSats: 50 }, 10_000).minimumPayoutSats()).toBe(9_850)
     })
 
+    it('previews current prices without opening or reserving a swap', async () => {
+      const priced = serviceCharging({ bps: 100, flatSats: 50 }, 1_000)
+      const before = await deps.store.committedSats()
+      expect(priced.previewAmounts(10_000, 'from')).toEqual({ fromAmount: 10_000, toAmount: 9_850 })
+      expect(priced.previewAmounts(9_850, 'to')).toEqual({ fromAmount: 10_000, toAmount: 9_850 })
+      expect(priced.previewAmounts(999, 'from')).toBeUndefined()
+      expect(serviceCharging({ bps: 0, flatSats: 900 }, 1_000).previewAmounts(1000, 'from')).toBeUndefined()
+      expect(await deps.store.committedSats()).toBe(before)
+    })
+
+    it('previews at the network-fee cap, so a quote after the sample rises still meets the bid', async () => {
+      let sample = 100
+      const priced = new OnchainSendSwapService({
+        store: deps.store,
+        onchain: deps.onchain,
+        arkade: deps.arkade,
+        limits: { minSats: 1_000, maxSats: 1_000_000 },
+        maxExposedSats: 1_000_000,
+        totalCommitted: () => deps.store.committedSats(),
+        admission: new AdmissionControl(),
+        network: 'regtest',
+        signer,
+        refundDestinationScript,
+        pricing: networkFeePricing({ base: { bps: 100, flatSats: 50 }, costSats: () => sample, capSats: 400 }),
+        now: clock,
+      })
+      const bid = priced.previewAmounts(10_000, 'from')
+      sample = 400
+      const close = await priced.quote({
+        paymentHash,
+        amountSats: 10_000,
+        payoutPubkey,
+        refundAddress: REFUND_ADDRESS,
+        clientRefundPubkey,
+      })
+      if (!close.accepted || !bid) throw new Error('expected a bid and an accepted close')
+      expect(close.swap.payoutSats).toBeGreaterThanOrEqual(bid.toAmount)
+    })
+
+    it('bids no exact-out amount whose close, at the live fee, falls under the minimum', () => {
+      const priced = new OnchainSendSwapService({
+        store: deps.store,
+        onchain: deps.onchain,
+        arkade: deps.arkade,
+        limits: { minSats: 10_000, maxSats: 1_000_000 },
+        maxExposedSats: 1_000_000,
+        totalCommitted: () => deps.store.committedSats(),
+        admission: new AdmissionControl(),
+        network: 'regtest',
+        signer,
+        refundDestinationScript,
+        pricing: networkFeePricing({ base: { bps: 0, flatSats: 0 }, costSats: () => 100, capSats: 400 }),
+        now: clock,
+      })
+      // At the cap 9,600 needs 10,000 in; the live close asks 9,700, under the minimum.
+      expect(priced.previewAmounts(9_600, 'to')).toBeUndefined()
+      expect(priced.previewAmounts(9_900, 'to')).toEqual({ fromAmount: 10_300, toAmount: 9_900 })
+    })
+
     it('tracks the configured minimum, not a constant', () => {
       const free = { bps: 0, flatSats: 0 }
       expect(serviceCharging(free, 20_000).minimumPayoutSats()).toBe(20_000)
@@ -3059,6 +3626,23 @@ describe('OnchainSendSwapService', () => {
       proceed = true
       const row = await svc.tick(swap.id)
       expect(row.state).toBe('refused')
+      expect(await deps.onchain.findOutputs({ address: row.onchainAddress })).toHaveLength(0)
+    })
+
+    it('refuses when what is left at the lockup is an asset vtxo a claim cannot spend', async () => {
+      let proceed = false
+      const svc = gated(async () => (proceed ? { proceed: true } : { proceed: false, reason: APPROVAL_REFUSAL }))
+      const swap = await fundedRow(svc)
+      expect((await svc.tick(swap.id)).state).toBe('funded')
+
+      deps.outputs.set(swap.pkScript, [
+        { txid: 'lockup-tx', vout: 1, value: 20_000 },
+        { txid: 'asset-tx', vout: 0, value: 30_000, assets: [{ assetId: 'a'.repeat(64), amount: 1n }] },
+      ])
+      proceed = true
+      const row = await svc.tick(swap.id)
+      expect(row.state).toBe('refused')
+      expect(row.failureReason).toContain('lockup holds 20000 of 50000 sats')
       expect(await deps.onchain.findOutputs({ address: row.onchainAddress })).toHaveLength(0)
     })
 

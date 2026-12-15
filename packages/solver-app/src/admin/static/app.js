@@ -20,6 +20,23 @@ import { barsChart, categoryChart, cumulativeChart, decayChart } from './charts.
 import { applyPricing } from './pricingSave.js'
 import { PricingDraft } from './pricingDraft.js'
 import { RebalancePanel } from './rebalance.js'
+import {
+  assetLeg,
+  carrierCharged,
+  carrierModeFor,
+  configSymbol,
+  decimalsOf,
+  derivedPricePath,
+  directions,
+  isBtcLeg,
+  issuerDecimals,
+  limitDefaults,
+  pairKey,
+  tickerSymbol,
+  toAtomic,
+  toHuman,
+  unboundedOpenDirections,
+} from './simpleMarket.js'
 
 /* ---- tiny element helper ------------------------------------------------ */
 
@@ -54,7 +71,31 @@ const h = (spec, ...rest) => {
     node.appendChild(child instanceof Node ? child : document.createTextNode(String(child)))
   }
   children.forEach(append)
+  if (tag === 'table') labelCells(node)
   return node
+}
+
+/** A phone shows each row as a card labelled from its header; built into the new tree, as `morph` drops the rest. */
+const labelCells = (table) => {
+  if (!table) return
+  const rows = (node) => [...(node?.childNodes ?? [])].filter((child) => child.nodeName === 'TR')
+  const head = rows([...table.childNodes].find((child) => child.nodeName === 'THEAD'))[0]
+  if (!head) return
+  const text = (node) => (node.nodeType === 3 ? node.nodeValue : [...node.childNodes].map(text).join(''))
+  const span = (cell) => Number(cell.getAttribute('colspan')) || 1
+  const cells = (row) => [...row.childNodes].filter((node) => node.nodeType === 1)
+  const columns = cells(head).flatMap((cell) => Array(span(cell)).fill(text(cell).trim()))
+  for (const body of table.childNodes) {
+    if (body.nodeName !== 'TBODY') continue
+    for (const row of rows(body)) {
+      let column = 0
+      for (const cell of cells(row)) {
+        // A cell across columns is a message for the row, not one column's value.
+        if (span(cell) === 1 && columns[column]) cell.setAttribute('data-label', columns[column])
+        column += span(cell)
+      }
+    }
+  }
 }
 
 /** A cleared node is repainted later through a held reference, so `morph` must adopt it, not patch a twin. */
@@ -203,51 +244,118 @@ const assetLabel = (asset) =>
  * rather than being applied, so nothing here is a number an operator could
  * compare against a taker's request and be wrong by a power of ten.
  */
-const assetRows = (balance) => {
-  if (balance === null || typeof balance !== 'object') return null
-  const held = Array.isArray(balance.assets) ? balance.assets : []
-  if (held.length === 0) return null
-  const available = new Map(
-    (Array.isArray(balance.availableAssets) ? balance.availableAssets : []).map((a) => [a.assetId, a.amount]),
-  )
-  return h(
+const assetAmount = (available, held, decimals) =>
+  h(
     'span',
-    held.map((asset, index) => {
-      const spendable = available.get(asset.assetId) ?? '0'
-      return h(
-        'span',
-        index > 0 ? h('span.faint', ' · ') : null,
-        assetLabel(asset),
-        ' ',
-        h('span', spendable),
-        spendable === asset.amount ? null : h('span.muted', ` of ${asset.amount} held`),
-        typeof asset.decimals === 'number' && asset.decimals > 0 ? h('span.faint', ` (${asset.decimals}dp)`) : null,
-      )
-    }),
+    h('span', available),
+    held === null ? h('span.muted', ' none held') : available === held ? null : h('span.muted', ` of ${held} held`),
+    typeof decimals === 'number' && decimals > 0 ? h('span.faint', ` (${decimals}dp)`) : null,
   )
+
+/** Every asset an enabled market trades, held or not, then every other asset held; each with those markets. */
+const assetHoldings = (balance, markets) => {
+  const held = new Map((Array.isArray(balance?.assets) ? balance.assets : []).map((a) => [a.assetId, a]))
+  const available = new Map(
+    (Array.isArray(balance?.availableAssets) ? balance.availableAssets : []).map((a) => [a.assetId, a.amount]),
+  )
+  const tradedBy = new Map()
+  for (const market of markets ?? []) {
+    if (!market.enabled) continue
+    for (const leg of [market.base, market.quote]) {
+      if (leg !== null && leg !== 'BTC') tradedBy.set(leg, [...(tradedBy.get(leg) ?? []), market])
+    }
+  }
+  return [...tradedBy.keys(), ...[...held.keys()].filter((id) => !tradedBy.has(id))].map((assetId) => ({
+    assetId,
+    asset: held.get(assetId) ?? null,
+    available: available.get(assetId) ?? '0',
+    markets: tradedBy.get(assetId) ?? [],
+  }))
+}
+
+/** A market card's `spendable` row: what the solver could pay out of each asset leg now. */
+const marketSpendable = (market) => {
+  const legs = [market.base, market.quote].filter((leg) => leg !== null && leg !== 'BTC')
+  if (legs.length === 0) return []
+  const b = state.data.overviewBalances ?? state.overview?.balances
+  const find = (list, leg) => (Array.isArray(list) ? list : []).find((a) => a.assetId === leg)
+  return [
+    h('dt', 'spendable'),
+    h(
+      'dd',
+      state.data.overviewBalanceError || b?.arkadeError || (b && !b.arkade)
+        ? h('span.muted', 'unavailable')
+        : !b
+          ? '…'
+          : legs.map((leg, index) => {
+              const held = find(b.arkade.assets, leg)
+              const available = find(b.arkade.availableAssets, leg)?.amount ?? '0'
+              return h(
+                'span',
+                index > 0 ? ' · ' : null,
+                legName(leg),
+                ' ',
+                assetAmount(available, held?.amount ?? null, held?.decimals),
+              )
+            }),
+    ),
+  ]
 }
 
 /**
- * The `assets` row of a `dl.kv`, or nothing at all when no asset is held.
- *
- * Returns the pair so the row disappears entirely for a sats-only solver rather
- * than showing an empty label — most operators never hold one, and a permanent
- * blank row is a question they have to re-answer on every glance.
+ * The wallet's assets, open on the page. A traded asset the solver holds none of
+ * still gets its row: that market is one it cannot pay out of. No panel at all
+ * for a sats-only solver with no asset market.
  */
-const assetRowsPair = (balance) => {
-  const rows = assetRows(balance)
-  return rows ? [h('dt', 'assets'), h('dd', rows)] : []
+const walletAssetsPanel = (balance, markets) => {
+  const rows = assetHoldings(balance, markets)
+  if (rows.length === 0) return null
+  return h(
+    'section.panel.wallet-assets',
+    h('h2', 'Assets'),
+    h(
+      'table',
+      h('thead', h('tr', h('th', 'asset'), h('th', 'spendable'), h('th', 'markets'))),
+      h(
+        'tbody',
+        rows.map(({ assetId, asset, available, markets: traded }) =>
+          h(
+            'tr',
+            h('td', asset ? assetLabel(asset) : legNode(assetId)),
+            h('td', assetAmount(available, asset?.amount ?? null, asset?.decimals)),
+            h(
+              'td',
+              traded.length === 0
+                ? h('span.muted', 'none')
+                : traded.map((market, index) =>
+                    h('span', index > 0 ? ', ' : null, legName(market.base), '/', legName(market.quote)),
+                  ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  )
 }
+
+/** Always a node, so `paintStatus` can fill it in place when the markets land after the wallet. */
+const walletAssets = (wallet) =>
+  (wallet.arkade.balanceError ? null : walletAssetsPanel(wallet.arkade.balance, state.overview?.markets)) ??
+  h('div.wallet-assets-slot')
 
 /* ---- end assets block --------------------------------------------------- */
 
-/** Corridor label short enough for a table cell. */
-const corridorLabel = (corridor) =>
-  ({
-    'arkade:BTC->lightning:BTC': 'arkade→ln',
-    'lightning:BTC->arkade:BTC': 'ln→arkade',
-    'arkade:BTC->onchain:BTC': 'arkade→L1',
-  })[corridor] ?? corridor
+/** Corridor label short enough for a table cell. An Arkade asset pair, or a P&L leg (`btc-><id>`), reads by unit. */
+const corridorLabel = (corridor) => {
+  const pair = /^(?:arkade:)?(\w+)->(?:arkade:)?(\w+)$/.exec(corridor)
+  return (
+    {
+      'arkade:BTC->lightning:BTC': 'arkade→ln',
+      'lightning:BTC->arkade:BTC': 'ln→arkade',
+      'arkade:BTC->onchain:BTC': 'arkade→L1',
+    }[corridor] ?? (pair ? `${unitName(pair[1])}→${unitName(pair[2])}` : corridor)
+  )
+}
 
 /** Ended with nothing out — no delivery, but no harm — so the `failed` chip drops its colour. */
 const NO_HARM = new Set(['refused', 'refunded'])
@@ -348,6 +456,7 @@ const state = {
   filters: { corridor: '', phase: '', q: '' },
   /** The P&L view's own controls. Bucket empty means "let the server choose from the window". */
   pnl: { window: '7d', bucket: '' },
+  reconciliation: { window: '24h' },
   detail: null,
   dialog: null,
   /** The action currently in flight, or null. See `runAction`. */
@@ -360,6 +469,7 @@ const VIEWS = [
   ['overview', 'overview'],
   ['activity', 'activity'],
   ['pnl', 'p&l'],
+  ['reconciliation', 'reconciliation'],
   ['wallet', 'wallet'],
   ['pricing', 'pricing'],
   ['health', 'health'],
@@ -371,8 +481,9 @@ const PAGES = {
   overview: 'Overview',
   activity: 'Activity',
   pnl: 'Profit & loss',
+  reconciliation: 'Reconciliation',
   wallet: 'Wallet',
-  pricing: 'Pricing',
+  pricing: 'Swap Settings',
   health: 'Health',
   audit: 'Audit',
 }
@@ -490,23 +601,82 @@ const chooseTheme = (theme) => {
 
 const currentTheme = () => (document.documentElement.dataset.theme === 'light' ? 'light' : 'dark')
 
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)')
+let viewTransition = null
+
+/** Names exist only while `html[data-vt]` is set: a permanent one is a stacking context that traps the scrim. */
+const withViewTransition = (kind, update) => {
+  if (!document.startViewTransition || reducedMotion.matches) return void update()
+  const root = document.documentElement
+  root.dataset.vt = kind
+  const transition = (viewTransition = document.startViewTransition(() =>
+    Promise.race([update(), new Promise((resolve) => setTimeout(resolve, 300))]),
+  ))
+  const done = () => {
+    if (viewTransition === transition) delete root.dataset.vt
+  }
+  transition.finished.then(done, done)
+  transition.ready.catch(() => {})
+  return transition
+}
+
+const revealTheme = (button, theme) => {
+  const box = button.getBoundingClientRect()
+  const [x, y] = [box.left + box.width / 2, box.top + box.height / 2]
+  const radius = Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y))
+  withViewTransition('theme', () => (chooseTheme(theme), render()))
+    ?.ready.then(() =>
+      document.documentElement.animate(
+        { clipPath: [`circle(0 at ${x}px ${y}px)`, `circle(${radius}px at ${x}px ${y}px)`] },
+        { duration: 550, easing: 'cubic-bezier(0.2, 0.7, 0.2, 1)', pseudoElement: '::view-transition-new(root)' },
+      ),
+    )
+    .catch(() => {})
+}
+
 // Before the first paint, so the console never flashes the wrong ground.
 setTheme(preferredTheme())
 
-const nav = () =>
+/** A phone's dock holds these; the rest wait behind More, so the dock never scrolls out of sight. */
+const DOCK = ['overview', 'activity', 'wallet', 'pricing']
+
+const themeToggle = (spec, before = () => {}) =>
   h(
+    spec,
+    {
+      title: `Switch to ${currentTheme() === 'light' ? 'dark' : 'light'} mode. Follows your system until you pick one.`,
+      onclick: (e) => (revealTheme(e.currentTarget, currentTheme() === 'light' ? 'dark' : 'light'), before(e)),
+    },
+    currentTheme() === 'light' ? 'Dark mode' : 'Light mode',
+  )
+
+const nav = () => {
+  const lens = (on) => (on ? h('i.slens', { 'aria-hidden': 'true' }) : null)
+  const close = (e) => e.currentTarget.closest('[popover]')?.hidePopover?.()
+  const away = !DOCK.includes(state.view)
+  return h(
     'nav',
-    VIEWS.map(([id]) => h('button', { 'aria-current': String(state.view === id), onclick: () => go(id) }, PAGES[id])),
+    VIEWS.map(([id]) =>
+      h(
+        DOCK.includes(id) ? 'button' : 'button.secondary',
+        { 'aria-current': String(state.view === id), onclick: () => go(id) },
+        lens(state.view === id),
+        id === 'pricing' ? [h('span.nav-full', PAGES[id]), h('span.nav-compact', 'Settings')] : PAGES[id],
+      ),
+    ),
     h('span.spacer'),
+    themeToggle('button.theme'),
+    h('button.more', { popovertarget: 'nav-more', 'aria-current': String(away) }, lens(away), 'More'),
     h(
-      'button.theme',
-      {
-        title: `Switch to ${currentTheme() === 'light' ? 'dark' : 'light'} mode. Follows your system until you pick one.`,
-        onclick: () => (chooseTheme(currentTheme() === 'light' ? 'dark' : 'light'), render()),
-      },
-      currentTheme() === 'light' ? 'Dark mode' : 'Light mode',
+      'div.nav-more',
+      { id: 'nav-more', popover: '' },
+      VIEWS.filter(([id]) => !DOCK.includes(id)).map(([id]) =>
+        h('button', { 'aria-current': String(state.view === id), onclick: (e) => (close(e), go(id)) }, PAGES[id]),
+      ),
+      themeToggle('button.theme', close),
     ),
   )
+}
 
 /* ---- views -------------------------------------------------------------- */
 
@@ -600,6 +770,7 @@ const marketCard = (market) =>
       ),
       h('dt', 'state'),
       h('dd', marketState(market)),
+      ...marketSpendable(market),
       h('dt', 'sell base'),
       h('dd', marketBounds(market.sellBase, market.baseDecimals)),
       h('dt', 'buy base'),
@@ -619,7 +790,7 @@ const marketCard = (market) =>
 // them would push the exposure figure below the fold.
 const marketsPanel = (o) => {
   const markets = o.markets ?? []
-  return markets.length === 0 ? null : h('div.panels', ...markets.map(marketCard))
+  return markets.length === 0 ? null : h('div.panels', { id: 'overview-markets' }, ...markets.map(marketCard))
 }
 
 /** The two balances a swap pays out of; the breakdown lives on the wallet page. */
@@ -631,13 +802,26 @@ const overviewBalancesPanel = () => {
     { id: 'overview-balances', title: error ?? undefined },
     h('b', !b ? (error ? 'unavailable' : '…') : b.arkadeError ? 'unavailable' : sats(b.arkade?.available)),
     h('span', 'arkade available'),
-    b ? h('span.faint', ` · lightning ${b.lightningError ? 'unavailable' : sats(b.lightningSats)}`) : null,
+    b && state.overview?.btcRail !== false
+      ? h('span.faint', ` · lightning ${b.lightningError ? 'unavailable' : sats(b.lightningSats)}`)
+      : null,
+    b?.arkade?.assets?.length
+      ? h(
+          'span.faint',
+          ' ',
+          h('span.asset-count', `· ${b.arkade.assets.length} asset${b.arkade.assets.length === 1 ? '' : 's'}`),
+        )
+      : null,
   )
 }
 
 const paintOverviewBalances = () => {
   const live = document.getElementById('overview-balances')
   if (live) morph(live, overviewBalancesPanel())
+  // The market cards carry each asset leg's balance from the same read.
+  const cards = document.getElementById('overview-markets')
+  const next = state.overview && marketsPanel(state.overview)
+  if (cards && next) morph(cards, next)
 }
 
 const overviewView = () => {
@@ -664,39 +848,42 @@ const overviewView = () => {
       overviewBalancesPanel(),
     ),
     attentionPanel(o),
-    h(
-      'section.panel',
-      h('h2', 'corridors'),
-      h(
-        'table',
-        h(
-          'thead',
+    (o.servingDivergence ?? []).map((line) => h('p.basis', line)),
+    o.btcRail === false
+      ? null
+      : h(
+          'section.panel',
+          h('h2', 'corridors'),
           h(
-            'tr',
-            h('th', 'corridor'),
-            h('th', 'status'),
-            h('th.right', 'fee'),
-            h('th.right', 'range, sat'),
-            h('th.right', 'live'),
-            h('th.right', 'exposed'),
-          ),
-        ),
-        h(
-          'tbody',
-          o.corridors.map((c) =>
+            'table',
             h(
-              'tr',
-              h('td', corridorLabel(c.corridor)),
-              h('td.state', c.enabled ? 'serving' : h('span.faint', 'off')),
-              h('td.num', `${c.fee.bps} bps + ${sats(c.fee.flatSats)}`),
-              h('td.num', `${sats(c.limits.minSats)} – ${sats(c.limits.maxSats)}`),
-              h('td.num', String(c.liveCount)),
-              h('td.num', c.exposedCount > 0 ? h('span.at-risk', String(c.exposedCount)) : '0'),
+              'thead',
+              h(
+                'tr',
+                h('th', 'corridor'),
+                h('th', 'status'),
+                h('th.right', 'fee'),
+                h('th.right', 'range, sat'),
+                h('th.right', 'live'),
+                h('th.right', 'exposed'),
+              ),
+            ),
+            h(
+              'tbody',
+              o.corridors.map((c) =>
+                h(
+                  'tr',
+                  h('td', corridorLabel(c.corridor)),
+                  h('td.state', c.enabled ? 'serving' : h('span.faint', 'off')),
+                  h('td.num', `${c.fee.bps} bps + ${sats(c.fee.flatSats)}`),
+                  h('td.num', `${sats(c.limits.minSats)} – ${sats(c.limits.maxSats)}`),
+                  h('td.num', String(c.liveCount)),
+                  h('td.num', c.exposedCount > 0 ? h('span.at-risk', String(c.exposedCount)) : '0'),
+                ),
+              ),
             ),
           ),
         ),
-      ),
-    ),
     (o.markets ?? []).length > 0 ? h('h2.section-title', 'markets') : null,
     marketsPanel(o),
   )
@@ -729,6 +916,8 @@ const swapsView = () => {
         'select',
         {
           'aria-label': 'swap corridor',
+          // Hidden, not omitted: the search box beside it keeps its slot, so `morph` keeps its focus.
+          hidden: state.data.swaps?.btcRail === false,
           onchange: (e) => {
             state.filters.corridor = e.target.value
             load('swaps')
@@ -852,15 +1041,18 @@ const quotesView = () => {
       ? h('p.muted', 'No bids since this process started.')
       : h(
           'table',
-          h('thead', h('tr', h('th', 'pair'), h('th.right', 'amount'), h('th.right', 'bps'), h('th', 'age'))),
+          h(
+            'thead',
+            h('tr', h('th', 'pair'), h('th.right', 'from (atomic)'), h('th.right', 'to (atomic)'), h('th', 'age')),
+          ),
           h(
             'tbody',
             d.bids.entries.map((bid) =>
               h(
                 'tr',
                 h('td.muted', bid.pair),
-                h('td.num', sats(bid.amountSats)),
-                h('td.num', String(bid.feeBps)),
+                h('td.num', bid.fromAmount),
+                h('td.num', bid.toAmount),
                 h('td.muted', ago(bid.at)),
               ),
             ),
@@ -895,6 +1087,7 @@ const offersView = () => {
             h(
               'tr',
               h('th', 'state'),
+              h('th', 'contract'),
               h('th', 'outpoint'),
               h('th', 'holds'),
               h('th', 'pays'),
@@ -908,6 +1101,7 @@ const offersView = () => {
               h(
                 'tr',
                 h('td', offer.state),
+                h('td.muted', offer.contractVersion === null ? 'unknown' : offer.contractVersion),
                 h('td.faint', { title: offer.outpoint }, shortId(offer.outpoint)),
                 h('td', offerLeg(offer.offerAssetId, offer.offerAmount)),
                 h('td', offerLeg(offer.wantAssetId, offer.wantAmount)),
@@ -988,15 +1182,21 @@ const activityView = () => {
     'div.activity',
     h(
       'div.tabs',
-      { role: 'tablist' },
+      { role: 'tablist', style: `--n: ${ACTIVITY_SECTIONS.length}` },
       ACTIVITY_SECTIONS.map((key) =>
         h(
           'button',
-          { role: 'tab', 'aria-selected': String(tab === key), onclick: () => ((state.activityTab = key), render()) },
+          {
+            role: 'tab',
+            'aria-selected': String(tab === key),
+            onclick: () => ((state.activityTab = key), route(), render()),
+          },
           labels[key],
           counts[key] === undefined ? null : h('span.count', String(counts[key])),
         ),
       ),
+      // Kept across renders, so a new `--i` slides it by CSS transition and a poll never moves it.
+      h('i.lens', { 'aria-hidden': 'true', style: `--i: ${ACTIVITY_SECTIONS.indexOf(tab)}` }),
     ),
     h(
       'section.activity-section',
@@ -1342,6 +1542,7 @@ const walletView = () => {
   const w = state.data.wallet
   if (!w) return h('p.muted', 'loading…')
   const pool = w.arkade.pool
+  const btcRail = w.btcRail !== false
   return h(
     'div.wallet-page',
     h(
@@ -1372,41 +1573,45 @@ const walletView = () => {
               'dd.balance-list',
               w.arkade.balanceError ? h('span.muted', w.arkade.balanceError) : balanceRows(w.arkade.balance),
             ),
-            /* assets: begin */
-            ...(w.arkade.balanceError ? [] : assetRowsPair(w.arkade.balance)),
-            /* assets: end */
           ),
         ),
       ),
-      h(
-        'section.panel',
-        h('h2', 'Lightning'),
-        h(
-          'p.wallet-number',
-          w.lightning.error ? 'Unavailable' : sats(w.lightning.balance?.availableSats),
-          w.lightning.error ? null : h('span', ' sat available'),
-        ),
-        w.lightning.error ? h('p.banner', w.lightning.error) : null,
-        h(
-          'dl.kv',
-          h('dt', 'Incoming (sat)'),
-          h('dd', w.lightning.error ? h('span.muted', '—') : sats(w.lightning.balance?.incomingSats)),
-        ),
-      ),
-      h(
-        'section.panel',
-        h('h2', 'Onchain'),
-        h(
-          'p.wallet-number',
-          w.onchain.error ? 'Unavailable' : w.onchain.feeRate,
-          w.onchain.error ? null : h('span', ' sat/vB'),
-        ),
-        h('p.muted', w.onchain.error ?? 'Estimated network fee'),
-      ),
+      btcRail
+        ? h(
+            'section.panel',
+            h('h2', 'Lightning'),
+            h(
+              'p.wallet-number',
+              w.lightning.error ? 'Unavailable' : sats(w.lightning.balance?.availableSats),
+              w.lightning.error ? null : h('span', ' sat available'),
+            ),
+            w.lightning.error ? h('p.banner', w.lightning.error) : null,
+            h(
+              'dl.kv',
+              h('dt', 'Incoming (sat)'),
+              h('dd', w.lightning.error ? h('span.muted', '—') : sats(w.lightning.balance?.incomingSats)),
+            ),
+          )
+        : null,
+      btcRail
+        ? h(
+            'section.panel',
+            h('h2', 'Onchain'),
+            h(
+              'p.wallet-number',
+              w.onchain.error ? 'Unavailable' : w.onchain.feeRate,
+              w.onchain.error ? null : h('span', ' sat/vB'),
+            ),
+            h('p.muted', w.onchain.error ?? 'Estimated network fee'),
+          )
+        : null,
+      /* assets: begin */
+      walletAssets(w),
+      /* assets: end */
     ),
     /* fund sources: the one call into the block above. */
     fundsPanel(),
-    rebalancePanel.render(h),
+    btcRail ? rebalancePanel.render(h) : null,
     h(
       'section.wallet-section',
       // The number that actually constrains throughput: funding pins the coins it
@@ -1461,7 +1666,7 @@ const walletView = () => {
 }
 
 /** Every probe with the host it reached, on the health page. */
-const backendsView = () => {
+const backendsView = (backends) => {
   return h(
     'section.panel',
     h('h2', 'probes'),
@@ -1470,7 +1675,7 @@ const backendsView = () => {
       h('thead', h('tr', h('th', ''), h('th', 'backend'), h('th', 'detail'), h('th', 'target'), h('th', 'checked'))),
       h(
         'tbody',
-        state.data.diagnostics.backends.map((backend) => {
+        backends.map((backend) => {
           const said = backend.ok ? backend.detail : backend.error
           return h(
             'tr',
@@ -1591,6 +1796,25 @@ const legNode = (leg) => liveLeg(leg, assetLabel)
 /** Ticker alone, id on hover: where the leg only names a unit. */
 const legName = (leg) => liveLeg(leg, (asset) => h('span', { title: asset.assetId }, asset.ticker ?? asset.shortId))
 
+/** A unit in plain text (an SVG label, a title): text has no node to refill, so the first landed label repaints. */
+const unitName = (unit) => {
+  if (/^btc$/i.test(unit)) return 'BTC'
+  if (!ASSET_ID.test(unit)) return unit
+  const entry = assetEntry(unit)
+  // Success only: a failed lookup drops its entry, and repainting on that would re-ask in a loop. Never where the
+  // `swaps` listener holds off either; the next render there picks the label up from the cache.
+  if (!entry.label) {
+    entry.repaint ??= entry.ready.then(
+      () => entry.label && !state.dialog && !['pricing', 'settings', 'markets'].includes(state.view) && render(),
+    )
+  }
+  const label = entry.label
+  if (!label?.ticker) return label?.shortId ?? shortId(unit)
+  // A ticker is the issuer's choice, not an identity.
+  const shared = [...assetLabels.values()].some((e) => e.label?.ticker === label.ticker && e.label.assetId !== unit)
+  return shared ? `${label.ticker} ${label.shortId}` : label.ticker
+}
+
 const carrierRfqPriced = () => state.data.markets?.carrier?.rfqPriced === true
 
 /** BESIDE the draft, never on it: `draftFrom` mirrors market COLUMNS, and a non-column there is one a PUT deletes. */
@@ -1611,7 +1835,8 @@ const blankMarket = () => ({
   base: 'BTC',
   quote: '',
   baseDecimals: '8',
-  quoteDecimals: '6',
+  // Left blank for the issuer lookup or the operator: a default the preview cannot catch would misprice silently.
+  quoteDecimals: '',
   feedUrl: '',
   pricePath: '',
   toleranceBps: '10',
@@ -1630,7 +1855,7 @@ const blankMarket = () => ({
   servesRfq: true,
   rfqSellBase: true,
   rfqBuyBase: true,
-  carrierMode: 'inherit',
+  carrierMode: 'priced',
   marketKey: null,
 })
 
@@ -1639,7 +1864,8 @@ const bpsFrom = (value) => (value === null || value === undefined ? '' : String(
 
 /**
  * EVERY editable column, including the ones no field below renders: PUT is a
- * full replace, so a column the draft drops is one that save deletes.
+ * full replace, so a column the draft drops is one that save deletes. Amounts
+ * are held in whole units of their leg, as the form shows them.
  */
 const draftFrom = (market) => ({
   base: market.base ?? 'BTC',
@@ -1650,14 +1876,14 @@ const draftFrom = (market) => ({
   pricePath: market.pricePath,
   toleranceBps: String(market.toleranceBps),
   feeBps: String(market.feeBps),
-  sellBaseFeeFlat: String(market.sellBaseFeeFlat),
-  buyBaseFeeFlat: String(market.buyBaseFeeFlat),
+  sellBaseFeeFlat: toHuman(String(market.sellBaseFeeFlat), market.baseDecimals),
+  buyBaseFeeFlat: toHuman(String(market.buyBaseFeeFlat), market.quoteDecimals),
   sellBaseFeeBps: bpsFrom(market.sellBaseFeeBps),
   buyBaseFeeBps: bpsFrom(market.buyBaseFeeBps),
-  sellBaseMin: market.sellBase?.min ?? '',
-  sellBaseMax: market.sellBase?.max ?? '',
-  buyBaseMin: market.buyBase?.min ?? '',
-  buyBaseMax: market.buyBase?.max ?? '',
+  sellBaseMin: market.sellBase ? toHuman(market.sellBase.min, market.quoteDecimals) : '',
+  sellBaseMax: market.sellBase ? toHuman(market.sellBase.max, market.quoteDecimals) : '',
+  buyBaseMin: market.buyBase ? toHuman(market.buyBase.min, market.baseDecimals) : '',
+  buyBaseMax: market.buyBase ? toHuman(market.buyBase.max, market.baseDecimals) : '',
   enabled: market.enabled,
   symbol: market.symbol ?? '',
   servesOffer: market.servesOffer,
@@ -1671,111 +1897,289 @@ const draftFrom = (market) => ({
 /**
  * A bound is sent only when BOTH halves are filled, because the server rejects
  * a half-stated one — one alone reads as a bound and is not one. Empty on both
- * means the direction inherits the deployment-wide pair.
+ * CLOSES the direction for RFQ; only the maker-offer path reads it as the
+ * deployment-wide pair.
  */
 const draftBounds = (min, max) => (min.trim() === '' && max.trim() === '' ? null : { min: min.trim(), max: max.trim() })
 
-const draftBps = (value) => {
+/** Blank is null: "same as fee" for a per-direction spread, refused for a required integer — never a silent 0. */
+const draftInt = (value) => {
   const trimmed = String(value ?? '').trim()
   if (trimmed === '') return null
-  const n = Number(trimmed)
   // Sent as raw text when invalid, so int() rejects it loudly — NaN would collapse to null, read as "inherit".
-  return Number.isNaN(n) ? trimmed : n
+  return /^\d+$/.test(trimmed) ? Number(trimmed) : trimmed
 }
 
 /**
  * Decimals and bps go as JSON NUMBERS because they are small and the server
  * demands integers; the amount bounds go as STRINGS because they are atomic
  * units and a bigint does not survive JSON.parse.
+ *
+ * Amounts convert here, with the decimals in force NOW: converted as typed,
+ * a later decimals fix would leave the wire 10^n off what the form shows.
  */
-const marketBody = (d) => ({
-  base: d.base,
-  quote: d.quote,
-  baseDecimals: Number(d.baseDecimals),
-  quoteDecimals: Number(d.quoteDecimals),
-  feedUrl: d.feedUrl,
-  pricePath: d.pricePath,
-  toleranceBps: Number(d.toleranceBps),
-  feeBps: Number(d.feeBps),
-  sellBaseFeeFlat: d.sellBaseFeeFlat.trim(),
-  buyBaseFeeFlat: d.buyBaseFeeFlat.trim(),
-  sellBaseFeeBps: draftBps(d.sellBaseFeeBps),
-  buyBaseFeeBps: draftBps(d.buyBaseFeeBps),
-  sellBase: draftBounds(d.sellBaseMin, d.sellBaseMax),
-  buyBase: draftBounds(d.buyBaseMin, d.buyBaseMax),
-  enabled: d.enabled,
-  symbol: String(d.symbol ?? '').trim(),
-  servesOffer: d.servesOffer,
-  servesRfq: d.servesRfq,
-  rfqSellBase: d.rfqSellBase,
-  rfqBuyBase: d.rfqBuyBase,
-  carrierMode: d.carrierMode,
-})
+const marketBody = (d) => {
+  // Raw text when it does not convert: the server refuses it, where a guess would misprice.
+  const atomic = (key, leg) => toAtomic(d[key], d[`${leg}Decimals`]) ?? String(d[key] ?? '').trim()
+  return {
+    base: d.base,
+    quote: d.quote,
+    baseDecimals: draftInt(d.baseDecimals),
+    quoteDecimals: draftInt(d.quoteDecimals),
+    feedUrl: d.feedUrl,
+    pricePath: d.pricePath,
+    toleranceBps: draftInt(d.toleranceBps),
+    feeBps: draftInt(d.feeBps),
+    sellBaseFeeFlat: atomic('sellBaseFeeFlat', 'base') || '0',
+    buyBaseFeeFlat: atomic('buyBaseFeeFlat', 'quote') || '0',
+    sellBaseFeeBps: draftInt(d.sellBaseFeeBps),
+    buyBaseFeeBps: draftInt(d.buyBaseFeeBps),
+    sellBase: draftBounds(atomic('sellBaseMin', 'quote'), atomic('sellBaseMax', 'quote')),
+    buyBase: draftBounds(atomic('buyBaseMin', 'base'), atomic('buyBaseMax', 'base')),
+    enabled: d.enabled,
+    symbol: String(d.symbol ?? '').trim(),
+    servesOffer: d.servesOffer,
+    servesRfq: d.servesRfq,
+    rfqSellBase: d.rfqSellBase,
+    rfqBuyBase: d.rfqBuyBase,
+    carrierMode: d.carrierMode,
+  }
+}
+
+/**
+ * "Add market" naming a pair already stored, or already pending in the draft, opens that market: staging
+ * the blank form under its key would overwrite it. The form's own staged entry is not another market.
+ */
+const adoptSavedPair = () => {
+  if (!marketDraft || marketDraft.marketKey) return false
+  const key = pairKey(marketDraft.base, marketDraft.quote)
+  const row = (state.data.markets?.markets ?? []).find((market) => market.marketKey === key)
+  const pending = state.view === 'pricing' && pricingDraft.markets.has(key) && pricingSelection?.draftKey !== key
+  if (!row && !pending) return false
+  if (state.view !== 'pricing') {
+    openMarketForm({ ...draftFrom(row), adopted: 'saved' })
+    return true
+  }
+  // A fresh form's staged entry is its own scratch; a reopened pending market is not, and stays.
+  const staged = pricingSelection?.adopted === 'pending' ? null : pricingSelection?.draftKey
+  if (staged && staged !== key) {
+    pricingDraft.markets.delete(staged)
+    pricingMarketForms.delete(staged)
+  }
+  marketDraft = null
+  selectPricing({ kind: 'market', key, adopted: row ? 'saved' : 'pending' }, row ? draftFrom(row) : null)
+  return true
+}
+
+/** The preview's question: an amount the client sends, in atomic units, or no `amount` key at all for the ladder. */
+const quoteAsk = () => {
+  const gives = directions(marketDraft).find((side) => side.wire === previewDirection).gives
+  const amount = toAtomic(previewAmounts[previewDirection], marketDraft[`${gives}Decimals`])
+  return { direction: previewDirection, side: 'from', ...(amount ? { amount } : {}) }
+}
 
 const tip = (text) => h('span.tip', { tabindex: '0', role: 'note' }, '?', h('span.bubble', text))
 
 const group = (title) => h('span.group', title)
 
-const LEG_DECIMALS = { base: 'baseDecimals', quote: 'quoteDecimals' }
+/** An input bound to one draft column: it writes and reprices, and never renders, so the caret stays put. */
+const field = (key, attrs, read = (text) => text) =>
+  h('input', {
+    value: String(marketDraft[key] ?? ''),
+    ...attrs,
+    oninput: (e) => (typed(key, read(e.target.value)), schedulePreview()),
+  })
 
-/** Hint nodes for the two leg fields, repainted on every keystroke since decimals feed their warning. */
-const legHints = {}
+/** One grid row. `hidden` rather than absent, so `morph` matches the rows after it to the same nodes. */
+const row = (label, explain, controls, hidden = false) => [
+  h('span.label', { hidden }, label, explain ? tip(explain) : null),
+  h('span.span2', { hidden }, controls),
+]
 
-const paintLegHint = (key) => {
-  const node = legHints[key]
-  const leg = String(marketDraft?.[key] ?? '').trim()
-  if (!node || !marketDraft) return
-  if (!ASSET_ID.test(leg)) return refill(node, 'BTC, or a 68-character asset id')
-  const entry = assetEntry(leg)
-  if (!entry.label) {
-    refill(node, 'looking up the asset…')
-    // A failed lookup is dropped from the cache, so repainting here would ask again at once.
-    return void entry.ready.then(() =>
-      entry.label ? paintLegHint(key) : refill(node, 'asset lookup failed — the id is used as typed'),
-    )
-  }
-  const { ticker, name, decimals } = entry.label
-  const said = Number(marketDraft[LEG_DECIMALS[key]])
-  refill(
-    node,
-    ticker || name ? [ticker, name].filter(Boolean).join(' · ') : 'the indexer has no metadata for this asset',
-    typeof decimals === 'number' ? ` · ${decimals} decimals` : '',
-    typeof decimals === 'number' && decimals !== said
-      ? h(
-          'span.phase.phase-failed',
-          `issuer says ${decimals} decimals, this form says ${marketDraft[LEG_DECIMALS[key]]}`,
-        )
-      : null,
+const draftAssetLeg = () => (marketDraft.marketKey ? assetLeg(marketDraft) : 'quote')
+const twoAssetDraft = () => !isBtcLeg(marketDraft[draftAssetLeg() === 'quote' ? 'base' : 'quote'])
+
+const nameOf = (leg) => {
+  const id = String(marketDraft[leg] ?? '').trim()
+  if (leg !== draftAssetLeg() && isBtcLeg(id)) return 'BTC'
+  const ticker = tickerSymbol(assetLabels.get(id)?.label)
+  if (twoAssetDraft()) return ticker ?? (id ? shortId(id) : 'asset')
+  return (
+    String(marketDraft.symbol ?? '')
+      .trim()
+      .toUpperCase() ||
+    ticker ||
+    'asset'
   )
 }
 
-const legHint = (key) => {
-  if (!(key in LEG_DECIMALS)) return null
-  legHints[key] = h('span.hint')
-  paintLegHint(key)
-  return legHints[key]
+const arrow = (side) => `${nameOf(side.gives)} → ${nameOf(side.receives)}`
+
+const pairName = () =>
+  (draftAssetLeg() === 'base' ? [nameOf('quote'), nameOf('base')] : [nameOf('base'), nameOf('quote')]).join(' ⇄ ')
+
+/** Retried only after a reload: a failure that repainted into a fresh lookup would ask forever. */
+const lookupFailed = new Set()
+
+/** The issuer's labels: undefined while the lookup is out, null when there is no id to ask about or it failed. */
+const issuerLabel = (id) => {
+  if (!ASSET_ID.test(id) || lookupFailed.has(id)) return null
+  const entry = assetEntry(id)
+  if (!entry.label && !entry.hooked) {
+    entry.hooked = true
+    entry.ready.then(() => {
+      if (!entry.label) lookupFailed.add(id)
+      if (!marketDraft || marketDraft[draftAssetLeg()] !== id) return
+      fillFromLookup()
+      schedulePreview()
+    })
+  }
+  return entry.label ?? undefined
 }
 
-const field = (label, key, hint, explain) => [
-  h('span.label', label, explain ? tip(explain) : null),
-  h('input', {
-    'aria-label': label,
-    readonly:
-      state.view === 'pricing' &&
-      state.data.markets?.markets.some((row) => row.marketKey === pricingSelection?.key) &&
-      (key === 'base' || key === 'quote'),
-    value: String(marketDraft[key] ?? ''),
-    // The static hint is the empty field's placeholder; the column beside it is for live feedback only.
-    placeholder: hint,
-    oninput: (e) => (
-      (marketDraft[key] = e.target.value),
-      paintLegHint('base'),
-      paintLegHint('quote'),
-      schedulePreview()
+/** What the operator types is theirs, a cleared box included: no later fill takes it back. */
+const typed = (key, value) => {
+  marketDraft.typed ??= new Set()
+  marketDraft.typed.add(key)
+  marketDraft[key] = value
+}
+
+/** Writes only over blank or over its own last guess, so a value the operator typed is never replaced. */
+const fill = (key, value) => {
+  const filled = (marketDraft.filled ??= {})
+  if (marketDraft.typed?.has(key) || (marketDraft[key] !== '' && marketDraft[key] !== filled[key])) return false
+  filled[key] = value
+  if (marketDraft[key] === value) return false
+  marketDraft[key] = value
+  return true
+}
+
+const symbolsTaken = () =>
+  new Set(
+    (state.data.markets?.markets ?? [])
+      .filter((row) => row.marketKey !== marketDraft.marketKey)
+      .map((row) => row.symbol),
+  )
+
+const offeredSymbol = (id, label) =>
+  ASSET_ID.test(id) ? (configSymbol(state.data.settings?.knobs, id) ?? tickerSymbol(label)) : null
+
+/** A new market only: a saved row's symbol and decimals are the operator's, whatever the issuer says now. */
+const fillFromLookup = () => {
+  if (marketDraft.marketKey) return false
+  const leg = draftAssetLeg()
+  const id = String(marketDraft[leg] ?? '').trim()
+  const label = issuerLabel(id)
+  const offered = twoAssetDraft() ? null : offeredSymbol(id, label)
+  const symbol = fill('symbol', offered && !symbolsTaken().has(offered) ? offered : '')
+  return fill(`${leg}Decimals`, String(issuerDecimals(label) ?? '')) || symbol
+}
+
+const fillLimits = (feed) => {
+  if (!marketDraft || marketDraft.marketKey || twoAssetDraft() || feed?.state !== 'resolved') {
+    return false
+  }
+  const limits = limitDefaults(feed, marketDraft.quoteDecimals)
+  if (!limits) return false
+  const [btcIn, assetIn] = directions(marketDraft)
+  const [asset, btc] = [(atomic) => toHuman(atomic, marketDraft.quoteDecimals), (sats) => toHuman(sats, 8)]
+  return [
+    fill(btcIn.min, asset(limits.asset.min)),
+    fill(btcIn.max, asset(limits.asset.max)),
+    fill(assetIn.min, btc(limits.btc.min)),
+    fill(assetIn.max, btc(limits.btc.max)),
+  ].some(Boolean)
+}
+
+const readFeed = () => {
+  previewFeedFor = feedKey()
+  schedulePreview()
+}
+
+const feedReadout = () => {
+  if (String(marketDraft.feedUrl ?? '').trim() === '') return ''
+  const path = marketDraft.pricePath || derivedPricePath(marketDraft.feedUrl)
+  const reading = path ? `reading ${path}${marketDraft.pricePath ? '' : ' (from the URL)'}` : 'needs a JSON path'
+  const feed = lastFeed?.key === feedKey() ? lastFeed.feed : null
+  const setPath =
+    marketDraft.pathShown || !derivedPricePath(marketDraft.feedUrl)
+      ? null
+      : [
+          ' · ',
+          h('button.link', { onclick: () => ((marketDraft.pathShown = true), schedulePreview()) }, 'set a JSON path'),
+        ]
+  if (feed?.state === 'resolved') {
+    return [
+      h('b', `1 ${nameOf('base')} = ${priceText(feed.mantissa, feed.scale)} ${nameOf('quote')}`),
+      ` · read ${ago(Math.floor(feed.readAt / 1000))} ago · ${reading}`,
+      setPath,
+    ]
+  }
+  return [
+    feed ? `${feed.reason} · ` : '',
+    h('span.faint', reading),
+    readDraftFeed() ? null : [' ', h('button.link', { onclick: readFeed }, 'read price')],
+    setPath,
+  ]
+}
+
+const assetNote = (id, label, issuer, said) => {
+  if (id === '') return 'paste an Arkade asset id'
+  if (!ASSET_ID.test(id)) return 'an asset id is 68 lowercase hex characters'
+  if (label === undefined) return 'looking up the asset…'
+  if (label === null) return 'the asset lookup failed — enter its decimals'
+  const named = [label.name, label.ticker].filter(Boolean).join(' · ')
+  if (issuer === null) return `${named || 'the issuer published no metadata'} — enter its decimals`
+  return [
+    `${named ? `${named} · ` : ''}${issuer} decimals`,
+    said !== null && said !== issuer
+      ? h('span.phase.phase-failed', `issuer says ${issuer}, this form says ${said}`)
+      : '',
+  ]
+}
+
+const limitWarning = (side, digits) => {
+  const [min, max] = [marketDraft[side.min], marketDraft[side.max]].map((value) => String(value ?? '').trim())
+  if (!marketDraft[side.open]) return 'switched off: the client cannot trade this way'
+  if (min === '' && max === '') return 'closed to RFQ until both limits are set'
+  if (min === '' || max === '') return 'needs both limits'
+  if (digits === null) return `set the ${nameOf(side.receives)} decimals to price these`
+  return toAtomic(min, digits) !== null && toAtomic(max, digits) !== null ? '' : `not an amount with ${digits} decimals`
+}
+
+const limitRow = (side) => {
+  const digits = decimalsOf(marketDraft[`${side.receives}Decimals`])
+  const bound = (key, word) =>
+    field(key, { 'aria-label': `${arrow(side)} ${word}`, class: 'amount', inputmode: 'decimal', placeholder: word })
+  return h(
+    'div.limit',
+    h(
+      'label.check',
+      h('input', {
+        type: 'checkbox',
+        'aria-label': `${arrow(side)} open`,
+        checked: marketDraft[side.open],
+        oninput: (e) => ((marketDraft[side.open] = e.target.checked), schedulePreview()),
+      }),
+      ` ${arrow(side)}`,
     ),
-  }),
-  legHint(key) ?? h('span.hint'),
-]
+    h('span.faint', 'client receives'),
+    bound(side.min, 'min'),
+    '–',
+    bound(side.max, 'max'),
+    h('span', nameOf(side.receives)),
+    h('span.note', limitWarning(side, digits)),
+  )
+}
+
+/** Blank goes out as "0": the server refuses an empty flat fee rather than reading it as none. */
+const flatFee = (side) =>
+  h(
+    'span.pair',
+    `${arrow(side)} `,
+    field(side.flat, { 'aria-label': `${arrow(side)} flat fee`, class: 'amount', inputmode: 'decimal' }),
+    ` ${nameOf(side.gives)}`,
+  )
 
 const checkbox = (label, key, hint) =>
   h(
@@ -1789,8 +2193,6 @@ const checkbox = (label, key, hint) =>
     label,
   )
 
-const CARRIER_MODES = ['inherit', 'off', 'priced']
-
 /** The default this market's `inherit` points at. Edited HERE as well as on settings because the pair is
  *  the one save that spans both stores, and the ordered save has nothing to sequence until one exists. */
 const carrierDefaultField = () =>
@@ -1803,18 +2205,6 @@ const carrierDefaultField = () =>
       oninput: (e) => ((carrierDefaultDraft = e.target.checked), schedulePreview()),
     }),
     'price the carrier by default',
-  )
-
-const carrierModeField = () =>
-  h(
-    'label.check.toolbar',
-    { title: 'Whether an RFQ quote prices the carrier in; inherit follows offers.carrierPricing.' },
-    'carrier mode ',
-    h(
-      'select',
-      { onchange: (e) => ((marketDraft.carrierMode = e.target.value), schedulePreview()) },
-      ...CARRIER_MODES.map((mode) => h('option', { value: mode, selected: marketDraft.carrierMode === mode }, mode)),
-    ),
   )
 
 /** The carrier default rides the same request rather than a second one: the ordering this
@@ -1855,12 +2245,17 @@ let previewError = null
 let previewTimer = null
 let previewDirection = 'sell_base'
 let previewSide = 'from'
+/** Whole units, as typed, per direction: each names a different leg. */
+let previewAmounts = { sell_base: '', buy_base: '' }
+let quoteNode = null
 let previewRequest = 0
 let previewInFlight = false
 /** The draft feed the operator asked to read. Never sent unasked: the form would otherwise fetch every typed prefix. */
 let previewFeedFor = null
 const feedKey = () => `${marketDraft.feedUrl}\0${marketDraft.pricePath}`
 const readDraftFeed = () => previewFeedFor === feedKey()
+/** Kept across the null `previewData` every keystroke leaves, so the form's price readout does not blink. */
+let lastFeed = null
 
 // Feed fetches stay bounded by the server's 15s cache; this only decides how soon a fresh read shows.
 const PREVIEW_REFRESH_MS = 5_000
@@ -1870,6 +2265,7 @@ setInterval(() => {
 
 // Assigned only: Task 10 declares `schedulePreview`, a second declaration is a load-time SyntaxError.
 schedulePreview = () => {
+  paintMarketForm()
   if (state.view === 'pricing') {
     syncPricingMarket()
     paintPricingChanges()
@@ -1888,6 +2284,7 @@ schedulePreview = () => {
 const refreshPreview = async () => {
   if ((!marketDraft && !(state.view === 'pricing' && pricingSelection?.kind === 'corridor')) || !previewNode) return
   const request = ++previewRequest
+  const asked = marketDraft ? feedKey() : null
   previewInFlight = true
   try {
     const next = await api('/api/pricing/preview', {
@@ -1899,8 +2296,7 @@ const refreshPreview = async () => {
               target: 'market',
               market: marketBody(marketDraft),
               marketKey: marketDraft.marketKey,
-              direction: previewDirection,
-              side: previewSide,
+              ...quoteAsk(),
               readDraftFeed: readDraftFeed(),
             },
       ),
@@ -1908,6 +2304,9 @@ const refreshPreview = async () => {
     if (request !== previewRequest) return
     previewData = next
     previewError = null
+    if (asked !== null && next?.feed) lastFeed = { key: asked, feed: next.feed }
+    if (fillLimits(next?.feed)) schedulePreview()
+    else paintMarketForm()
   } catch (error) {
     if (request !== previewRequest) return
     previewData = null
@@ -1920,8 +2319,13 @@ const refreshPreview = async () => {
 
 const paintPreview = () => {
   if (!previewNode) return
+  if (quoteNode) {
+    paintQuoteControls()
+    clear(quoteNode)
+    return void quoteNode.appendChild(quoteBody())
+  }
   clear(previewNode)
-  previewNode.appendChild(h('h2', 'preview — what a customer is quoted'))
+  previewNode.appendChild(h('h2', 'preview — what a client is quoted'))
   previewNode.appendChild(previewBody())
 }
 
@@ -1955,49 +2359,82 @@ const priceText = (mantissa, scale) => {
   return text.includes('.') ? text.replace(/\.?0+$/, '') : text
 }
 
-/** The feed's number, stated the way the form defines it: this many quote units buy one whole base unit. */
-const feedLine = (feed) => {
-  if (!feed) return null
-  if (feed.state === 'resolved') {
-    return h(
-      'p.price',
-      '1 ',
-      legName(marketDraft.base),
-      ` = ${priceText(feed.mantissa, feed.scale)} `,
-      legName(marketDraft.quote),
-      h('span.faint', ` · feed read ${ago(Math.floor(feed.readAt / 1000))} ago · live`),
-    )
-  }
-  return h(
-    'p.notice',
-    `feed-unresolved — ${feed.reason} `,
-    readDraftFeed()
-      ? null
-      : h('button.act', { onclick: () => ((previewFeedFor = feedKey()), void refreshPreview()) }, 'read feed now'),
-  )
+/** A preview leg is 'BTC' or an asset id; the market's own symbol names the asset. */
+const amountIn = (amount, decimals, leg) =>
+  `${unit(amount, decimals, '')}${leg === 'BTC' ? 'BTC' : nameOf(leg === marketDraft.base ? 'base' : 'quote')}`
+
+const REFUSED = {
+  amount_out_of_range: 'outside the limits for this direction',
+  fee_consumes_swap: 'the fees would take the whole amount',
+  price_unavailable: 'no usable price',
+  unsupported_pair: 'this pair is not quoted',
 }
 
-const amountIn = (amount, decimals, leg) => [unit(amount, decimals, ''), legName(leg)]
+/** A refused field in the form's words; the reason itself still uses the API's. */
+const fieldName = (key) => {
+  const side = directions(marketDraft).find((s) => [s.bound, s.flat, s.bps].includes(key))
+  if (side) return `${arrow(side)} ${key === side.bound ? 'limits' : key === side.flat ? 'flat fee' : 'fee'}`
+  if (key === 'baseDecimals' || key === 'quoteDecimals') return `${nameOf(key.slice(0, -'Decimals'.length))} decimals`
+  return { feeBps: 'fee', toleranceBps: 'tolerance', feedUrl: 'price feed', pricePath: 'JSON path' }[key] ?? key
+}
 
-const ladderRow = (sample, legs, loss) =>
-  sample.ok
-    ? h(
-        `tr${loss ? '.loss' : ''}`,
-        h('td', amountIn(sample.fromAmount, legs.fromDecimals, legs.from)),
+const carrierText = (sample, legs, carrier) =>
+  legs.from !== 'BTC' && legs.to !== 'BTC'
+    ? `${carrier.sats} sats on each leg`
+    : sample.carrierCharged !== '0'
+      ? `${sats(sample.carrierCharged)} sats, paid by the client`
+      : sample.carrierReturned !== '0'
+        ? `${sats(sample.carrierReturned)} sats paid back, included in what they receive`
+        : legs.from === 'BTC'
+          ? `not charged: we pay the ${carrier.sats} sats`
+          : 'not paid back'
+
+const quoteResult = (side, feed) => {
+  const { samples = [], legs, carrier, breakEven, samplesReason } = previewData
+  if (String(previewAmounts[previewDirection] ?? '').trim() === '') {
+    const closed = samples.length === 0 && samplesReason ? `nothing to price — ${samplesReason}` : null
+    return h('p.muted', closed ?? 'Type what the client sends to see what they receive.')
+  }
+  const asked = quoteAsk().amount
+  if (!asked) return h('p.notice', `not an amount of ${nameOf(side.gives)} at its decimals`)
+  const sample = samples.find((candidate) => candidate.amount === asked)
+  if (!sample) return h('p.notice', 'the server sent no answer for this amount')
+  if (!sample.ok) {
+    const [min, max] = [side.min, side.max].map((key) => String(marketDraft[key] ?? '').trim())
+    return h(
+      'p.notice',
+      h('span.phase.phase-failed', REFUSED[sample.reason] ?? sample.reason),
+      sample.reason === 'amount_out_of_range'
+        ? min && max
+          ? ` — the client may receive ${min}–${max} ${nameOf(side.receives)}`
+          : ' — this direction has no limits, so it is closed'
+        : '',
+    )
+  }
+  const belowBreakEven = breakEven?.kind === 'at' && BigInt(sample.fromAmount) < BigInt(breakEven.amountSats)
+  const flat = sample.flatFee === '0' ? '' : ` + ${amountIn(sample.flatFee, legs.fromDecimals, legs.from)} flat`
+  const fee =
+    sample.spreadFee === '0' && !flat ? 'none' : `${amountIn(sample.spreadFee, legs.toDecimals, legs.to)}${flat}`
+  return h(
+    'table.ladder',
+    h(
+      'tbody',
+      h('tr', h('td', 'client sends'), h('td.num', amountIn(sample.fromAmount, legs.fromDecimals, legs.from))),
+      h(
+        `tr${belowBreakEven ? '.loss' : ''}`,
+        h('td', 'client receives'),
         h('td.num', amountIn(sample.toAmount, legs.toDecimals, legs.to)),
-        h('td.num', amountIn(sample.spreadFee, legs.toDecimals, legs.to)),
-        h('td.num', sample.marginBps === null ? '—' : `${sample.marginBps} bps`),
-      )
-    : h(
-        'tr.refused',
-        h(
-          'td',
-          previewSide === 'from'
-            ? amountIn(sample.amount, legs.fromDecimals, legs.from)
-            : amountIn(sample.amount, legs.toDecimals, legs.to),
-        ),
-        h('td.num', { colspan: 3 }, h('span.phase.phase-failed', sample.reason)),
-      )
+      ),
+      h('tr', h('td', 'fee'), h('td.num', fee, sample.marginBps === null ? '' : ` · ${sample.marginBps} bps`)),
+      h('tr', h('td', 'carrier'), h('td.num', carrierText(sample, legs, carrier))),
+      h(
+        'tr',
+        h('td', 'price used'),
+        h('td.num', `1 ${nameOf('base')} = ${priceText(feed.mantissa, feed.scale)} ${nameOf('quote')}`),
+      ),
+    ),
+  )
+}
 
 const breakEvenBlock = (breakEven) => {
   if (breakEven.kind === 'never') {
@@ -2011,7 +2448,7 @@ const breakEvenBlock = (breakEven) => {
   return h(
     'div.breakeven',
     h('b', `Below ${BigInt(breakEven.amountSats).toLocaleString('en-US')} sats this direction loses money.`),
-    ` The carrier is not priced into the quote, so we pay it out of margin. Turn carrier pricing on and it is` +
+    ` The carrier is not priced into the quote, so we pay it out of margin. Switch the carrier on and it is` +
       ' recovered in full — margin is then flat at every size and there is no loss-making range at all.',
   )
 }
@@ -2026,76 +2463,80 @@ const scopeLine = () =>
       'or a repeated request id — a real quote can still be turned down for any of those.',
   )
 
+const refusedFields = (describe) =>
+  h(
+    'div',
+    h('p.muted', 'nothing is priced while a field is refused:'),
+    previewData.invalid.map((item) => h('p.faint', `${describe(item.key)} — ${item.reason}`)),
+  )
+
+/** A corridor's ladder; a market prices one typed amount instead, in `quoteBody`. */
 const previewBody = () => {
   if (previewError) return h('p.muted', previewError)
   if (!previewData) return h('p.muted', 'pricing…')
-  if (previewData.invalid.length > 0) {
-    return h(
-      'div',
-      feedLine(previewData.feed),
-      h('p.muted', 'nothing is priced while a field is refused:'),
-      previewData.invalid.map((item) => h('p.faint', `${item.key} — ${item.reason}`)),
-    )
-  }
-  if (state.view === 'pricing' && pricingSelection?.kind === 'corridor') return corridorPreviewBody()
-  const feed = previewData.feed ?? { state: 'unresolved', reason: '' }
-  const controls = h(
-    'p.toolbar',
-    segment(
-      [
-        ['sell_base', h('span', 'customer gives ', legName(marketDraft.base))],
-        ['buy_base', h('span', 'customer gives ', legName(marketDraft.quote))],
-      ],
-      previewDirection,
-      (value) => (previewDirection = value),
-    ),
-    segment(
-      [
-        ['from', 'they name what they send'],
-        ['to', 'they name what they get'],
-      ],
-      previewSide,
-      (value) => (previewSide = value),
-    ),
-  )
-  if (feed.state === 'unresolved') {
-    return h('div', controls, feedLine(feed))
-  }
+  return previewData.invalid.length > 0 ? refusedFields((key) => key) : corridorPreviewBody()
+}
 
-  const { legs, samples, samplesReason, breakEven, carrier } = previewData
-  if (samples.length === 0) {
-    const reason = samplesReason ?? 'this direction admits no amount'
-    return h('div', controls, h('p.notice', `nothing to price for this direction — ${reason}`))
+const quoteBody = () => {
+  if (!marketDraft.marketKey && !ASSET_ID.test(String(marketDraft[draftAssetLeg()] ?? '').trim())) {
+    return h('p.muted', 'Paste the asset id to price this market.')
   }
-  const lossUnder = breakEven.kind === 'at' ? BigInt(breakEven.amountSats) : null
-  const belowBreakEven = (sample) => sample.ok && lossUnder !== null && BigInt(sample.fromAmount) < lossUnder
+  if (previewError) return h('p.muted', previewError)
+  if (!previewData) return h('p.muted', 'pricing…')
+  if ((previewData.invalid ?? []).length > 0) return refusedFields(fieldName)
+  const feed = previewData.feed
+  if (feed?.state !== 'resolved') return h('p.notice', `no price yet — ${feed?.reason ?? 'the feed did not answer'}`)
+  // Samples match by atomic amount alone, and 1 BTC and 100 units at 6 decimals are the same number.
+  if (previewData.direction !== previewDirection) return h('p.muted', 'pricing…')
+  const side = directions(marketDraft).find((candidate) => candidate.wire === previewDirection)
   return h(
     'div',
-    controls,
-    feedLine(feed),
-    h(
-      'table.ladder',
-      h(
-        'thead',
-        h('tr', h('th', 'they send'), h('th.num', 'they receive'), h('th.num', 'we keep'), h('th.num', 'margin')),
-      ),
-      h(
-        'tbody',
-        samples.map((sample) => ladderRow(sample, legs, belowBreakEven(sample))),
-      ),
-    ),
-    breakEvenBlock(breakEven),
+    marketDraft[side.open] ? null : h('p.notice', `${arrow(side)} is switched off: the client cannot trade this way.`),
+    quoteResult(side, feed),
+    breakEvenBlock(previewData.breakEven ?? { kind: 'none' }),
     scopeLine(),
+  )
+}
+
+let quoteControlsNode = null
+
+/** Morphed, not rebuilt: the amount box keeps the caret through every repaint. */
+const paintQuoteControls = () => {
+  const sides = directions(marketDraft)
+  const side = sides.find((candidate) => candidate.wire === previewDirection)
+  morphChildren(
+    quoteControlsNode,
     h(
-      'div.feedline',
-      h('span', `carrier ${carrier.sats} sats — ${carrier.priced ? 'priced into the quote' : 'paid out of margin'}`),
-      h('span.faint', 'preview only — nothing is quoted or stored'),
+      'div',
+      h(
+        'p.toolbar',
+        segment(
+          sides.map((candidate) => [candidate.wire, arrow(candidate)]),
+          previewDirection,
+          (value) => (previewDirection = value),
+        ),
+        h('span.faint', 'client sends'),
+        h('input.amount', {
+          'aria-label': 'amount the client sends',
+          inputmode: 'decimal',
+          value: previewAmounts[previewDirection],
+          oninput: (e) => ((previewAmounts[previewDirection] = e.target.value), schedulePreview()),
+        }),
+        h('span', nameOf(side.gives)),
+      ),
     ),
   )
 }
 
 const previewPanel = () => {
-  previewNode = h('section.panel.sticky')
+  quoteControlsNode = marketDraft ? h('div') : null
+  quoteNode = marketDraft ? h('div') : null
+  previewNode = h(
+    'section.panel.sticky',
+    quoteNode ? [h('h2', 'preview — what a client is quoted'), quoteControlsNode, quoteNode] : null,
+  )
+  // Repainted through these references; see `clear`.
+  previewNode.painted = true
   paintPreview()
   schedulePreview()
   return previewNode
@@ -2112,19 +2553,53 @@ const carrierPolicyLine = () => {
 const rfqDirectionLine = () => {
   const row = (state.data.markets?.markets ?? []).find((market) => market.marketKey === marketDraft.marketKey)
   const open = row?.rfqDirections
-  if (!open) return 'not yet served — save the market first'
-  const names = [open.sellBase ? 'customer gives base' : null, open.buyBase ? 'customer gives quote' : null].filter(
-    Boolean,
-  )
+  if (!open) return 'not quoting yet — apply first'
+  const names = directions(marketDraft)
+    .filter((side) => open[side.bound])
+    .map(arrow)
   return names.length === 0 ? 'both closed' : names.join(' + ')
 }
 
-const boundsHint =
-  'Bounds on what we pay out in this direction, not on what the customer sends. Set both to 0 to close this direction while leaving everything else configured.'
+let formArgs = []
 
-const marketForm = (save = saveMarket, close = () => ((marketDraft = null), render()), saveLabel = 'Save') =>
-  h(
-    'section.panel',
+const marketForm = (save = saveMarket, close = () => ((marketDraft = null), render()), saveLabel = 'Save') => {
+  formArgs = [save, close, saveLabel]
+  const saved = Boolean(marketDraft.marketKey)
+  const leg = draftAssetLeg()
+  const assetPair = twoAssetDraft()
+  const id = String(marketDraft[leg] ?? '').trim()
+  const label = issuerLabel(id)
+  const issuer = issuerDecimals(label)
+  const sides = directions(marketDraft)
+  const [btcIn, assetIn] = sides
+  const offered = assetPair ? null : offeredSymbol(id, label)
+  const taken = offered !== null && symbolsTaken().has(offered)
+  const savedSymbol = (state.data.markets?.markets ?? []).find((row) => row.marketKey === marketDraft.marketKey)?.symbol
+  // From what was saved or offered, never from the typed value, so the box being typed into stays shown.
+  const askSymbol = saved
+    ? !savedSymbol
+    : assetPair || (ASSET_ID.test(id) && label !== undefined && (offered === null || taken))
+  const symbol = String(marketDraft.symbol ?? '')
+    .trim()
+    .toUpperCase()
+  const source =
+    !symbol || (saved && symbol === savedSymbol)
+      ? ''
+      : symbol === configSymbol(state.data.settings?.knobs, id)
+        ? 'from the config'
+        : symbol === tickerSymbol(label)
+          ? "the issuer's ticker"
+          : 'set under Advanced'
+  const sats = state.data.markets?.carrier?.sats ?? '?'
+  const charged = carrierCharged(marketDraft.carrierMode, carrierDefaultDraft)
+  const feedUrl = String(marketDraft.feedUrl ?? '').trim()
+  // A path, typed or saved, keeps its row for this draft: hidden as it is cleared, the row would take the caret.
+  // A URL alone does not: every URL being typed starts out underivable.
+  if (marketDraft.pricePath !== '' || marketDraft.typed?.has('pricePath')) marketDraft.pathShown = true
+  const showPath = marketDraft.pathShown === true || (feedUrl !== '' && !derivedPricePath(feedUrl))
+  const adopted = state.view === 'pricing' ? pricingSelection?.adopted : marketDraft.adopted
+  return h(
+    'section.panel.market-form',
     // Said here as well as in the notice above the table, which is read after the save.
     h(
       'h2',
@@ -2133,148 +2608,278 @@ const marketForm = (save = saveMarket, close = () => ((marketDraft = null), rend
           'Tightening the price, tolerance or bounds also re-judges maker offers already recorded as fillable: ' +
           'they are refused rather than filled at the old terms, and the maker is not told why their offer went unfilled.',
       },
-      'market',
+      saved ? `${pairName()} market` : 'Add market',
     ),
-    // The key is derived from the legs, so re-submitting a pair edits it. Said
-    // out loud because there is no id field to make that obvious.
-    h('p.faint', 'A pair may be configured once. Submitting one that exists edits it.'),
+    h(
+      'p.notice',
+      { hidden: !adopted },
+      adopted === 'pending'
+        ? `${pairName()} is already in your pending changes — editing it.`
+        : `${pairName()} already exists — editing it.`,
+    ),
     h(
       'div.form-grid',
-      group('identity'),
-      field(
-        'base',
-        'base',
-        'BTC, or a 68-character asset id',
-        'Which asset the price is quoted per. Type BTC for the bitcoin side, or paste a 68-character asset id.',
+      row(
+        assetPair ? 'Quote asset' : 'Asset',
+        'The asset name, ticker and decimals come from issuer metadata. To trade against a second asset, set its ID under Advanced.',
+        [
+          h('input', {
+            'aria-label': 'asset id',
+            value: id,
+            readonly: saved,
+            placeholder: '68-character asset id',
+            oninput: (e) => {
+              marketDraft[leg] = e.target.value.trim()
+              if (adoptSavedPair()) return
+              fillFromLookup()
+              schedulePreview()
+            },
+          }),
+          h('span.note', assetNote(id, label, issuer, decimalsOf(marketDraft[`${leg}Decimals`]))),
+        ],
       ),
-      field(
-        'quote',
-        'quote',
-        'BTC, or a 68-character asset id',
-        "The other side of the pair. The feed's number means: this many quote units buy one whole base unit.",
+      row(
+        'Decimals',
+        null,
+        [
+          field(
+            `${leg}Decimals`,
+            { 'aria-label': `${nameOf(leg)} decimals`, class: 'short', inputmode: 'numeric' },
+            (text) => text.trim(),
+          ),
+          h('span.note', 'nothing to check it against: confirm it with whoever issued the asset'),
+        ],
+        !(ASSET_ID.test(id) && label !== undefined && issuer === null),
       ),
-      field(
-        'symbol',
-        'symbol',
-        'the label — USDA',
-        'The short name this market trades under, and its label under assets in the config. Required to serve RFQ; an offer-only market may leave it blank.',
-      ),
-      group('how it is priced'),
-      field(
-        'base decimals',
-        'baseDecimals',
-        undefined,
-        "How many digits this side's smallest unit has. Bitcoin is 8. Most stablecoins are 6. A wrong number here misprices by a factor of ten rather than failing.",
-      ),
-      field(
-        'quote decimals',
-        'quoteDecimals',
-        undefined,
-        "How many digits this side's smallest unit has. Bitcoin is 8. Most stablecoins are 6. A wrong number here misprices by a factor of ten rather than failing.",
-      ),
-      field(
-        'feed url',
-        'feedUrl',
-        'fetched and checked before this is stored',
-        'Where the price comes from. We fetch it and check it before saving, so a URL we cannot read is never stored.',
-      ),
-      field(
-        'price path',
-        'pricePath',
-        'like /data/price; blank works for a known provider',
-        "Where in the feed's reply the price sits, written like a folder path — /data/amount. Leave blank for a provider we already know.",
-      ),
-      group('what we charge'),
-      field(
-        'tolerance bps',
-        'toleranceBps',
-        'how far a named price may differ from the feed; under 10000',
-        "How far a customer's own price may sit from the feed before we turn their offer down. Only used when the customer names the price.",
-      ),
-      field(
-        'fee bps',
-        'feeBps',
-        'our cut of the trade, in bps; under 10000',
-        'Our margin, taken out of what the customer receives. 50 bps is half of one percent. Leave the two boxes below blank to charge it both ways.',
-      ),
-      field(
-        '↳ selling base',
-        'sellBaseFeeBps',
-        'blank inherits fee bps',
-        'Our margin when the customer hands us the base asset. Blank means use the box above.',
-      ),
-      field(
-        '↳ buying base',
-        'buyBaseFeeBps',
-        'blank inherits fee bps',
-        'Our margin when the customer hands us the quote asset. Blank means use the box above.',
-      ),
-      field(
-        'sell-base flat fee',
-        'sellBaseFeeFlat',
-        'smallest unit of the base asset, taken off the top; 330 covers the carrier when base is BTC',
-        'A fixed amount taken off the top before the margin, in the smallest unit of whatever the customer sends. For a cost that does not grow with the trade.',
-      ),
-      field(
-        'buy-base flat fee',
-        'buyBaseFeeFlat',
-        'smallest unit of the quote asset, taken off the top',
-        "The same, going the other way, in the other side's smallest unit.",
-      ),
-      group('limits'),
-      field('sell-base min', 'sellBaseMin', 'smallest units of what we pay out; blank inherits', boundsHint),
-      field('sell-base max', 'sellBaseMax', '0 closes this direction', boundsHint),
-      field('buy-base min', 'buyBaseMin', undefined, boundsHint),
-      field('buy-base max', 'buyBaseMax', undefined, boundsHint),
-      h(
-        'span.label',
-        'enabled',
-        tip(
-          'A switched-off market is served by nothing. It stays set up, so turning it back on does not mean retyping a 68-character asset id.',
+      row('Symbol', 'The short name quotes and the config use for this market. No two markets may share one.', [
+        h(
+          'span',
+          { hidden: askSymbol },
+          symbol || h('span.faint', ASSET_ID.test(id) ? 'looking up…' : 'follows the asset'),
+          source ? h('span.faint', ` · ${source}`) : null,
         ),
-      ),
-      h(
-        'span.span2',
-        h('input', {
-          type: 'checkbox',
-          ...(marketDraft.enabled ? { checked: true } : {}),
-          oninput: (e) => ((marketDraft.enabled = e.target.checked), schedulePreview()),
-        }),
-        ' ',
-        h('span.faint', 'a disabled market is served by neither path'),
-      ),
-      group('carrier sats'),
-      h(
-        'span.label',
-        'deployment default',
-        tip(
-          'An asset never moves alone — it rides on a small amount of bitcoin called the carrier, and with this ' +
-            'switched off we pay for it ourselves on every asset we send. Each market may override it below.',
+        field('symbol', { hidden: !askSymbol, 'aria-label': 'symbol', class: 'short', placeholder: offered ?? '' }),
+        h(
+          'span.note',
+          taken
+            ? `${offered} already names another market — choose another`
+            : askSymbol && !symbol
+              ? 'required to answer RFQ quotes: 1–12 letters or digits'
+              : '',
         ),
+      ]),
+      row(
+        'Fee',
+        'Our margin, taken out of what the client receives: 50 bps is half of one percent. Advanced can set each direction apart.',
+        [
+          field('feeBps', { 'aria-label': 'fee bps', class: 'short', inputmode: 'numeric' }),
+          ' bps ',
+          h('span.faint', '0 = free'),
+          h(
+            'span.note',
+            sides
+              .filter((side) => String(marketDraft[side.bps] ?? '').trim() !== '')
+              .map((side) => `${arrow(side)} charges ${marketDraft[side.bps]} bps, set under Advanced. `),
+          ),
+        ],
       ),
-      h('span.span2', h('span.muted', carrierPolicyLine())),
-      h(
-        'span.label',
-        'RFQ directions live',
-        tip(
-          'What the running process is open on right now. The boxes below set this, but a direction can also be ' +
-            'closed by the enabled flag of its corridor in the config without touching the market.',
-        ),
+      row(
+        'Carrier',
+        'An asset never moves alone — it rides on a small amount of bitcoin called the carrier, and with this ' +
+          'switched off we pay for it ourselves on every asset we send.',
+        [
+          h(
+            'label.check',
+            h('input', {
+              type: 'checkbox',
+              'aria-label': 'the client pays the carrier',
+              checked: charged,
+              oninput: (e) => ((marketDraft.carrierMode = carrierModeFor(e.target.checked)), schedulePreview()),
+            }),
+            ' the client pays it',
+          ),
+          h(
+            'span.note',
+            charged
+              ? `Each asset rides on ${sats} sats: the client pays them on ${arrow(btcIn)} and gets them back on ${arrow(assetIn)}.`
+              : `We pay the ${sats} sats on every ${arrow(btcIn)} swap.`,
+            marketDraft.carrierMode === 'inherit' ? ' Following the deployment default (Advanced).' : '',
+          ),
+        ],
+        assetPair,
       ),
-      h('span.span2', h('span.muted', rfqDirectionLine())),
+      row(
+        'Price feed',
+        `Where the price comes from: a URL answering JSON with the price of one ${nameOf('base')} in ` +
+          `${nameOf('quote')}. It is read when you leave the box, and again when you apply.`,
+        [
+          field(
+            'feedUrl',
+            {
+              'aria-label': 'price feed url',
+              placeholder: 'https://…',
+              onchange: readFeed,
+              onpaste: () => setTimeout(readFeed),
+            },
+            (text) => text.trim(),
+          ),
+          h('span.note', feedReadout()),
+        ],
+      ),
+      row(
+        'JSON path',
+        "Where the price sits in the feed's reply, as a JSON pointer such as /data/amount. Binance and CoinGecko URLs need none.",
+        [
+          field('pricePath', { 'aria-label': 'json path', placeholder: '/data/amount', onchange: readFeed }, (text) =>
+            text.trim(),
+          ),
+        ],
+        !showPath,
+      ),
+      row(
+        'Limits',
+        'Bounds on what the client receives per swap, each way. A direction without both is closed to RFQ quotes, ' +
+          "even switched on. Live now is what the running process quotes; the config's corridor flags only seeded these switches once.",
+        [sides.map(limitRow), h('span.note', `live now: ${rfqDirectionLine()}`)],
+      ),
     ),
-    checkbox(
-      'serves offer',
-      'servesOffer',
-      'takes maker offer packets — live on a running offer path; starting a missing path needs a restart',
+    h(
+      'details.advanced',
+      h('summary', 'Advanced'),
+      h(
+        'div.form-grid',
+        group('decimals and symbol'),
+        row(
+          'Base asset ID',
+          'Leave BTC here for a bitcoin market. Enter an Arkade asset ID to trade two assets.',
+          [
+            h('input', {
+              'aria-label': 'base asset id',
+              value: marketDraft.base,
+              readonly: saved,
+              oninput: (e) => {
+                const id = e.target.value.trim()
+                if (id !== marketDraft.base) marketDraft.baseDecimals = isBtcLeg(id) ? '8' : ''
+                if (isBtcLeg(id) !== isBtcLeg(marketDraft.base)) {
+                  for (const { min, max } of sides) {
+                    for (const key of [min, max]) {
+                      if (marketDraft.filled?.[key] === marketDraft[key] && !marketDraft.typed?.has(key)) {
+                        marketDraft[key] = ''
+                      }
+                    }
+                  }
+                }
+                marketDraft.base = id
+                if (ASSET_ID.test(String(marketDraft.quote ?? '').trim()) && adoptSavedPair()) return
+                fillFromLookup()
+                schedulePreview()
+              },
+            }),
+          ],
+          saved && !assetPair,
+        ),
+        row(
+          'Decimals',
+          "Digits after the point in each leg's smallest unit; bitcoin has 8. A wrong value misprices by a power of " +
+            'ten — 100× for 6 against 8 — and the preview cannot show it, because it divides by the same digits.',
+          ['base', 'quote'].map((key) =>
+            h(
+              'span.pair',
+              field(
+                `${key}Decimals`,
+                { 'aria-label': `${nameOf(key)} decimals`, class: 'short', inputmode: 'numeric' },
+                (text) => text.trim(),
+              ),
+              ` ${nameOf(key)} `,
+            ),
+          ),
+        ),
+        row(
+          'Symbol',
+          'Replaces the symbol the config or the issuer offered.',
+          [field('symbol', { 'aria-label': 'symbol override', class: 'short' })],
+          askSymbol,
+        ),
+        group('what we charge'),
+        row(
+          'Fee per direction',
+          'Our margin for one direction only, in bps. Blank uses the fee above.',
+          sides.map((side) =>
+            h(
+              'span.pair',
+              `${arrow(side)} `,
+              field(side.bps, {
+                'aria-label': `${arrow(side)} fee bps`,
+                class: 'short',
+                inputmode: 'numeric',
+                placeholder: String(marketDraft.feeBps || 0),
+              }),
+              ' bps ',
+            ),
+          ),
+        ),
+        row(
+          'Flat fee',
+          'A fixed amount taken from what the client sends, before the margin.' +
+            (assetPair ? '' : ` With the carrier off, ${toHuman(sats, 8)} BTC on ${arrow(btcIn)} covers it.`),
+          sides.map(flatFee),
+        ),
+        row(
+          'Tolerance',
+          "How far a maker's own price may sit from the feed before we refuse the offer. RFQ quotes never read it.",
+          [
+            field('toleranceBps', { 'aria-label': 'tolerance bps', class: 'short', inputmode: 'numeric' }),
+            ' bps ',
+            h('span.faint', 'maker offers only'),
+          ],
+        ),
+        group('serving'),
+        row('Serves', null, [
+          checkbox('answer RFQ quotes', 'servesRfq', 'answers RFQ quote requests — live'),
+          checkbox(
+            'also serve maker offers',
+            'servesOffer',
+            'takes maker offer packets — live on a running offer path; starting a missing path needs a restart',
+          ),
+          checkbox(
+            'market on',
+            'enabled',
+            'A switched-off market is served by nothing. It stays set up, so turning it back on does not mean retyping the asset id.',
+          ),
+        ]),
+        row(
+          'Carrier',
+          null,
+          [
+            h(
+              'label.check.toolbar',
+              h('input', {
+                type: 'checkbox',
+                'aria-label': 'follow the deployment default',
+                checked: marketDraft.carrierMode === 'inherit',
+                oninput: (e) => (
+                  (marketDraft.carrierMode = e.target.checked ? 'inherit' : carrierModeFor(carrierDefaultDraft)),
+                  schedulePreview()
+                ),
+              }),
+              'follow the deployment default',
+            ),
+            h('span.note', `deployment default: ${carrierPolicyLine()}`),
+            state.view === 'pricing' ? null : carrierDefaultField(),
+          ],
+          assetPair,
+        ),
+      ),
     ),
-    checkbox('serves rfq', 'servesRfq', 'answers RFQ quote requests — live'),
-    checkbox('rfq sell base', 'rfqSellBase', 'open, per direction; false is CLOSED'),
-    checkbox('rfq buy base', 'rfqBuyBase'),
-    carrierModeField(),
-    state.view === 'pricing' ? null : carrierDefaultField(),
     h('p.toolbar', h('button.act', { onclick: save }, saveLabel), h('button.act', { onclick: close }, 'Close editor')),
   )
+}
+
+/** Patched in place, as the status bar is: a held, painted form would have `render()` replace every input in it. */
+const paintMarketForm = () => {
+  const live = marketDraft && document.querySelector('section.market-form')
+  if (live) morph(live, marketForm(...formArgs))
+}
 
 const NOTHING_TITLE =
   'No path fills this market. RFQ follows an enabled row with serves_rfq, a symbol and a bound; ' +
@@ -2381,26 +2986,12 @@ const BTC_CORRIDORS = [
 
 const pricingKnobs = () => state.data.settings?.knobs ?? []
 const pricingOverrides = () => pricingDraft.previewOverrides(pricingKnobs())
-const pricingMarketKey = (body) =>
-  [body.base, body.quote]
-    .map(
-      (leg) =>
-        `arkade:${
-          String(leg ?? '')
-            .trim()
-            .toUpperCase() === 'BTC' || !String(leg ?? '').trim()
-            ? 'btc'
-            : String(leg).trim()
-        }`,
-    )
-    .sort()
-    .join('/')
 
 const syncPricingMarket = () => {
   if (!marketDraft || pricingDraft.busy || pricingSelection?.kind !== 'market') return
   const body = marketBody(marketDraft)
   const stored = state.data.markets.markets.some((row) => row.marketKey === pricingSelection.key)
-  const key = stored ? pricingSelection.key : pricingMarketKey(body)
+  const key = stored ? pricingSelection.key : pairKey(body.base, body.quote)
   if (JSON.stringify(body) === pricingOriginal) {
     const stagedKey = pricingSelection.draftKey ?? key
     pricingDraft.markets.delete(stagedKey)
@@ -2423,7 +3014,7 @@ const stagePricingOverride = (key, value) => {
   else pricingDraft.stageOverride(key, value)
 }
 
-const selectPricing = (selection, draft = null) => {
+const selectPricing = (selection, draft = null, push = true) => {
   syncPricingMarket()
   previewRequest++
   previewData = null
@@ -2436,6 +3027,7 @@ const selectPricing = (selection, draft = null) => {
     marketDraft = { ...(pricingMarketForms.get(selection.key) ?? draft ?? (saved ? draftFrom(saved) : blankMarket())) }
     carrierDefaultDraft = pricingOverrides().ASSET_CARRIER_PRICING === 'true'
   } else marketDraft = null
+  route(push)
   render()
 }
 
@@ -2445,8 +3037,7 @@ const pricingPreviewRequest = () =>
     : {
         target: 'market',
         market: marketBody(marketDraft),
-        direction: previewDirection,
-        side: previewSide,
+        ...quoteAsk(),
         readDraftFeed: readDraftFeed(),
         overrides: { ASSET_CARRIER_PRICING: pricingOverrides().ASSET_CARRIER_PRICING },
       }
@@ -2454,7 +3045,24 @@ const pricingPreviewRequest = () =>
 const applyPricingDraft = async () => {
   syncPricingMarket()
   if (!pricingDraft.size || pricingDraft.busy) return
+  const unbounded = [...pricingDraft.markets.values()].flatMap((body) =>
+    unboundedOpenDirections(body).map((side) => {
+      const twoAssets = !isBtcLeg(body.base) && !isBtcLeg(body.quote)
+      const name = (leg) => (twoAssets ? shortId(body[leg]) : isBtcLeg(body[leg]) ? 'BTC' : body.symbol || 'the asset')
+      return `${name(side.gives)} → ${name(side.receives)}`
+    }),
+  )
+  if (unbounded.length > 0) {
+    pricingOutcome = {
+      message:
+        `Not applied: ${unbounded.join(' and ')} ${unbounded.length === 1 ? 'is' : 'are'} switched on without both ` +
+        'limits, so the market would quote nothing that way. Set both limits, or switch the direction off.',
+      failed: true,
+    }
+    return render()
+  }
   pricingOutcome = null
+  const from = location.hash
   const applying = pricingDraft.apply(api)
   render()
   try {
@@ -2468,6 +3076,8 @@ const applyPricingDraft = async () => {
     }
     marketDraft = null
     pricingSelection = null
+    // A row Back moved to meanwhile is left for `load` to open.
+    if (location.hash === from) route()
     previewRequest++
     await load('pricing')
   }
@@ -2478,6 +3088,7 @@ const discardPricingDraft = () => {
   pricingMarketForms.clear()
   marketDraft = null
   pricingSelection = null
+  route()
   pricingOutcome = null
   previewRequest++
   render()
@@ -2492,9 +3103,11 @@ const removePricingMarket = async (market) => {
   )
     return
   try {
+    const from = location.hash
     await api(`/api/markets/${encodeURIComponent(market.marketKey)}`, { method: 'DELETE' })
     marketDraft = null
     pricingSelection = null
+    if (location.hash === from) route()
     await load('pricing')
   } catch (error) {
     fail(error)
@@ -2563,6 +3176,8 @@ const paintPricingChanges = () => {
 
 const pricingKnobField = (knob, label, explanation) => {
   const value = pricingOverrides()[knob.key] ?? String(knob.value)
+  const configValue =
+    typeof knob.envValue === 'boolean' ? (knob.envValue ? 'On' : 'Off') : knob.envValue?.toLocaleString('en-US')
   const change = (next) => {
     stagePricingOverride(knob.key, next)
     if (knob.key === 'ASSET_CARRIER_PRICING' && marketDraft) {
@@ -2577,15 +3192,23 @@ const pricingKnobField = (knob, label, explanation) => {
       h('input', {
         id: `pricing-${knob.key}`,
         'aria-label': label,
+        'aria-describedby': configValue === undefined ? undefined : `pricing-${knob.key}-config`,
         ...(typeof knob.value === 'boolean'
           ? { type: 'checkbox', checked: value === 'true', onchange: (event) => change(String(event.target.checked)) }
           : { value, inputmode: 'numeric', oninput: (event) => change(event.target.value) }),
         disabled: !knob.editable,
       }),
+    ),
+    h(
+      'div.hint.pricing-meta',
+      configValue === undefined
+        ? null
+        : h('span.pricing-config', { id: `pricing-${knob.key}-config` }, 'Config value ', h('b', configValue)),
       knob.source === 'override'
         ? h(
             'button.act',
             {
+              'aria-label': `Use config for ${label}`,
               onclick: () => {
                 stagePricingOverride(knob.key, null)
                 if (knob.key === 'ASSET_CARRIER_PRICING' && marketDraft) {
@@ -2597,8 +3220,8 @@ const pricingKnobField = (knob, label, explanation) => {
             'Use config',
           )
         : null,
+      h('span', !knob.editable ? 'config file only' : knob.restartRequired ? 'after restart' : 'live after apply'),
     ),
-    h('span.hint', !knob.editable ? 'config file only' : knob.restartRequired ? 'after restart' : 'live after apply'),
   ]
 }
 
@@ -2688,7 +3311,7 @@ const pricingRow = (selected, open, ...cells) =>
 const pricingTable = (overrides, marketRows) =>
   h(
     'tbody',
-    BTC_CORRIDORS.map((corridor) =>
+    (state.data.settings?.btcRail === false ? [] : BTC_CORRIDORS).map((corridor) =>
       pricingRow(
         pricingSelection?.key === corridor.key,
         () => selectPricing({ kind: 'corridor', ...corridor }),
@@ -2703,7 +3326,7 @@ const pricingTable = (overrides, marketRows) =>
         pricingSelection?.key === key,
         () => selectPricing({ kind: 'market', key }, pricingMarketForms.get(key) ?? draftFrom(row)),
         h('td', row.symbol ? h('b', row.symbol, ' ') : null, legNode(row.base), ' / ', legNode(row.quote)),
-        h('td.num', `${row.feeBps} bps`),
+        h('td.num', row.feeBps === null ? '—' : `${row.feeBps} bps`),
         h(
           'td.state',
           row.enabled
@@ -2720,12 +3343,13 @@ const paintPricingTable = () => {
   const next = pricingTable(pricingOverrides(), pricingRows())
   clear(pricingTableNode)
   while (next.firstChild) pricingTableNode.appendChild(next.firstChild)
+  labelCells(pricingTableNode.parentNode)
 }
 
 const pricingView = () => {
   const settings = state.data.settings
   const markets = state.data.markets
-  if (!settings || !markets) return h('p.muted', 'loading pricing…')
+  if (!settings || !markets) return h('p.muted', 'Loading swap settings…')
   const overrides = pricingOverrides()
   const marketRows = pricingRows()
   pricingTableNode = pricingTable(overrides, marketRows)
@@ -2767,6 +3391,16 @@ const pricingView = () => {
         : null,
       h(
         'span.revert',
+        h(
+          'button.act',
+          {
+            title:
+              'The config file this solver booted with, console setting changes and asset markets written in. Each ' +
+              'credential comes out as a <PLACEHOLDER> to fill back in. The rebalance policy stays in the console.',
+            onclick: () => exportConfig(),
+          },
+          'Export config',
+        ),
         revertButton({ scope: 'all' }, 'Revert to config file'),
         saved
           ? revertButton(
@@ -2998,8 +3632,12 @@ const postAd = async () => {
 const healthView = () => {
   const d = state.data.diagnostics
   if (!d) return h('p.muted', 'loading…')
-  const down = d.backends.filter((backend) => !backend.ok).length
-  const short = d.corridors.filter((row) => !row.canHonourMax).length
+  // The API keeps the refused rail probes; with no BTC rail they are answers, not faults.
+  const backends =
+    d.btcRail === false ? d.backends.filter((backend) => !['lightning', 'onchain'].includes(backend.name)) : d.backends
+  const corridors = d.btcRail === false ? [] : d.corridors
+  const down = backends.filter((backend) => !backend.ok).length
+  const short = corridors.filter((row) => !row.canHonourMax).length
   const relayDown = d.relay && !d.relay.connected
   const p = d.publish
   return h(
@@ -3007,8 +3645,8 @@ const healthView = () => {
     d.overridesError ? h('p.banner', d.overridesError) : null,
     h(
       'div.figures',
-      figure('backends down', String(down), `of ${d.backends.length}`, down > 0 ? 'c-loss' : null),
-      figure('short of max', String(short), 'corridors', short > 0 ? 'c-risk' : null),
+      figure('backends down', String(down), `of ${backends.length}`, down > 0 ? 'c-loss' : null),
+      corridors.length > 0 ? figure('short of max', String(short), 'corridors', short > 0 ? 'c-risk' : null) : null,
       figure('relay', d.relay ? (relayDown ? 'down' : 'connected') : '—', null, relayDown ? 'c-loss' : null),
       // Advertising belongs on the health page: "am I publishing?" is part of
       // "is this solver healthy", and the heartbeat says when the next republish falls due.
@@ -3021,41 +3659,54 @@ const healthView = () => {
       ),
       figure('uptime', duration(d.uptimeSeconds), d.mode),
     ),
-    backendsView(),
-    h(
-      'section.panel',
-      h('h2', 'payout headroom'),
-      h(
-        'table',
-        h(
-          'thead',
-          h('tr', h('th', ''), h('th', 'corridor'), h('th', 'rail'), h('th.right', 'available'), h('th.right', 'max')),
-        ),
-        h(
-          'tbody',
-          d.corridors.map((row) =>
+    backendsView(backends),
+    corridors.length === 0
+      ? null
+      : h(
+          'section.panel',
+          h('h2', 'payout headroom'),
+          h(
+            'table',
             h(
-              'tr',
-              h('td', h(`span.dot${row.canHonourMax ? '' : '.down'}`)),
-              h('td', corridorLabel(row.corridor)),
-              h('td.faint', row.payoutRail),
-              h('td.num', row.balanceError ? h('span.sans', row.balanceError) : sats(row.availableSats)),
-              h('td.num.faint', sats(row.advertisedMaxSats)),
+              'thead',
+              h(
+                'tr',
+                h('th', ''),
+                h('th', 'corridor'),
+                h('th', 'rail'),
+                h('th.right', 'available'),
+                h('th.right', 'max'),
+              ),
+            ),
+            h(
+              'tbody',
+              corridors.map((row) =>
+                h(
+                  'tr',
+                  h('td', h(`span.dot${row.canHonourMax ? '' : '.down'}`)),
+                  h('td', corridorLabel(row.corridor)),
+                  h('td.faint', row.payoutRail),
+                  h('td.num', row.balanceError ? h('span.sans', row.balanceError) : sats(row.availableSats)),
+                  h('td.num.faint', sats(row.advertisedMaxSats)),
+                ),
+              ),
             ),
           ),
         ),
-      ),
-    ),
     state.data.discovery ? discoveryView() : null,
   )
 }
 
 /** The swap last asked for. A slower read, or a background re-read of any other, is dropped on arrival. */
 let detailWanted = null
+/** Which read of it counts: a double click, or Back then Forward, leaves two reads of one swap in flight. */
+let detailRead = 0
 /** Where focus returns when the pane closes. */
 let detailOpener = null
 
 const openDetail = async (row, reread = false) => {
+  const read = reread ? detailRead : ++detailRead
+  const current = () => read === detailRead && row.id === detailWanted
   if (!reread) detailWanted = row.id
   try {
     // A result belonging to a DIFFERENT swap is dropped rather than carried
@@ -3064,22 +3715,30 @@ const openDetail = async (row, reread = false) => {
     // an answer about another row, hidden, next to buttons that move money.
     if (state.result && state.result.forSwap && state.result.forSwap !== row.id) state.result = null
     const detail = await api(`/api/swaps/${encodeURIComponent(row.corridor)}/${encodeURIComponent(row.id)}`)
-    if (row.id !== detailWanted || (reread && state.detail?.swap.id !== row.id)) return
+    if (!current() || (reread && state.detail?.swap.id !== row.id)) return
     const opening = !state.detail
     state.detail = detail
+    route()
     render()
     if (opening) {
       detailOpener = document.activeElement
       document.querySelector('.dialog.detail')?.focus()
     }
   } catch (error) {
-    if (!reread) fail(error)
+    if (reread || !current()) return
+    // A dead link falls back to the page, not to the swap that was open before it.
+    detailWanted = null
+    if (state.detail) closeDetail(false)
+    route(false)
+    fail(error)
   }
 }
 
-const closeDetail = () => {
+/** `push` is false when the hash already dropped the swap: writing it back could drop a row not yet loaded. */
+const closeDetail = (push = true) => {
   state.detail = null
   detailWanted = null
+  if (push) route()
   render()
   if (detailOpener?.isConnected) detailOpener.focus()
 }
@@ -3216,6 +3875,7 @@ const ACTION_LABELS = {
   'onchain-claim-now': 'Claim on L1',
   'reclaim-l1-htlc': 'Reclaim L1 HTLC',
   'park-swap': 'Park',
+  'resolve-stuck': 'Resolve',
   'fund-withdraw': 'Send',
   'pool-mint': 'Reshape pool',
   'restart-solver': 'Restart',
@@ -3238,7 +3898,9 @@ const armedButton = (name, d) => {
       class: contrary ? 'contrary' : money ? 'supported' : '',
       title: because ?? undefined,
       onclick: () => {
-        if (name !== 'park-swap') return armDialog(name, { id: d.swap.id }, contrary ? because : null)
+        if (name !== 'park-swap' && name !== 'resolve-stuck') {
+          return armDialog(name, { id: d.swap.id }, contrary ? because : null)
+        }
         // `corridor` because park-swap is offered on EVERY row and now dispatches
         // through the registry: a swap id is unique only within its own store.
         // The reason is typed in the confirmation itself.
@@ -3335,6 +3997,7 @@ const detailDialog = () => {
   // are for. `refunded` deliberately lands in `failed` rather than `done`
   // (see DELIVERED in src/admin/projection.ts), so it keeps them too.
   const delivered = d.swap.phase === 'done'
+  const stuck = d.swap.state === 'stuck'
   const armed = delivered
     ? []
     : [
@@ -3345,6 +4008,9 @@ const detailDialog = () => {
         d.swap.corridor === 'arkade:BTC->onchain:BTC' ? 'onchain-refund-now' : null,
         d.swap.corridor === 'arkade:BTC->onchain:BTC' ? 'onchain-claim-now' : null,
         d.swap.corridor === 'arkade:BTC->onchain:BTC' ? 'reclaim-l1-htlc' : null,
+        stuck && (d.swap.corridor === 'arkade:BTC->lightning:BTC' || d.swap.corridor === 'lightning:BTC->arkade:BTC')
+          ? 'resolve-stuck'
+          : null,
         // Every corridor: a row that cannot progress is not a Lightning-only
         // problem, and this is the only thing that stops the sweep re-driving it.
         'park-swap',
@@ -3363,7 +4029,7 @@ const detailDialog = () => {
           h('h2', { id: 'detail-title' }, `${corridorLabel(d.swap.corridor)} · ${sats(d.swap.amountSats)} sat`),
           h('p.mono.faint', d.swap.id),
         ),
-        h('button.icon', { 'aria-label': 'close', title: 'Close (Esc)', onclick: closeDetail }, '✕'),
+        h('button.icon', { 'aria-label': 'close', title: 'Close (Esc)', onclick: () => closeDetail() }, '✕'),
       ),
       h('p.detail-state', phaseChip(d.swap.phase, d.swap.state), ' ', stateWord(d.swap.state, d.raw)),
       h(
@@ -3611,6 +4277,7 @@ const runAction = async (name, body) => {
 /** A swap action's question names its amount; the rest name what they act on. */
 const CONFIRM_TITLES = {
   'park-swap': 'Park this swap?',
+  'resolve-stuck': 'Resolve this stuck swap?',
   'fund-withdraw': 'Send this withdrawal?',
   'pool-mint': 'Reshape the VTXO pool?',
   'restart-solver': 'Restart the solver?',
@@ -3656,7 +4323,7 @@ const armDialog = async (name, body, override = null, overrideTitle = null) => {
         : definition?.confirmKind?.startsWith('literal:')
           ? definition.confirmKind.slice('literal:'.length)
           : body.id,
-    typed: '', // the reason `park-swap` records on the row; no other action takes typed input
+    typed: '', // the reason `park-swap` and `resolve-stuck` record; no other action takes typed input
     armedAt: performance.now(),
     opener: document.activeElement,
   }
@@ -3678,7 +4345,7 @@ const confirmDialog = () => {
   const d = state.dialog
   if (!d) return null
   if (d.kind === 'revert') return revertDialog(d)
-  const needsReason = d.name === 'park-swap'
+  const needsReason = d.name === 'park-swap' || d.name === 'resolve-stuck'
   return h(
     'div.scrim',
     // Not mid-action: the answer, a failure above all, has to land in this dialog.
@@ -3864,6 +4531,23 @@ const revertButton = (scope, label) => {
   )
 }
 
+/** Read through `api`, not a download link: a failed export must reach the banner, never a file named like a config. */
+const exportConfig = async () => {
+  try {
+    const { document: doc, consoleOnly } = await api('/api/config/export')
+    const href = URL.createObjectURL(new Blob([`${JSON.stringify(doc, null, 2)}\n`], { type: 'application/json' }))
+    h('a', { href, download: 'solver-config.json' }).click()
+    setTimeout(() => URL.revokeObjectURL(href), 60_000)
+    state.banner =
+      consoleOnly.length === 0
+        ? null
+        : `Exported, but these stay in the console: ${consoleOnly.map((c) => `${c.path} (${c.reason})`).join('; ')}.`
+    render()
+  } catch (error) {
+    fail(error)
+  }
+}
+
 const editKnob = (knob) => {
   const next = window.prompt(
     `${knob.path ?? knob.key}\n\nCurrent: ${knob.value}\nTakes effect on restart.`,
@@ -3972,31 +4656,103 @@ const pnlToolbar = () =>
     ),
   )
 
+const nativeAmount = (amount, assetId, decimals) => {
+  const asset = assetId === null ? h('span.muted', 'BTC') : legNode(assetId)
+  let value
+  try {
+    value = BigInt(amount)
+  } catch {
+    return h('span.faint', String(amount), ' ', asset, ' (unreadable amount)')
+  }
+  const hasScale = Number.isSafeInteger(decimals) && decimals >= 0 && decimals <= 36
+  const display = reconAtomic(value < 0n ? -value : value, hasScale ? decimals : 0, 36)
+  return h(
+    'span',
+    value > 0n ? '+' : value < 0n ? '−' : '',
+    display,
+    ' ',
+    asset,
+    hasScale ? null : ' (atomic units; decimals unknown)',
+  )
+}
+
+const nativePnlBreakdown = (components) => {
+  if (!components || components.length === 0) return null
+  return h(
+    'div.faint',
+    'native fee revenue before execution fees: ',
+    components.map((component, index) => [
+      index === 0 ? null : ' / ',
+      component.source === 'input_flat_fee' ? 'input flat fee ' : 'output spread ',
+      nativeAmount(component.amount, component.assetId, component.decimals),
+    ]),
+  )
+}
+
+const nativePnlPanel = (nativePnl) => {
+  if (!nativePnl || nativePnl.assets.length === 0) return null
+  return h(
+    'section.panel',
+    h('h2', 'native P&L by asset'),
+    h(
+      'p.faint',
+      `${nativePnl.recordCount} filled swap${nativePnl.recordCount === 1 ? '' : 's'} with a recorded fee split. ` +
+        'These are gross fee amounts; execution fees are reported separately. ' +
+        'Each amount stays in the asset where it was charged, with no BTC conversion.',
+    ),
+    h(
+      'table',
+      h(
+        'thead',
+        h(
+          'tr',
+          h('th', 'asset'),
+          h('th.right', 'input flat fee'),
+          h('th.right', 'output spread'),
+          h('th.right', 'total'),
+        ),
+      ),
+      h(
+        'tbody',
+        ...nativePnl.assets.map((row) =>
+          h(
+            'tr',
+            h('td', row.assetId === null ? h('span.muted', 'BTC') : legNode(row.assetId)),
+            h('td.right', nativeAmount(row.inputFlatFee, row.assetId, row.decimals)),
+            h('td.right', nativeAmount(row.outputSpread, row.assetId, row.decimals)),
+            h('td.right', h('b', nativeAmount(row.total, row.assetId, row.decimals))),
+          ),
+        ),
+      ),
+    ),
+  )
+}
+
 const pnlFigures = (summary) =>
   h(
     'div.figures',
     figure(
-      'gross, sats',
+      'spread kept, sats',
       signedSats(summary.grossSats),
-      `over ${summary.pricedCount} priced swap${summary.pricedCount === 1 ? '' : 's'}`,
+      `received minus delivered, over ${summary.pricedCount} priced swap${summary.pricedCount === 1 ? '' : 's'}`,
       summary.grossSats < 0 ? 'c-loss' : null,
     ),
-    // Named GROSS margin. Unqualified beside a net figure it reads as the net
-    // one, which is the same misreading the net column guards against.
-    figure('gross margin', bps(summary.marginBps), `on ${sats(summary.volumeSats)} sat volume`),
+    // Named the spread margin. Unqualified beside a net figure it reads as the
+    // net one, which is the same misreading the after-fee column guards against.
+    figure('spread margin', bps(summary.marginBps), `on ${sats(summary.volumeSats)} sat volume`),
     // NET, and only where a rail actually reported what execution cost. Shown
     // beside the gross rather than instead of it, with the covered count on the
     // label: a net figure that silently covers a third of the book, standing
     // where the gross used to, is the one misreading this screen must prevent.
     summary.costedCount > 0
       ? figure(
-          'net, sats',
+          'after reported fees, sats',
           signedSats(summary.netSats),
-          `${bps(summary.netMarginBps)} after ${sats(summary.realizedCostSats)} sat cost · ` +
+          `${bps(summary.netMarginBps)} after ${sats(summary.realizedCostSats)} sat in reported execution fees · ` +
             `${summary.costedCount} of ${summary.pricedCount} priced`,
           summary.netSats !== null && summary.netSats < 0 ? 'c-loss' : null,
         )
-      : figure('net', 'unknown', 'no rail reported an execution cost'),
+      : figure('after reported fees', 'unknown', 'no rail reported an execution fee'),
     // Only rendered when non-zero. A permanent "0 at risk" is a position the
     // eye learns to skip, which is exactly where this number needs to be seen —
     // the same rule the status bar's stuck count follows.
@@ -4022,7 +4778,9 @@ const pnlFigures = (summary) =>
     // Realized but not expressible in sats — an asset-to-asset fill. Shown only
     // when there are any, because on a sats-only deployment it is always zero
     // and a permanent zero teaches the reader to stop looking.
-    summary.unpricedCount > 0 ? figure('unpriced', String(summary.unpricedCount), 'cross-asset, see FX below') : null,
+    summary.unpricedCount > 0
+      ? figure('not in sats', String(summary.unpricedCount), 'native asset P&L is shown separately below')
+      : null,
   )
 
 // The headline caveat stays on screen; the paragraph behind it is one hover away.
@@ -4036,10 +4794,17 @@ const pnlBasis = (coverage) =>
             'total here rather than deducted from it.') +
         ' A corridor whose cost is unreported shows a profit here even where a fee market took more than its spread.',
     },
-    h('b', coverage.basis === 'mixed' ? 'Part net, part gross.' : 'Gross figures.'),
-    ' Unreported execution costs are missing, not deducted.',
+    h('b', coverage.basis === 'mixed' ? 'Some execution fees are included.' : 'Execution fees are not included.'),
+    ' A swap keeps the spread between what it receives and delivers; that spread includes our fee and market margin. ',
+    'Only fees a rail actually reported are deducted. Native asset revenue is never converted into BTC.',
     coverage.unmeasured.length > 0
-      ? h('span', h('br'), h('b', 'Not measured: '), coverage.unmeasured.join(', '), ' — unknown, not zero.')
+      ? h(
+          'span',
+          h('br'),
+          h('b', 'Not measured: '),
+          coverage.unmeasured.map(corridorLabel).join(', '),
+          ' — unknown, not zero.',
+        )
       : null,
     // A corridor that HAS the capability and threw is a fault, not a gap, and
     // someone should go and look. Shown separately from `unmeasured` for that
@@ -4050,7 +4815,7 @@ const pnlBasis = (coverage) =>
           'span',
           h('br'),
           h('b', 'Failed to read: '),
-          coverage.failed.map((entry) => `${entry.corridor} (${entry.reason})`).join('; '),
+          coverage.failed.map((entry) => `${corridorLabel(entry.corridor)} (${entry.reason})`).join('; '),
           ' — these are missing from every total above.',
         )
       : null,
@@ -4059,7 +4824,7 @@ const pnlBasis = (coverage) =>
           'span',
           h('br'),
           h('b', 'Truncated: '),
-          `${coverage.truncated.join(', ')} had more rows than were read; narrow the window.`,
+          `${coverage.truncated.map(corridorLabel).join(', ')} had more rows than were read; narrow the window.`,
         )
       : null,
   )
@@ -4148,12 +4913,12 @@ const corridorTable = (corridors) =>
       h(
         'tr',
         h('th', 'corridor'),
-        h('th.right', 'gross'),
+        h('th.right', 'spread kept'),
         // Each margin sits beside the figure it describes. A single `margin`
-        // column next to `net` reads as the net margin, and it is the gross.
-        h('th.right', 'gross bp'),
-        h('th.right', 'net'),
-        h('th.right', 'net bp'),
+        // column next to the after-fee result would read as that result's margin.
+        h('th.right', 'spread bp'),
+        h('th.right', 'after fees'),
+        h('th.right', 'after-fee bp'),
         h('th.right', 'volume'),
         h('th.right', 'settled'),
         h('th.right', 'failed'),
@@ -4167,7 +4932,12 @@ const corridorTable = (corridors) =>
       ...corridors.map((row) =>
         h(
           'tr',
-          h('td.mono', row.corridor, row.crossAsset ? h('span.faint', ' fx') : null),
+          h(
+            'td.mono',
+            { title: row.corridor },
+            corridorLabel(row.corridor),
+            row.crossAsset ? h('span.faint', ' fx') : null,
+          ),
           h('td.right', row.pricedCount === 0 ? h('span.faint', '—') : signedSats(row.grossSats)),
           h('td.right', bps(row.marginBps)),
           h(
@@ -4285,6 +5055,9 @@ const durationPanel = (bands) =>
  */
 const fxPanel = (leg) => {
   const worst = [...leg.points].sort((a, b) => (a.driftBps ?? 0) - (b.driftBps ?? 0)).slice(0, 5)
+  const name = corridorLabel(leg.leg)
+  const where = corridorLabel(leg.corridor)
+  const on = where === name ? '' : ` on ${where}`
   return h(
     'section.panel',
     h(
@@ -4294,8 +5067,8 @@ const fxPanel = (leg) => {
           'Drift is measured against this window’s volume-weighted mean rate — this solver’s own book. ' +
           'Below the line is a fill that came in worse than its peers.',
       },
-      leg.leg,
-      h('span.faint', ` · ${leg.count} fill${leg.count === 1 ? '' : 's'} on ${leg.corridor}`),
+      name,
+      h('span.faint', ` · ${leg.count} fill${leg.count === 1 ? '' : 's'}${on}`),
     ),
     // The leg-level verdict peer drift cannot give. Coloured only against the
     // solver, and it carries its own denominator: a median over an unstated
@@ -4316,7 +5089,7 @@ const fxPanel = (leg) => {
         ),
     // Named per leg, so N of these are distinguishable in a screen reader's
     // list of figures rather than N repeats of one sentence.
-    decayChart(leg.points, { title: `Rate drift against time to fill, ${leg.leg} on ${leg.corridor}` }),
+    decayChart(leg.points, { title: `Rate drift against time to fill, ${name}${on}` }),
     worst.length === 0
       ? null
       : h(
@@ -4356,6 +5129,500 @@ const fxPanel = (leg) => {
   )
 }
 
+const reconciliationToolbar = () =>
+  h(
+    'div.toolbar',
+    h('span.muted', 'window'),
+    h(
+      'span.seg',
+      { role: 'group', 'aria-label': 'reconciliation window' },
+      ['1h', '6h', '24h', '7d', '30d', '90d'].map((name) =>
+        h(
+          'button',
+          {
+            'aria-pressed': String(state.reconciliation.window === name),
+            onclick: () => {
+              state.reconciliation.window = name
+              load('reconciliation')
+            },
+          },
+          name,
+        ),
+      ),
+    ),
+  )
+
+const reconTime = (at) => (at === null || at === undefined ? h('span.faint', 'unknown') : bucketLabel(at))
+
+const sectionFailure = (data, section) =>
+  (data.coverage.failedSections ?? []).find((failure) => failure.section === section)?.reason ?? null
+
+const reconAtomic = (raw, decimals, maxDecimals = 20) => {
+  try {
+    if (decimals > maxDecimals) return String(raw)
+    const value = BigInt(raw)
+    const scale = 10n ** BigInt(decimals)
+    const whole = value / scale
+    const fraction = String(value % scale)
+      .padStart(decimals, '0')
+      .replace(/0+$/, '')
+    return `${whole.toLocaleString('en-US')}${fraction ? `.${fraction}` : ''}`
+  } catch {
+    return String(raw)
+  }
+}
+
+const reconDelta = (value) => (value === null || value === undefined ? h('span.faint', 'not known') : signedSats(value))
+
+const reconLeg = (leg) => {
+  if (leg.amount === null) return h('span.faint', 'not funded')
+  const unit = leg.assetId === null ? 'sats' : shortId(leg.assetId)
+  const amount =
+    leg.assetId !== null && Number.isSafeInteger(leg.decimals)
+      ? reconAtomic(leg.amount, leg.decimals)
+      : fundAmount(leg.amount)
+  return h('span', amount, ' ', h('span.faint', unit))
+}
+
+const reconFigures = (data) => {
+  const balance = data.balance
+  const summary = data.swaps.summary
+  const checkpointCount = balance.windowCount ?? balance.checkpoints.length
+  const openingPrecedesWindow = balance.observedFrom !== null && balance.observedFrom < data.window.since
+  const historyStartsInWindow = balance.windowFullyCovered === false && !balance.limited && balance.openingSats !== null
+  const checkpointError = sectionFailure(data, 'checkpoints')
+  const swapError = sectionFailure(data, 'swaps')
+  const withdrawalError = sectionFailure(data, 'withdrawals')
+  const unreportedWithdrawals = data.withdrawals.unreportedFeeCount ?? 0
+  return h(
+    'div.figures',
+    figure(
+      'balance change',
+      checkpointError ? 'unknown' : reconDelta(balance.changeSats),
+      checkpointError
+        ? `checkpoint history unavailable: ${checkpointError}`
+        : balance.openingSats === null || balance.closingSats === null
+          ? 'opening or closing checkpoint is incomplete'
+          : `${sats(balance.openingSats)} to ${sats(balance.closingSats)} sat` +
+            (balance.limited ? `; oldest of the latest ${balance.limit} checkpoints, not the window start` : '') +
+            (openingPrecedesWindow ? '; opening checkpoint predates this window' : '') +
+            (historyStartsInWindow ? '; checkpoint history starts after this window began' : ''),
+      balance.changeSats !== null && balance.changeSats < 0 ? 'c-loss' : null,
+    ),
+    figure(
+      'closing balance',
+      checkpointError || balance.closingSats === null ? 'unknown' : sats(balance.closingSats),
+      checkpointError
+        ? 'checkpoint history unavailable'
+        : balance.observedTo === null
+          ? 'no usable checkpoint in this view'
+          : `${checkpointCount} checkpoint(s) in window; latest ${ago(balance.observedTo)} ago`,
+    ),
+    figure(
+      'swap spread kept',
+      swapError ? 'unknown' : signedSats(summary.grossSats),
+      swapError
+        ? `swap scan unavailable: ${swapError}`
+        : `received minus delivered over ${summary.pricedCount} priced swap(s)`,
+      summary.grossSats < 0 ? 'c-loss' : null,
+    ),
+    figure(
+      'execution fees paid',
+      swapError ? 'unknown' : summary.costedCount === 0 ? 'not reported' : sats(summary.realizedCostSats),
+      swapError
+        ? 'swap scan unavailable'
+        : summary.costedCount === 0
+          ? 'no rail reported an actual fee'
+          : `${summary.costedCount} of ${summary.pricedCount} priced swaps include a fee`,
+    ),
+    figure(
+      'after reported fees',
+      swapError || summary.netSats === null ? 'unknown' : signedSats(summary.netSats),
+      swapError
+        ? 'swap scan unavailable'
+        : summary.netSats === null
+          ? 'spread alone is not net'
+          : `${summary.pricedCount - summary.costedCount} priced swap(s) still have no reported fee`,
+      summary.netSats !== null && summary.netSats < 0 ? 'c-loss' : null,
+    ),
+    figure(
+      'withdrawn',
+      withdrawalError ? 'unknown' : data.withdrawals.sentCount === 0 ? 'none' : sats(data.withdrawals.debitSats),
+      withdrawalError
+        ? `withdrawal journal unavailable: ${withdrawalError}`
+        : data.withdrawals.sentCount === 0
+          ? 'no sent withdrawals; unsettled rows remain listed regardless of window'
+          : `${data.withdrawals.sentCount} sent, including ${sats(data.withdrawals.feeSats)} sat in reported fees` +
+            (unreportedWithdrawals > 0 ? `; ${unreportedWithdrawals} has no reported fee, so this is a minimum` : ''),
+    ),
+    figure(
+      'checkpoint gaps',
+      checkpointError ? 'unknown' : String(balance.gaps.length),
+      checkpointError
+        ? 'checkpoint history unavailable'
+        : balance.gaps.length === 0
+          ? 'cadence is continuous'
+          : 'intervals have no checkpoint',
+      balance.gaps.length > 0 ? 'c-risk' : null,
+    ),
+    figure(
+      'incomplete checkpoints',
+      checkpointError ? 'unknown' : String(balance.incompleteCount),
+      checkpointError
+        ? 'checkpoint history unavailable'
+        : balance.incompleteCount === 0
+          ? 'all samples are usable'
+          : 'a rail could not be read',
+      balance.incompleteCount > 0 ? 'c-risk' : null,
+    ),
+  )
+}
+
+const reconExplanation = (data) =>
+  h(
+    'p.basis',
+    {
+      title:
+        'Balance change is the difference between checkpoint totals. A checkpoint increase is incoming balance, but the checkpoint does not record who sent it. Swap spread is the amount kept before execution fees.',
+    },
+    h('b', 'Read the balance and the swap result together.'),
+    ' Balance change is what the wallet actually held between checkpoints. Swap spread is what each settled swap kept before its execution fee. ',
+    'Those are related, but a balance also moves for deposits, withdrawals, transfers, and funds still in flight. ',
+    'A missing reported fee means unknown, not zero.',
+    data.coverage.unmeasured.length > 0
+      ? h('span', h('br'), h('b', 'Not measured: '), data.coverage.unmeasured.map(corridorLabel).join(', '), '.')
+      : null,
+    data.coverage.failed.length > 0
+      ? h(
+          'span',
+          h('br'),
+          h('b', 'Failed to read: '),
+          data.coverage.failed.map((entry) => `${corridorLabel(entry.corridor)} (${entry.reason})`).join('; '),
+          '.',
+        )
+      : null,
+    (data.coverage.failedSections ?? []).length > 0
+      ? h(
+          'span',
+          h('br'),
+          h('b', 'Unavailable: '),
+          data.coverage.failedSections.map((failure) => `${failure.section} (${failure.reason})`).join('; '),
+          '.',
+        )
+      : null,
+  )
+
+const checkpointRow = (checkpoint, baselineAt, btcRail) =>
+  h(
+    'tr',
+    h(
+      'td',
+      h('span', reconTime(checkpoint.at)),
+      checkpoint.at === baselineAt ? h('span.faint', ' baseline') : null,
+      checkpoint.gap ? h('span.at-risk', ' gap') : null,
+    ),
+    h('td.right', checkpoint.totalSats === null ? h('span.faint', 'not usable') : sats(checkpoint.totalSats)),
+    h('td.right', reconDelta(checkpoint.deltaSats)),
+    h('td.right', reconDelta(checkpoint.arkadeDeltaSats)),
+    btcRail ? h('td.right', reconDelta(checkpoint.lightningDeltaSats)) : null,
+    btcRail ? h('td.right', reconDelta(checkpoint.onchainDeltaSats)) : null,
+    h(
+      'td',
+      checkpoint.gap
+        ? h('span.at-risk', `${duration(checkpoint.gapSeconds)} without a checkpoint`)
+        : checkpoint.complete
+          ? checkpoint.deltaSats === null
+            ? h('span.faint', checkpoint.at === baselineAt ? 'baseline' : 'change unknown')
+            : h('span.muted', 'ok')
+          : h('span.at-risk', 'incomplete'),
+      checkpoint.errors && Object.keys(checkpoint.errors).length > 0
+        ? h(
+            'div.faint',
+            Object.entries(checkpoint.errors)
+              .map(([rail, reason]) => `${rail}: ${reason}`)
+              .join('; '),
+          )
+        : null,
+    ),
+  )
+
+const checkpointTable = (data) => {
+  const failure = sectionFailure(data, 'checkpoints')
+  if (failure) return h('p.banner', `Checkpoint history unavailable: ${failure}`)
+  const rows = [...data.balance.checkpoints].reverse()
+  const baselineAt = data.balance.checkpoints[0]?.at ?? null
+  const btcRail = data.btcRail !== false
+  const table = (subset) =>
+    h(
+      'table',
+      h(
+        'thead',
+        h(
+          'tr',
+          h('th', 'checked'),
+          h('th.right', 'total sat'),
+          h('th.right', 'change'),
+          h('th.right', 'Arkade'),
+          btcRail ? h('th.right', 'Lightning') : null,
+          btcRail ? h('th.right', 'Bitcoin') : null,
+          h('th', 'status'),
+        ),
+      ),
+      h('tbody', ...subset.map((checkpoint) => checkpointRow(checkpoint, baselineAt, btcRail))),
+    )
+  if (rows.length === 0) return h('p.muted', 'No checkpoints exist for this deployment in the selected window.')
+  const recent = rows.slice(0, 120)
+  return h(
+    'div',
+    table(recent),
+    rows.length > recent.length
+      ? h(
+          'details',
+          h('summary', `${rows.length - recent.length} earlier checkpoint(s)`),
+          table(rows.slice(recent.length)),
+        )
+      : null,
+  )
+}
+
+const checkpointGapPanel = (data) =>
+  h(
+    'section.panel',
+    h('h2', 'Checkpoint gaps'),
+    sectionFailure(data, 'checkpoints')
+      ? h('p.banner', `Checkpoint history unavailable: ${sectionFailure(data, 'checkpoints')}`)
+      : data.balance.gaps.length === 0
+        ? h('p.muted', 'No gap longer than two checkpoint intervals in this view.')
+        : h(
+            'table',
+            h('thead', h('tr', h('th', 'from'), h('th', 'to'), h('th.right', 'gap'))),
+            h(
+              'tbody',
+              data.balance.gaps.map((gap) =>
+                h(
+                  'tr',
+                  h('td', reconTime(gap.from)),
+                  h('td', reconTime(gap.to)),
+                  h('td.right', h('span.at-risk', duration(gap.seconds))),
+                ),
+              ),
+            ),
+          ),
+  )
+
+const incomingTable = (data) => {
+  const failure = sectionFailure(data, 'checkpoints')
+  if (failure) return h('p.banner', `Checkpoint history unavailable: ${failure}`)
+  const rows = [...data.balance.incoming].reverse()
+  if (rows.length === 0) return h('p.muted', 'No checkpoint increases in this view.')
+  const btcRail = data.btcRail !== false
+  return h(
+    'table',
+    h(
+      'thead',
+      h(
+        'tr',
+        h('th', 'when'),
+        h('th.right', 'increase'),
+        h('th.right', 'Arkade'),
+        btcRail ? h('th.right', 'Lightning') : null,
+        btcRail ? h('th.right', 'Bitcoin') : null,
+        h('th', 'source'),
+      ),
+    ),
+    h(
+      'tbody',
+      rows.map((row) =>
+        h(
+          'tr',
+          h('td', reconTime(row.at)),
+          h('td.right', signedSats(row.amountSats)),
+          h('td.right', reconDelta(row.arkadeSats)),
+          btcRail ? h('td.right', reconDelta(row.lightningSats)) : null,
+          btcRail ? h('td.right', reconDelta(row.onchainSats)) : null,
+          h('td.faint', 'checkpoint increase, sender not journaled'),
+        ),
+      ),
+    ),
+  )
+}
+
+const withdrawalTable = (data) => {
+  const failure = sectionFailure(data, 'withdrawals')
+  if (failure) return h('p.banner', `Withdrawal journal unavailable: ${failure}`)
+  if (data.withdrawals.records.length === 0)
+    return h('p.muted', 'No operator withdrawals in this window or awaiting settlement.')
+  return h(
+    'table',
+    h(
+      'thead',
+      h(
+        'tr',
+        h('th', 'when'),
+        h('th', 'source'),
+        h('th', 'destination'),
+        h('th.right', 'amount'),
+        h('th.right', 'fee'),
+        h('th.right', 'total debit'),
+        h('th', 'state'),
+      ),
+    ),
+    h(
+      'tbody',
+      data.withdrawals.records
+        .slice()
+        .reverse()
+        .map((row) =>
+          h(
+            'tr',
+            h('td', reconTime(row.createdAt)),
+            h('td.muted', row.source),
+            h('td', { title: row.address }, h('span.clip', row.address)),
+            h('td.right', sats(row.amountSats)),
+            h('td.right', row.feeSats === null ? h('span.faint', 'not reported') : sats(row.feeSats)),
+            h('td.right', row.debitSats === null ? h('span.faint', 'unknown') : sats(row.debitSats)),
+            h('td', row.state),
+          ),
+        ),
+    ),
+  )
+}
+
+const rebalanceTable = (data) => {
+  const failure = sectionFailure(data, 'rebalances')
+  if (failure) return h('p.banner', `Rebalance journal unavailable: ${failure}`)
+  if (data.rebalances.records.length === 0) return h('p.muted', 'No rebalances in this view.')
+  return h(
+    'table',
+    h(
+      'thead',
+      h(
+        'tr',
+        h('th', 'when'),
+        h('th', 'into pool'),
+        h('th', 'route'),
+        h('th.right', 'debit'),
+        h('th.right', 'fee'),
+        h('th.right', 'credited'),
+        h('th', 'state'),
+      ),
+    ),
+    h(
+      'tbody',
+      data.rebalances.records
+        .slice()
+        .reverse()
+        .map((row) =>
+          h(
+            'tr',
+            h('td', reconTime(row.at)),
+            h('td.muted', row.poolId),
+            h('td', row.kind),
+            h('td.right', sats(row.debitSats)),
+            h('td.right', row.feeSats === null ? h('span.faint', 'not reported') : sats(row.feeSats)),
+            h('td.right', row.creditedSats === null ? h('span.faint', 'pending') : sats(row.creditedSats)),
+            h('td', row.state),
+          ),
+        ),
+    ),
+  )
+}
+
+const swapEconomicsTable = (data) => {
+  const failure = sectionFailure(data, 'swaps')
+  if (failure) return h('p.banner', `Swap scan unavailable: ${failure}`)
+  if (data.swaps.records.length === 0) return h('p.muted', 'No swaps settled in this view.')
+  return h(
+    'table',
+    h(
+      'thead',
+      h(
+        'tr',
+        h('th', 'settled'),
+        h('th', 'swap'),
+        h('th.right', 'spread kept'),
+        h('th.right', 'fee budget'),
+        h('th.right', 'fee paid'),
+        h('th.right', 'after fees'),
+      ),
+    ),
+    h(
+      'tbody',
+      data.swaps.records.map((record) =>
+        h(
+          'tr',
+          h('td', { title: record.id }, h('div', reconTime(record.settledAt)), h('div.faint', shortId(record.id))),
+          h(
+            'td',
+            h('div', corridorLabel(record.corridor), h('span.faint', ` ${record.state}`)),
+            h(
+              'div.faint',
+              h('span', 'received '),
+              reconLeg(record.inbound),
+              h('span', ' / delivered '),
+              reconLeg(record.outbound),
+            ),
+            nativePnlBreakdown(record.nativePnl),
+          ),
+          h('td.right', record.grossSats === null ? h('span.faint', 'not in sats') : signedSats(record.grossSats)),
+          h('td.right', record.quotedCostSats === null ? h('span.faint', 'not set') : sats(record.quotedCostSats)),
+          h(
+            'td.right',
+            record.realizedCostSats === null ? h('span.faint', 'not reported') : sats(record.realizedCostSats),
+          ),
+          h('td.right', record.netSats === null ? h('span.faint', 'unknown') : signedSats(record.netSats)),
+        ),
+      ),
+    ),
+  )
+}
+
+const reconciliationView = () => {
+  const data = state.data.reconciliation
+  if (!data) return h('section.panel', h('p.muted', 'loading…'))
+  const checkpointCount = data.balance.windowCount ?? data.balance.checkpoints.length
+  return h(
+    'div',
+    reconciliationToolbar(),
+    reconExplanation(data),
+    reconFigures(data),
+    h(
+      'section.panel',
+      h('h2', 'Checkpoint balances'),
+      h(
+        'p.faint',
+        data.balance.limited
+          ? `Showing the latest ${data.balance.limit} checkpoints. Narrow the window to cover the whole period.`
+          : `Showing ${checkpointCount} checkpoint(s) in the window${
+              data.balance.checkpoints.length > checkpointCount ? ' plus one baseline' : ''
+            }, newest first.`,
+      ),
+      checkpointTable(data),
+    ),
+    checkpointGapPanel(data),
+    h('section.panel', h('h2', 'Incoming balance'), incomingTable(data)),
+    h(
+      'section.panel',
+      h('h2', 'Operator withdrawals'),
+      h(
+        'p.faint',
+        'Amounts and fees come from the operator withdrawal journal. A pending send is not counted as withdrawn.',
+      ),
+      withdrawalTable(data),
+    ),
+    h('section.panel', h('h2', 'Rebalances'), rebalanceTable(data)),
+    h(
+      'section.panel',
+      h('h2', 'Swap economics'),
+      h(
+        'p.faint',
+        'Spread kept is received minus delivered, before execution fees. It includes the quoted fee and market margin; the swap row does not split those two. Fee paid is what the rail reported, not the budget.',
+      ),
+      swapEconomicsTable(data),
+    ),
+  )
+}
+
 const pnlView = () => {
   const data = state.data.pnl
   if (!data) return h('section.panel', h('p.muted', 'loading…'))
@@ -4365,11 +5632,16 @@ const pnlView = () => {
     pnlToolbar(),
     pnlBasis(data.coverage),
     pnlFigures(data.summary),
+    nativePnlPanel(data.summary.nativePnl),
     h(
       'section.panel',
-      h('h2', 'cumulative gross'),
+      h('h2', 'cumulative spread kept'),
       cumulativeChart(data.series),
-      h('h2', { title: 'Profit up, sats at risk down. A loss is not a smaller profit.' }, 'per bucket'),
+      h(
+        'h2',
+        { title: 'Spread kept, including pricing fee and market margin. Reported execution fees are separate.' },
+        'per bucket',
+      ),
       barsChart(data.series),
       h('details', h('summary', 'table'), seriesTable(data.series)),
     ),
@@ -4377,10 +5649,11 @@ const pnlView = () => {
       'section.panel',
       h('h2', 'by corridor'),
       categoryChart(data.corridors, {
-        title: 'Gross profit by corridor, in sats',
-        label: (row) => row.corridor,
+        title: 'Spread kept by corridor, in sats',
+        label: (row) => corridorLabel(row.corridor),
         value: (row) => row.grossSats,
-        note: (row) => `${row.corridor}: ${signedSats(row.grossSats)} sats over ${row.realizedCount} settled swap(s)`,
+        note: (row) =>
+          `${row.corridor}: ${signedSats(row.grossSats)} sats kept over ${row.realizedCount} settled swap(s)`,
       }),
       corridorTable(data.corridors),
     ),
@@ -4407,6 +5680,7 @@ const ENDPOINTS = {
     if (state.pnl.bucket) params.set('bucket', state.pnl.bucket)
     return `/api/pnl?${params}`
   },
+  reconciliation: () => `/api/reconciliation?window=${state.reconciliation.window}`,
   offers: () => '/api/offers',
   refusals: () => '/api/rfq-refusals',
   quotes: () => '/api/quotes',
@@ -4516,6 +5790,7 @@ const load = async (view) => {
       state.data.markets = markets
       state.data.settings = settings
       state.data.revert = revert
+      pickPricing()
     } else if (view === 'health') {
       const [diagnostics, discovery] = await Promise.all(
         // Not `/api/backends` as well: it runs the same probes, and diagnostics already carries each target.
@@ -4533,31 +5808,97 @@ const load = async (view) => {
   await Promise.all([overviewRead, viewRead, balancesRead])
 }
 
+/** `#page[/tab][?edit=row&swap=id&corridor=c]`: the page, then what is open on it. Never a dialog. */
+const hashParts = () => {
+  const [path, ...query] = location.hash.slice(1).split('?')
+  return { path: path.split('/'), query: new URLSearchParams(query.join('?')) }
+}
+
 const viewFromHash = () => {
-  const view = (location.hash || '#overview').slice(1)
+  const view = hashParts().path[0] || 'overview'
   if (view === 'markets' || view === 'settings') return 'pricing'
   if (view === 'backends' || view === 'diagnostics' || view === 'discovery') return 'health'
   if (ACTIVITY_SECTIONS.includes(view)) return 'activity'
-  return BODIES[view] ? view : 'overview'
+  return Object.hasOwn(BODIES, view) ? view : 'overview'
+}
+
+// An old section link such as `#quotes` opens that tab of the activity page.
+const tabFromHash = () => {
+  const [page, tab] = hashParts().path
+  return ACTIVITY_SECTIONS.find((key) => key === page || (page === 'activity' && key === tab))
+}
+
+// Both, because the only swap read is `/api/swaps/:corridor/:id`: nothing finds an id across corridors.
+const swapFromHash = () => {
+  const { query } = hashParts()
+  const [id, corridor] = [query.get('swap'), query.get('corridor')]
+  return id && corridor ? { id, corridor } : null
+}
+
+const hashFor = (view, tab, edit, swap) => {
+  const query = new URLSearchParams()
+  // Never both: the pane never opens from Swap Settings, and two halves restoring at once race.
+  if (view === 'pricing' && edit && !swap) query.set('edit', edit)
+  if (swap) {
+    query.set('swap', swap.id)
+    query.set('corridor', swap.corridor)
+  }
+  const path = view === 'activity' && tab && tab !== 'swaps' ? `activity/${tab}` : view
+  return `#${path}${String(query) && `?${query}`}`
+}
+
+const canonicalHash = () => hashFor(viewFromHash(), tabFromHash(), hashParts().query.get('edit'), swapFromHash())
+
+// pushState, not replaceState: an operator who drills into swaps and hits
+// back expects to land where they were. replaceState made the browser's back
+// button leave the console entirely. `push = false` only corrects a link to something that is gone.
+const route = (push = true) => {
+  const hash = hashFor(state.view, state.activityTab, pricingSelection?.key, state.detail?.swap)
+  if (location.hash !== hash) history[push ? 'pushState' : 'replaceState'](null, '', hash)
 }
 
 const go = (view) => {
+  const moved = view !== state.view
   if (view === 'wallet' && state.view !== 'wallet') rebalancePanel.loaded = false
   state.view = view
   // A result belongs to the view it happened on; carrying it across would have
   // an operator reading a refund's outcome on the settings page.
   state.result = null
-  // pushState, not replaceState: an operator who drills into swaps and hits
-  // back expects to land where they were. replaceState made the browser's back
-  // button leave the console entirely.
-  if (location.hash !== `#${view}`) history.pushState(null, '', `#${view}`)
-  load(view)
+  route()
+  if (moved) show(view)
+  else load(view)
 }
+
+/** The Swap Settings row the hash names, once the rows have loaded. A row this solver no longer has opens nothing. */
+const pickPricing = () => {
+  if (state.view !== 'pricing' || pricingDraft.busy || !state.data.settings || !state.data.markets) return
+  const key = hashParts().query.get('edit')
+  if (key === (pricingSelection?.key ?? null)) return
+  const corridor = state.data.settings.btcRail === false ? null : BTC_CORRIDORS.find((row) => row.key === key)
+  const market = key === null ? null : pricingRows().get(key)
+  if (corridor) selectPricing({ kind: 'corridor', ...corridor }, null, false)
+  else if (market) selectPricing({ kind: 'market', key }, pricingMarketForms.get(key) ?? draftFrom(market), false)
+  else selectPricing(null, null, false)
+}
+
+/** Back, Forward or a pasted link moved the swap. Mid-action the pane and its link stay, as for Escape. */
+const followSwap = () => {
+  const swap = swapFromHash()
+  if ((swap?.id ?? null) === detailWanted) return
+  if (state.running) return route()
+  state.dialog = null
+  if (swap) void openDetail(swap)
+  else closeDetail(false)
+}
+
+/** Navigation animates and a poll never does; nor under a scrim, which the named `main` would paint over. */
+const show = (view) => (state.detail || state.dialog ? load(view) : withViewTransition('view', () => load(view)))
 
 const BODIES = {
   pricing: pricingView,
   overview: overviewView,
   pnl: pnlView,
+  reconciliation: reconciliationView,
   activity: activityView,
   wallet: walletView,
   health: healthView,
@@ -4615,11 +5956,15 @@ const restartBanner = () => {
 
 const paintStatus = () => {
   if (state.view === 'overview') return render()
+  // A pane opened from a link can land before this read, which carries its explorer bases.
+  if (state.detail && !state.dialog) return render()
   const root = document.getElementById('root')
   const status = root.querySelector('.status')
   if (status) morph(status, statusBar())
   const slot = root.querySelector('.restart-banner, .restart-slot')
   if (slot) morph(slot, restartBanner() ?? h('div.restart-slot'))
+  const assets = root.querySelector('.wallet-assets, .wallet-assets-slot')
+  if (assets && state.data.wallet) morph(assets, walletAssets(state.data.wallet))
 }
 
 const render = () => {
@@ -4658,8 +6003,9 @@ const render = () => {
   }
   main.appendChild((BODIES[state.view] ?? overviewView)())
   // The restart banner always takes a slot, for the same reason as `messages`.
-  const content = h('div.content', restartBanner() ?? h('div.restart-slot'), main)
-  morphChildren(root, h('div', h('aside.sidebar', statusBar(), nav()), content, detailDialog(), confirmDialog()))
+  const restart = restartBanner() ?? h('div.restart-slot')
+  const sidebar = h('aside.sidebar', statusBar(), restart, nav())
+  morphChildren(root, h('div', sidebar, h('div.content', main), detailDialog(), confirmDialog()))
   armExpiryTick()
 }
 
@@ -4735,24 +6081,24 @@ const listen = () => {
     // reload buys nothing — and a render would reset the draft preview of an
     // open market form.
     //
-    // `pnl` joins them for a different reason, and a stronger one. It IS
-    // derived from swap state, but it is the most expensive read this console
-    // has — one full window scan of every swap store per request — and it
-    // answers a question about a window rather than about right now. Reloading
-    // it on every swap event turns the console into a load generator against
-    // the one endpoint built to avoid that. An operator who wants it fresher
-    // re-picks the window, which reloads.
+    // `pnl` and `reconciliation` join them for a different reason. They are
+    // derived from swap state, but each runs a full window scan of every swap
+    // store per request and answers a question about a window rather than right
+    // now. Reloading either on every swap event turns the console into a load
+    // generator against the endpoints built to avoid that. An operator who wants
+    // it fresher re-picks the window, which reloads.
     if (
       state.view !== 'pricing' &&
       state.view !== 'settings' &&
       state.view !== 'markets' &&
       state.view !== 'pnl' &&
+      state.view !== 'reconciliation' &&
       !state.dialog
     )
       load(state.view)
     // Re-read the open swap when it moved, or the pane shows a state the table has left.
     const moved = JSON.parse(event.data).changes?.some((change) => change.id === state.detail?.swap.id)
-    if (moved && !state.dialog && !state.running) void openDetail(state.detail.swap)
+    if (moved && !state.dialog && !state.running) void openDetail(state.detail.swap, true)
   })
   // EventSource reconnects on its own; nothing to do but not treat it as fatal.
   source.addEventListener('error', () => {})
@@ -4761,19 +6107,21 @@ const listen = () => {
 // Back/forward and pasted deep links are same-document navigations, so the
 // module never re-runs and the view has to be re-read here. Without this,
 // `#swaps` in the address bar rendered the overview.
-// An old section link such as `#quotes` opens that tab of the activity page.
-const tabFromHash = () => ACTIVITY_SECTIONS.find((key) => location.hash === `#${key}`)
-
 window.addEventListener('hashchange', () => {
+  history.replaceState(null, '', canonicalHash())
   const view = viewFromHash()
-  const tab = tabFromHash()
-  if (tab) state.activityTab = tab
-  if (view === state.view) return tab ? render() : undefined
-  // The same resets as `go`: Back into the wallet must not show an old quote as sendable.
-  if (view === 'wallet') rebalancePanel.loaded = false
-  state.result = null
-  state.view = view
-  load(view)
+  const moved = view !== state.view
+  if (view === 'activity') state.activityTab = tabFromHash() ?? 'swaps'
+  if (moved) {
+    // The same resets as `go`: Back into the wallet must not show an old quote as sendable.
+    if (view === 'wallet') rebalancePanel.loaded = false
+    state.result = null
+    state.view = view
+  }
+  followSwap()
+  if (moved) return show(view)
+  pickPricing()
+  render()
 })
 
 // A menu closes on any click outside it.
@@ -4799,8 +6147,10 @@ window.addEventListener('beforeunload', (event) => {
   event.returnValue = ''
 })
 
+history.replaceState(null, '', canonicalHash())
 state.view = viewFromHash()
 state.activityTab = tabFromHash()
 render()
 load(state.view)
+if (swapFromHash()) void openDetail(swapFromHash())
 listen()

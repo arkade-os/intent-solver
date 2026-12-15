@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import Database from 'better-sqlite3'
 import { ReceiveSwapStore } from '@arkade-os/solver-corridors/db/receiveSwaps.js'
 import type { SqlDriver } from '@arkade-os/solver-corridors/db/driver.js'
+import { failingEventInserts, rowCount } from './failingEventInserts.js'
 
 let now = 1_800_000_000
 const clock = () => now
@@ -51,7 +52,6 @@ describe('ReceiveSwapStore', () => {
     expect(row.arkadeLockupTxid).toBeNull()
     expect(row.invoiceWalletFingerprint).toBeNull()
     expect(row.invoiceBackendName).toBeNull()
-    expect(row.revealedAt).toBeNull()
   })
 
   it('persists the invoice wallet identity', async () => {
@@ -182,8 +182,8 @@ describe('ReceiveSwapStore', () => {
     await store.insertQuote(baseQuote)
     await expect(store.patch('swap-1', { state: 'settled' })).rejects.toThrow(/may not set/)
     await expect(store.patch('swap-1', { preimage: 'aa' })).rejects.toThrow(/may not set/)
-    await store.patch('swap-1', { revealed_at: now })
-    expect((await store.get('swap-1')).revealedAt).toBe(now)
+    await store.patch('swap-1', { settle_attempted_at: now })
+    expect((await store.get('swap-1')).settleAttemptedAt).toBe(now)
   })
 
   it('transition() is a compare-and-swap: only one caller wins a race', async () => {
@@ -449,4 +449,12 @@ describe('ReceiveSwapStore — migration', () => {
     expect((await store.get('null-packet-row')).claimPacket).toBeNull()
     await store.close()
   })
+})
+
+it('insertQuote() leaves no row behind when its event cannot be written', async () => {
+  const driver = failingEventInserts()
+  const broken = await ReceiveSwapStore.open(driver, clock)
+  await expect(broken.insertQuote(baseQuote)).rejects.toThrow('event insert failed')
+  expect(await rowCount(driver, 'receive_swap')).toBe(0)
+  await broken.close()
 })

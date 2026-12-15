@@ -496,11 +496,13 @@ describe('asset markets on the card', () => {
     const refused: Array<[Partial<AssetCardMarket>, RegExp]> = [
       [{ quote: 'NOTHEX' }, /asset id/],
       [{ quote: null }, /must differ/],
-      [{ base: ASSET, quote: OTHER_ASSET }, /neither leg is BTC/],
+      [{ base: ASSET, quote: ASSET }, /must differ/],
       [{ baseDecimals: 6 }, /BTC leg/],
       [{ quoteDecimals: 24 }, /in 0\.\.18/],
       [{ pricePath: '' }, /price_path/],
       [{ feedUrl: '' }, /price_feed/],
+      [{ feedUrl: 'https://feed.example/price?apikey=s3cret' }, /credential/],
+      [{ feedUrl: 'https://feed.example/latest.json?app_id=s3cret' }, /credential/],
       [{ feeBps: 10_001 }, /fee_bps/],
       [{ sellBase: { min: 0n, max: 0n }, buyBase: { min: 0n, max: 0n } }, /neither side/],
       [{ sellBase: { min: 0n, max: 5n } }, /min/],
@@ -650,6 +652,22 @@ describe('a bound with nothing to inherit', () => {
     expect(asset.solver_fee).toEqual({ base: { bps: 10 }, quote: { bps: 900 } })
   })
 
+  it('names the asset of a BTC market by its symbol, and neither leg of a two-asset market', () => {
+    const markets = assetCardMarkets(
+      [view({ symbol: 'DEPIX' }), view({ base: OTHER_ASSET, baseDecimals: 6, symbol: 'PAIR' })],
+      { min: 1n, max: 10n },
+    )
+    const [single, pair] = buildSolverCard(inputs({ assetMarkets: markets })).markets.slice(1)
+    expect(single!.quote_asset).toEqual({
+      id: `arkade:mutinynet/asset:${ASSET}`,
+      name: 'DEPIX',
+      ticker: 'DEPIX',
+      decimals: 6,
+    })
+    expect(pair!.base_asset).toMatchObject({ name: 'Arkade asset 4d4d4d4d', ticker: '4d4d4d4d' })
+    expect(pair!.quote_asset).toMatchObject({ name: 'Arkade asset 9c9c9c9c', ticker: '9c9c9c9c' })
+  })
+
   it('does not inherit a zeroed deployment-wide pair', () => {
     const [resolved] = assetCardMarkets([view()], { min: 0n, max: 0n })
     expect(resolved!.sellBase).toBeUndefined()
@@ -680,12 +698,12 @@ describe('a bound with nothing to inherit', () => {
   })
 })
 
-describe('corridors no card can name', () => {
-  it('reports a served ERC20 corridor rather than dropping it silently', () => {
+describe('corridor names without EVM metadata', () => {
+  it('reports the missing metadata rather than inventing an ERC20 market', () => {
     const notes = unpublishableCorridors(['arkade:BTC->ethereum:0xdac17f958d2ee523a2206206994597c13d831ec7'])
     expect(notes).toHaveLength(1)
     expect(notes[0]).toContain('0xdac17f958d2ee523a2206206994597c13d831ec7')
-    expect(notes[0]).toContain('solver-registry#23')
+    expect(notes[0]).toContain('token precision, feed and directional limits')
   })
 
   it('says nothing when nothing is unpublishable', () => {

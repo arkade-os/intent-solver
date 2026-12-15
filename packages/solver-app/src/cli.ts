@@ -65,7 +65,6 @@ import { streamOfferTxs } from '@arkade-os/solver-arkade/arkade/offerStream.js'
 import { CovenantSwapScript } from '@arkade-os/solver-arkade/arkade/covenant.js'
 import { lockupSource, runContractLifecycle } from '@arkade-os/solver-arkade/arkade/contractLifecycle.js'
 import { scriptHashFromPaymentHash } from '@arkade-os/solver-core/core/preimage.js'
-import { RFQ_PAIR_SEND } from '@arkade-os/solver-corridors/wire/payloads.js'
 import { assetRfqPairFor } from '@arkade-os/solver-corridors/wire/assetRfqPayloads.js'
 import { CORRIDORS } from '@arkade-os/solver-core/core/corridorPolicy.js'
 import { assetMarketPolicy } from '@arkade-os/solver-core/core/assetMarketConfig.js'
@@ -283,16 +282,6 @@ const watchSwaps = async (services: Services, startEvmSendSweep: () => void, sig
         `solo recourse needs more final CLTV than a payer will route. Serve it by lowering the exit delay to ` +
         `${cliff}s or less (rails.arkade.unilateralExitDelay, if the server enforces less than it advertises), ` +
         `or by accepting the gap where the trader's recourse opens first (rails.lightning.receiveAcceptUnilateralGap: true)`,
-    )
-  }
-  if (
-    services.config.corridorEnabled['lightning:BTC->arkade:BTC'] &&
-    services.config.lnBackend === 'lnd' &&
-    !services.config.lnd?.esploraUrl
-  ) {
-    log(
-      'lightning receive has no rails.onchain.esploraUrl to read Bitcoin with: a client that unrolls its lockup and claims ' +
-        'it on L1 reveals P only there, so that swap is reported and left for review instead of settled',
     )
   }
   // Said out loud at every boot, not just recorded in the console. This is the
@@ -1121,6 +1110,7 @@ const commands: Record<string, (args: string[]) => Promise<void>> = {
       corridors: services.corridors,
       readers: services.readers,
       network: config.network,
+      evmChainId: config.evmChain?.chainId,
       // The socket peer is the requester identity. Behind a reverse proxy this
       // becomes the proxy's address for everyone — deploy direct, or the quota
       // is shared by all clients (fail-closed, never spoofable).
@@ -1164,7 +1154,11 @@ const commands: Record<string, (args: string[]) => Promise<void>> = {
     const services = await createServices(config, { rebalance: 'active' })
     const { webSocketRelayConnection, isRelayFault } = await import('@arkade-os/solver-transport/relay/connection.js')
     const { multiRelayConnection } = await import('@arkade-os/solver-transport/relay/multi.js')
-    const { RelayIngress, OpenRfqBidder } = await import('@arkade-os/solver-transport/ingress/relay.js')
+    const { RelayIngress } = await import('@arkade-os/solver-transport/ingress/relay.js')
+    const { OpenRfqBidder } = await import('@arkade-os/solver-transport/ingress/openRfq.js')
+    const { tokenBucket } = await import('@arkade-os/solver-core/core/openRfq.js')
+    const { deploymentCard } = await import('./admin/routes/card.js')
+    const { openRfqPairs, openRfqPreview } = await import('./ops/openRfq.js')
     const latencyDiagnostics = config.latencyDiagnostics
     if (latencyDiagnostics && services.receiveService) {
       services.receiveService.onQuoteTiming = (sample) => log('receive_quote_timing', json(sample))
@@ -1228,6 +1222,7 @@ const commands: Record<string, (args: string[]) => Promise<void>> = {
       corridors: services.corridors,
       readers: services.readers,
       providerPubkey: services.providerPubkey,
+      pairScope: { network: config.network, evmChainId: config.evmChain?.chainId },
       onError,
       onRefusal,
       onQuoteTiming: latencyDiagnostics ? (sample) => log('rfq_relay_timing', json(sample)) : undefined,
@@ -1239,24 +1234,20 @@ const commands: Record<string, (args: string[]) => Promise<void>> = {
       'as',
       services.providerPubkey,
     )
-    // Whether to bid at all is decided HERE, once: a zero rate means the
-    // bidder simply does not exist. So does a disabled Lightning-send
-    // corridor — the bidder only ever bids on that one pair, and a bid on a
-    // corridor that then refuses the directed RFQ is worse than no bid.
-    let bidder
+    let bidder: InstanceType<typeof OpenRfqBidder> | undefined
     let bids: BidRecorder | undefined
-    if (config.openRfqMaxBidsPerMinute > 0 && services.service) {
+    // No corridor gate here: this bidder covers every card market, so a null `service` or a disabled
+    // contract version disqualifies one route and not the lot. `openRfqPreview` refuses per route.
+    if (config.openRfqMaxBidsPerMinute > 0) {
       bids = createBidTail()
       bidder = new OpenRfqBidder({
         connection,
         providerPubkey: services.providerPubkey,
-        pair: RFQ_PAIR_SEND,
-        // The bidder serves exactly one pair, so it gets that corridor's own
-        // range and fee — not the deployment-wide ones, which would have it
-        // bidding on amounts the corridor will refuse to quote.
-        limits: services.policy.corridorLimits['arkade:BTC->lightning:BTC'],
-        fee: services.policy.corridorFees['arkade:BTC->lightning:BTC'],
+        pairs: async () => openRfqPairs(await deploymentCard(services, undefined, { includeEvm: true })),
+        card: () => deploymentCard(services, undefined, { includeEvm: true }),
+        preview: openRfqPreview(services),
         maxBidsPerMinute: config.openRfqMaxBidsPerMinute,
+        bidBucket: tokenBucket(config.openRfqMaxBidsPerMinute, Date.now()),
         onBid: recordBidsIn(bids),
         onError,
       })
@@ -1266,7 +1257,6 @@ const commands: Record<string, (args: string[]) => Promise<void>> = {
 
     // Undefined under `off`: nothing is constructed, so nothing can publish.
     const { startAdPublishing } = await import('@arkade-os/solver-transport/relay/adPublisher.js')
-    const { deploymentCard } = await import('./admin/routes/card.js')
     const ads = startAdPublishing({
       mode: config.nostrAdPublish,
       connection,

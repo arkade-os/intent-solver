@@ -72,12 +72,19 @@ export type OfferFillRefusal =
    * § 5.1). Decided by the adapter that can reconstruct the script, not here.
    */
   | 'offer_inconsistent'
+  /** The offer's contract version is not in the operator's rollout set. */
+  | 'offer_version_disabled'
+  /** A narrowed rollout needs script verification, but no signer key was wired. */
+  | 'offer_version_unverified'
 
 export type OfferFillDecision = { fill: true } | { fill: false; reason: OfferFillRefusal }
 
 /** Unordered pair equality — a market is a market in both directions. */
-const sameMarket = (market: { a: string | null; b: string | null }, x: string | null, y: string | null): boolean =>
-  (market.a === x && market.b === y) || (market.a === y && market.b === x)
+export const sameMarket = (
+  market: { a: string | null; b: string | null },
+  x: string | null,
+  y: string | null,
+): boolean => (market.a === x && market.b === y) || (market.a === y && market.b === x)
 
 /**
  * Can this solver fill this offer?

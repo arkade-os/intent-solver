@@ -12,7 +12,6 @@
     ],
     "mintAsset": true,
     "lnd": false,
-    "covclaimdImage": "",
     "evmChain": false,
     "arkdTimelocks": "seconds"
   },
@@ -23,18 +22,26 @@
     "files": ["vtxoLifecycle.e2e.test.ts", "blockTimelocks.e2e.test.ts"],
     "mintAsset": false,
     "lnd": false,
-    "covclaimdImage": "",
     "evmChain": false,
     "arkdTimelocks": "blocks"
   },
   {
     "name": "swept-refund",
-    "why": "Mines past the batch expiry so arkd sweeps a send lockup, and that sweeps every float batch on the stack with it, so this file gets a stack of its own rather than starving the next one. Block-typed because the compose default expiry is 180 BLOCKS, which a test can mine past; a seconds-typed 6144s expiry would have to be waited out.",
+    "why": "Mines past the batch expiry so arkd sweeps a send lockup, and that sweeps every float batch on the stack with it, so these files get a stack of their own rather than starving the next group. Block-typed because the compose default expiry is 180 BLOCKS, which a test can mine past; a seconds-typed 6144s expiry would have to be waited out.",
     "profiles": "emulator",
-    "files": ["sweptSendRefund.e2e.test.ts"],
+    "files": ["sweptSendRefund.e2e.test.ts", "sweptSendClaim.e2e.test.ts"],
     "mintAsset": false,
     "lnd": false,
-    "covclaimdImage": "",
+    "evmChain": false,
+    "arkdTimelocks": "blocks"
+  },
+  {
+    "name": "unrolled-claim",
+    "why": "Mines through the claim CSV of one unrolled send lockup and needs its own block-typed stack so the exit cannot change another corridor's wallet or chain state.",
+    "profiles": "emulator",
+    "files": ["unrolledSendClaim.e2e.test.ts"],
+    "mintAsset": false,
+    "lnd": false,
     "evmChain": false,
     "arkdTimelocks": "blocks"
   },
@@ -45,14 +52,13 @@
     "files": ["poolConsolidation.e2e.test.ts"],
     "mintAsset": false,
     "lnd": false,
-    "covclaimdImage": "",
     "evmChain": false,
     "arkdTimelocks": "seconds"
   },
   {
     "name": "send-lightning",
-    "why": "Needs the boltz profile: the counterparty is the base `lnd`, the solver's own node is `boltz-lnd`, and setupBoltz() is the only thing that funds that node and opens the channel between them. Seconds-typed, like every corridor group: the receive orchestrator refuses to write a block-height refund deadline without a chainTip provider, and these tests wire none. sendLightningApproval rides here because it is the same stack and the same corridor: it sets the approval threshold on its OWN service rather than in the shared env, so no other group's swaps are gated.",
-    "profiles": "emulator,boltz",
+    "why": "Needs the lightning profile: the counterparty is the base `lnd`, the solver's own node is `lnd-peer`, and setupLightning() is the only thing that funds that node and opens the channel between them. Seconds-typed, like every corridor group: the receive orchestrator refuses to write a block-height refund deadline without a chainTip provider, and these tests wire none. sendLightningApproval rides here because it is the same stack and the same corridor: it sets the approval threshold on its OWN service rather than in the shared env, so no other group's swaps are gated.",
+    "profiles": "emulator,lightning",
     "files": [
       "sendLightning.e2e.test.ts",
       "sendLightningEdges.e2e.test.ts",
@@ -61,25 +67,23 @@
     ],
     "mintAsset": false,
     "lnd": true,
-    "covclaimdImage": "",
     "evmChain": false,
     "arkdTimelocks": "seconds"
   },
   {
     "name": "receive-lightning",
-    "why": "The one group that also needs covclaimd: covclaimdClaim proves the daemon claims a lockup nobody in the test ever claims, and receiveLightningEdges has a reveal test that requires it. Separate from send-lightning because covclaimd watches arkd's tx stream and sweeps preimage-gated lockups, which the send legs do not want happening under them.",
-    "profiles": "emulator,covclaimd,boltz",
-    "files": ["receiveLightning.e2e.test.ts", "receiveLightningEdges.e2e.test.ts", "covclaimdClaim.e2e.test.ts"],
+    "why": "Runs the Lightning receive corridor on its own channel and Arkade float, including the held-HTLC settlement and refund paths.",
+    "profiles": "emulator,lightning",
+    "files": ["receiveLightning.e2e.test.ts", "receiveLightningEdges.e2e.test.ts"],
     "mintAsset": false,
     "lnd": true,
-    "covclaimdImage": "ghcr.io/arkade-os/covclaimd:v0.0.1-rc.5",
     "evmChain": false,
     "arkdTimelocks": "seconds"
   },
   {
     "name": "onchain",
     "why": "Same stack as send-lightning; split for run time and for attribution, since these files confirm real transactions and are the slowest set here.",
-    "profiles": "emulator,boltz",
+    "profiles": "emulator,lightning",
     "files": [
       "sendOnchain.e2e.test.ts",
       "sendOnchainEdges.e2e.test.ts",
@@ -88,18 +92,16 @@
     ],
     "mintAsset": false,
     "lnd": true,
-    "covclaimdImage": "",
     "evmChain": false,
     "arkdTimelocks": "seconds"
   },
   {
     "name": "self-payment",
     "why": "Same stack as send-lightning; split for run time and for attribution.",
-    "profiles": "emulator,boltz",
+    "profiles": "emulator,lightning",
     "files": ["selfPayment.e2e.test.ts", "selfPaymentEdges.e2e.test.ts"],
     "mintAsset": false,
     "lnd": true,
-    "covclaimdImage": "",
     "evmChain": false,
     "arkdTimelocks": "seconds"
   },
@@ -118,7 +120,6 @@
     ],
     "mintAsset": false,
     "lnd": false,
-    "covclaimdImage": "",
     "evmChain": true,
     "arkdTimelocks": "seconds"
   }

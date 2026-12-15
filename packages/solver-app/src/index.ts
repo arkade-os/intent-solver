@@ -87,6 +87,10 @@ export {
  * the rfq_id off an unparseable request, and a readable schema detail.
  */
 export {
+  RfqOpen,
+  rfqBidPayload,
+  type RfqOpenPayload,
+  type RfqBid,
   extractRfqId,
   zodDetail,
   isRfqRefusalReason,
@@ -164,13 +168,6 @@ export {
   onchainRfqStatusPayload,
   onchainRfqStateFromRow,
 } from '@arkade-os/solver-corridors/wire/onchainPayloads.js'
-export {
-  createCovclaimdClient,
-  CovclaimdError,
-  type CovclaimdClient,
-  type CovclaimdPubKeys,
-  type RevealParams,
-} from '@arkade-os/solver-corridors/receive/covclaimd.js'
 
 // The kind-38859 card publisher. `AdPublishMode` is exported because the exported
 // `Config` carries one, which a consumer could otherwise not name.
@@ -210,6 +207,7 @@ export {
   type Corridor,
   type CorridorReader,
   type CorridorSet,
+  type CorridorSetOptions,
   type CorridorReaderSet,
   type CorridorRfqOutcome,
   type CorridorSwapView,
@@ -222,6 +220,16 @@ export {
   type CorridorRegistry,
   type PayoutRail,
 } from '@arkade-os/solver-core/core/corridorDescriptor.js'
+export {
+  RFQ_ASSET_SWAP_V2,
+  RFQ_CONTRACT_VERSIONS,
+  RFQ_EVM_RECEIVE_V1,
+  RFQ_EVM_SEND_V1,
+  RFQ_LIGHTNING_RECEIVE_V2,
+  RFQ_LIGHTNING_SEND_V2,
+  RFQ_ONCHAIN_SEND_V2,
+  type RfqContractVersion,
+} from '@arkade-os/solver-core/core/rfqContract.js'
 
 /** Persist one: the generic store the four built-in corridors share. */
 export { BaseSwapStore, type StoreShape, type RawRow } from '@arkade-os/solver-corridors/db/baseSwapStore.js'
@@ -232,10 +240,11 @@ export type { CovenantScriptRow } from '@arkade-os/solver-arkade/arkade/covenant
 /** Project one for the console. */
 export { phaseOfStates, diagnose, type AdminSwap, type AdminPhase } from '@arkade-os/solver-core/core/swapView.js'
 
-/** The four policy decisions an operator owns. Each defaults to today's behaviour. */
+/** The policy decisions an operator owns. Each defaults to today's behaviour. */
 export { fixedFeePricing, type PricingStrategy } from '@arkade-os/solver-core/core/pricing.js'
 export type { AdmissionStrategy, AdmissionRequest } from '@arkade-os/solver-core/core/admissionStrategy.js'
-export { defaultBidding, type BiddingStrategy } from '@arkade-os/solver-core/core/openRfq.js'
+export { type OpenRfq, type OpenRfqPrice, validOpenRfqPrice } from '@arkade-os/solver-core/core/openRfq.js'
+export { OpenRfqBidder, type OpenRfqBidderDeps } from '@arkade-os/solver-transport/ingress/openRfq.js'
 export {
   readRails,
   balanceOfRail,

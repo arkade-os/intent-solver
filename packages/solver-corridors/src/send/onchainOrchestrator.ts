@@ -16,32 +16,35 @@
 
 import { hex } from '@scure/base'
 import { Transaction } from '@arkade-os/sdk'
-import type { AdmissionStrategy, FloatRequirement } from '@arkade-os/solver-core/core/admissionStrategy.js'
+import type {
+  AdmissionRequest,
+  AdmissionStrategy,
+  FloatRequirement,
+} from '@arkade-os/solver-core/core/admissionStrategy.js'
 import { RFQ_PAIR_ONCHAIN_SEND } from '../wire/onchainPayloads.js'
-import { ArkAddress } from '@arkade-os/sdk'
 import {
-  ARKADE_CLAIM_WINDOW_SECONDS,
   DEFAULT_ONCHAIN_LOCKUP_TIMEOUT,
   HTLC_REFUND_MTP_MARGIN,
   ONCHAIN_DUST_SATS,
   arkadeClaimDeadline,
-  arkadeClaimTimeLeft,
   evaluateOnchainSendAcceptance,
-  evaluateOnchainSendFunding,
-  expiryBeforeClaimDeadline,
   onchainRefundConfirmDeadline,
   type OnchainSendAcceptanceRefusal,
 } from '@arkade-os/solver-core/core/onchainSend.js'
 import type { Limits } from '@arkade-os/solver-core/core/limits.js'
 import { FREE, type Fee } from '@arkade-os/solver-core/core/corridorPolicy.js'
 import { fixedFeePricing, type PricingStrategy } from '@arkade-os/solver-core/core/pricing.js'
-import { paymentHashFromPreimage, scriptHashFromPaymentHash } from '@arkade-os/solver-core/core/preimage.js'
-import { CovenantSwapScript } from '@arkade-os/solver-arkade/arkade/covenant.js'
-import { claimOutputs, satsOutputs } from '@arkade-os/solver-arkade/arkade/wallet.js'
+import { paymentHashFromPreimage } from '@arkade-os/solver-core/core/preimage.js'
+import { RFQ_ONCHAIN_SEND_V2, RFQ_UNIFIED_HTLC_V1 } from '@arkade-os/solver-core/core/rfqContract.js'
+import { arkadeAddressPkScript, clientFundedLockupScript } from '@arkade-os/solver-arkade/arkade/quoteLockup.js'
+import { COLLATERAL_ALREADY_ASSIGNED, type ClaimCollateral } from '@arkade-os/solver-core/core/sendCollateral.js'
+import { claimOutputs, satsOutputs, type FundedOutput } from '@arkade-os/solver-arkade/arkade/wallet.js'
+import { quoteCosignerKey } from '@arkade-os/solver-arkade/arkade/cosignerKey.js'
 import { unilateralExitRecourse } from '@arkade-os/solver-arkade/arkade/unilateralExit.js'
 import { advanceUnrolledClaims, awaitLeftover, lockupLeftover, settleUnrolledClaims } from '../unrolledSpendStep.js'
-import { boundedSpendInputs, MAX_LOCKUP_SPEND_INPUTS } from '@arkade-os/solver-arkade/arkade/wallet.js'
+import { MAX_LOCKUP_SPEND_INPUTS, refundRecord } from '@arkade-os/solver-arkade/arkade/wallet.js'
 import { buildOnchainHtlc, ONCHAIN_NETWORKS } from '@arkade-os/solver-rails/onchain/htlc.js'
+import { buildUnifiedOnchainHtlc } from './unifiedOnchainHtlc.js'
 import {
   buildOnchainRefundTx,
   estimateRefundTxVsize,
@@ -50,7 +53,7 @@ import {
 } from '@arkade-os/solver-rails/onchain/refund.js'
 import { refundSpendVsize } from '@arkade-os/solver-rails/onchain/sizing.js'
 import { affordableFee, bumpDue, outcomeOfAny, urgencyFeeRate } from '@arkade-os/solver-rails/onchain/feeBump.js'
-import type { OnchainSendBackend, ReceiveSettlement } from '@arkade-os/solver-core/ports/onchain.js'
+import type { OnchainSendBackend, OnchainSpend, ReceiveSettlement } from '@arkade-os/solver-core/ports/onchain.js'
 import type { OnchainSendSwapRow, OnchainSendSwapStore } from '../db/onchainSwaps.js'
 import type { SwapNetwork } from '@arkade-os/solver-core/core/networks.js'
 import type { ArkadeOps, CovenantScriptRow } from './orchestrator.js'
@@ -65,15 +68,26 @@ import { nowSeconds } from '@arkade-os/solver-core/util/poll.js'
 import { unilateralLadderFor } from '@arkade-os/solver-core/core/send.js'
 import { askApproval, type ApprovalCheck } from '@arkade-os/solver-core/core/approvalGate.js'
 import { guardedTick, sweep } from '@arkade-os/solver-core/util/sweep.js'
+import { wasRead } from '@arkade-os/solver-core/util/wasRead.js'
 import { stepFor } from '@arkade-os/solver-core/core/stateMachine.js'
 import { OnchainSendMachine } from '../machines/onchainSend.js'
-import { providerKeyCurrent } from '../legs/arkadeLockup.js'
+import {
+  lockupShortfall,
+  onchainFundingRefusal,
+  planOnchainSend,
+  planRefundNotSent,
+  type OnchainSendAction,
+  type OnchainSendReads,
+} from '@arkade-os/solver-core/core/onchainSendPlan.js'
+import { adoptedOnly, providerKeyCurrent, unadopted } from '../legs/arkadeLockup.js'
+import { claimClientLockup } from '../legs/clientLockupClaim.js'
 import { QUOTE_RATE_LIMIT, QUOTE_RATE_WINDOW_SECONDS, RateLimiter } from '@arkade-os/solver-core/core/rateLimit.js'
 import { UniqueConstraintError } from '@arkade-os/solver-core/core/driver.js'
 
 export type { ArkadeOps as OnchainArkadeOps } from './orchestrator.js'
 
 export interface OnchainSendServiceDeps {
+  claimCollateral?: ClaimCollateral
   quoteLimiter?: RateLimiter
   /**
    * How this corridor prices. Absent means the configured flat+bps `fee`,
@@ -126,6 +140,7 @@ export interface OnchainSendServiceDeps {
 
 export type QuoteRefusal =
   | OnchainSendAcceptanceRefusal
+  | 'contract_version_unsupported'
   | 'rate_limited'
   | 'fee_consumes_swap'
   | 'payout_below_dust'
@@ -133,6 +148,7 @@ export type QuoteRefusal =
   | 'provider_at_capacity'
   | 'insufficient_float'
   | 'invalid_refund_address'
+  | 'unsupported_emulator_pubkey'
 
 export type QuoteOutcome =
   { accepted: true; swap: OnchainSendSwapRow; lockupDeadline: number } | { accepted: false; reason: QuoteRefusal }
@@ -160,11 +176,37 @@ export interface OnchainQuoteRequest {
    * script.
    */
   clientRefundPubkey: string
+  /** The co-signer key the client derived with, x-only. Absent: the default. */
+  emulatorPubkey?: string
+  contractVersion?: string
+  /** The client's half of the `unified-htlc-v1` Bitcoin lockup terms. */
+  unifiedHtlc?: { payoutPkScript: string; maxNetworkFeeSats: number }
   rfqId?: string
 }
 
 /** Extract the preimage from a claim witness: `[signature, preimage, claimScript, controlBlock]`. */
-const preimageFromClaimWitness = (witness: Uint8Array[]): Uint8Array | null => witness[1] ?? null
+// A unified claim's layout varies by leaf, so its preimage is found by hash rather than by position.
+const preimageFromClaimWitness = (witness: Uint8Array[], row: OnchainSendSwapRow): Uint8Array | null =>
+  row.unifiedHtlc
+    ? (witness.find((item) => item.length === 32 && paymentHashFromPreimage(item) === row.paymentHash) ?? null)
+    : (witness[1] ?? null)
+
+/** `paySender` holds every covenant refund to paying the solver's pinned script the HTLC's full value. */
+const paysCovenantRefund = (row: OnchainSendSwapRow, spend: OnchainSpend): boolean =>
+  spend.outputs.some(
+    (output) => hex.encode(output.pkScript) === row.unifiedHtlc?.refundPkScript && output.valueSats >= row.payoutSats,
+  )
+
+/** A covenant refund leaf in the witness that paid nothing on L1: § 7.1.1.2's batch registration path. */
+const revealsCovenantRefund = (network: SwapNetwork, row: OnchainSendSwapRow, spend: OnchainSpend): boolean => {
+  if (!row.unifiedHtlc) return false
+  const leaves = buildUnifiedOnchainHtlcFor(network, {
+    ...row,
+    unifiedHtlc: row.unifiedHtlc,
+  }).covenantRefundScripts.map((leaf) => hex.encode(leaf))
+  const leafScript = spend.witness.at(-2)
+  return leafScript !== undefined && leaves.includes(hex.encode(leafScript))
+}
 
 /** The one output of a recorded funding that pays this swap's HTLC exactly. */
 const fundingOutputOf = (tx: string, row: OnchainSendSwapRow): { txid: string; vout: number } => {
@@ -220,9 +262,6 @@ type OnchainHtlcRefundAttempt =
   | { broadcast: false; reason: string; retry: boolean }
 
 const MIN_RELAY_FEE_RATE = 1
-const KEY_ROTATED = 'provider key rotated since quote; refusing to fund an unclaimable lockup'
-/** How long a funding broadcast may sit unconfirmed before the stuck-tx alert fires, re-raised every tick after. */
-const FUNDING_STUCK_ALERT_SECONDS = 20 * 60
 
 /**
  * Re-exported, not defined here: `core/onchainSend.ts` owns it now, because
@@ -231,6 +270,39 @@ const FUNDING_STUCK_ALERT_SECONDS = 20 * 60
  * import it — and the tests that pin refund arming against it — do not move.
  */
 export { HTLC_REFUND_MTP_MARGIN }
+
+type HtlcTermsRow = Pick<
+  OnchainSendSwapRow,
+  'paymentHash' | 'payoutPubkey' | 'htlcPubkey' | 'htlcLocktime' | 'serverPubkey' | 'payoutSats' | 'unifiedHtlc'
+>
+
+const htlcTermsOf = (network: SwapNetwork, row: HtlcTermsRow) => ({
+  network: ONCHAIN_NETWORKS[network],
+  paymentHash: row.paymentHash,
+  claimPubkey: hex.decode(row.payoutPubkey),
+  refundPubkey: hex.decode(row.htlcPubkey),
+  refundLocktime: row.htlcLocktime,
+})
+
+const buildUnifiedOnchainHtlcFor = (
+  network: SwapNetwork,
+  row: HtlcTermsRow & { unifiedHtlc: NonNullable<OnchainSendSwapRow['unifiedHtlc']> },
+) =>
+  buildUnifiedOnchainHtlc({
+    ...htlcTermsOf(network, row),
+    operatorPubkey: hex.decode(row.serverPubkey).subarray(-32),
+    refundDelay: row.unifiedHtlc.refundDelay,
+    claimDelay: row.unifiedHtlc.claimDelay,
+    payoutPkScript: hex.decode(row.unifiedHtlc.payoutPkScript),
+    refundPkScript: hex.decode(row.unifiedHtlc.refundPkScript),
+    amountSats: row.payoutSats,
+    maxNetworkFeeSats: row.unifiedHtlc.maxNetworkFeeSats,
+  })
+
+const onchainHtlcFor = (network: SwapNetwork, row: HtlcTermsRow) =>
+  row.unifiedHtlc
+    ? buildUnifiedOnchainHtlcFor(network, { ...row, unifiedHtlc: row.unifiedHtlc })
+    : buildOnchainHtlc(htlcTermsOf(network, row))
 
 /**
  * Maps the onchain row's fields onto the shape `covenantScriptFromRow` needs — see `CovenantScriptRow`'s doc comment.
@@ -249,6 +321,9 @@ export const covenantRowFor = (row: OnchainSendSwapRow): CovenantScriptRow => ({
   refundLocktime: row.refundLocktime,
   claimDelay: row.claimDelay,
   emulatorPubkey: row.emulatorPubkey,
+  // Selects the lockup's template: the same tree as a unified Lightning send.
+  contractVersion: row.unifiedHtlc ? RFQ_UNIFIED_HTLC_V1 : undefined,
+  amountSats: row.amountSats,
   refundPkScript: row.refundPkScript,
   pkScript: row.pkScript,
   clientRefundPubkey: row.clientRefundPubkey,
@@ -257,6 +332,13 @@ export const covenantRowFor = (row: OnchainSendSwapRow): CovenantScriptRow => ({
   receiverPkScript: row.receiverPkScript,
   nonInteractiveParameters: row.nonInteractiveParameters,
 })
+
+type FailAction = Extract<OnchainSendAction, { do: 'fail' }>
+
+/** The planner's reads for one tick, and the lockup outputs it read, which adopting them needs in full. */
+interface TickReads extends OnchainSendReads {
+  lockupOutputs: FundedOutput[] | null
+}
 
 export class OnchainSendSwapService {
   private readonly now: () => number
@@ -297,22 +379,24 @@ export class OnchainSendSwapService {
   shouldSkipTick?: (id: string) => boolean
 
   async quote(request: OnchainQuoteRequest): Promise<QuoteOutcome> {
+    const unifiedHtlc = request.contractVersion === RFQ_UNIFIED_HTLC_V1 ? request.unifiedHtlc : undefined
+    const unifiedLockup = unifiedHtlc !== undefined
+    // `paySender` pins a v1 program, so a wallet whose refund address is not Taproot cannot serve it.
+    const solverRefundPkScript = hex.encode(this.deps.refundDestinationScript)
+    if (
+      request.contractVersion === RFQ_UNIFIED_HTLC_V1 &&
+      (!unifiedHtlc || !/^5120[0-9a-f]{64}$/.test(solverRefundPkScript))
+    ) {
+      return { accepted: false, reason: 'contract_version_unsupported' }
+    }
+    if (!unifiedLockup && request.contractVersion !== undefined && request.contractVersion !== RFQ_ONCHAIN_SEND_V2) {
+      return { accepted: false, reason: 'contract_version_unsupported' }
+    }
     const { store, arkade, limits, network } = this.deps
 
-    let refundPkScript: Uint8Array
-    try {
-      const address = ArkAddress.decode(request.refundAddress)
-      refundPkScript = address.pkScript
-      if (!request.refundAddress.toLowerCase().startsWith(`${arkade.hrp}1`)) {
-        return { accepted: false, reason: 'invalid_refund_address' }
-      }
-      // Only a refund to THIS server is recoverable without another deployment's cooperation.
-      if (hex.encode(address.serverPubKey) !== arkade.serverPubkey) {
-        return { accepted: false, reason: 'invalid_refund_address' }
-      }
-    } catch {
-      return { accepted: false, reason: 'invalid_refund_address' }
-    }
+    // Only a refund to THIS server is recoverable without another deployment's cooperation.
+    const refundPkScript = arkadeAddressPkScript(request.refundAddress, arkade.hrp, arkade.serverPubkey)
+    if (refundPkScript === null) return { accepted: false, reason: 'invalid_refund_address' }
 
     // exact-in: the client names what it GIVES. exact-out: it names what it
     // RECEIVES, and the give is solved up from the corridor's fee — the
@@ -328,6 +412,7 @@ export class OnchainSendSwapService {
       limits,
       unilateralClaimDelay: arkade.delays.unilateralClaimDelay,
       now: this.now(),
+      unifiedHtlc: unifiedHtlc !== undefined,
     })
     if (!acceptance.accept) return { accepted: false, reason: acceptance.reason }
 
@@ -349,6 +434,21 @@ export class OnchainSendSwapService {
     if (payoutSats < this.refundablePayoutFloor()) {
       return { accepted: false, reason: 'payout_below_dust' }
     }
+    const unifiedTerms =
+      unifiedHtlc && acceptance.htlcRefundDelay !== undefined && acceptance.htlcClaimDelay !== undefined
+        ? {
+            ...unifiedHtlc,
+            refundPkScript: solverRefundPkScript,
+            refundDelay: acceptance.htlcRefundDelay,
+            claimDelay: acceptance.htlcClaimDelay,
+          }
+        : null
+    if (
+      unifiedTerms &&
+      (unifiedTerms.maxNetworkFeeSats <= 0 || payoutSats - unifiedTerms.maxNetworkFeeSats < ONCHAIN_DUST_SATS)
+    ) {
+      return { accepted: false, reason: 'payout_below_dust' }
+    }
 
     const spokenFor = await Promise.all([
       store.findLiveByPaymentHash(request.paymentHash),
@@ -358,17 +458,18 @@ export class OnchainSendSwapService {
     if (request.requesterKey !== undefined && !this.quoteLimiter.take(request.requesterKey)) {
       return { accepted: false, reason: 'rate_limited' }
     }
+    if (unifiedLockup && request.emulatorPubkey !== undefined) {
+      return { accepted: false, reason: 'unsupported_emulator_pubkey' }
+    }
+    const emulatorPubkey = unifiedLockup ? null : await quoteCosignerKey(arkade, request.emulatorPubkey)
+    if (!unifiedLockup && emulatorPubkey === null) return { accepted: false, reason: 'unsupported_emulator_pubkey' }
     // RESERVED, not merely observed: the row below is what makes this swap
     // visible to `totalCommitted()`, and until it lands a concurrent quote
     // would read the same headroom and take it too. Held until the
     // insert succeeds, and handed back on every path that does not insert.
     const refusal: { ceiling?: 'exposure' | 'float' } = {}
     const reservation = await this.admission.admit({
-      pair: RFQ_PAIR_ONCHAIN_SEND,
-      giveSats: giveSats,
-      capSats: this.deps.maxExposedSats,
-      committedSats: this.deps.totalCommitted,
-      float: this.floatRequirement(payoutSats),
+      ...this.admissionRequest(giveSats, payoutSats),
       onRefused: (ceiling) => {
         refusal.ceiling = ceiling
       },
@@ -378,28 +479,23 @@ export class OnchainSendSwapService {
     }
     try {
       // The client's solo refund leaf has no CLTV: opening before our last claim, they could unroll, refund, then claim the HTLC.
-      const ladder = unilateralLadderFor(arkade.delays, arkadeClaimDeadline(acceptance.htlcLocktime), this.now())
+      const ladder = unilateralLadderFor(
+        arkade.delays,
+        unifiedLockup ? acceptance.refundLocktime : arkadeClaimDeadline(acceptance.htlcLocktime),
+        this.now(),
+      )
       const serverKey = hex.decode(arkade.serverPubkey)
-      const arkadeScript = new CovenantSwapScript({
-        receiver: hex.decode(arkade.providerPubkey),
-        server: serverKey,
-        // The Arkade-side script's `preimageHash` param is the 20-byte
-        // ripemd160(sha256(P)) — same helper the Lightning leg already uses
-        // (`src/send/orchestrator.ts`'s `scriptHashFromPaymentHash(decoded.paymentHash)`),
-        // never a raw decode of the wire's sha256 form.
-        preimageHash: scriptHashFromPaymentHash(request.paymentHash),
-        refundLocktime: acceptance.refundLocktime,
-        claimDelay: ladder.unilateralClaimDelay,
-        client: hex.decode(request.clientRefundPubkey),
-        clientRefundDelay: ladder.unilateralRefundWithoutReceiverDelay,
-        refundWithoutServerDelay: ladder.unilateralRefundDelay,
-        // Every quote from here on carries the current, full covenant suite.
-        nonInteractiveParameters: {
-          emulatorPubkey: hex.decode(arkade.emulatorPubkey),
-          receiverPkScript: hex.decode(arkade.receiverPkScript),
-          senderPkScript: refundPkScript,
+      const arkadeScript = clientFundedLockupScript(
+        { ...arkade, emulatorPubkey },
+        {
+          paymentHash: request.paymentHash,
+          refundLocktime: acceptance.refundLocktime,
+          delays: ladder,
+          clientRefundPubkey: request.clientRefundPubkey,
+          refundPkScript,
         },
-      })
+        unifiedLockup ? giveSats : undefined,
+      )
 
       // acceptance.htlcLocktime is ALREADY an absolute unix-seconds CLTV
       // (src/core/onchainSend.ts's htlcLocktimeFor) — no block-height/chain-tip
@@ -414,12 +510,14 @@ export class OnchainSendSwapService {
       // a requirement — a deployment that wants key separation between the two
       // roles can swap this for a dedicated onchain key without protocol impact.
       const htlcPubkey = arkade.providerPubkey
-      const onchainHtlc = buildOnchainHtlc({
-        network: ONCHAIN_NETWORKS[network],
+      const onchainHtlc = onchainHtlcFor(network, {
         paymentHash: request.paymentHash,
-        claimPubkey: hex.decode(request.payoutPubkey),
-        refundPubkey: hex.decode(htlcPubkey),
-        refundLocktime: acceptance.htlcLocktime,
+        payoutPubkey: request.payoutPubkey,
+        htlcPubkey,
+        htlcLocktime: acceptance.htlcLocktime,
+        serverPubkey: arkade.serverPubkey,
+        payoutSats,
+        unifiedHtlc: unifiedTerms,
       })
 
       try {
@@ -440,10 +538,12 @@ export class OnchainSendSwapService {
           pkScript: hex.encode(arkadeScript.pkScript),
           lockupAddress: arkadeScript.address(arkade.hrp, serverKey).encode(),
           refundPkScript: hex.encode(refundPkScript),
-          emulatorPubkey: arkade.emulatorPubkey,
+          emulatorPubkey,
+          contractVersion: unifiedLockup ? request.contractVersion : undefined,
+          unifiedHtlc: unifiedTerms,
           clientRefundPubkey: request.clientRefundPubkey,
           receiverPkScript: arkade.receiverPkScript,
-          nonInteractiveParameters: true,
+          nonInteractiveParameters: !unifiedLockup,
           payoutPubkey: request.payoutPubkey,
           htlcPubkey,
           htlcLocktime: acceptance.htlcLocktime,
@@ -479,6 +579,16 @@ export class OnchainSendSwapService {
     }
   }
 
+  private admissionRequest(giveSats: number, payoutSats: number): AdmissionRequest {
+    return {
+      pair: RFQ_PAIR_ONCHAIN_SEND,
+      giveSats,
+      capSats: this.deps.maxExposedSats,
+      committedSats: this.deps.totalCommitted,
+      float: this.floatRequirement(payoutSats),
+    }
+  }
+
   // Dust PLUS the refund's own fee: under it an unclaimed HTLC cannot be returned, and its claim leaf never expires.
   private refundablePayoutFloor(): number {
     this.refundVsize ??= refundSpendVsize({
@@ -499,6 +609,43 @@ export class OnchainSendSwapService {
       this.refundablePayoutFloor(),
       this.pricing.payoutFor({ pair: RFQ_PAIR_ONCHAIN_SEND, giveSats: this.deps.limits.minSats }),
     )
+  }
+
+  /** An open-RFQ bid, priced at the strategy's ceiling so the {@link quote} that follows can only meet or beat it. */
+  previewAmounts(amount: number, side: 'from' | 'to'): { fromAmount: number; toAmount: number } | undefined {
+    if (!Number.isSafeInteger(amount) || amount <= 0) return undefined
+    const pricing = this.pricing.ceiling ?? this.pricing
+    const fromAmount = side === 'from' ? amount : pricing.giveFor({ pair: RFQ_PAIR_ONCHAIN_SEND, payoutSats: amount })
+    const toAmount = side === 'to' ? amount : pricing.payoutFor({ pair: RFQ_PAIR_ONCHAIN_SEND, giveSats: fromAmount })
+    // An exact-out close re-prices the give at the live fee, so the minimum binds that smaller give.
+    const closeGive =
+      side === 'to' ? this.pricing.giveFor({ pair: RFQ_PAIR_ONCHAIN_SEND, payoutSats: amount }) : fromAmount
+    if (
+      !Number.isSafeInteger(fromAmount) ||
+      !Number.isSafeInteger(toAmount) ||
+      closeGive < this.deps.limits.minSats ||
+      fromAmount > this.deps.limits.maxSats ||
+      toAmount < this.refundablePayoutFloor()
+    )
+      return undefined
+    return { fromAmount, toAmount }
+  }
+
+  async canBid(fromAmount: number, toAmount: number, side: 'from' | 'to'): Promise<boolean> {
+    if (!this.admission.canAdmit) return false
+    const giveSats =
+      side === 'to' ? this.pricing.giveFor({ pair: RFQ_PAIR_ONCHAIN_SEND, payoutSats: toAmount }) : fromAmount
+    const payoutSats = side === 'from' ? this.pricing.payoutFor({ pair: RFQ_PAIR_ONCHAIN_SEND, giveSats }) : toAmount
+    const { minSats, maxSats } = this.deps.limits
+    if (
+      !Number.isSafeInteger(giveSats) ||
+      giveSats < minSats ||
+      giveSats > maxSats ||
+      !Number.isSafeInteger(payoutSats) ||
+      payoutSats < this.refundablePayoutFloor()
+    )
+      return false
+    return this.admission.canAdmit(this.admissionRequest(giveSats, payoutSats))
   }
 
   tick(id: string): Promise<OnchainSendSwapRow> {
@@ -531,6 +678,9 @@ export class OnchainSendSwapService {
       if (options.sweptToo) {
         const swept = (await arkade.findSweptLockups?.(row.pkScript)) ?? []
         if (swept.length > 0 && arkade.refundSwept) {
+          if (this.deps.claimCollateral && !(await this.deps.claimCollateral(row))) {
+            throw new Error(COLLATERAL_ALREADY_ASSIGNED)
+          }
           const txid = await arkade.refundSwept(covenantRowFor(row), swept)
           await store.patch(row.id, { refund_outcome: 'pushed', refund_ark_txid: txid })
           return txid
@@ -553,13 +703,17 @@ export class OnchainSendSwapService {
         const message = `swap ${row.id}: ${unrefundableReason(evidence, row, this.now())}`
         throw evidence === 'unknown' ? new UnknownLockupError(message) : new Error(message)
       }
+      if (this.deps.claimCollateral && !(await this.deps.claimCollateral(row))) {
+        throw new Error(COLLATERAL_ALREADY_ASSIGNED)
+      }
       await store.patch(row.id, { refund_outcome: 'external' })
       return null
     }
+    if (this.deps.claimCollateral && !(await this.deps.claimCollateral(row))) {
+      throw new Error(COLLATERAL_ALREADY_ASSIGNED)
+    }
     const txid = await arkade.refund(covenantRowFor(row), outputs)
-    // The wallet spends only what boundedSpendInputs selects: the row stays refundable for what it left.
-    const all = boundedSpendInputs(outputs, this.now()).length === outputs.length
-    await store.patch(row.id, all ? { refund_outcome: 'pushed', refund_ark_txid: txid } : { refund_ark_txid: txid })
+    await store.patch(row.id, refundRecord(outputs, txid, this.now()))
     return txid
   }
 
@@ -573,7 +727,7 @@ export class OnchainSendSwapService {
       outputScript: hex.decode(row.onchainPkScript),
     })
     if (!witness) return false
-    const preimage = preimageFromClaimWitness(witness)
+    const preimage = preimageFromClaimWitness(witness, row)
     if (preimage && paymentHashFromPreimage(preimage) === row.paymentHash) {
       throw new Error(
         `swap ${row.id}: the onchain HTLC this row refunded now reads as claimed, preimage ${hex.encode(preimage)} — ` +
@@ -619,8 +773,9 @@ export class OnchainSendSwapService {
     const { store, arkade } = this.deps
     const ops = sweptOpsFrom(arkade, covenantRowFor)
     if (!ops) return null
-    return refundSweptLockupFor(pkScript, {
+    return refundSweptLockupFor<OnchainSendSwapRow>(pkScript, {
       ...ops,
+      claimCollateral: this.deps.claimCollateral,
       find: (script) => store.findByPkScript(script),
       // No `lockup_value`: this store's only such column is the SOLVER's L1
       // HTLC value, which a client-side refund says nothing about.
@@ -655,10 +810,12 @@ export class OnchainSendSwapService {
    */
   async refundNow(id: string): Promise<string | null> {
     const row = await this.deps.store.get(id)
-    const preimage = await this.clientClaimPreimage(row)
+    // A claim already on the row is not undone by a spend read that has fallen behind.
+    const found = row.preimage === null ? await this.clientClaimPreimage(row) : null
+    const preimage = row.preimage ?? (found && hex.encode(found))
     if (preimage) {
       throw new Error(
-        `swap ${id}: the client already claimed the onchain HTLC, preimage ${hex.encode(preimage)} — ` +
+        `swap ${id}: the client already claimed the onchain HTLC, preimage ${preimage} — ` +
           'refunding the arkade lockup would pay them twice; claim the lockup with that preimage instead',
       )
     }
@@ -674,7 +831,7 @@ export class OnchainSendSwapService {
       vout: row.fundingVout,
       outputScript: hex.decode(row.onchainPkScript),
     })
-    const preimage = witness ? preimageFromClaimWitness(witness) : null
+    const preimage = witness ? preimageFromClaimWitness(witness, row) : null
     return preimage && paymentHashFromPreimage(preimage) === row.paymentHash ? preimage : null
   }
 
@@ -737,7 +894,7 @@ export class OnchainSendSwapService {
       vout: row.fundingVout,
       outputScript: hex.decode(row.onchainPkScript),
     })
-    const preimage = witness ? preimageFromClaimWitness(witness) : null
+    const preimage = witness ? preimageFromClaimWitness(witness, row) : null
     if (preimage && paymentHashFromPreimage(preimage) === row.paymentHash) {
       throw new Error(
         `swap ${id}'s onchain HTLC was already claimed by the client, preimage ${hex.encode(preimage)} — ` +
@@ -811,138 +968,122 @@ export class OnchainSendSwapService {
     stuck: null,
   })
 
-  private async whenQuoted(row: OnchainSendSwapRow): Promise<boolean> {
-    const { store, arkade, network } = this.deps
-    const all = await arkade.findLockups(row.pkScript)
-    const outputs = satsOutputs(all)
-    const locked = outputs.reduce((sum, o) => sum + o.value, 0)
-    const held = all.reduce((sum, o) => sum + o.value, 0)
-    const timedOut = this.now() >= row.createdAt + DEFAULT_ONCHAIN_LOCKUP_TIMEOUT
+  private readsFor(row: OnchainSendSwapRow): TickReads {
+    const { arkade, onchain } = this.deps
+    const reads: TickReads = {
+      lockupOutputs: null,
+      now: this.now,
+      providerKeyCurrent: () => providerKeyCurrent(row.providerPubkey, arkade.providerPubkey),
+      checksLockupExpiry: () => this.deps.network !== 'regtest',
+      maxLockupOutputs: () => MAX_LOCKUP_SPEND_INPUTS,
+      lockups: async () => {
+        const all = await arkade.findLockups(row.pkScript)
+        const spendable = satsOutputs(all)
+        reads.lockupOutputs = spendable
+        return { held: all.reduce((sum, o) => sum + o.value, 0), spendable }
+      },
+      approved: async () => Boolean(await askApproval(this.deps.approvalGate, row.id, row.amountSats)),
+      lockupHeld: () => this.lockupHeld(row),
+      payoutOutputs: () => onchain.findOutputs({ address: row.onchainAddress }),
+      spend: async () => {
+        if (!row.fundingTxid || row.fundingVout === null) {
+          throw new Error(`swap ${row.id}: no funding outpoint recorded to look for a spend of`)
+        }
+        const spend = await onchain.findSpend({
+          txid: row.fundingTxid,
+          vout: row.fundingVout,
+          outputScript: hex.decode(row.onchainPkScript),
+        })
+        if (!spend) return null
+        const preimage = preimageFromClaimWitness(spend.witness, row)
+        if (preimage || !row.unifiedHtlc) return { preimage }
+        if (paysCovenantRefund(row, spend)) {
+          const confirmed = (await onchain.transactionOutcome(spend.txid)) === 'confirmed'
+          return { preimage, covenantRefund: { txid: spend.txid, confirmed } }
+        }
+        return revealsCovenantRefund(this.deps.network, row, spend)
+          ? { preimage, registeredRefund: { pkScript: row.unifiedHtlc.refundPkScript } }
+          : { preimage }
+      },
+      fundingOutcome: async () => {
+        if (!row.fundingTxid) throw new Error(`swap ${row.id}: no funding txid recorded to ask the outcome of`)
+        return onchain.transactionOutcome(row.fundingTxid)
+      },
+      refundOutcome: () => outcomeOfAny(onchain, trackedRefundTxids(row)),
+      lockupExpiresAt: () => this.lockupExpiresAt(row),
+    }
+    return reads
+  }
 
-    if (locked > row.amountSats) {
-      await store.patch(row.id, { onchain_lockup_value: held })
-      await store.fail(row.id, 'quoted', `overfunded lockup: ${locked} > ${row.amountSats} sats`)
-      return false
-    }
-    // One claim spends at most this many; the rest would stay for the client to refund.
-    if (locked === row.amountSats && outputs.length > MAX_LOCKUP_SPEND_INPUTS) {
-      await store.fail(row.id, 'quoted', `lockup funded in ${outputs.length} outputs, over ${MAX_LOCKUP_SPEND_INPUTS}`)
-      return false
-    }
-    // Funded, but (some of) the value sits on an asset vtxo a claim can never
-    // spend. Refuse at once rather than wait out the timeout for the same end;
-    // the refund sweep returns the whole lockup through the cooperative leaf.
-    if (locked < row.amountSats && held >= row.amountSats) {
-      await store.patch(row.id, { onchain_lockup_value: held })
-      await store.fail(
-        row.id,
-        'quoted',
-        `lockup funded on an asset vtxo a claim cannot spend: ${held} held, ${locked} spendable`,
-      )
-      return false
-    }
-    if (locked === row.amountSats && !timedOut) {
-      // Off regtest only: that stack expires batches (ARKD_VTXO_TREE_EXPIRY=6144, SDK floor 6000s) sooner than any claim deadline.
-      const expiresTooSoon = network === 'regtest' ? null : expiryBeforeClaimDeadline(outputs, row.htlcLocktime)
-      if (expiresTooSoon !== null) {
-        await store.fail(
-          row.id,
-          'quoted',
-          `lockup expires at ${expiresTooSoon}, before ${arkadeClaimDeadline(row.htlcLocktime)} — the last moment ` +
-            'a claim answering this swap could still need it',
-        )
-        return false
-      }
-      const [first] = outputs
-      return store.transition(row.id, 'quoted', 'funded', {
-        onchain_lockup_txid: first?.txid ?? null,
-        onchain_lockup_vout: first?.vout ?? null,
-        onchain_lockup_value: locked,
-        lockup_outpoints: JSON.stringify(outputs.map(({ txid, vout, value }) => ({ txid, vout, value }))),
-      })
-    }
-    if (timedOut) {
-      // The full held value, asset vtxo included, so the refund sweep returns it.
-      if (held > 0) await store.patch(row.id, { onchain_lockup_value: held })
-      await store.fail(row.id, 'quoted', locked > 0 ? `lockup timeout with partial ${locked} sats` : 'lockup timeout')
-    }
+  private async failAs(row: OnchainSendSwapRow, next: FailAction): Promise<false> {
+    const { store } = this.deps
+    if (next.lockupValue !== undefined) await store.patch(row.id, { onchain_lockup_value: next.lockupValue })
+    await store.fail(row.id, row.state, next.reason)
     return false
+  }
+
+  private async whenQuoted(row: OnchainSendSwapRow): Promise<boolean> {
+    const reads = this.readsFor(row)
+    const next = await planOnchainSend(row, reads)
+    if (next.do === 'fail') return this.failAs(row, next)
+    if (next.do !== 'adopt_lockup') return false
+    const outputs = wasRead(reads.lockupOutputs, 'lockups')
+    const [first] = outputs
+    return this.deps.store.transition(row.id, 'quoted', 'funded', {
+      onchain_lockup_txid: first?.txid ?? null,
+      onchain_lockup_vout: first?.vout ?? null,
+      onchain_lockup_value: outputs.reduce((sum, o) => sum + o.value, 0),
+      lockup_outpoints: JSON.stringify(
+        outputs.map(({ txid, vout, value, expiresAt }) => ({ txid, vout, value, expiresAt })),
+      ),
+    })
+  }
+
+  /** The adopted lockup's earliest batch expiry; regtest is exempt, as at the funding gate. */
+  private lockupExpiresAt(row: OnchainSendSwapRow): number | undefined {
+    if (this.deps.network === 'regtest' || row.lockupOutpoints === null) return undefined
+    const expiries = (JSON.parse(row.lockupOutpoints) as { expiresAt?: number }[]).flatMap((o) =>
+      o.expiresAt === undefined ? [] : [o.expiresAt],
+    )
+    return expiries.length > 0 ? Math.min(...expiries) : undefined
   }
 
   private async whenFunded(row: OnchainSendSwapRow): Promise<boolean> {
     const { store } = this.deps
-    if (!providerKeyCurrent(row.providerPubkey, this.deps.arkade.providerPubkey)) {
-      await store.fail(row.id, 'funded', KEY_ROTATED)
-      return false
-    }
-    const decision = this.fundingDecision(row)
-    if (!decision.fund) {
-      await store.fail(row.id, 'funded', decision.reason)
-      return false
-    }
-    // After the funding decision, before the CAS: a held swap still reaches its deadline and refuses.
-    if (!(await askApproval(this.deps.approvalGate, row.id, row.amountSats))) return false
-    const shortfall = await this.lockupShortfall(row)
-    if (shortfall) {
-      await store.fail(row.id, 'funded', shortfall)
+    const next = await planOnchainSend(row, this.readsFor(row))
+    if (next.do === 'fail') return this.failAs(row, next)
+    if (next.do !== 'enter_funding') return false
+    if (this.deps.claimCollateral && !(await this.deps.claimCollateral(row))) {
+      await store.fail(row.id, 'funded', COLLATERAL_ALREADY_ASSIGNED)
       return false
     }
     if (!(await store.enterFunding(row.id))) return false
     return this.submitFunding(await store.get(row.id), true)
   }
 
-  /** Read again right before money moves: an approval wait or a failing `fund()` is time the client can spend unrolling it. */
-  private async lockupShortfall(row: OnchainSendSwapRow): Promise<string | null> {
-    const held = (await this.deps.arkade.findLockups(row.pkScript)).reduce((sum, o) => sum + o.value, 0)
-    const funded = row.onchainLockupValue ?? row.amountSats
-    return held < funded ? `lockup holds ${held} of ${funded} sats at funding: unrolled, swept or spent` : null
+  private async lockupHeld(row: OnchainSendSwapRow): Promise<number> {
+    // Sats outputs only, as at adoption: value on an asset vtxo a claim cannot spend is not cover.
+    return satsOutputs(await this.deps.arkade.findLockups(row.pkScript)).reduce((sum, o) => sum + o.value, 0)
   }
 
-  private fundingDecision(row: OnchainSendSwapRow) {
-    return evaluateOnchainSendFunding({
-      refundLocktime: row.refundLocktime,
-      htlcLocktime: row.htlcLocktime,
-      minConfirmations: row.minConfirmations,
-      now: this.now(),
-    })
+  /** Read again right before money moves: an approval wait or a failing `fund()` is time the client can spend unrolling it. */
+  private async lockupShortfall(row: OnchainSendSwapRow): Promise<string | null> {
+    return lockupShortfall(row, await this.lockupHeld(row))
   }
 
   private async whenFundingOnchain(row: OnchainSendSwapRow): Promise<boolean> {
-    if (row.fundingTxid) return this.checkFunded(row)
-    return this.recoverFunding(row)
-  }
-
-  /**
-   * Recovery path: `funding_onchain` with no txid on disk means the process died around the
-   * funding broadcast. A recorded `funding_tx` is resent and nothing is signed again. Without
-   * one — a row funded before that column, through `fund()` — a blind resubmit is a SECOND
-   * funding transaction paying the same HTLC out of the solver's own pocket.
-   *
-   * So ask the chain instead. `row.onchainAddress` is a per-swap P2TR derived from this
-   * swap's payment hash, claim key and locktime, so an output there for exactly
-   * `payoutSats` is this swap's own funding; adopting its txid/vout finishes the write
-   * that never landed.
-   *
-   * The amount filter is load-bearing: `onchainAddress` is public from the moment the
-   * client holds a quote, so adopting an arbitrary output would let one dust payment
-   * stop the solver funding at all — leaving a client who claims that dust to reveal
-   * `P` and lose the whole Arkade lockup for a few sats. Both backends pay exactly
-   * `payoutSats`, so anything else falls through to a real fund.
-   *
-   * RESIDUAL WINDOW, for such a row only: a crash after the backend commits to paying but before the payment
-   * is visible to `findOutputs`. Small for LND; for a backend that accepts first and
-   * broadcasts afterwards the idempotency key is what closes it, not this query.
-   */
-  private async recoverFunding(row: OnchainSendSwapRow): Promise<boolean> {
-    const { store, onchain } = this.deps
-    if (row.fundingTx) return this.publishFunding(row, row.fundingTx, true)
-    const outputs = await onchain.findOutputs({ address: row.onchainAddress })
-    const already = outputs.find((output) => output.valueSats === row.payoutSats)
-    if (!already) return this.submitFunding(row, false)
-    return store.transition(row.id, 'funding_onchain', 'awaiting_claim', {
-      funding_txid: already.txid,
-      funding_vout: already.vout,
-    })
+    const { store } = this.deps
+    const next = await planOnchainSend(row, this.readsFor(row))
+    if (next.do === 'record_funded') return store.transition(row.id, 'funding_onchain', 'awaiting_claim', {})
+    if (next.do === 'publish_recorded' && row.fundingTx) return this.publishFunding(row, row.fundingTx, true)
+    if (next.do === 'adopt_funding') {
+      return store.transition(row.id, 'funding_onchain', 'awaiting_claim', {
+        funding_txid: next.txid,
+        funding_vout: next.vout,
+      })
+    }
+    if (next.do === 'submit_funding') return this.submitFunding(row, false)
+    return false
   }
 
   /** `fresh`: this tick's `enterFunding` took the lease with the entry, so no `fund()` can have run for the row. */
@@ -959,16 +1100,15 @@ export class OnchainSendSwapService {
     // Losing is not a failure: another worker holds this swap, so yield.
     if (!fresh && !(await store.claimFundLease(row.id, 'funding_onchain'))) return false
 
-    // Asked AGAIN here, not only on the `funded` edge that got the row this far:
-    // nothing else bounds a `fund()` that keeps throwing. AFTER the lease and
-    // after `recoverFunding`'s read, both deliberately — a check before either
-    // would let one worker park a row another is inside `fund()` on, or park a
-    // funding that really went out, losing the outpoint `reclaimOnchainHtlc` needs.
-    const refusal = this.fundingRefusal(row)
-    if (refusal) return this.refuseFunding(row, fresh, refusal)
-
     let signed
     try {
+      if (!fresh && this.deps.claimCollateral && !(await this.deps.claimCollateral(row))) {
+        await store.parkUnrecorded(row.id, COLLATERAL_ALREADY_ASSIGNED)
+        return false
+      }
+      // Recheck after the lease and the recovery read, which may have adopted an existing payout.
+      const refusal = this.fundingRefusal(row)
+      if (refusal) return this.refuseFunding(row, fresh, refusal)
       const shortfallP = this.lockupShortfall(row)
       const feeP = capture(onchain.estimateFeeRate())
       const shortfall = await shortfallP
@@ -985,14 +1125,18 @@ export class OnchainSendSwapService {
       await store.releaseFundLease(row.id)
       throw error
     }
+    // Signing is time the window can close in. A re-drive's lease holder finishes what it started.
+    const late = fresh ? this.fundingRefusal(row) : null
+    if (late) return this.refuseFunding(row, fresh, late)
     if (!(await store.recordFundingTx(row.id, signed.tx))) return false
     return this.publishFunding(row, signed.tx, false)
   }
 
   private fundingRefusal(row: OnchainSendSwapRow): string | null {
-    if (!providerKeyCurrent(row.providerPubkey, this.deps.arkade.providerPubkey)) return KEY_ROTATED
-    const decision = this.fundingDecision(row)
-    return decision.fund ? null : decision.reason
+    return onchainFundingRefusal(row, {
+      providerKeyCurrent: providerKeyCurrent(row.providerPubkey, this.deps.arkade.providerPubkey),
+      nowSeconds: this.now(),
+    })
   }
 
   /**
@@ -1003,10 +1147,20 @@ export class OnchainSendSwapService {
     const { store, onchain } = this.deps
     const { txid, vout } = fundingOutputOf(tx, row)
     if ((await onchain.transactionOutcome(txid)) === 'unknown') {
-      const refusal = recheck ? (this.fundingRefusal(row) ?? (await this.lockupShortfall(row))) : null
-      if (refusal) {
-        await store.fail(row.id, 'funding_onchain', `${refusal}; recorded funding ${txid} was never seen on chain`)
-        return false
+      if (recheck) {
+        const ownsCollateral = this.deps.claimCollateral === undefined || (await this.deps.claimCollateral(row))
+        const refusal = ownsCollateral
+          ? (this.fundingRefusal(row) ?? (await this.lockupShortfall(row)))
+          : COLLATERAL_ALREADY_ASSIGNED
+        if (refusal) {
+          // An earlier broadcast may still land: its outpoint is what reclaims that leg.
+          await store.transition(row.id, 'funding_onchain', 'stuck', {
+            funding_txid: txid,
+            funding_vout: vout,
+            failure_reason: `${refusal}; recorded funding ${txid} was never seen on chain`,
+          })
+          return false
+        }
       }
       await onchain.broadcastRaw(tx)
     }
@@ -1020,85 +1174,26 @@ export class OnchainSendSwapService {
   private async refuseFunding(row: OnchainSendSwapRow, fresh: boolean, reason: string): Promise<false> {
     const { store } = this.deps
     if (!fresh) {
-      await store.fail(row.id, 'funding_onchain', reason)
+      await store.parkUnrecorded(row.id, reason)
       return false
     }
     if (await store.refuseUnrecorded(row.id, reason)) await store.releaseFundLease(row.id)
     return false
   }
 
-  private async checkFunded(row: OnchainSendSwapRow): Promise<boolean> {
-    return this.deps.store.transition(row.id, 'funding_onchain', 'awaiting_claim', {})
-  }
-
   private async whenAwaitingClaim(row: OnchainSendSwapRow): Promise<boolean> {
-    const { store, onchain } = this.deps
-    if (!row.fundingTxid || row.fundingVout === null) {
-      await store.fail(row.id, 'awaiting_claim', 'awaiting_claim state with no funding txid/vout')
-      return false
+    const { store } = this.deps
+    const next = await planOnchainSend(row, this.readsFor(row))
+    if ((next.do === 'wait' || next.do === 'record_claim') && next.alert !== undefined) {
+      this.onTickError?.(row.id, new Error(next.alert))
     }
-    const witness = await onchain.findSpendWitness({
-      txid: row.fundingTxid,
-      vout: row.fundingVout,
-      outputScript: hex.decode(row.onchainPkScript),
-    })
-    if (!witness) {
-      // Margin against MTP lag, not just the bare deadline — see
-      // HTLC_REFUND_MTP_MARGIN's doc comment.
-      if (this.now() >= row.htlcLocktime + HTLC_REFUND_MTP_MARGIN) {
-        return store.transition(row.id, 'awaiting_claim', 'refunding_onchain', {})
-      }
-      if (row.fundStartedAt !== null && this.now() - row.fundStartedAt >= FUNDING_STUCK_ALERT_SECONDS) {
-        // Unconfirmed funding blocks every later spend, and a confirm past refund_locktime is a double loss;
-        // its fee is fixed at sign time, so only a human can bump/CPFP it — surface it.
-        if ((await onchain.transactionOutcome(row.fundingTxid)) !== 'confirmed') {
-          this.onTickError?.(
-            row.id,
-            new Error(
-              `funding ${row.fundingTxid} unconfirmed ${this.now() - row.fundStartedAt}s after broadcast — ` +
-                `bump or CPFP before refund_locktime ${row.refundLocktime} (the client reclaims the Arkade lockup ` +
-                `after it, so a later confirm pays both sides); htlc_locktime ${row.htlcLocktime}`,
-            ),
-          )
-        }
-      }
-      return false // client has not claimed yet, and the timeout hasn't matured — keep waiting
+    if (next.do === 'fail') return this.failAs(row, next)
+    if (next.do === 'record_fill_confirmed') return this.recordFillConfirmed(row, next.at)
+    if (next.do === 'start_refund') return store.transition(row.id, 'awaiting_claim', 'refunding_onchain', {})
+    if (next.do === 'record_claim') {
+      return store.transition(row.id, 'awaiting_claim', 'claiming', { preimage: next.preimage })
     }
-
-    const preimage = preimageFromClaimWitness(witness)
-    if (!preimage || paymentHashFromPreimage(preimage) !== row.paymentHash) {
-      // A spend exists but does not look like our claim leaf (or reveals a
-      // preimage that does not fit) — most likely the SOLVER'S OWN refund
-      // spend after a timeout, not the client's claim. Routed to a human:
-      // the exposed capital needs eyes either way.
-      await store.fail(row.id, 'awaiting_claim', 'onchain HTLC spent by something other than a matching claim')
-      return false
-    }
-    // TLA+ FINDING F7, THE HALF NO LOCKTIME CAN FIX.
-    //
-    // `onchainRefundLocktimeFor` reserves ARKADE_CLAIM_WINDOW_SECONDS past the
-    // last instant a claim can arrive, so the GEOMETRY of a quote always leaves
-    // room. What it cannot reserve is elapsed time: a solver that was down for
-    // hours comes back to a claim already on the chain and a deadline nearly
-    // spent. From here the race is real — we hold `P`, and the client can pull
-    // their lockup back on its refund leaf the moment `refund_locktime` passes.
-    //
-    // Claiming anyway is right: it is the only recourse, and a claim that lands
-    // one second before the deadline collects in full. So the row is NOT failed
-    // and the transition is NOT skipped. What was missing is that nobody was
-    // told — the loss would arrive as a swap that simply stopped being worth
-    // anything, with no record of the squeeze that caused it.
-    const timeLeft = arkadeClaimTimeLeft(row.refundLocktime, this.now())
-    if (timeLeft < ARKADE_CLAIM_WINDOW_SECONDS) {
-      this.onTickError?.(
-        row.id,
-        new Error(
-          `claim race: ${timeLeft}s left to claim the arkade lockup, under the ${ARKADE_CLAIM_WINDOW_SECONDS}s budget ` +
-            `(refund_locktime ${row.refundLocktime}, htlc_locktime ${row.htlcLocktime}) — claiming anyway`,
-        ),
-      )
-    }
-    return store.transition(row.id, 'awaiting_claim', 'claiming', { preimage: hex.encode(preimage) })
+    return false
   }
 
   private async whenClaiming(row: OnchainSendSwapRow): Promise<boolean> {
@@ -1107,78 +1202,19 @@ export class OnchainSendSwapService {
       await store.fail(row.id, 'claiming', 'claiming state with no preimage')
       return false
     }
-    const lockupsP = capture(arkade.findLockups(row.pkScript))
-    const unrolled = await advanceUnrolledClaims(store, row, arkade, covenantRowFor(row), row.preimage)
-    const outputs = claimOutputs(unwrap(await lockupsP), row.amountSats)
-    // claimOutputs falls back to EVERY output when the asset-free ones fall short, so a
-    // dust asset vtxo left after the clean funding was swept reads non-empty yet cannot
-    // cover the amount. Guard on value, not emptiness — held 0 is the empty case.
-    const held = outputs.reduce((sum, o) => sum + o.value, 0)
-    if (held < row.amountSats && unrolled === null) {
-      // Proof of neither our claim nor enough value to deliver: `findLockups` is
-      // spendableOnly, and claimOutputs may fall back to a dust asset vtxo that cannot
-      // cover the amount. {@link pushRefund}'s refusal applies — `stuck` has no `step`
-      // case, so parking ends collection after we paid out.
-      const evidenceP = arkade.lockupSpendEvidence(row.pkScript)
-      const outpointsP = capture(
-        arkade.findLockupOutpoints ? arkade.findLockupOutpoints(row.pkScript) : Promise.resolve([]),
-      )
-      const evidence = await evidenceP
-      if (evidence !== 'spent' && this.now() < row.refundLocktime) {
-        throw new Error(
-          `swap ${row.id}: lockup holds ${held} < ${row.amountSats} while claiming but no spend is provable (${evidence})`,
-        )
-      }
-      const pending =
-        evidence === 'spent' ? await arkade.finalizePendingClaim?.(covenantRowFor(row), row.preimage) : null
-      if (pending) return store.transition(row.id, 'claiming', 'claimed', { claim_ark_txid: pending })
-      // A spend revealing OUR preimage is our own claim that landed before a crash took the txid.
-      // Like the normal path, never `claimed` while an adopted output is still out.
-      const outpoints = unwrap(await outpointsP)
-      const ours = outpoints.length > 0 && (await arkade.findClaimPreimage?.(outpoints, row.paymentHash))
-      // A legacy row (null outpoints) has no adopted set, so `lockupLeftover` is
-      // vacuously empty — booking `claimed` off one claimed output would abandon
-      // the rest of a multi-output lockup. Send it to review instead.
-      if (ours && row.lockupOutpoints !== null && (await lockupLeftover(arkade, row, [], null)).length === 0) {
-        return store.transition(row.id, 'claiming', 'claimed', { claim_ark_txid: null })
-      }
-      await store.fail(
-        row.id,
-        'claiming',
-        `lockup holds ${held} < amount ${row.amountSats} while claiming; no claim txid recorded; needs review`,
-      )
-      return false
-    }
-    let txid: string | null = null
-    try {
-      if (outputs.length > 0) txid = await arkade.claim(covenantRowFor(row), outputs, row.preimage)
-    } catch (error) {
-      if (this.now() >= row.refundLocktime) {
-        const detail = error instanceof Error ? error.message : String(error)
-        const recourse = unilateralExitRecourse(covenantRowFor(row), { solverPubkey: arkade.providerPubkey })
-        await store.fail(row.id, 'claiming', `claim failing past the refund deadline: ${detail} — ${recourse}`)
-        return false
-      }
-      throw error
-    }
-    const recourse = () => unilateralExitRecourse(covenantRowFor(row), { solverPubkey: arkade.providerPubkey })
-    if (unrolled === null || unrolled.settled) {
-      const leftover = await lockupLeftover(
-        arkade,
-        row,
-        txid === null ? [] : boundedSpendInputs(outputs, this.now()),
-        unrolled,
-      )
-      if (leftover.length > 0) {
-        return awaitLeftover(store, row.id, txid, leftover, this.now() >= row.refundLocktime, recourse)
-      }
-    }
-    if (unrolled === null) {
-      await store.transition(row.id, 'claiming', 'claimed', { claim_ark_txid: txid })
-      return false
-    }
-    if (txid !== null) await store.patch(row.id, { claim_ark_txid: txid })
-    return settleUnrolledClaims(store, row.id, { from: 'claiming', to: 'claimed' }, unrolled, recourse)
+    return claimClientLockup({
+      store,
+      arkade,
+      row,
+      covenantRow: covenantRowFor(row),
+      preimage: row.preimage,
+      edge: { from: 'claiming', to: 'claimed' },
+      now: this.now,
+      refundDeadlineReached: async () => this.now() >= row.refundLocktime,
+      readsDeadlineWithEvidence: false,
+      recognisesOwnClaim: true,
+      onTickError: (id, error) => this.onTickError?.(id, error),
+    })
   }
 
   /**
@@ -1190,63 +1226,45 @@ export class OnchainSendSwapService {
    */
   private async whenRefundingOnchain(row: OnchainSendSwapRow): Promise<boolean> {
     const { store, onchain } = this.deps
-    if (!row.fundingTxid || row.fundingVout === null) {
-      await store.fail(row.id, 'refunding_onchain', 'refunding_onchain state with no funding txid/vout')
+    const next = await planOnchainSend(row, this.readsFor(row))
+    if ((next.do === 'wait' || next.do === 'replace_covenant_refund') && next.alert !== undefined) {
+      this.onTickError?.(row.id, new Error(next.alert))
+    }
+    if (next.do === 'fail') return this.failAs(row, next)
+    if (next.do === 'record_fill_confirmed') return this.recordFillConfirmed(row, next.at)
+    if (next.do === 'record_refund') {
+      return store.transition(row.id, 'refunding_onchain', 'refunded', { onchain_refund_txid: next.txid })
+    }
+    if (next.do === 'record_claim') {
+      return store.transition(row.id, 'refunding_onchain', 'claiming', { preimage: next.preimage })
+    }
+    if (!row.fundingTxid || row.fundingVout === null) return false
+    if (next.do === 'bump_refund') {
+      await this.replaceOnchainHtlcRefund(row, row.fundingTxid, row.fundingVout)
       return false
     }
+    if (next.do !== 'push_refund' && next.do !== 'replace_covenant_refund') return false
 
-    // OUR OWN EARLIER ATTEMPTS, BY NAME: the pre-committed txids stop
-    // a refund that went out before a crash being written off as a foreign spend
-    // below. Before the claim read, because a CONFIRMED refund of this outpoint
-    // means no claim can exist; the reverse is not true.
-    const tracked = trackedRefundTxids(row)
-    if (tracked.length > 0) {
-      const { outcome, txid } = await outcomeOfAny(onchain, tracked)
-      if (outcome === 'confirmed')
-        return store.transition(row.id, 'refunding_onchain', 'refunded', { onchain_refund_txid: txid })
-      // Until it confirms the untimelocked claim leaf stays open, stretching toward `refundLocktime`.
-      if (outcome === 'mempool') {
-        await this.replaceOnchainHtlcRefund(row, row.fundingTxid, row.fundingVout)
-        return false
-      }
-    }
-
-    // The client can still land a valid claim right up to (and, within
-    // HTLC_REFUND_MTP_MARGIN, briefly after) htlcLocktime matures. Re-check
-    // before racing a refund broadcast against it: without this, a
-    // late-but-valid claim leaves this row retrying a failing double-spend
-    // forever (LEGAL_EDGES has no way back to `claiming` otherwise) — the
-    // preimage is never recovered, the Arkade lockup is never claimed, and
-    // the client can still unilaterally refund that same lockup once
-    // refundLocktime passes. Net: the solver pays onchain AND loses the
-    // lockup.
-    const claimWitness = await onchain.findSpendWitness({
-      txid: row.fundingTxid,
-      vout: row.fundingVout,
-      outputScript: hex.decode(row.onchainPkScript),
-    })
-    if (claimWitness) {
-      const preimage = preimageFromClaimWitness(claimWitness)
-      if (preimage && paymentHashFromPreimage(preimage) === row.paymentHash) {
-        return store.transition(row.id, 'refunding_onchain', 'claiming', { preimage: hex.encode(preimage) })
-      }
-      // Neither a matching claim nor the refund above: genuinely unrecognisable.
-      await store.fail(row.id, 'refunding_onchain', 'onchain HTLC spent by something other than a matching claim')
-      return false
-    }
-
-    const attempt = await this.pushOnchainHtlcRefund(row, row.fundingTxid, row.fundingVout, {
+    // Tracked like one of ours, so whichever of the two confirms is recorded as the refund.
+    const tracking =
+      next.do === 'replace_covenant_refund' && !trackedRefundTxids(row).includes(next.txid)
+        ? { ...row, onchainRefundPriorTxids: [...row.onchainRefundPriorTxids, next.txid] }
+        : row
+    const attempt = await this.pushOnchainHtlcRefund(tracking, row.fundingTxid, row.fundingVout, {
       estimate: await onchain.estimateFeeRate(),
       previousFeeRate: null,
     })
-    if (!attempt.broadcast) {
-      // Parking before refundLocktime would end both the claim re-check above and the
-      // retry; `refunding_onchain` is recoverable, so the next sweep re-reads the rate.
-      if (attempt.retry && this.now() < row.refundLocktime) throw new Error(attempt.reason)
-      await store.fail(row.id, 'refunding_onchain', attempt.reason)
-      return false
-    }
+    if (attempt.broadcast) return false
+    // `refunding_onchain` is recoverable, so a throw lets the next sweep read the rate again.
+    const after = planRefundNotSent(row, this.now(), attempt)
+    if (after.do === 'throw') throw new Error(after.message)
+    if (after.do === 'fail') return this.failAs(row, after)
     return false
+  }
+
+  private async recordFillConfirmed(row: OnchainSendSwapRow, at: number): Promise<boolean> {
+    await this.deps.store.patch(row.id, { funding_confirmed_at: at })
+    return true
   }
 
   /** A rejected replacement throws safely: the version it would have replaced stays tracked. */
@@ -1259,7 +1277,10 @@ export class OnchainSendSwapService {
     const broadcastAt = row.onchainRefundBroadcastAt ?? row.updatedAt
     if (!bumpDue(broadcastAt, this.now())) return null
     const estimate = await this.deps.onchain.estimateFeeRate()
-    const previousFeeRate = row.onchainRefundFeeRate ?? estimate
+    // A version the backend never saw sets no fee to outbid: its broadcast threw after the pre-commit.
+    const latest = row.onchainRefundTxid
+    const unseen = latest !== null && (await this.deps.onchain.transactionOutcome(latest)) === 'unknown'
+    const previousFeeRate = unseen ? null : (row.onchainRefundFeeRate ?? estimate)
     const attempt = await this.pushOnchainHtlcRefund(row, fundingTxid, fundingVout, { estimate, previousFeeRate })
     return attempt.broadcast ? attempt.txid : null
   }
@@ -1290,13 +1311,7 @@ export class OnchainSendSwapService {
   ): Promise<OnchainHtlcRefundAttempt> {
     const { onchain, signer, refundDestinationScript, network } = this.deps
 
-    const htlc = buildOnchainHtlc({
-      network: ONCHAIN_NETWORKS[network],
-      paymentHash: row.paymentHash,
-      claimPubkey: hex.decode(row.payoutPubkey),
-      refundPubkey: hex.decode(row.htlcPubkey),
-      refundLocktime: row.htlcLocktime,
-    })
+    const htlc = onchainHtlcFor(network, row)
     if (hex.encode(htlc.pkScript) !== row.onchainPkScript) {
       // Unreachable by construction — same defensive check `arkadeOps.ts`'s
       // `assertScriptMatchesRow` makes for the Arkade side. Refusing to sign
@@ -1328,7 +1343,7 @@ export class OnchainSendSwapService {
     }
     const vsize = estimateRefundTxVsize(sizingParams)
     const capRate = (row.payoutSats - ONCHAIN_DUST_SATS) / vsize
-    const deadline = onchainRefundConfirmDeadline(row.refundLocktime)
+    const deadline = onchainRefundConfirmDeadline(row.refundLocktime, this.lockupExpiresAt(row))
     const feeRate = urgencyFeeRate(version.estimate, capRate, deadline, this.now())
     const fee = affordableFee(vsize, feeRate, row.payoutSats, ONCHAIN_DUST_SATS)
     if (fee === null) {

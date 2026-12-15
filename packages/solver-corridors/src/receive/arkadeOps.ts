@@ -24,6 +24,7 @@ import {
   type ArkadeContext,
 } from '@arkade-os/solver-arkade/arkade/wallet.js'
 import { unrolledSpenderFor, type UnrolledSpender } from '@arkade-os/solver-arkade/arkade/unrolledSpend.js'
+import { operatorCosignerKey } from '@arkade-os/solver-arkade/arkade/cosignerKey.js'
 import {
   assertScriptMatchesRow,
   covenantScriptFromRow,
@@ -62,9 +63,11 @@ export const receiveArkadeOpsFromContext = async (
     solverPubkey,
     serverPubkey: hex.encode(ctx.wallet.arkServerPublicKey),
     emulatorPubkey: emulator.pubkey,
+    cosignerKeyFor: async (requested) => operatorCosignerKey(requested, await ctx.wallet.arkProvider.getInfo()),
     solverRefundPkScript,
     delays: ctx.unilateralDelays,
     hrp: ctx.hrp,
+    minOutputSats: Number(ctx.dustSats > ctx.vtxoMinSats ? ctx.dustSats : ctx.vtxoMinSats),
     findLockups: (pkScriptHex) => findLockups(ctx, pkScriptHex),
     findLockupOutpoints: (pkScriptHex) => findLockupOutpoints(ctx, pkScriptHex),
     // NOT `wallet.send`: that lets the SDK choose inputs, and it chooses

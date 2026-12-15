@@ -23,6 +23,7 @@ import {
   lockupContractRegistration,
   runVtxoLifecycle,
   LOCKUP_CONTRACT_TYPE,
+  LOCKUP_CONTRACT_TYPES,
 } from '@arkade-os/solver-arkade/arkade/vtxoLifecycle.js'
 import type { LockupDeadline, VtxoLifecycleReport } from '@arkade-os/solver-arkade/arkade/vtxoLifecycle.js'
 import {
@@ -182,6 +183,7 @@ const floatServices = (
     arkade: {
       wallet: {
         settle: boarding.settle ?? (async () => 'settle-txid'),
+        intentRepository: { getLockedVtxoOutpoints: async () => [] },
         getBoardingUtxos: async () => boarding.boarded ?? [],
         // Read by resplitFloat after a renewal; empty means the float needs no reshaping.
         getSpendableVtxos: async () => [],
@@ -260,7 +262,7 @@ describe('a failing contract read costs recovery only', () => {
   it('asks the repository only for lockup rows', async () => {
     const seen: unknown[] = []
     await runFloatLifecycle(servicesWithLockupRead(async () => [], seen))
-    expect(seen).toContainEqual({ type: [LOCKUP_CONTRACT_TYPE] })
+    expect(seen).toContainEqual({ type: LOCKUP_CONTRACT_TYPES })
   })
 })
 
@@ -720,7 +722,7 @@ describe('runFloatLifecycle keeps renewal off reserved coins', () => {
 
     expect(settle).not.toHaveBeenCalled()
     expect(report.renewed).toBeNull()
-    expect(report.failures.join(' ')).toContain('pinned')
+    expect(report.failures.join(' ')).toContain('reserved')
   })
 })
 

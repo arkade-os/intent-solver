@@ -42,6 +42,7 @@ loudly under `grep` rather than pointing somewhere plausible and wrong.
 | `EvmSend.tla` | The planner/shell split and the height-vs-wall margin. F2, F3, F5 and F6 are FIXED, so `EvmSend_BlindScan`, `EvmSend_NoReceipt`, `EvmSend_LockStrand` and `EvmSend_LostRefund` all mutate guards the code really ships. F4, the late lock, is the one still open — `LockLandsPromptly` is an assumption, not a guard, so read the findings before trusting a pass. The shipped watch on a closed row makes a late lock an operator event rather than a silent one; it does not move `NoNetLoss`, and `EvmSend_LateLock.cfg` still fires it. |
 | `EvmReceive.tla` | The mirror corridor: the solver funds against a lock it does not control. The parked `refunding_arkade` with an unspent covenant (F4) is a double loss under a patient client. |
 | `OfferFill.tla` | Not a corridor and not on `SwapCore`: the fill both asset loops share, fillable (or funded) → filling → filled, with the `fill_phase` latch that makes a walk-back out of `filling` safe and the sweep that resolves a crashed attempt. One row, two processes, crashes, and a process still on the version before `fill_phase`. See [OfferFill](#offerfill-the-fill-latch). |
+| `SettlementCoverage.tla` | Shared collateral ownership across send corridors, coverage at dispatch, and verified EVM collection. See [Send settlement coverage](#send-settlement-coverage). |
 
 Bugs the models prove in the shipped TypeScript are named F1... per module in
 the module comments (each module numbers its own findings); the ones ranked
@@ -107,10 +108,9 @@ shipped — plus scenario and mutation cfgs:
 Every mutation cfg states its expected verdict in its header — normally an
 `EXPECTED RESULT` line, though `OnchainSend_RefundTiming.cfg` says `EXPECTED
 TO STAY GREEN` on its first line instead; the per-module green cfgs also say
-so in their first line. The full set is 66 cfgs — 18 green, 48 expected
-violations — and the green modules' checkpoint comments record the per-cfg
-results. That split is a count of the files as they stand, so re-count it from
-the headers rather than trusting this line after cfgs are added or removed.
+so in their first line. The modules' checkpoint comments record the per-cfg
+results. Read each header to classify the run, and run `_Sim.cfg` files only
+with simulation enabled.
 After touching a module or any of its cfgs, re-run the module's full set and
 confirm every result still matches its header.
 
@@ -187,6 +187,13 @@ what the anchors are for.
 that predates the column). A walk-back and the sweep's recovery move only a
 `selecting` row and clear the phase; anything else is escalated to `stuck`.
 
+A `submitting` row has one exception, and only because arkd answered: a
+submission it REFUSED with `VTXO_ALREADY_SPENT` accepts nothing, so that row
+provably never spent. It ends terminal when the refusal named the deposit
+(someone else took it) and walks back to re-select when it named one of our own
+coins. The proof is the whole licence — `_RejectedProof` is what happens
+without it.
+
 ```mermaid
 stateDiagram-v2
     state "filling · selecting" as selecting
@@ -199,6 +206,8 @@ stateDiagram-v2
     selecting --> stuck: fail [plain throw, or the budget is spent]
     submitting --> filled: Finish [after Submit]
     submitting --> stuck: fail [fillOffer threw] / Recover [crash]
+    submitting --> refused: ResolveRejected [arkd refused, deposit spent]
+    submitting --> ready: ResolveRejected [arkd refused, our own coin spent]
     legacy --> stuck: Recover [an older version may have sent]
     ready --> refused: Expire
     filled --> [*]
@@ -216,6 +225,52 @@ claim and the walk-back leaves the row `filling` forever (`FillingResolves`).
 `_LateTypedControl` stays green: once the walk-back requires `selecting`, a
 typed refusal raised after the submission finds nothing to move.
 
+`_RejectedProof` is the new one, and it prices the classification: claim a
+rejection over a submission arkd may have TAKEN — which is what matching on the
+message prose, or on an outpoint list naming the deposit beside one of our own
+coins, amounts to — and `NoDoubleFill` falls. `_RejectedGuardControl` is green
+and that is itself the finding: dropping `fill_phase = 'submitting'` from the
+two rejected exits is NOT observable, because the latch already decides who can
+reach a rejection, so unlike `_RevertGuard` one phase earlier that guard is
+symmetry rather than necessity.
+
 The cfgs carry `EXPECTED RESULT` headers that the tla-model skill's `sweep`
 also reads; run them from this directory like any other module, or sweep a
 directory holding only the `OfferFill*` files.
+
+## Send settlement coverage
+
+Two send rows share one lockup script in `SettlementCoverage`. A single
+owner persists across worker pauses and resumes. The prepared row carries a
+bounded set of equal-value funding units. The EVM row can record several
+receipts, and a unit contributes to the total only once.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Quoted
+    Quoted --> Reserved: acquire the script's owner
+    Reserved --> Prepared: record eligible inputs
+    Prepared --> Dispatched: recheck the recorded coverage
+    Prepared --> Refused: prove dispatch has never happened
+    Dispatched --> Dispatched: confirm disjoint collected inputs
+    Dispatched --> Complete: full EVM amount confirmed
+```
+
+The `prepared` state represents the portion of `locking_evm` before a lock
+submission. The model tracks dispatch separately to check guarded refusal.
+`Dispatch` abstracts the final coverage observation and handoff, and receipt
+verification is an input. The model tracks which inputs a receipt can credit.
+It has no refund deadline or delayed indexer observations, so it cannot check
+whether a journaled attempt can be replayed as inputs age or must remain
+pending after the deadline. The EVM send tests cover those retry decisions.
+
+| Configuration | Invariant checked by the guard |
+| --- | --- |
+| `_Ownership` | `ExclusivePayout` |
+| `_Cover` | `PayoutRequiresLiveCover` |
+| `_Collection` | `CompleteRequiresFullCollection` |
+| `_Refusal` | `RefusalRequiresUnsent` |
+
+Run `SettlementCoverage.cfg` with TLC for exhaustive safety checking. Each
+mutation cfg turns off one guard and is expected to violate the named
+invariant. `_Sim.cfg` widens the bounds to four rows and uses TLC simulation.

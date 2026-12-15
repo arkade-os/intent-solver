@@ -19,9 +19,18 @@ import { fileURLToPath } from 'node:url'
 import { approvalGateFor } from '@arkade-os/solver-app/ops/approvals.js'
 import type { SwapApprovalRequest } from '@arkade-os/solver-app/admin/db.js'
 import { AssetRfqSwapStore } from '@arkade-os/solver-corridors/db/assetRfqSwaps.js'
-import { OfferNotSubmittedError } from '@arkade-os/solver-arkade/arkade/offerFulfill.js'
+import {
+  DEPOSIT_SPENT_REASON,
+  OfferNotSubmittedError,
+  OfferSubmitRejectedError,
+} from '@arkade-os/solver-arkade/arkade/offerFulfill.js'
 import { IMPLIED_PRICE_HEADROOM } from '@arkade-os/solver-core/core/assetRfq.js'
 import { UniqueConstraintError } from '@arkade-os/solver-core/core/driver.js'
+import {
+  RFQ_ASSET_SWAP_DIRECTED,
+  RFQ_ASSET_SWAP_DIRECTED_NONCE,
+  RFQ_ASSET_SWAP_DIRECTED_NONCE_V2,
+} from '@arkade-os/solver-core/core/rfqContract.js'
 import {
   AssetRfqSwapService,
   type AssetRfqDeps,
@@ -124,6 +133,38 @@ const deposit = (over: Partial<ObservedDeposit> = {}): ObservedDeposit => ({
 })
 
 describe('quote', () => {
+  it.each([RFQ_ASSET_SWAP_DIRECTED_NONCE, RFQ_ASSET_SWAP_DIRECTED_NONCE_V2])(
+    'quotes a distinct asset pair with %s, a nonce contract, and with nothing else',
+    async (nonceVersion) => {
+      const { service, store } = await harness({
+        markets: [{ ...MARKET, base: ASSET_A, quote: ASSET_B, baseDecimals: 6, carrierSats: 0n }],
+        balance: async () => new Map([[ASSET_B, 10n ** 18n]]),
+        minOutputSats: 1_000n,
+      })
+      const crossAsset = request({ pair: `arkade:${ASSET_A}->arkade:${ASSET_B}`, amount: 100n })
+      try {
+        expect(await service.quote(crossAsset)).toMatchObject({ accepted: false, reason: 'unsupported_pair' })
+        expect(await service.quote({ ...crossAsset, contractVersion: RFQ_ASSET_SWAP_DIRECTED })).toMatchObject({
+          accepted: false,
+          reason: 'unsupported_pair',
+        })
+        expect(await service.quote({ ...crossAsset, contractVersion: nonceVersion })).toMatchObject({
+          accepted: true,
+          carrierSats: 1_000n,
+          swap: {
+            fromAssetId: ASSET_A,
+            fromAmount: 100n,
+            toAssetId: ASSET_B,
+            toAmount: 9_950_000n,
+            contractVersion: nonceVersion,
+          },
+        })
+      } finally {
+        await store.close()
+      }
+    },
+  )
+
   it('resolves both amounts and records the terms before answering', async () => {
     const { service, store } = await harness()
     const outcome = await service.quote(request())
@@ -145,6 +186,40 @@ describe('quote', () => {
     const outcome = await service.quote(request())
     if (!outcome.accepted) throw new Error('expected a quote')
     expect(outcome.swap.validUntil).toBe(1_030)
+  })
+
+  it('sizes valid_until from the price it struck, not from after a slow inventory read', async () => {
+    let at: (seconds: number) => void = () => {}
+    const built = await harness({
+      fetchPrice: async () => {
+        at(1_010)
+        return { mantissa: 100_000n, scale: 0 }
+      },
+      balance: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 10))
+        at(1_100)
+        return new Map([[ASSET_A, 10n ** 18n]])
+      },
+    })
+    at = built.tick
+
+    const outcome = await built.service.quote(request())
+    if (!outcome.accepted) throw new Error('expected a quote')
+    expect(outcome.swap.validUntil).toBe(1_040)
+  })
+
+  it('records the input flat fee and output spread in their native units', async () => {
+    const { service } = await harness({
+      markets: [{ ...MARKET, sellBaseFeeFlat: 300n }],
+    })
+    const outcome = await service.quote(request())
+    if (!outcome.accepted) throw new Error('expected a quote')
+    expect(outcome.swap).toMatchObject({
+      fromFlatFee: 300n,
+      toSpread: 499_998_500n,
+      fromDecimals: 8,
+      toDecimals: 6,
+    })
   })
 
   /**
@@ -171,12 +246,48 @@ describe('quote', () => {
     })
   })
 
+  it('passes the negotiated contract version through to the derivation', async () => {
+    const seen: (string | undefined)[] = []
+    const { service } = await harness({
+      deriveOffer: (_terms, contractVersion) => {
+        seen.push(contractVersion)
+        return { pkScript: OFFER_SCRIPT, address: 'ark1qoffer' }
+      },
+    })
+    await service.quote(request({ contractVersion: RFQ_ASSET_SWAP_DIRECTED }))
+    expect(seen[0]).toBe(RFQ_ASSET_SWAP_DIRECTED)
+  })
+
+  it.each([
+    ['the negotiated version', { contractVersion: RFQ_ASSET_SWAP_DIRECTED }, RFQ_ASSET_SWAP_DIRECTED],
+    ['NULL for a request that named none', {}, null],
+  ])('persists %s and reads it back', async (_label, over, stored) => {
+    const { service, store } = await harness()
+    await service.quote(request(over))
+    expect((await store.findByRfqId(RFQ_ID))?.contractVersion).toBe(stored)
+  })
+
+  it('derives on an accepted co-signer key and records it, refusing one it does not accept', async () => {
+    const operator = 'ab'.repeat(32)
+    const { service } = await harness({
+      cosignerKey: async (requested) => (requested === operator ? operator : null),
+      deriveOffer: (terms) => ({ pkScript: OFFER_SCRIPT, address: 'ark1qoffer', emulatorPubkey: terms.emulatorPubkey }),
+    })
+    expect(await service.quote(request({ emulatorPubkey: 'cd'.repeat(32) }))).toEqual({
+      accepted: false,
+      reason: 'unsupported_emulator_pubkey',
+    })
+    const outcome = await service.quote(request({ emulatorPubkey: operator }))
+    if (!outcome.accepted) throw new Error('expected a quote')
+    expect(outcome.swap.emulatorPubkey).toBe(operator)
+  })
+
   it.each([
     ['a pair on another corridor', { pair: 'arkade:BTC->lightning:BTC' }],
     [
-      'a pair with an asset on both legs, which no packet can carry',
+      'a pair with the same asset on both legs',
       {
-        pair: `arkade:${ASSET_A}->arkade:${'bb'.repeat(32)}0000`,
+        pair: `arkade:${ASSET_A}->arkade:${ASSET_A}`,
       },
     ],
     ['a market this deployment does not serve', { pair: `arkade:BTC->arkade:${'bb'.repeat(32)}0000` }],
@@ -241,6 +352,21 @@ describe('quote', () => {
   it('refuses when the float already cannot cover the payout', async () => {
     const { service } = await harness({ balance: async () => new Map([[ASSET_A, 1n]]) })
     expect(await service.quote(request())).toMatchObject({ accepted: false, reason: 'insufficient_inventory' })
+  })
+
+  it('refuses payout_below_dust, a sats payout under the smallest output arkd funds', async () => {
+    const balance = async () => new Map<string | null, bigint>([[null, 10n ** 18n]])
+    const satsOut = request({ pair: `arkade:${ASSET_A}->arkade:BTC` })
+    const quoted = await (await harness({ balance })).service.quote(satsOut)
+    if (!quoted.accepted) throw new Error(quoted.reason)
+    const floored = async (minOutputSats: bigint) => (await harness({ balance, minOutputSats })).service.quote(satsOut)
+    expect(await floored(quoted.swap.toAmount + 1n)).toEqual({ accepted: false, reason: 'payout_below_dust' })
+    expect(await floored(quoted.swap.toAmount)).toMatchObject({ accepted: true })
+  })
+
+  it('leaves an asset payout alone, whatever the sats floor', async () => {
+    const { service } = await harness({ minOutputSats: 10n ** 30n })
+    expect(await service.quote(request())).toMatchObject({ accepted: true })
   })
 
   /**
@@ -315,6 +441,39 @@ describe('quote', () => {
 })
 
 describe('tick — driving a negotiation', () => {
+  it.each([
+    [true, 'filled'],
+    [false, 'refused'],
+  ])('uses only its recorded two-asset deposit when the deposit is still live = %s', async (stillLive, state) => {
+    const first = deposit({ vout: 1, sats: 330n, assets: [{ assetId: ASSET_A, amount: 100n }] })
+    const second = { ...first, vout: 2, sats: 331n }
+    let observed = [first]
+    const { service, store, settled } = await harness({
+      markets: [{ ...MARKET, base: ASSET_A, quote: ASSET_B, baseDecimals: 6 }],
+      balance: async () => new Map([[ASSET_B, 10n ** 18n]]),
+      depositAt: async (_script, _leg, matches) => observed.find((candidate) => matches?.(candidate)) ?? null,
+    })
+    try {
+      const outcome = await service.quote(
+        request({
+          pair: `arkade:${ASSET_A}->arkade:${ASSET_B}`,
+          amount: 100n,
+          contractVersion: RFQ_ASSET_SWAP_DIRECTED_NONCE,
+        }),
+      )
+      if (!outcome.accepted) throw new Error('expected a quote')
+      const { id } = outcome.swap
+      await service.tick(id)
+      expect(await store.get(id)).toMatchObject({ state: 'funded', depositVout: 1 })
+      observed = stillLive ? [second, first] : [second]
+      await service.tick(id)
+      expect(await store.get(id)).toMatchObject({ state, depositVout: 1 })
+      expect(settled).toEqual(stillLive ? [id] : [])
+    } finally {
+      await store.close()
+    }
+  })
+
   it('leaves a quoted row alone while nothing is funded and the quote is live', async () => {
     const { service, store } = await harness()
     await service.quote(request())
@@ -451,6 +610,52 @@ describe('tick — driving a negotiation', () => {
     await service.tick('swap-1')
     expect(atSettle).toEqual({ state: 'filling', phase: 'selecting' })
     expect(await store.get('swap-1')).toMatchObject({ state: 'filled', fillPhase: 'submitting' })
+  })
+
+  it('refuses the latch when the quote lapsed between the fill decision and the submission', async () => {
+    let at: (seconds: number) => void = () => {}
+    const built = await harness({
+      depositAt: async () => deposit(),
+      settle: async (_row, options) => {
+        at(1_100)
+        if (!(await options?.markSubmitting?.())) throw new OfferNotSubmittedError('quote lapsed before submission')
+        return 'fa'.repeat(32)
+      },
+    })
+    at = built.tick
+
+    await built.service.quote(request())
+    await built.service.tick('swap-1')
+    await built.service.tick('swap-1')
+
+    expect(await built.store.get('swap-1')).toMatchObject({ state: 'funded', fillPhase: null })
+  })
+
+  it('walks the latch back when its write lands past the quote deadline', async () => {
+    let at: (seconds: number) => void = () => {}
+    const submitted: string[] = []
+    const built = await harness({
+      depositAt: async () => deposit(),
+      settle: async (_row, options) => {
+        if (!(await options?.markSubmitting?.())) throw new OfferNotSubmittedError('quote lapsed at the latch')
+        submitted.push('fill')
+        return 'fa'.repeat(32)
+      },
+    })
+    at = built.tick
+    const latch = built.store.markSubmitting.bind(built.store)
+    vi.spyOn(built.store, 'markSubmitting').mockImplementation(async (id) => {
+      const landed = await latch(id)
+      at(1_100)
+      return landed
+    })
+
+    await built.service.quote(request())
+    await built.service.tick('swap-1')
+    await built.service.tick('swap-1')
+
+    expect(submitted).toEqual([])
+    expect(await built.store.get('swap-1')).toMatchObject({ state: 'funded', fillPhase: null })
   })
 
   it('walks a row a restart left mid-selection back to funded', async () => {
@@ -927,5 +1132,244 @@ describe('replaceMarkets', () => {
       accepted: false,
       reason: 'unsupported_pair',
     })
+  })
+})
+
+/** The fake `settle` latches before it throws, or the walk-backs no-op. */
+describe('a fill arkd rejected as already spent', () => {
+  const funded = async (over: Partial<AssetRfqDeps> = {}) => {
+    const built = await harness({ depositAt: async () => deposit(), ...over })
+    await built.service.quote(request())
+    await built.service.tick('swap-1')
+    return built
+  }
+
+  const rejecting =
+    (error: () => Error) => async (_row: unknown, options?: { markSubmitting?: () => Promise<boolean> }) => {
+      await options?.markSubmitting?.()
+      throw error()
+    }
+
+  const spent = (outpoints: string[], depositSpent: boolean) =>
+    new OfferSubmitRejectedError(
+      `arkd refused the fill: ${outpoints.join(', ')} already spent`,
+      outpoints,
+      depositSpent,
+    )
+
+  it('refuses the row with a neutral reason when the DEPOSIT was spent elsewhere', async () => {
+    const errors: unknown[] = []
+    const { service, store } = await funded({
+      settle: rejecting(() => spent([`${'ff'.repeat(32)}:0`], true)),
+      onError: (_id, error) => void errors.push(error),
+    })
+    await service.tick('swap-1')
+    expect(await store.get('swap-1')).toMatchObject({
+      state: 'refused',
+      fillTxid: null,
+      failureReason: DEPOSIT_SPENT_REASON,
+    })
+    expect((await store.get('swap-1')).failureReason).not.toMatch(/taker/i)
+    expect(errors).toEqual([])
+  })
+
+  it('stays silent when another writer moved the row before the exit lands', async () => {
+    const errors: unknown[] = []
+    let store!: Awaited<ReturnType<typeof funded>>['store']
+    const built = await funded({
+      settle: async (_row: unknown, options?: { markSubmitting?: () => Promise<boolean> }) => {
+        await options?.markSubmitting?.()
+        await store.fail('swap-1', 'filling', 'parked by recovery')
+        throw spent([`${'ff'.repeat(32)}:0`], true)
+      },
+      onError: (_id, error) => void errors.push(error),
+    })
+    store = built.store
+    await built.service.tick('swap-1')
+    expect(await store.get('swap-1')).toMatchObject({ state: 'stuck', failureReason: 'parked by recovery' })
+    expect(errors).toEqual([])
+  })
+
+  it('walks the row back to funded when one of OUR coins was the one spent', async () => {
+    const deferred: string[] = []
+    const { service, store } = await funded({
+      settle: rejecting(() => spent([`${'99'.repeat(32)}:1`], false)),
+      onDeferred: (id) => void deferred.push(id),
+    })
+    await service.tick('swap-1')
+    expect(await store.get('swap-1')).toMatchObject({ state: 'funded', fillTxid: null, failureReason: null })
+    expect(deferred).toEqual(['swap-1'])
+  })
+
+  it('fills on the next tick once the coin race is over, submitting exactly once', async () => {
+    let racing = true
+    const settled: string[] = []
+    const { service, store } = await funded({
+      settle: async (row, options) => {
+        await options?.markSubmitting?.()
+        if (racing) throw spent([`${'99'.repeat(32)}:1`], false)
+        settled.push(row.id)
+        return 'fa'.repeat(32)
+      },
+    })
+    await service.tick('swap-1')
+    racing = false
+    await service.tick('swap-1')
+    expect(settled).toEqual(['swap-1'])
+    expect(await store.get('swap-1')).toMatchObject({ state: 'filled', fillTxid: 'fa'.repeat(32) })
+  })
+
+  it('still sticks every other failure, because only a rejection proves nothing was sent', async () => {
+    const { service, store } = await funded({
+      settle: rejecting(() => new Error('Failed to submit tx to emulator: something else entirely')),
+    })
+    await service.tick('swap-1')
+    expect((await store.get('swap-1')).state).toBe('stuck')
+  })
+})
+
+/** Both remaining timings sit above the submission, so the row walks back and
+ * § 9's gate ends it from its OWN fresh read. */
+describe('a lost race caught before the submission', () => {
+  const INCIDENT_DEPOSIT = '7da3508518eb5fec43370d26fb85e2fe105796f1869d183e16a38dbe41e05730:0'
+
+  const fundedThen = async (settle: AssetRfqDeps['settle'], laterDeposits: (ObservedDeposit | null)[]) => {
+    let reads = 0
+    const built = await harness({
+      depositAt: async () => {
+        const seen = reads === 0 ? deposit() : (laterDeposits[reads - 1] ?? null)
+        reads += 1
+        return seen
+      },
+      settle,
+    })
+    await built.service.quote(request())
+    await built.service.tick('swap-1')
+    return built
+  }
+
+  it('walks back the adapter liveness refusal, then finishes refused on the next tick', async () => {
+    const { service, store } = await fundedThen(async () => {
+      throw new OfferNotSubmittedError(
+        `${INCIDENT_DEPOSIT} is no longer live at ${OFFER_SCRIPT}; nothing was submitted`,
+      )
+    }, [deposit(), null])
+    await service.tick('swap-1')
+    expect((await store.get('swap-1')).state).toBe('funded')
+
+    await service.tick('swap-1')
+    const row = await store.get('swap-1')
+    expect(row.state).toBe('refused')
+    expect(row.failureReason).toMatch(/deposit_short/)
+    expect(row.fillTxid).toBeNull()
+  })
+
+  it('walks back the SDK pre-send refusal from under the latch, then finishes refused', async () => {
+    const { service, store } = await fundedThen(
+      async (_row, options) => {
+        await options?.markSubmitting?.()
+        throw new OfferSubmitRejectedError('the deposit was not spendable when the fill was built', [], false)
+      },
+      [deposit(), null],
+    )
+    await service.tick('swap-1')
+    expect(await store.get('swap-1')).toMatchObject({ state: 'funded', fillPhase: null })
+
+    await service.tick('swap-1')
+    expect((await store.get('swap-1')).state).toBe('refused')
+  })
+
+  it('fills instead when the deposit was only briefly unreadable', async () => {
+    let blipped = false
+    const { service, store } = await fundedThen(
+      async (row, options) => {
+        if (!blipped) {
+          blipped = true
+          throw new OfferNotSubmittedError(`${INCIDENT_DEPOSIT} is no longer live; nothing was submitted`)
+        }
+        await options?.markSubmitting?.()
+        return `fa${row.id.length}`.padEnd(64, 'b')
+      },
+      [deposit(), deposit()],
+    )
+    await service.tick('swap-1')
+    await service.tick('swap-1')
+    expect((await store.get('swap-1')).state).toBe('filled')
+  })
+
+  it('ends refused with the neutral reason when arkd named the incident outpoint', async () => {
+    const { service, store } = await fundedThen(
+      async (_row, options) => {
+        await options?.markSubmitting?.()
+        throw new OfferSubmitRejectedError(
+          `arkd refused the fill: ${INCIDENT_DEPOSIT} already spent`,
+          [INCIDENT_DEPOSIT],
+          true,
+        )
+      },
+      [deposit()],
+    )
+    await service.tick('swap-1')
+    expect(await store.get('swap-1')).toMatchObject({ state: 'refused', failureReason: DEPOSIT_SPENT_REASON })
+  })
+})
+
+/** The two remaining places a lost CAS could still alert on the RFQ path. */
+describe('a tick whose exit another writer already took', () => {
+  const funded = async (over: Partial<AssetRfqDeps> = {}) => {
+    const built = await harness({ depositAt: async () => deposit(), ...over })
+    await built.service.quote(request())
+    await built.service.tick('swap-1')
+    return built
+  }
+
+  it('stays silent on the unclassified tail', async () => {
+    const errors: unknown[] = []
+    let store!: Awaited<ReturnType<typeof funded>>['store']
+    const built = await funded({
+      settle: async () => {
+        await store.fail('swap-1', 'filling', 'parked by recovery')
+        throw new Error('the emulator said something nobody classified')
+      },
+      onError: (_id, error) => void errors.push(error),
+    })
+    store = built.store
+    await built.service.tick('swap-1')
+    expect(await store.get('swap-1')).toMatchObject({ state: 'stuck', failureReason: 'parked by recovery' })
+    expect(errors).toEqual([])
+  })
+
+  it('still alerts on the unclassified tail when this tick parks it', async () => {
+    const errors: unknown[] = []
+    const { service, store } = await funded({
+      settle: async () => {
+        throw new Error('the emulator said something nobody classified')
+      },
+      onError: (_id, error) => void errors.push(error),
+    })
+    await service.tick('swap-1')
+    expect((await store.get('swap-1')).state).toBe('stuck')
+    expect(errors).toHaveLength(1)
+  })
+
+  /** The `depositSpent = false` walk-back, which had no lost-CAS test. */
+  it('stays silent when the walk-back loses to another writer', async () => {
+    const deferred: string[] = []
+    const errors: unknown[] = []
+    let store!: Awaited<ReturnType<typeof funded>>['store']
+    const built = await funded({
+      settle: async (_row: unknown, options?: { markSubmitting?: () => Promise<boolean> }) => {
+        await options?.markSubmitting?.()
+        await store.fail('swap-1', 'filling', 'parked by recovery')
+        throw new OfferSubmitRejectedError('one of our coins went', [`${'99'.repeat(32)}:1`], false)
+      },
+      onDeferred: (id) => void deferred.push(id),
+      onError: (_id, error) => void errors.push(error),
+    })
+    store = built.store
+    await built.service.tick('swap-1')
+    expect(await store.get('swap-1')).toMatchObject({ state: 'stuck', failureReason: 'parked by recovery' })
+    expect(deferred).toEqual([])
+    expect(errors).toEqual([])
   })
 })

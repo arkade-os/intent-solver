@@ -7,6 +7,7 @@ import {
   isVtxoSpent,
   type NormalizedExtendedVirtualCoin,
   type RouteQuote,
+  type VirtualCoin,
 } from '@arkade-os/sdk'
 import {
   arkadeRefunder,
@@ -35,12 +36,15 @@ import { checkRebalanceFees } from '@arkade-os/solver-core/core/rebalancePolicy.
 import { decodeInvoice } from '@arkade-os/solver-core/invoice/decode.js'
 import type { RebalanceDeposit, RebalancePolicy, RebalanceTransfer } from '@arkade-os/solver-core/ports/rebalance.js'
 import { outpointKey } from '@arkade-os/solver-arkade/arkade/lockupFunding.js'
+import { OffboardRejectedBeforeForfeits } from '@arkade-os/solver-arkade/arkade/offboardSubmission.js'
 import { ONCHAIN_NETWORKS } from '@arkade-os/solver-rails/onchain/htlc.js'
 import { arkadeFundingOwed } from './pool.js'
-import type { RebalanceSource } from './rebalance.js'
+import { RebalanceWalletStopped, type RebalanceSource } from './rebalance.js'
 import type { Services } from './services.js'
+import * as sql from './rebalanceRoutes.sql.js'
 
 const now = (): number => Math.floor(Date.now() / 1000)
+const MAX_PEER_REFUND_SECONDS = 30 * 24 * 60 * 60
 const validTxid = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{64}$/i.test(value)
 const sum = (coins: readonly { value: number }[]): number => coins.reduce((total, coin) => total + coin.value, 0)
 // Rows written before swap 0.1.0 carry fundingArkTxid/refundArkTxid/lockupSpendArkTxids.
@@ -59,23 +63,22 @@ class RebalanceRfqRepository implements RfqSwapRecordStore {
   constructor(private readonly driver: SqlDriver) {}
 
   async init(): Promise<void> {
-    await this.driver.exec(
-      'CREATE TABLE IF NOT EXISTS rebalance_rfq (rfq_id TEXT PRIMARY KEY, record_json TEXT NOT NULL, fund_amount INTEGER NOT NULL, valid_until INTEGER NOT NULL)',
-    )
+    await this.driver.exec(sql.SCHEMA)
   }
 
   async create(value: StoredRfq): Promise<void> {
-    await this.driver.run(
-      'INSERT INTO rebalance_rfq (rfq_id, record_json, fund_amount, valid_until) VALUES (?, ?, ?, ?)',
-      [value.record.rfqId, JSON.stringify(value.record), value.fundAmount, value.validUntil],
-    )
+    await this.driver.run(sql.insertRfq, [
+      value.record.rfqId,
+      JSON.stringify(value.record),
+      value.fundAmount,
+      value.validUntil,
+    ])
   }
 
   async stored(id: string): Promise<StoredRfq | undefined> {
-    const row = await this.driver.get<{ record_json: string; fund_amount: number; valid_until: number }>(
-      'SELECT record_json, fund_amount, valid_until FROM rebalance_rfq WHERE rfq_id = ?',
-      [id],
-    )
+    const row = await this.driver.get<{ record_json: string; fund_amount: number; valid_until: number }>(sql.rfqById, [
+      id,
+    ])
     return (
       row && {
         record: parseRecord(row.record_json),
@@ -86,10 +89,7 @@ class RebalanceRfqRepository implements RfqSwapRecordStore {
   }
 
   async saveRfqSwap(record: RfqSwapRecord): Promise<void> {
-    const result = await this.driver.run('UPDATE rebalance_rfq SET record_json = ? WHERE rfq_id = ?', [
-      JSON.stringify(record),
-      record.rfqId,
-    ])
+    const result = await this.driver.run(sql.saveRecord, [JSON.stringify(record), record.rfqId])
     if (result.changes !== 1) throw new Error('rebalance recovery origin is missing')
   }
 
@@ -97,9 +97,7 @@ class RebalanceRfqRepository implements RfqSwapRecordStore {
     return (await this.stored(id))?.record
   }
   async getAllRfqSwaps(): Promise<RfqSwapRecord[]> {
-    return (await this.driver.all<{ record_json: string }>('SELECT record_json FROM rebalance_rfq')).map((row) =>
-      parseRecord(row.record_json),
-    )
+    return (await this.driver.all<{ record_json: string }>(sql.allRecords)).map((row) => parseRecord(row.record_json))
   }
   async getRfqSwapsPage(
     filter: RfqSwapPageFilter,
@@ -118,7 +116,7 @@ class RebalanceRfqRepository implements RfqSwapRecordStore {
     return pageResult(remaining, page.limit, (record) => ({ updatedAt: record.updatedAt, rfqId: record.rfqId }))
   }
   async removeRfqSwap(id: string): Promise<void> {
-    await this.driver.run('DELETE FROM rebalance_rfq WHERE rfq_id = ?', [id])
+    await this.driver.run(sql.deleteRfq, [id])
   }
 }
 
@@ -128,7 +126,7 @@ export const createArkadeRebalanceSource = async (
   admission: AdmissionControl,
   mode: 'active' | 'passive' = 'active',
 ): Promise<RebalanceSource> => {
-  const { wallet, reservations } = services.arkade
+  const { wallet, reservations, observeOffboardSubmission, dustSats } = services.arkade
   const repository = new RebalanceRfqRepository(driver)
   await repository.init()
   const held = new Map<string, NormalizedExtendedVirtualCoin[]>()
@@ -298,6 +296,32 @@ export const createArkadeRebalanceSource = async (
     return row.inputs.map((input) => byKey.get(outpointKey(input.txid, input.vout)))
   }
 
+  const liveForfeitInput = async (coins: readonly (VirtualCoin | undefined)[]): Promise<VirtualCoin | undefined> => {
+    if (typeof dustSats !== 'bigint' || dustSats <= 0n) return
+    const candidates = coins.filter(
+      (coin): coin is VirtualCoin =>
+        coin !== undefined &&
+        coin.isSwept === false &&
+        coin.isUnrolled === false &&
+        !coin.isPreconfirmed &&
+        !isVtxoSpent(coin) &&
+        !coin.settledBy &&
+        !coin.arkTxId &&
+        Number.isSafeInteger(coin.value) &&
+        BigInt(coin.value) >= dustSats &&
+        (coin.commitmentTxIds?.some(validTxid) ?? false),
+    )
+    const wallClock = candidates.find((coin) => (coin.expiresAt?.getTime() ?? 0) > Date.now())
+    if (wallClock) return wallClock
+    if (!candidates.some((coin) => Number.isSafeInteger(coin.expiresAtHeight))) return
+    try {
+      const { height } = await wallet.onchainProvider.getChainTip()
+      return candidates.find((coin) => Number.isSafeInteger(coin.expiresAtHeight) && coin.expiresAtHeight! > height)
+    } catch {
+      return
+    }
+  }
+
   const proveArkadeOutput = async (txid: string, address: string, amount: number): Promise<boolean> => {
     const script = hex.encode(ArkAddress.decode(address).pkScript)
     const { txs } = await indexer.getVirtualTxs([txid])
@@ -373,6 +397,10 @@ export const createArkadeRebalanceSource = async (
             !Number.isSafeInteger(request.quote.refund_locktime)
           )
             throw new Error('external source quote expired or lacks recovery deadline')
+          // Unix seconds within 30 days; a block height reads as a deadline already past.
+          const horizon = request.quote.refund_locktime! - now()
+          if (horizon <= 0 || horizon > MAX_PEER_REFUND_SECONDS)
+            throw new Error('external source quote sets its recovery deadline outside the next 30 days')
           const time = now()
           const record = createRfqSwapRecord(
             {
@@ -504,8 +532,25 @@ export const createArkadeRebalanceSource = async (
       const quote = await currentQuote(row, selected)
       if (row.expiresAt <= now()) throw new Error('rebalance quote expired')
       let txid: string | undefined
-      if (row.deposit.kind === 'onchain') txid = (await (await quote.send()).settled()).txid
-      else {
+      if (row.deposit.kind === 'onchain') {
+        // The SDK's named offboard route settles the entire selected set.
+        const send = async () => {
+          if (row.expiresAt <= now()) throw new Error('rebalance quote expired')
+          return (await (await quote.send()).settled()).txid
+        }
+        const forfeitInput = observeOffboardSubmission && (await liveForfeitInput(selected))
+        if (observeOffboardSubmission && forfeitInput) {
+          try {
+            txid = await observeOffboardSubmission(send)
+          } catch (error) {
+            if (error instanceof OffboardRejectedBeforeForfeits) {
+              const { txid, vout } = forfeitInput
+              throw new RebalanceWalletStopped(error, { txid, vout })
+            }
+            throw error
+          }
+        } else txid = await send()
+      } else {
         const { manager, contracts } = await ensureManager()
         const stored = await storedRfq(row)
         const record = stored.record
@@ -530,7 +575,7 @@ export const createArkadeRebalanceSource = async (
       return txid
     },
 
-    async reconcile(row) {
+    async reconcile(row, verifyWalletForfeit = false) {
       if (row.deposit.kind === 'onchain') {
         if (!services.onchain) return { state: 'unknown' }
         const evidence = await inputEvidence(row)
@@ -540,10 +585,29 @@ export const createArkadeRebalanceSource = async (
             validTxid(output.txid) &&
             (!row.fundingTxid || output.txid === row.fundingTxid),
         )
-        if (outputs.length !== 1) return { state: 'unknown' }
-        const txid = outputs[0]!.txid
-        if (!evidence.length || evidence.some((coin) => !coin || coin.settledBy !== txid)) return { state: 'unknown' }
-        return { state: 'submitted', fundingTxid: txid }
+        const txid = outputs.length === 1 ? outputs[0]!.txid : undefined
+        if (txid && evidence.length && evidence.every((coin) => coin?.settledBy === txid))
+          return { state: 'submitted', fundingTxid: txid }
+        if (row.state !== 'needs_reconciliation') return { state: 'unknown' }
+        const found = evidence.filter((coin) => coin !== undefined)
+        const walletInput = verifyWalletForfeit ? row.failedSendWalletInput : undefined
+        const proofIndex = walletInput
+          ? row.inputs.findIndex(({ txid, vout }) => txid === walletInput.txid && vout === walletInput.vout)
+          : -1
+        const proofCoin = evidence[proofIndex]
+        const verified =
+          proofCoin && proofCoin.value === row.inputs[proofIndex]?.value && (await liveForfeitInput([proofCoin]))
+        return {
+          state: 'unknown',
+          ...(walletInput ? { walletForfeitInputVerified: Boolean(verified) } : {}),
+          fundingCheck: {
+            matchingOutputs: outputs.length,
+            sourceInputsFound: found.length,
+            sourceInputsUnspent: found.filter(
+              (coin) => !isVtxoSpent(coin) && !coin.settledBy && !coin.arkTxId && !coin.isSwept && !coin.isUnrolled,
+            ).length,
+          },
+        }
       }
       const stored = await storedRfq(row)
       let record = stored.record

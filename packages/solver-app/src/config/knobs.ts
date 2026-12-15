@@ -19,7 +19,14 @@ export interface Flattened {
   railBlock: unknown | null
 }
 
-type Row = readonly [path: string, knob: string, encode?: (value: unknown) => string]
+type Row = readonly [
+  path: string,
+  knob: string,
+  encode?: (value: unknown) => string,
+  decode?: (value: string) => unknown,
+]
+
+const contractVersions = (raw: string): unknown => raw.split(',').map((value) => value.trim())
 
 /** Ids renamed since the old `.env` files were written. Only `config-from-env` and the startup refusal read these. */
 const LEGACY_ENV_NAMES: Readonly<Record<string, string>> = {
@@ -40,9 +47,10 @@ export const PATHS: readonly Row[] = [
   ['rails.arkade.emulatorUrl', 'EMULATOR_URL'],
   ['rails.arkade.esploraUrl', 'ARKADE_ESPLORA_URL'],
   ['rails.arkade.unilateralExitDelay', 'ARKADE_UNILATERAL_EXIT_DELAY'],
-  ['rails.arkade.covclaimdUrl', 'COVCLAIMD_URL'],
   ['rails.arkade.poolAutoMint', 'POOL_AUTO_MINT'],
   ['rails.arkade.contractRetentionDays', 'CONTRACT_RETENTION_DAYS'],
+  ['rails.arkade.rebalanceRecovery.adminUrl', 'ARKADE_REBALANCE_ADMIN_URL'],
+  ['rails.arkade.rebalanceRecovery.readMacaroon', 'ARKADE_REBALANCE_READ_MACAROON'],
   ['rails.lightning.backend', 'LN_BACKEND'],
   ['rails.lightning.lnd.socket', 'LND_SOCKET'],
   ['rails.lightning.lnd.cert', 'LND_CERT'],
@@ -64,6 +72,8 @@ export const PATHS: readonly Row[] = [
   ['limits.approvalThresholdSats', 'APPROVAL_THRESHOLD_SATS'],
   ['offers.minFillAmount', 'OFFER_MIN_FILL_AMOUNT'],
   ['offers.maxFillAmount', 'OFFER_MAX_FILL_AMOUNT'],
+  ['offers.contractVersions', 'OFFER_CONTRACT_VERSIONS', undefined, contractVersions],
+  ['rfq.contractVersions', 'RFQ_CONTRACT_VERSIONS', undefined, contractVersions],
   ['offers.chargeCarrier', 'OFFER_CHARGE_CARRIER'],
   ['offers.carrierPricing', 'ASSET_CARRIER_PRICING'],
   ['offers.quoteValiditySeconds', 'ASSET_QUOTE_VALIDITY_SECONDS'],
@@ -280,6 +290,7 @@ export const documentToKnobs = (doc: SolverDocument): Flattened => {
 /** Settings whose value is a credential: an error naming one never repeats what was written. */
 export const SECRET_KNOBS: ReadonlySet<string> = new Set([
   'WALLET_MNEMONIC',
+  'ARKADE_REBALANCE_READ_MACAROON',
   'LND_CERT',
   'LND_MACAROON',
   'EVM_PRIVATE_KEY',

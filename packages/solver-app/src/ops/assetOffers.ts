@@ -1,6 +1,9 @@
 /**
  * Wiring for Arkade asset-swap offers: the pieces exist, this composes them.
  *
+ * @deprecated Packet-style offers remain for deployed clients. New asset-swap
+ * integrations should use the RFQ path (`corridors/assetRfq.ts`).
+ *
  * `evaluateOfferFill` (core), the packet/deposit/inventory adapters (arkade) and
  * `OfferFillStore` (corridors) each landed separately and had no caller in
  * `src/`. This is that caller.
@@ -39,11 +42,21 @@ import { askApprovalFor, type ApprovalCheck } from '@arkade-os/solver-core/core/
 import type { FetchPrice } from '@arkade-os/solver-core/price/feed.js'
 import { createSerialiser, type Serialiser } from '@arkade-os/solver-core/util/serialise.js'
 import { offerFillInputFrom } from '@arkade-os/solver-arkade/arkade/offerFill.js'
-import { OfferNotSubmittedError, type FulfillOptions } from '@arkade-os/solver-arkade/arkade/offerFulfill.js'
+import {
+  DEPOSIT_SPENT_REASON,
+  OfferNotSubmittedError,
+  OfferSubmitRejectedError,
+  type FulfillOptions,
+} from '@arkade-os/solver-arkade/arkade/offerFulfill.js'
 import { offerFromFundingTx } from '@arkade-os/solver-arkade/arkade/offerPacket.js'
 import { offerDepositFrom, type OfferOutputView } from '@arkade-os/solver-arkade/arkade/offerDeposit.js'
 import { offerInventoryFrom, type SpendableBalance } from '@arkade-os/solver-arkade/arkade/offerInventory.js'
-import { offerIsConsistent } from '@arkade-os/solver-arkade/arkade/offerConsistency.js'
+import { offerContractMatch } from '@arkade-os/solver-arkade/arkade/offerConsistency.js'
+import {
+  OFFER_CONTRACT_VERSIONS,
+  offerContractVersionOf,
+  type OfferContractVersion,
+} from '@arkade-os/solver-core/core/offerContract.js'
 import { OfferFillStore, type OfferFillRow } from '@arkade-os/solver-corridors/db/offerFills.js'
 
 /** An unordered market. `null` is BTC, matching how the packet omits the field. */
@@ -110,6 +123,8 @@ export interface AssetOfferDeps {
    * against the terms the packet states. Omitted skips a protocol MUST.
    */
   serverPubkey?: Uint8Array
+  /** Contract versions this deployment accepts. Defaults to every version. */
+  contractVersions?: ReadonlySet<OfferContractVersion>
   /**
    * Pricing per market. A market with no entry is NOT priced and is refused —
    * failing closed, because the alternative is filling at whatever the maker
@@ -128,6 +143,13 @@ export interface AssetOfferDeps {
   settle?: (row: OfferFillRow, options?: FulfillOptions) => Promise<string>
   /** The large-swap approval gate. Absent means no gate. @see ops/approvals.ts */
   approvalGate?: ApprovalCheck
+  /** Whether a live asset-RFQ negotiation of ours holds this script: its deposit carries a
+   * public offer packet, so it arrives here too, and both paths would race to fill it. */
+  rfqHolds?: (offerPkScript: string) => Promise<boolean>
+  /** A recorded legacy directed RFQ owns its script after the negotiation closes. */
+  rfqOwnsLegacyScript?: (offerPkScript: string) => Promise<boolean>
+  /** This solver's x-only key, hex. A directed packet naming another taker is skipped. */
+  solverPubkey: string
   onError?: (id: string, error: unknown) => void
   /**
    * A fill put back for a later sweep because the float was pinned or short.
@@ -181,14 +203,23 @@ const termsOf = (row: OfferFillRow): OfferFillInput => ({
   offerAmount: row.offerAmount,
 })
 
-/** The decision, plus the row id when the intent was recorded. */
-export type ConsiderOutcome = OfferFillDecision & { id?: string }
+/** Only `fill_txid` records a submission of ours, so this cannot see an earlier
+ * attempt's — which is why the probe is asked only where nothing was sent. */
+const ourOwnFill = (error: { spentBy?: string }, row: OfferFillRow): boolean =>
+  error.spentBy !== undefined && row.fillTxid !== null && error.spentBy === row.fillTxid.toLowerCase()
+
+/** The decision, plus the row id when the intent was recorded. Neither skip reaches `onRefused`,
+ * so both stay off the `OfferFillRefusal` union forks consume. */
+export type ConsiderOutcome = (
+  OfferFillDecision | { fill: false; reason: 'offer_held_by_rfq' } | { fill: false; reason: 'offer_directed_elsewhere' }
+) & { id?: string }
 
 export class AssetOfferService {
   private readonly newId: () => string
   private markets: readonly AssetMarket[]
   private pricing: readonly AssetMarketPricing[] | undefined
   private readonly serialise: Serialiser = createSerialiser()
+  private readonly contractVersions: ReadonlySet<OfferContractVersion>
   /** Deferrals per row, pruned to the live set each sweep so it cannot grow. */
   private readonly deferrals = new Map<string, number>()
 
@@ -196,6 +227,7 @@ export class AssetOfferService {
     this.newId = deps.newId ?? (() => crypto.randomUUID())
     this.markets = deps.markets
     this.pricing = deps.pricing
+    this.contractVersions = deps.contractVersions ?? new Set(OFFER_CONTRACT_VERSIONS)
   }
 
   /** Swap the live serve list. Recorded intents keep the amounts already stored. */
@@ -298,7 +330,20 @@ export class AssetOfferService {
   }
 
   private async considerInner({ offer, txid, vout }: DiscoveredOffer): Promise<ConsiderOutcome> {
+    // Silently, like `offer_held_by_rfq`: another solver's directed deposit is routine traffic.
+    if (offer.taker !== undefined && hex.encode(offer.taker) !== this.deps.solverPubkey) {
+      return { fill: false, reason: 'offer_directed_elsewhere' }
+    }
+    // The RFQ corridor owns nonce-bearing deposits and enforces their quote deadlines.
+    if (offer.nonce !== undefined) return { fill: false, reason: 'offer_held_by_rfq' }
     const outpoint = `${txid}:${vout}`
+    if (!this.deps.serverPubkey && this.contractVersions.size < OFFER_CONTRACT_VERSIONS.length) {
+      return this.refuse(
+        outpoint,
+        'offer_version_unverified',
+        'a narrowed offers.contractVersions needs serverPubkey so the contract version is verified from script',
+      )
+    }
     // Idempotent on the outpoint: rediscovering a funded offer must not open a
     // second intent against the same deposit.
     const existing = await this.deps.store.findLiveByOutpoint(txid, vout)
@@ -307,15 +352,28 @@ export class AssetOfferService {
     // FIRST, because everything after it reads fields off an attacker-supplied
     // packet. An offer whose script does not compile to the terms it states can
     // oblige a filler to something it never priced (Swap Protocol V1 § 5.1).
-    if (this.deps.serverPubkey && !offerIsConsistent(offer, this.deps.serverPubkey)) {
+    const match = this.deps.serverPubkey
+      ? offerContractMatch(offer, this.deps.serverPubkey)
+      : { version: offerContractVersionOf(offer) }
+    if (match === null) {
       return this.refuse(outpoint, 'offer_inconsistent', 'its script does not encode the terms the packet states')
+    }
+    if (!this.contractVersions.has(match.version)) {
+      return this.refuse(
+        outpoint,
+        'offer_version_disabled',
+        `offer contract version ${match.version} is disabled by offers.contractVersions`,
+      )
     }
 
     // Hex, because that is the spelling the deposit adapter compares against
     // `OfferOutputView.script` and the store persists.
     const pkScript = hex.encode(offer.swapPkScript)
+    // Silently: a refusal row would read as someone else's offer declined.
+    if ((await this.deps.rfqOwnsLegacyScript?.(pkScript)) || (await this.deps.rfqHolds?.(pkScript)))
+      return { fill: false, reason: 'offer_held_by_rfq' }
     const [outputs, available] = await Promise.all([this.deps.outputsAt(pkScript), this.deps.balance()])
-    const input = offerFillInputFrom(offer, offerDepositFrom(pkScript, outputs))
+    const input = offerFillInputFrom(offer, offerDepositFrom(pkScript, outputs), this.markets)
     const bounds = this.boundsIn(input)
     const decision = evaluateOfferFill(input, this.policy(bounds, available))
     if (!decision.fill) return this.refuse(outpoint, decision.reason, refusalDetail(input, decision.reason, bounds))
@@ -331,6 +389,7 @@ export class AssetOfferService {
       offerTxid: txid,
       offerVout: vout,
       offerPkScript: pkScript,
+      contractVersion: match.version,
       wantAssetId: input.wantAssetId,
       wantAmount: input.wantAmount,
       offerAssetId: input.offerAssetId,
@@ -393,6 +452,36 @@ export class AssetOfferService {
     for (const row of rows) if (row.state === 'filling') await this.recoverFilling(row)
     for (const row of rows) {
       if (row.state !== 'fillable') continue
+      if (await this.deps.rfqOwnsLegacyScript?.(row.offerPkScript)) {
+        await this.deps.store.fail(row.id, 'fillable', 'offer_held_by_rfq')
+        continue
+      }
+      if (row.contractVersion === null && this.contractVersions.size < OFFER_CONTRACT_VERSIONS.length) {
+        this.deps.onRefused?.(
+          `${row.offerTxid}:${row.offerVout}`,
+          'offer_version_unverified',
+          'an unversioned pre-migration offer cannot be admitted while offers.contractVersions is narrowed',
+        )
+        await this.deps.store.fail(
+          row.id,
+          'fillable',
+          'offer_version_unverified; an unversioned pre-migration offer cannot be admitted while offers.contractVersions is narrowed',
+        )
+        continue
+      }
+      if (row.contractVersion !== null && !this.contractVersions.has(row.contractVersion)) {
+        this.deps.onRefused?.(
+          `${row.offerTxid}:${row.offerVout}`,
+          'offer_version_disabled',
+          `offer contract version ${row.contractVersion} is disabled by offers.contractVersions`,
+        )
+        await this.deps.store.fail(
+          row.id,
+          'fillable',
+          `offer_version_disabled; offer contract version ${row.contractVersion} is disabled by offers.contractVersions`,
+        )
+        continue
+      }
       // BEFORE the CAS: `fillable` has an edge to `refused` and `filling` has
       // none, which is also the honest shape — nothing is submitted yet.
       const terms = termsOf(row)
@@ -412,25 +501,35 @@ export class AssetOfferService {
         await this.deps.store.transition(row.id, 'filling', 'filled', { fill_txid: txid })
         filled += 1
       } catch (error) {
-        // The ONE retryable shape, and only because `fulfillOffer` raises it
-        // above the call that submits. A later sweep re-runs every gate and the CAS.
+        // A lost CAS on any exit below means another writer moved the row and reports it.
+        // A probed spender that is OUR fill would make this a filled row misread as lost.
+        if (error instanceof OfferSubmitRejectedError && error.depositSpent && !ourOwnFill(error, row)) {
+          await this.deps.store.loseRejectedSubmit(row.id, DEPOSIT_SPENT_REASON)
+          continue
+        }
+        // The TWO retryable shapes, and only because `fulfillOffer` proves each
+        // sent nothing. A later sweep re-runs every gate and the CAS.
         const deferrals = (this.deferrals.get(row.id) ?? 0) + 1
-        if (error instanceof OfferNotSubmittedError && deferrals <= MAX_FILL_DEFERRALS) {
-          if (await this.deps.store.revertUnsubmitted(row.id)) {
+        const rejected = error instanceof OfferSubmitRejectedError
+        const unsent = rejected || error instanceof OfferNotSubmittedError
+        if (unsent && deferrals <= MAX_FILL_DEFERRALS) {
+          const store = this.deps.store
+          if (await (rejected ? store.revertRejectedSubmit(row.id) : store.revertUnsubmitted(row.id))) {
             this.deferrals.set(row.id, deferrals)
             if (deferrals === 1) this.deps.onDeferred?.(row.id, error)
           }
           continue
         }
         // `filling` fails to `stuck`, not `refused`: something may have been
-        // submitted, and only a human can tell which.
-        this.deps.onError?.(row.id, error)
+        // submitted, and only a human can tell which. The alert follows the WRITE, so a
+        // tail that lost the CAS says nothing — the writer that parked the row reports it.
         const reason = error instanceof Error ? error.message : String(error)
-        await this.deps.store.fail(
+        const parked = await this.deps.store.fail(
           row.id,
           'filling',
-          error instanceof OfferNotSubmittedError ? `${reason}; ${MAX_FILL_DEFERRALS} retries exhausted` : reason,
+          unsent ? `${reason}; ${MAX_FILL_DEFERRALS} retries exhausted` : reason,
         )
+        if (parked) this.deps.onError?.(row.id, error)
       }
     }
     return filled
