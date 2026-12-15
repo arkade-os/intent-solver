@@ -717,20 +717,25 @@ export class AssetRfqSwapService {
    */
   async tickAll(): Promise<string[]> {
     if (this.stopping) return []
+    const report = (id: string, error: unknown): void => {
+      try {
+        this.deps.onError?.(id, error)
+      } catch {}
+    }
     const work = this.serialise(async () => {
       const driven: string[] = []
       for (const row of await this.deps.store.listNonTerminal()) {
         // SCHEDULED, not driven: its Taxi work runs off this queue and may still fail.
         if (payeeNamed(row)) {
-          this.driveNamed(row.id).catch((error: unknown) => this.deps.onError?.(row.id, error))
+          this.driveNamed(row.id).catch((error: unknown) => report(row.id, error))
           continue
         }
         try {
           const handoff = await this.drive(row.id)
-          if (handoff) void handoff().catch((error: unknown) => this.deps.onError?.(row.id, error))
+          if (handoff) void handoff().catch((error: unknown) => report(row.id, error))
           else driven.push(row.id)
         } catch (error) {
-          this.deps.onError?.(row.id, error)
+          report(row.id, error)
         }
       }
       return driven

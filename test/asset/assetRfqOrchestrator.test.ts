@@ -13,7 +13,7 @@
  * silently retries.
  */
 
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect, onTestFinished, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { approvalGateFor } from '@arkade-os/solver-app/ops/approvals.js'
@@ -1980,6 +1980,21 @@ describe('a carrier fill', () => {
     await Promise.all([ticked, stopping])
     expect(carrier.settle).not.toHaveBeenCalled()
     expect((await store.get('swap-1')).state).toBe('funded')
+  })
+
+  it('leaves no rejection unhandled when the reporter throws on a detached drive', async () => {
+    const unhandled = vi.fn()
+    process.on('unhandledRejection', unhandled)
+    onTestFinished(() => void process.off('unhandledRejection', unhandled))
+    const onError = vi.fn((_id: string, _error: unknown): void => {
+      throw new Error('reporter down')
+    })
+    const { service, store } = await funded(adapter(), { onError })
+    vi.spyOn(store, 'findById').mockRejectedValueOnce(new Error('db busy'))
+    await service.tickAll()
+    await vi.waitFor(() => expect(onError).toHaveBeenCalledWith('swap-1', new Error('db busy')))
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(unhandled).not.toHaveBeenCalled()
   })
 
   it('drives nothing once stopped', async () => {
