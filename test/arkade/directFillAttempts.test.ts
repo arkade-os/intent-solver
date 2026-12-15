@@ -311,6 +311,47 @@ describe('durable direct-fill attempts', () => {
     expect(pins.reserved()).toEqual(new Set())
   })
 
+  it('keeps the replacement pin a retry installed while an acknowledgement was reading the row it replaced', async () => {
+    const { db } = database()
+    let reached: (() => void) | undefined
+    let resume: (() => void) | undefined
+    const atRow = new Promise<void>((signal) => {
+      reached = signal
+    })
+    const held = new Promise<void>((signal) => {
+      resume = signal
+    })
+    let holdNext = false
+    // Reads the row FIRST, then waits: the acknowledgement's own CAS read-back must still see its write.
+    const faulty: SQLExecutor = {
+      ...db,
+      get: async <T>(sql: string, params?: unknown[]): Promise<T | undefined> => {
+        const result = await db.get<T>(sql, params)
+        if (holdNext && sql.startsWith('SELECT')) {
+          holdNext = false
+          reached!()
+          await held
+        }
+        return result
+      },
+    }
+    const pins = createReservationLedger()
+    const store = await DirectFillAttempts.open(faulty, pins, 'wallet', script)
+    const prepared = await store.prepare(input)
+    store.finishInvocation(prepared.key)
+    const abandoned: DirectFillAttempt = { ...prepared, phase: 'abandoned' }
+    expect(await store.change(prepared, abandoned)).toBe(true)
+    holdNext = true
+    const acknowledged = store.acknowledge(abandoned)
+    await atRow
+    const other = [{ ...funding[0]!, txid: '03'.repeat(32) }]
+    const retried = await store.prepare({ ...input, funding: other })
+    resume!()
+    expect(await acknowledged).toBe(true)
+    expect(retried.phase).toBe('prepared')
+    expect(pins.reserved()).toEqual(new Set([`${other[0]!.txid}:0`]))
+  })
+
   it('records a submission arkd refused as rejected, keeping its graph, and frees the parent to retry', async () => {
     const { db } = database()
     const pins = createReservationLedger()

@@ -363,13 +363,17 @@ export class DirectFillAttempts {
 
   async acknowledge(expected: DirectFillAttempt): Promise<boolean> {
     const next = { ...expected, acknowledged: true }
+    const release = this.pins.get(expected.key)
     try {
       if (!(await this.change(expected, next)) && !same(await this.read(expected.key), next)) return false
     } catch (error) {
       if (!same(await this.read(expected.key), next)) throw error
     }
-    this.pins.get(expected.key)?.()
-    this.pins.delete(expected.key)
+    // Only this attempt's own pin: a retry during the await installed the replacement's, which it still holds.
+    if (this.pins.get(expected.key) === release) {
+      release?.()
+      this.pins.delete(expected.key)
+    }
     return true
   }
 }
