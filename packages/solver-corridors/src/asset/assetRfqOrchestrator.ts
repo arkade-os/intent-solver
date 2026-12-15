@@ -150,7 +150,6 @@ export interface ReceiveCarrierQuoteRequest {
   now: number
   /** Admission rather than a fill: a fill re-anchors on a later clock, so admission keeps room to spare. */
   admission: boolean
-  /** Absent resolves against the configured Taxi. */
   taxi?: { url: string; operatorKey: string }
   receiverPaid?: boolean
   /** Settle's post-sign re-read only: the fill request bound the quote, so it must be bound to this fill. */
@@ -211,7 +210,6 @@ export const carrierQuoteLifetimeSeconds = (fundingWindowSeconds: number): numbe
 /** The longest a carrier quote may bind this solver's fill inputs. */
 export const MAX_ASSET_QUOTE_VALIDITY_SECONDS = 900
 
-/** Settled through the carrier adapter rather than the generic spend. */
 export const carrierSettled = (terms: AssetRfqCarrierTerms | null | undefined): terms is AssetRfqCarrierTerms =>
   terms?.mode === 'recycle_receiver'
 
@@ -1041,7 +1039,6 @@ export class AssetRfqSwapService {
     if (quote.makerPublicKey !== request.makerPublicKey) return 'carrier quote is for a different signer key'
     if (quote.assetId !== assetId) return 'carrier quote is for a different asset'
     if (quote.physicalSats !== this.deps.dustSats) return 'carrier quote physical sats are not this dust floor'
-    // The payee's Taxi fronts the whole dust, at no price of its own.
     if (quote.receiptSats !== 0n) return 'carrier quote receipt sats must be zero on recycle_receiver'
     if (quote.serviceFareSats !== 0n) return 'carrier quote service fare must be zero on recycle_receiver'
     if (quote.loanSats !== quote.physicalSats) return 'carrier quote loan must be the whole dust on recycle_receiver'

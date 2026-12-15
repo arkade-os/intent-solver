@@ -67,7 +67,6 @@ const PK_SCRIPT_HEX = z
   .length(68)
   .regex(/^[0-9a-f]{68}$/)
 
-/** An empty id names no quote; an unbounded one is a huge read. */
 const CARRIER_QUOTE_ID = z.string().min(1).max(128)
 
 const AssetRfqCarrierField = z.discriminatedUnion('mode', [
