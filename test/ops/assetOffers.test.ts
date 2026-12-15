@@ -701,6 +701,26 @@ describe('tickAll recovers a row a restart left filling', () => {
     expect(errors.map((entry) => entry.id)).toEqual(['fill-1', 'fill-2'])
   })
 
+  it('defers the same rows when the probe throws synchronously, rather than abandoning the sweep', async () => {
+    // An injected probe need not be async, and a synchronous throw reaches no `.catch`.
+    const unsentDirectFill = vi.fn((proof: DirectFillParentProof): Promise<boolean> => {
+      if (proof.id === 'fill-3') return Promise.resolve(false)
+      throw new Error(`invalid direct fill journal row offer:${proof.id}`)
+    })
+    const { store, service, settle, errors } = await crashed('submitting', { unsentDirectFill })
+    expect(await service.consider({ ...found, txid: 'b'.repeat(64) })).toEqual({ fill: true, id: 'fill-2' })
+    expect(await service.consider({ ...found, txid: 'c'.repeat(64) })).toEqual({ fill: true, id: 'fill-3' })
+    const claims = vi.spyOn(store, 'transition')
+
+    expect(await service.tickAll()).toBe(1)
+    expect(settle).toHaveBeenCalledTimes(1)
+    expect(await store.findById('fill-1')).toMatchObject({ state: 'filling', fillPhase: 'submitting' })
+    expect(await store.findById('fill-2')).toMatchObject({ state: 'fillable', fillPhase: null, failureReason: null })
+    expect(await store.findById('fill-3')).toMatchObject({ state: 'filled', fillTxid: '0xfill' })
+    expect(claims.mock.calls.filter(([id]) => id === 'fill-2')).toEqual([])
+    expect(errors.map((entry) => entry.id)).toEqual(['fill-1', 'fill-2'])
+  })
+
   it('parks a submitting row the journal owes nothing, reporting it once', async () => {
     const unsentDirectFill = vi.fn(async () => false)
     const { store, service, errors } = await crashed('submitting', { unsentDirectFill })

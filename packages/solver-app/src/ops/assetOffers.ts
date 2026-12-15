@@ -504,11 +504,7 @@ export class AssetOfferService {
         continue
       }
       // A WAIT, not a retry: `prepare` refuses while the journal owes this row its latch. Unreadable defers too.
-      const owed = await this.deps.unsentDirectFill?.(directFillProofOf(row)).catch((error: unknown) => {
-        this.deps.onError?.(row.id, error)
-        return true
-      })
-      if (owed) continue
+      if (await this.journalOwes(row)) continue
       // AFTER the price decision, BEFORE the CAS. The solver pays the WANT leg.
       // A hold needs no deadline here: the row stays `fillable` and nothing is spent.
       if (!(await askApprovalFor(this.deps.approvalGate, row.id, { assetId: row.wantAssetId, amount: row.wantAmount })))
@@ -554,6 +550,16 @@ export class AssetOfferService {
     return filled
   }
 
+  /** An injected probe may be synchronous, and its throw would otherwise abandon the whole sweep. */
+  private async journalOwes(row: OfferFillRow): Promise<boolean> {
+    try {
+      return (await this.deps.unsentDirectFill?.(directFillProofOf(row))) ?? false
+    } catch (error) {
+      this.deps.onError?.(row.id, error)
+      return true
+    }
+  }
+
   /**
    * A row left `filling` by a process that is gone. Only `selecting` walks back;
    * `submitting` and NULL may both have reached arkd. @see FillPhase
@@ -564,11 +570,7 @@ export class AssetOfferService {
       return
     }
     // Deferred, not parked: `stuck` is a state the journal's walk-back cannot leave.
-    const unsent = await this.deps.unsentDirectFill?.(directFillProofOf(row)).catch((error: unknown) => {
-      this.deps.onError?.(row.id, error)
-      return true
-    })
-    if (unsent) return
+    if (await this.journalOwes(row)) return
     const error = new Error('fill outcome unknown after restart; check the offer address')
     const parked = await this.deps.store.fail(row.id, 'filling', error.message)
     if (parked) this.deps.onError?.(row.id, error)
