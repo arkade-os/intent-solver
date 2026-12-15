@@ -99,7 +99,8 @@ vi.mock('@arkade-os/sdk', async (importOriginal) => {
       if (state.arkd === 'lost') throw new Error('accepted fill reply lost')
       return state.pending
     }
-    async finalizeTx(_arkTxid: string, checkpoints: string[]) {
+    async finalizeTx(arkTxid: string, checkpoints: string[]) {
+      if (arkTxid !== state.pending?.arkTxid) throw new Error(`stub arkd has no pending ${arkTxid}`)
       await state.onArkdFinalize?.()
       state.finalizedCheckpoints = checkpoints
       state.arkTx = state.pending!.finalArkTx

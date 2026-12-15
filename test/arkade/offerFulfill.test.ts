@@ -343,7 +343,7 @@ describe('a fill whose journal write fails around the send', () => {
       ).emulator.submitTx(signed.arkTx, signed.checkpoints)
       return 'unreached'
     })
-    vi.stubGlobal('fetch', async () =>
+    const fetch = vi.fn(async () =>
       hang
         ? new Promise<Response>(() => {})
         : new Response(
@@ -359,6 +359,7 @@ describe('a fill whose journal write fails around the send', () => {
             { status: 400 },
           ),
     )
+    vi.stubGlobal('fetch', fetch)
     const spending = ctx(
       { getSpendableVtxos: async () => [fundingCoin], getAddress: async () => proceeds.encode() },
       { directFills, operatorUrl: 'http://arkd.test' },
@@ -369,7 +370,7 @@ describe('a fill whose journal write fails around the send', () => {
         ...(parent ? { parent: { kind: 'offer' as const, id: PARENT_ID } } : {}),
       }),
     )
-    return { error, directFills }
+    return { error, directFills, fetch }
   }
 
   afterEach(() => {
@@ -380,7 +381,8 @@ describe('a fill whose journal write fails around the send', () => {
   const whenSubmitting = (fault: Fault) => (next: DirectFillAttempt) => (next.phase === 'submitting' ? fault : false)
 
   it('types a write that never reached submitting as provably unsent', async () => {
-    const { error, directFills } = await filling(whenSubmitting('uncommitted'))
+    const { error, directFills, fetch } = await filling(whenSubmitting('uncommitted'))
+    expect(fetch).not.toHaveBeenCalled()
     expect(error).toBeInstanceOf(OfferSubmitRejectedError)
     expect((error as OfferSubmitRejectedError).depositSpent).toBe(false)
     expect((error as OfferSubmitRejectedError).spentOutpoints).toEqual([])
@@ -390,7 +392,8 @@ describe('a fill whose journal write fails around the send', () => {
 
   it('refuses the unsent write with the walk-back the latched parent can apply', async () => {
     const parent = await latchedParent()
-    const { error, directFills } = await filling(whenSubmitting('uncommitted'), parent)
+    const { error, directFills, fetch } = await filling(whenSubmitting('uncommitted'), parent)
+    expect(fetch).not.toHaveBeenCalled()
     expect(error).toBeInstanceOf(OfferSubmitRejectedError)
     expect((await directFills.read(`offer:${PARENT_ID}`))?.acknowledged).toBe(false)
     expect(await directFills.list()).toHaveLength(1)
@@ -402,7 +405,8 @@ describe('a fill whose journal write fails around the send', () => {
 
   it('sends a journal row whose write committed and only its read-back failed', async () => {
     const parent = await latchedParent()
-    const { error, directFills } = await filling(whenSubmitting('committed'), parent)
+    const { error, directFills, fetch } = await filling(whenSubmitting('committed'), parent)
+    expect(fetch).toHaveBeenCalledOnce()
     expect((error as OfferSubmitRejectedError).spentOutpoints).toEqual([`${fundingCoin.txid}:0`])
     expect((await directFills.read(`offer:${PARENT_ID}`))?.phase).toBe('rejected')
   })

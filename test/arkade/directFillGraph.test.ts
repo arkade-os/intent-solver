@@ -449,6 +449,9 @@ describe('direct fill committed graph recovery', () => {
     await submitDirectFillConflict(context, graph, inputs)
     expect(context.ark.submitTx).toHaveBeenCalledOnce()
     expect(context.ark.finalizeTx).toHaveBeenCalledOnce()
+    const finalized = vi.mocked(context.ark.finalizeTx).mock.calls[0]!
+    expect(finalized[0]).toBe(accepted.arkTxid)
+    expect(finalized[1].map((psbt) => parse(psbt).id)).toEqual(graph.checkpoints.map((psbt) => parse(psbt).id))
     expect(await directFillFinalized(chainFor(graph, inputs), graph, inputs)).toBe(true)
   })
 })
