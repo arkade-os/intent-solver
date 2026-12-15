@@ -288,7 +288,7 @@ const watchSwaps = async (
   const sweeping = AbortSignal.any([recovery.signal, exiting.signal])
   const directFillRecovery = startCadence({
     intervalMs: FULL_SWEEP_MS,
-    signal,
+    signal: sweeping,
     pass: async () => {
       await services.directFillRecovery?.sweep({ signal: sweeping })
     },

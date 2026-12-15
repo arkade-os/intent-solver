@@ -36,6 +36,13 @@ describe('the watch loop — every cadence it starts is drained', () => {
     expect(drained).toBeLessThan(cliSource.indexOf('const watchSwaps ='))
   })
 
+  it('stops scheduling direct-fill recovery once the sweep signal aborts, not only the caller', () => {
+    const start = cliSource.indexOf('const directFillRecovery = startCadence({')
+    expect(start).toBeGreaterThan(-1)
+    const options = cliSource.slice(start, cliSource.indexOf('pass:', start))
+    expect(options).toMatch(/\bsignal: sweeping,/)
+  })
+
   it('stops the list from a finally, so a throwing loop drains it too', () => {
     const drain = cliSource.indexOf('cadences.map((cadence) => cadence.stop())')
     expect(drain).toBeGreaterThan(listAt())
