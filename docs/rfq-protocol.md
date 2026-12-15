@@ -569,8 +569,8 @@ requires a new version identifier.
   deposit), and charged out of `from_amount` when the payout leg is an asset
   (the solver fronts it at output 0). That priced amount is
   `profile.carrier.priced_sats` when the quote echoes one (below) and
-  `carrier_sats` otherwise; on a `recycle` it is the receipt plus the service
-  fare, not the dust. A client aiming at a target payout requests it
+  `carrier_sats` otherwise; on a `recycle_receiver` it is zero, since the
+  payee's Taxi fronts the dust. A client aiming at a target payout requests it
   exact-out; exact-in from a BTC deposit, it adds the priced amount to the BTC
   it asks to be quoted on. An asset deposit needs no adjustment, since the
   priced amount comes back inside `to_amount`. Absent means nothing is netted, but an
@@ -585,28 +585,27 @@ requires a new version identifier.
 - An asset-payout `rfq_request` MAY name how that carrier is paid, in
   `profile.carrier`; absent, the request and its quote are unchanged. The
   modes are `{ "mode": "purchase" }` (the solver buys the dust, priced into
-  the amounts), `{ "mode": "recycle", "quote_id": "<Taxi quote id>" }` (a Taxi
-  quote splits the dust into a returnable loan and a priced receipt) and
+  the amounts) and
   `{ "mode": "recycle_receiver", "quote_id": "<Taxi quote id>", "taxi_url": "https://taxi.example.com", "taxi_key": "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798" }`
   (the payee's own Taxi loans the whole dust at no price; `taxi_key` is that
   Taxi's x-only operator key, 64 lowercase hex characters). Unknown modes and fields are `unsupported_payload`, as
-  is a mode on a BTC payout or on a two-asset pair, and a recycle on any
+  is a mode on a BTC payout or on a two-asset pair, and a `recycle_receiver` on any
   `contract_version` but `asset-swap-directed-nonce-v2`, whose `fulfill` leaf
-  arkd co-signs itself. A recycle needs a solver with a Taxi configured;
+  arkd co-signs itself. A `recycle_receiver` needs a solver with a Taxi configured;
   otherwise, or when the Taxi quote cannot be read or verified, the request is
   refused as `pricing_unavailable`. The quote echoes the terms it was netted
   against in `profile.carrier`: `mode`; `physical_sats`, `loan_sats`,
   `receipt_sats`, `service_fare_sats` and `priced_sats` as decimal strings;
-  `quote_id` on `recycle` and `recycle_receiver`; `taxi_url` and `taxi_key` on
+  `quote_id`, `taxi_url` and `taxi_key` on
   `recycle_receiver`; and `expires_at`, a number of unix seconds never later
   than `valid_until`.
-  A recycle quote's `valid_until` also stops 30 seconds short of the Taxi
-  quote's expiry, the time a fill needs after the deposit lands.
+  A `recycle_receiver` quote's `valid_until` also stops 30 seconds short of the
+  Taxi quote's expiry, the time a fill needs after the deposit lands.
   A carrier quote binds for `offers.carrierFundingWindowSeconds` **plus 30
   seconds**, not for `offers.quoteValiditySeconds`: `@arkade-os/swap` 0.1.23
   funds one only until `min(valid_until, profile.carrier.expires_at, the
 receiver quote's expiry) - 30`, so the last 30 seconds are the client's and
-  the configured window is what it actually gets. A recycle mode therefore
+  the configured window is what it actually gets. A `recycle_receiver` therefore
   needs the Taxi's `quoteTtlSeconds` to exceed that window plus 60 seconds
   (both margins) plus latency; a Taxi leaving no window at all is refused as
   `pricing_unavailable`. A Taxi that merely caps the window shorter than

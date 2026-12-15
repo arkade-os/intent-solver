@@ -91,9 +91,10 @@ const harness = async (
               makerPublicKey: XONLY,
               assetId: ASSET_A,
               physicalSats: 330n,
-              loanSats: 329n,
-              receiptSats: 1n,
+              loanSats: 330n,
+              receiptSats: 0n,
               serviceFareSats: 0n,
+              taxiKey: XONLY,
               inputExpiryFloor: { kind: 'height' as const, value: 1_000_000n },
               expiresAt: 1_600,
               ...options.carrier,
@@ -520,6 +521,12 @@ describe('profile.carrier through the corridor', () => {
   const carrierRequest = (carrier: unknown) =>
     rfqRequest({ profile: { maker_pk_script: PK_SCRIPT, maker_public_key: XONLY, carrier } })
   const V2 = { contractVersion: RFQ_ASSET_SWAP_DIRECTED_NONCE_V2 }
+  const receiverRequest = carrierRequest({
+    mode: 'recycle_receiver',
+    quote_id: 'q-1',
+    taxi_url: 'https://taxi.example',
+    taxi_key: XONLY,
+  })
   const carrierOf = (outcome: { kind: string; payload?: unknown }) =>
     (outcome.payload as { profile: { carrier?: Record<string, unknown> } }).profile.carrier
 
@@ -538,12 +545,17 @@ describe('profile.carrier through the corridor', () => {
     })
   })
 
-  it('echoes the pinned recycle split and holds the fill margin back from its expiry', async () => {
+  it('echoes the pinned receiver-paid loan and holds the fill margin back from its expiry', async () => {
     // 1_100 rather than the configured window, so the Taxi expiry is still what clamps.
     const { corridor, store } = await harness(undefined, { dustSats: 330n, carrier: { expiresAt: 1_100 } })
-    const outcome = await corridor.quote(carrierRequest({ mode: 'recycle', quote_id: 'q-1' }), V2)
+    const outcome = await corridor.quote(receiverRequest, V2)
     expect(outcome.kind).toBe('quote')
-    expect(carrierOf(outcome)).toMatchObject({ mode: 'recycle', quote_id: 'q-1', loan_sats: '329', priced_sats: '1' })
+    expect(carrierOf(outcome)).toMatchObject({
+      mode: 'recycle_receiver',
+      quote_id: 'q-1',
+      loan_sats: '330',
+      priced_sats: '0',
+    })
     const clamped = 1_100 - CARRIER_FILL_MARGIN_SECONDS
     expect(outcome.payload).toMatchObject({ valid_until: clamped, profile: { carrier: { expires_at: clamped } } })
     expect((await store.get('swap-1')).validUntil).toBe(clamped)
@@ -557,20 +569,20 @@ describe('profile.carrier through the corridor', () => {
     ],
     ['the quote expires inside the fill margin', { expiresAt: 1_000 + CARRIER_FILL_MARGIN_SECONDS }],
     ['the quote names another payout script', { makerPkScript: `5120${'d'.repeat(64)}` }],
-    ['the split does not sum to the dust', { loanSats: 300n }],
-  ])('refuses a recycle when %s, in the closed vocabulary', async (_why, carrier) => {
+    ['the loan is not the whole dust', { loanSats: 300n }],
+  ])('refuses a carrier quote when %s, in the closed vocabulary', async (_why, carrier) => {
     const { corridor, store } = await harness(undefined, { dustSats: 330n, carrier })
-    const outcome = await corridor.quote(carrierRequest({ mode: 'recycle', quote_id: 'q-1' }), V2)
+    const outcome = await corridor.quote(receiverRequest, V2)
     expect(outcome).toMatchObject({ kind: 'refused', payload: { reason: 'pricing_unavailable' } })
     expect(await store.findByRfqId(RFQ_ID)).toBeNull()
   })
 
-  it('admits a recycle whose quote lasts exactly as long as this solver prices', async () => {
+  it('admits a carrier whose quote lasts exactly as long as this solver prices', async () => {
     const { corridor } = await harness(undefined, {
       dustSats: 330n,
       carrier: { expiresAt: 1_000 + MAX_ASSET_QUOTE_VALIDITY_SECONDS },
     })
-    expect((await corridor.quote(carrierRequest({ mode: 'recycle', quote_id: 'q-1' }), V2)).kind).toBe('quote')
+    expect((await corridor.quote(receiverRequest, V2)).kind).toBe('quote')
   })
 
   it('answers an unknown mode as an unsupported payload', async () => {

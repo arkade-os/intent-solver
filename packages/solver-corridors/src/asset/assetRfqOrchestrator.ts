@@ -122,7 +122,7 @@ export interface OfferTerms {
   emulatorPubkey?: string
 }
 
-/** What the Taxi adapter answers for ONE recycle quote id: a trusted service adapter, never caller JSON. */
+/** What the Taxi adapter answers for ONE carrier quote id: a trusted service adapter, never caller JSON. */
 export interface ReceiveCarrierQuote {
   quoteId: string
   makerPkScript: string
@@ -213,7 +213,7 @@ export const MAX_ASSET_QUOTE_VALIDITY_SECONDS = 900
 
 /** Settled through the carrier adapter rather than the generic spend. */
 export const carrierSettled = (terms: AssetRfqCarrierTerms | null | undefined): terms is AssetRfqCarrierTerms =>
-  terms?.mode === 'recycle' || terms?.mode === 'recycle_receiver'
+  terms?.mode === 'recycle_receiver'
 
 /** What every read of a persisted row must carry, so it verifies the Taxi and payer its quote did. */
 export const receiveCarrierTaxiOf = (
@@ -269,7 +269,7 @@ export interface AssetRfqDeps {
   /** Spend the deposit through `fulfill`, paying the client. Returns the txid.
    * `options.markSubmitting` gates the submission. @see FulfillOptions */
   settle: (row: AssetRfqSwapRow, options?: FulfillOptions) => Promise<string>
-  /** The Taxi adapter, reached only for an explicit recycle. Absent is a REFUSAL, never a default. */
+  /** The Taxi adapter, reached only for an explicit recycle_receiver. Absent is a REFUSAL, never a default. */
   receiveCarrierQuotes?: ReceiveCarrierQuotes
   /** Reconciles an attempt already open when the adapter above is absent. Reaching no Taxi, it can neither quote nor fill. */
   receiveCarrierObserver?: Pick<ReceiveCarrierQuotes, 'reconcile'>
@@ -466,10 +466,7 @@ export class AssetRfqSwapService {
       }
     }
     // The Taxi fills only v2's leaf, which arkd co-signs itself.
-    if (
-      (request.carrier?.mode === 'recycle' || request.carrier?.mode === 'recycle_receiver') &&
-      request.contractVersion !== RFQ_ASSET_SWAP_DIRECTED_NONCE_V2
-    ) {
+    if (request.carrier?.mode === 'recycle_receiver' && request.contractVersion !== RFQ_ASSET_SWAP_DIRECTED_NONCE_V2) {
       return {
         accepted: false,
         reason: 'unsupported_payload',
@@ -1002,9 +999,8 @@ export class AssetRfqSwapService {
         assetId: payout as string,
         now,
         admission: true,
-        ...(carrier.mode === 'recycle_receiver'
-          ? { taxi: { url: carrier.taxiUrl, operatorKey: carrier.taxiKey }, receiverPaid: true }
-          : {}),
+        taxi: { url: carrier.taxiUrl, operatorKey: carrier.taxiKey },
+        receiverPaid: true,
       })
     } catch (error) {
       // An adapter that threw is an unavailable quote, never a free carrier.
@@ -1014,39 +1010,20 @@ export class AssetRfqSwapService {
     const refused = this.carrierQuoteRefusal(quote, request, payout as string, now)
     if (refused) return { ok: false, detail: refused }
     // `physicalSats` and `loanSats` are this solver's own dust here, never a Taxi-supplied figure.
-    if (carrier.mode === 'recycle_receiver') {
-      const loan = { physicalSats: dust, loanSats: dust, receiptSats: 0n, serviceFareSats: 0n, pricedSats: 0n }
-      return {
-        ok: true,
-        terms: {
-          mode: 'recycle_receiver',
-          quoteId: quote.quoteId,
-          ...loan,
-          expiresAt: quote.expiresAt,
-          taxiUrl: carrier.taxiUrl,
-          taxiKey: carrier.taxiKey,
-        },
-        priceTerm: 0n,
-        publishedSats: 0n,
-        receiverFare: quote.receiverFare,
-        inputExpiryFloor: quote.inputExpiryFloor,
-      }
-    }
-    const priceTerm = quote.receiptSats + quote.serviceFareSats
+    const loan = { physicalSats: dust, loanSats: dust, receiptSats: 0n, serviceFareSats: 0n, pricedSats: 0n }
     return {
       ok: true,
       terms: {
-        mode: 'recycle',
+        mode: 'recycle_receiver',
         quoteId: quote.quoteId,
-        physicalSats: quote.physicalSats,
-        loanSats: quote.loanSats,
-        receiptSats: quote.receiptSats,
-        serviceFareSats: quote.serviceFareSats,
-        pricedSats: priceTerm,
+        ...loan,
         expiresAt: quote.expiresAt,
+        taxiUrl: carrier.taxiUrl,
+        taxiKey: carrier.taxiKey,
       },
-      priceTerm,
-      publishedSats: quote.physicalSats,
+      priceTerm: 0n,
+      publishedSats: 0n,
+      receiverFare: quote.receiverFare,
       inputExpiryFloor: quote.inputExpiryFloor,
     }
   }
@@ -1058,25 +1035,17 @@ export class AssetRfqSwapService {
     now: number,
   ): string | undefined {
     const carrier = request.carrier
-    if (carrier?.mode !== 'recycle' && carrier?.mode !== 'recycle_receiver') return 'carrier quote named by no recycle'
+    if (carrier?.mode !== 'recycle_receiver') return 'carrier quote named by no recycle'
     if (quote.quoteId !== carrier.quoteId) return 'carrier quote id does not match the request'
     if (quote.makerPkScript !== request.makerPkScript) return 'carrier quote is for a different payout script'
     if (quote.makerPublicKey !== request.makerPublicKey) return 'carrier quote is for a different signer key'
     if (quote.assetId !== assetId) return 'carrier quote is for a different asset'
     if (quote.physicalSats !== this.deps.dustSats) return 'carrier quote physical sats are not this dust floor'
-    if (carrier.mode === 'recycle_receiver') {
-      // The payee's Taxi fronts the whole dust, so the split a recycle needs is exactly what fails here.
-      if (quote.receiptSats !== 0n) return 'carrier quote receipt sats must be zero on recycle_receiver'
-      if (quote.serviceFareSats !== 0n) return 'carrier quote service fare must be zero on recycle_receiver'
-      if (quote.loanSats !== quote.physicalSats) return 'carrier quote loan must be the whole dust on recycle_receiver'
-      if (quote.taxiKey !== carrier.taxiKey) return 'carrier quote taxi key differs from the one the request named'
-    } else {
-      if (quote.receiptSats <= 0n) return 'carrier quote receipt sats must be positive'
-      if (quote.loanSats <= 0n) return 'carrier quote loan sats must be positive'
-      if (quote.loanSats + quote.receiptSats !== quote.physicalSats)
-        return 'carrier quote split does not sum to physical sats'
-      if (quote.serviceFareSats < 0n) return 'carrier quote service fare must not be negative'
-    }
+    // The payee's Taxi fronts the whole dust, at no price of its own.
+    if (quote.receiptSats !== 0n) return 'carrier quote receipt sats must be zero on recycle_receiver'
+    if (quote.serviceFareSats !== 0n) return 'carrier quote service fare must be zero on recycle_receiver'
+    if (quote.loanSats !== quote.physicalSats) return 'carrier quote loan must be the whole dust on recycle_receiver'
+    if (quote.taxiKey !== carrier.taxiKey) return 'carrier quote taxi key differs from the one the request named'
     if (!Number.isSafeInteger(quote.expiresAt) || quote.expiresAt <= now) return 'carrier quote is already expired'
     if (quote.expiresAt - now > MAX_ASSET_QUOTE_VALIDITY_SECONDS)
       return 'carrier quote binds for longer than this solver will'

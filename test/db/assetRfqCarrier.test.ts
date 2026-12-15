@@ -13,16 +13,6 @@ import {
   type CarrierAttempt,
 } from '@arkade-os/solver-corridors/db/carrierAttempt.js'
 
-const recycle: AssetRfqCarrierTerms = {
-  mode: 'recycle',
-  quoteId: 'q-1',
-  physicalSats: 330n,
-  loanSats: 329n,
-  receiptSats: 1n,
-  serviceFareSats: 0n,
-  pricedSats: 1n,
-  expiresAt: 5_000,
-}
 const purchase: AssetRfqCarrierTerms = {
   mode: 'purchase',
   physicalSats: 330n,
@@ -78,23 +68,28 @@ const rawDriver = (store: AssetRfqSwapStore) =>
 
 describe('asset RFQ carrier terms', () => {
   it('round-trips each mode and refuses terms that do not add up', () => {
-    for (const terms of [recycle, purchase, receiver])
-      expect(carrierTermsFromJson(carrierTermsToJson(terms))).toEqual(terms)
-    const json = carrierTermsToJson(recycle)
-    expect(() => carrierTermsFromJson({ ...json, taxi_url: 'https://x' })).toThrow("unknown key 'taxi_url'")
-    expect(() => carrierTermsFromJson({ ...json, loan_sats: '328' })).toThrow('does not sum')
-    expect(() => carrierTermsFromJson({ ...json, priced_sats: '2' })).toThrow('receipt plus the service fare')
-    expect(() => carrierTermsFromJson({ ...carrierTermsToJson(receiver), service_fare_sats: '1' })).toThrow(
-      'service_fare_sats must be zero',
+    for (const terms of [purchase, receiver]) expect(carrierTermsFromJson(carrierTermsToJson(terms))).toEqual(terms)
+    const json = carrierTermsToJson(receiver)
+    expect(() => carrierTermsFromJson({ ...carrierTermsToJson(purchase), taxi_url: 'https://x' })).toThrow(
+      "unknown key 'taxi_url'",
     )
+    expect(() => carrierTermsFromJson({ ...json, loan_sats: '328' })).toThrow('loan_sats must equal physical_sats')
+    expect(() => carrierTermsFromJson({ ...carrierTermsToJson(purchase), priced_sats: '2' })).toThrow(
+      'physical carrier plus the service fare',
+    )
+    expect(() => carrierTermsFromJson({ ...json, service_fare_sats: '1' })).toThrow('service_fare_sats must be zero')
     expect(() => carrierTermsFromJson({ ...carrierTermsToJson(purchase), quote_id: 'q' })).toThrow(
       "unknown key 'quote_id'",
     )
+    // A row this solver no longer writes: the sender-paid split is refused like any other unknown mode.
+    expect(() => carrierTermsFromJson({ ...json, mode: 'recycle' })).toThrow("mode 'recycle' is unknown")
   })
 
   it('refuses invalid terms before writing the row', async () => {
     const store = await AssetRfqSwapStore.open(':memory:', () => 1_000)
-    await expect(store.insertQuote(record('x', { ...recycle, loanSats: 1n }))).rejects.toThrow('does not sum')
+    await expect(store.insertQuote(record('x', { ...receiver, loanSats: 1n }))).rejects.toThrow(
+      'loan_sats must equal physical_sats',
+    )
     expect(await store.findById('x')).toBeUndefined()
     await store.close()
   })
@@ -103,7 +98,7 @@ describe('asset RFQ carrier terms', () => {
 describe('an asset RFQ carrier attempt', () => {
   it('walks from prepared to settled, and a stale expectation loses every compare-and-swap', async () => {
     const store = await AssetRfqSwapStore.open(':memory:', () => 1_000)
-    await filling(store, 'a', recycle)
+    await filling(store, 'a', receiver)
     expect(await store.prepareCarrierAttempt('a', { quote: 'q-1' })).toBe(true)
     expect(await store.prepareCarrierAttempt('a', { quote: 'q-1' })).toBe(false)
     const prepared = await attempt(store, 'a')
@@ -121,8 +116,8 @@ describe('an asset RFQ carrier attempt', () => {
 
   it('refuses a never-submitted or cancelled attempt together with its parent', async () => {
     const store = await AssetRfqSwapStore.open(':memory:', () => 1_000)
-    await filling(store, 'b', recycle)
-    await filling(store, 'c', recycle)
+    await filling(store, 'b', receiver)
+    await filling(store, 'c', receiver)
     store.onTransition = vi.fn()
     await store.prepareCarrierAttempt('b', {})
     expect(await store.refuseNeverSubmittedCarrierAttempt('b', await attempt(store, 'b'), 'quote expired')).toBe(true)
@@ -149,9 +144,9 @@ describe('an asset RFQ carrier attempt', () => {
 
   it('refuses an unattempted fill only on a recycle row, and never one with an attempt', async () => {
     const store = await AssetRfqSwapStore.open(':memory:', () => 1_000)
-    await filling(store, 'd', recycle)
+    await filling(store, 'd', receiver)
     await filling(store, 'e', purchase)
-    await filling(store, 'f', recycle)
+    await filling(store, 'f', receiver)
     await expect(store.prepareCarrierAttempt('e', {})).rejects.toThrow('not quoted as a recycle')
     expect(await store.refuseUnattemptedCarrierFill('e', 'no attempt')).toBe(false)
     await store.prepareCarrierAttempt('f', {})
@@ -169,7 +164,7 @@ describe('an asset RFQ carrier attempt', () => {
       await store.markCarrierAttemptSubmitting(id, await attempt(store, id))
       await store.settleCarrierAttempt(id, await attempt(store, id), txid)
     }
-    for (const id of ['d', 'e', 'f', 'g']) await filling(store, id, recycle)
+    for (const id of ['d', 'e', 'f', 'g']) await filling(store, id, receiver)
     await store.prepareCarrierAttempt('d', {})
     await store.refuseNeverSubmittedCarrierAttempt('d', await attempt(store, 'd'), 'quote expired')
     await store.prepareCarrierAttempt('e', {})
@@ -186,7 +181,7 @@ describe('an asset RFQ carrier attempt', () => {
 
   it('keeps a checkpoint whose phase the query cannot read, so no pin is dropped', async () => {
     const store = await AssetRfqSwapStore.open(':memory:', () => 1_000)
-    await filling(store, 'h', recycle)
+    await filling(store, 'h', receiver)
     await store.prepareCarrierAttempt('h', {})
     const driver = rawDriver(store)
     await driver.run(`UPDATE asset_rfq_swap SET carrier_attempt = '{}' WHERE id = ?`, ['h'])
@@ -199,7 +194,7 @@ describe('an asset RFQ carrier attempt', () => {
 
   it('names the row of an attempt it cannot read, and keeps failing closed', async () => {
     const store = await AssetRfqSwapStore.open(':memory:', () => 1_000)
-    for (const id of ['h', 'i']) await filling(store, id, recycle)
+    for (const id of ['h', 'i']) await filling(store, id, receiver)
     await store.prepareCarrierAttempt('h', { inputs: [{ txid: 'aa'.repeat(32), vout: 0 }] })
     for (const unreadable of ['{}', 'not json at all', '{"v":1,"phase":"prepared","snapshot":7}']) {
       await rawDriver(store).run(`UPDATE asset_rfq_swap SET carrier_attempt = ? WHERE id = ?`, [unreadable, 'i'])
@@ -210,7 +205,7 @@ describe('an asset RFQ carrier attempt', () => {
 
   it('quarantines an unreadable phase beside the inputs it still names', async () => {
     const store = await AssetRfqSwapStore.open(':memory:', () => 1_000)
-    for (const id of ['h', 'i']) await filling(store, id, recycle)
+    for (const id of ['h', 'i']) await filling(store, id, receiver)
     const healthy = [{ txid: 'aa'.repeat(32), vout: 0 }]
     const pinned = [{ txid: 'bb'.repeat(32), vout: 1 }]
     await store.prepareCarrierAttempt('h', { inputs: healthy })
@@ -230,7 +225,7 @@ describe('an asset RFQ carrier attempt', () => {
 
   it('hands a terminal phase to the decoder unless the envelope is one this build wrote', async () => {
     const store = await AssetRfqSwapStore.open(':memory:', () => 1_000)
-    for (const id of ['h', 'i']) await filling(store, id, recycle)
+    for (const id of ['h', 'i']) await filling(store, id, receiver)
     await store.prepareCarrierAttempt('h', { inputs: [{ txid: 'aa'.repeat(32), vout: 0 }] })
     const driver = rawDriver(store)
     const foreign = [
@@ -254,7 +249,7 @@ describe('an asset RFQ carrier attempt', () => {
 
   it('hands a terminal phase to the decoder unless the envelope carries what that phase needs', async () => {
     const store = await AssetRfqSwapStore.open(':memory:', () => 1_000)
-    for (const id of ['h', 'i']) await filling(store, id, recycle)
+    for (const id of ['h', 'i']) await filling(store, id, receiver)
     await store.prepareCarrierAttempt('h', { inputs: [{ txid: 'aa'.repeat(32), vout: 0 }] })
     const driver = rawDriver(store)
     const txid = 'ab'.repeat(32)
@@ -301,7 +296,7 @@ describe('an asset RFQ carrier attempt', () => {
 
   it('refuses to start on a readable terminal checkpoint its row state contradicts', async () => {
     const store = await AssetRfqSwapStore.open(':memory:', () => 1_000)
-    await filling(store, 'i', recycle)
+    await filling(store, 'i', receiver)
     const pinned = [{ txid: 'bb'.repeat(32), vout: 1 }]
     await store.prepareCarrierAttempt('i', { inputs: pinned })
     await rawDriver(store).run(`UPDATE asset_rfq_swap SET carrier_attempt = ? WHERE id = ?`, [
@@ -316,7 +311,7 @@ describe('an asset RFQ carrier attempt', () => {
 
   it('quarantines a phase no string coercion survives, beside the inputs it still names', async () => {
     const store = await AssetRfqSwapStore.open(':memory:', () => 1_000)
-    await filling(store, 'h', recycle)
+    await filling(store, 'h', receiver)
     const pinned = [{ txid: 'bb'.repeat(32), vout: 1 }]
     await store.prepareCarrierAttempt('h', { inputs: pinned })
     await rawDriver(store).run(`UPDATE asset_rfq_swap SET carrier_attempt = ? WHERE id = ?`, [
@@ -353,7 +348,7 @@ describe('an asset RFQ carrier attempt', () => {
     expect(Object.keys(copy)).toEqual(['__proto__', 'quote'])
     expect(Object.getPrototypeOf(copy)).toBe(Object.prototype)
     const store = await AssetRfqSwapStore.open(':memory:', () => 1_000)
-    await filling(store, 'g', recycle)
+    await filling(store, 'g', receiver)
     expect(await store.prepareCarrierAttempt('g', parsed)).toBe(true)
     const stored = await attempt(store, 'g')
     expect(stored.snapshot).toEqual(copy)

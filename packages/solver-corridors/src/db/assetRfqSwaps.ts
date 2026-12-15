@@ -73,8 +73,8 @@ export type { AssetRfqSwapState }
 
 /** The carrier terms a negotiation was issued under: null on legacy rows, written once at insert. */
 export interface AssetRfqCarrierTerms {
-  mode: 'purchase' | 'recycle' | 'recycle_receiver'
-  /** The Taxi quote a recycle's terms were read from. */
+  mode: 'purchase' | 'recycle_receiver'
+  /** The Taxi quote a recycle_receiver's terms were read from. */
   quoteId?: string
   physicalSats: bigint
   loanSats: bigint
@@ -234,7 +234,7 @@ const decimal = (value: unknown, field: string): bigint => {
   return BigInt(value)
 }
 
-const rejectUnknown = (raw: Record<string, unknown>, mode: 'purchase' | 'recycle' | 'recycle_receiver'): void => {
+const rejectUnknown = (raw: Record<string, unknown>, mode: AssetRfqCarrierTerms['mode']): void => {
   const allowed = new Set([
     'mode',
     'physical_sats',
@@ -243,8 +243,7 @@ const rejectUnknown = (raw: Record<string, unknown>, mode: 'purchase' | 'recycle
     'service_fare_sats',
     'priced_sats',
     'expires_at',
-    ...(mode === 'recycle' || mode === 'recycle_receiver' ? ['quote_id'] : []),
-    ...(mode === 'recycle_receiver' ? ['taxi_url', 'taxi_key'] : []),
+    ...(mode === 'recycle_receiver' ? ['quote_id', 'taxi_url', 'taxi_key'] : []),
   ])
   for (const key of Object.keys(raw)) {
     if (!allowed.has(key)) throw new Error(`carrier terms has unknown key '${key}'`)
@@ -276,13 +275,13 @@ export const carrierTermsFromJson = (value: unknown): AssetRfqCarrierTerms => {
   }
   const raw = value as Record<string, unknown>
   const mode = raw.mode
-  if (mode !== 'purchase' && mode !== 'recycle' && mode !== 'recycle_receiver') {
+  if (mode !== 'purchase' && mode !== 'recycle_receiver') {
     throw new Error(`carrier terms mode '${String(mode)}' is unknown`)
   }
   // An unknown key in a money blob is a shape this build never wrote.
   rejectUnknown(raw, mode)
   const quoteId = raw.quote_id
-  if (mode === 'recycle' || mode === 'recycle_receiver') {
+  if (mode === 'recycle_receiver') {
     if (typeof quoteId !== 'string' || quoteId.length === 0 || quoteId.length > 128) {
       throw new Error('carrier terms quote_id must be a non-empty bounded string on a recycle')
     }
@@ -294,23 +293,13 @@ export const carrierTermsFromJson = (value: unknown): AssetRfqCarrierTerms => {
     throw new Error('carrier terms expires_at is not a safe positive unix second')
   }
   const physicalSats = positiveDecimal(raw.physical_sats, 'physical_sats')
-  // A purchase buys the carrier outright; a recycle splits it into a returnable loan and a priced
-  // receipt; a receiver-paid carrier is the payee's Taxi loaning the whole dust at no price.
+  // A purchase buys the carrier outright; a receiver-paid carrier is the payee's Taxi
+  // loaning the whole dust at no price.
   const loanSats = decimal(raw.loan_sats, 'loan_sats')
   const receiptSats = decimal(raw.receipt_sats, 'receipt_sats')
   const serviceFareSats = decimal(raw.service_fare_sats, 'service_fare_sats')
   const pricedSats = decimal(raw.priced_sats, 'priced_sats')
-  if (mode === 'recycle') {
-    positiveDecimal(raw.loan_sats, 'loan_sats')
-    positiveDecimal(raw.receipt_sats, 'receipt_sats')
-    if (loanSats + receiptSats !== physicalSats) {
-      throw new Error('carrier terms split does not sum to the physical carrier')
-    }
-    if (serviceFareSats < 0n) throw new Error('carrier terms service_fare_sats must not be negative')
-    if (pricedSats !== receiptSats + serviceFareSats) {
-      throw new Error('carrier terms priced sats is not the receipt plus the service fare')
-    }
-  } else if (mode === 'recycle_receiver') {
+  if (mode === 'recycle_receiver') {
     if (loanSats !== physicalSats)
       throw new Error('carrier terms loan_sats must equal physical_sats on a recycle_receiver')
     if (receiptSats !== 0n) throw new Error('carrier terms receipt_sats must be zero on a recycle_receiver')
@@ -336,7 +325,7 @@ export const carrierTermsFromJson = (value: unknown): AssetRfqCarrierTerms => {
   }
   return {
     mode,
-    ...(mode === 'recycle' || mode === 'recycle_receiver' ? { quoteId: quoteId as string } : {}),
+    ...(mode === 'recycle_receiver' ? { quoteId: quoteId as string } : {}),
     physicalSats,
     loanSats,
     receiptSats,
@@ -731,12 +720,7 @@ export class AssetRfqSwapStore extends BaseSwapStore<AssetRfqSwapRow, AssetRfqSw
         return false
       // A carrier fill settles through its own adapter, never this resolver.
       const carrier = await this.driver.get<Raw>(sql.carrierAttemptById, [proof.id])
-      if (
-        row.carrierTerms?.mode === 'recycle' ||
-        row.carrierTerms?.mode === 'recycle_receiver' ||
-        carrier?.carrier_attempt != null
-      )
-        return false
+      if (row.carrierTerms?.mode === 'recycle_receiver' || carrier?.carrier_attempt != null) return false
       const reason = `direct fill cancelled by confirmed conflict ${txid}`
       const recovered = `direct fill recovered as ${txid}`
       if (cancelled && row.state === 'refused' && row.fillTxid === null && row.failureReason === reason) return true
@@ -802,7 +786,7 @@ export class AssetRfqSwapStore extends BaseSwapStore<AssetRfqSwapRow, AssetRfqSw
   async prepareCarrierAttempt(id: string, snapshot: unknown): Promise<boolean> {
     const attempt: CarrierAttempt = { phase: 'prepared', snapshot: detachJsonObject(snapshot, 'snapshot') }
     const terms = (await this.get(id)).carrierTerms
-    if (terms?.mode !== 'recycle' && terms?.mode !== 'recycle_receiver') {
+    if (terms?.mode !== 'recycle_receiver') {
       throw new Error(`asset rfq swap ${id} was not quoted as a recycle, so it has no carrier attempt to make`)
     }
     const result = await this.driver.run(sql.prepareCarrierAttempt, [encodeCarrierAttempt(attempt), id])
@@ -854,7 +838,7 @@ export class AssetRfqSwapStore extends BaseSwapStore<AssetRfqSwapRow, AssetRfqSw
   /** No attempt is durable proof nothing was sent: its write precedes every request naming a coin. */
   async refuseUnattemptedCarrierFill(id: string, reason: string): Promise<boolean> {
     const terms = (await this.get(id)).carrierTerms
-    if (terms?.mode !== 'recycle' && terms?.mode !== 'recycle_receiver') return false
+    if (terms?.mode !== 'recycle_receiver') return false
     const refused = await this.driver.transaction(async () => {
       const result = await this.driver.run(sql.refuseUnattemptedCarrierFill, [reason, this.now(), id])
       if (result.changes !== 1) return false

@@ -1682,22 +1682,21 @@ describe('carrier admission', () => {
     expect(await store.get('swap-1')).toMatchObject({ validUntil: 1_090 })
   })
 
-  it.each([
-    ['recycle', undefined],
-    ['recycle_receiver', RFQ_ASSET_SWAP_DIRECTED_NONCE],
-  ] as const)('refuses a %s carrier on %s before reading any Taxi', async (mode, contractVersion) => {
-    const resolve = vi.fn(async () => quoteFor())
-    const { service, store } = await harness({
-      receiveCarrierQuotes: { settle: vi.fn(), reconcile: vi.fn(), resolve, available: vi.fn() },
-    })
-    const carrier = mode === 'recycle' ? { mode, quoteId: 'q-1' } : receiver
-    expect(await service.quote(request({ carrier, contractVersion }))).toMatchObject({
-      accepted: false,
-      reason: 'unsupported_payload',
-    })
-    expect(resolve).not.toHaveBeenCalled()
-    expect(await store.findByRfqId(RFQ_ID)).toBeNull()
-  })
+  it.each([undefined, RFQ_ASSET_SWAP_DIRECTED_NONCE] as const)(
+    'refuses a recycle_receiver carrier on %s before reading any Taxi',
+    async (contractVersion) => {
+      const resolve = vi.fn(async () => quoteFor())
+      const { service, store } = await harness({
+        receiveCarrierQuotes: { settle: vi.fn(), reconcile: vi.fn(), resolve, available: vi.fn() },
+      })
+      expect(await service.quote(request({ carrier: receiver, contractVersion }))).toMatchObject({
+        accepted: false,
+        reason: 'unsupported_payload',
+      })
+      expect(resolve).not.toHaveBeenCalled()
+      expect(await store.findByRfqId(RFQ_ID)).toBeNull()
+    },
+  )
 
   it('spends no quote allowance on a carrier direction it cannot serve', async () => {
     const limiter = new RateLimiter(5, 60, () => 1_000)
@@ -1843,32 +1842,6 @@ describe('carrier admission', () => {
       accepted: false,
       reason: 'price_unavailable',
     })
-  })
-
-  it('sizes a recycle quote from the price it struck, not from after the Taxi inventory read', async () => {
-    let at: (seconds: number) => void = () => {}
-    const built = await harness({
-      fetchPrice: async () => {
-        at(1_010)
-        return { mantissa: 100_000n, scale: 0 }
-      },
-      receiveCarrierQuotes: {
-        settle: vi.fn(),
-        reconcile: vi.fn(),
-        resolve: async () => quoteFor({ loanSats: 329n, receiptSats: 1n }),
-        available: async () => {
-          at(1_020)
-          return stock()
-        },
-      },
-    })
-    at = built.tick
-    const outcome = await built.service.quote(
-      request({ carrier: { mode: 'recycle', quoteId: 'q-1' }, contractVersion: RFQ_ASSET_SWAP_DIRECTED_NONCE_V2 }),
-    )
-    if (!outcome.accepted) throw new Error(`expected a quote, got ${outcome.reason}: ${outcome.detail}`)
-    // Struck at 1_010, so sized from there; the 1_020 of the inventory read would give 1_110.
-    expect(outcome.swap.validUntil).toBe(1_100)
   })
 })
 
@@ -2246,7 +2219,7 @@ describe('the wallet funding window on a carrier quote', () => {
     expect(walletDeadline(wire) - 1_000).toBe(60)
   })
 
-  it('gives a recycle carrier the same window when the Taxi quote outlives it', async () => {
+  it('gives a recycle_receiver carrier the same window when the Taxi quote outlives it', async () => {
     const { outcome } = await quoted(
       { carrierFundingWindowSeconds: 60, receiveCarrierQuotes: adapterFor(quoteFor({ expiresAt: 1_180 })) },
       receiver,
@@ -2259,7 +2232,7 @@ describe('the wallet funding window on a carrier quote', () => {
     expect(walletDeadline(wire, 1_180) - 1_000).toBe(60)
   })
 
-  it('refuses a recycle carrier the Taxi quote lifetime leaves no window for', async () => {
+  it('refuses a recycle_receiver carrier the Taxi quote lifetime leaves no window for', async () => {
     const { outcome, store } = await quoted(
       { carrierFundingWindowSeconds: 60, receiveCarrierQuotes: adapterFor(quoteFor({ expiresAt: 1_060 })) },
       receiver,
@@ -2286,26 +2259,5 @@ describe('the wallet funding window on a carrier quote', () => {
     expect(outcome.swap.validUntil).toBe(1_030)
     expect(outcome.swap.carrierTerms).toBeNull()
     expect(walletDeadline(assetRfqQuotePayload(outcome.swap, RFQ_ID)) - 1_000).toBe(30)
-  })
-
-  it('gives a plain recycle the same window as a receiver-paid one', async () => {
-    const split = quoteFor({ expiresAt: 1_180, loanSats: 300n, receiptSats: 30n })
-    const { outcome } = await quoted(
-      { carrierFundingWindowSeconds: 60, receiveCarrierQuotes: adapterFor(split) },
-      { mode: 'recycle', quoteId: 'q-1' },
-    )
-    if (!outcome.accepted) throw new Error(`expected a quote, got ${outcome.reason}`)
-    expect(outcome.swap.validUntil).toBe(1_090)
-    expect(walletDeadline(assetRfqQuotePayload(outcome.swap, RFQ_ID)) - 1_000).toBe(60)
-  })
-
-  it('refuses a plain recycle at a Taxi quote lifetime of 60s', async () => {
-    const split = quoteFor({ expiresAt: 1_060, loanSats: 300n, receiptSats: 30n })
-    const { outcome } = await quoted(
-      { carrierFundingWindowSeconds: 60, receiveCarrierQuotes: adapterFor(split) },
-      { mode: 'recycle', quoteId: 'q-1' },
-    )
-    expect(outcome).toMatchObject({ accepted: false, reason: 'price_unavailable' })
-    expect(!outcome.accepted && outcome.detail).toMatch(/quoteTtlSeconds/)
   })
 })

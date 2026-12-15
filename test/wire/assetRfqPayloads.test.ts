@@ -103,10 +103,6 @@ describe('AssetRfqRequest', () => {
   it.each([
     [{ mode: 'purchase' }, { mode: 'purchase' }],
     [
-      { mode: 'recycle', quote_id: 'q-1' },
-      { mode: 'recycle', quoteId: 'q-1' },
-    ],
-    [
       { mode: 'recycle_receiver', quote_id: 'q-1', taxi_url: 'https://taxi.example', taxi_key: XONLY },
       { mode: 'recycle_receiver', quoteId: 'q-1', taxiUrl: 'https://taxi.example', taxiKey: XONLY },
     ],
@@ -118,12 +114,22 @@ describe('AssetRfqRequest', () => {
   it.each([
     ['an unknown mode', { mode: 'fronted' }],
     ['purchase with a quote id, which authorizes no such quote', { mode: 'purchase', quote_id: 'q-1' }],
-    ['recycle naming no quote', { mode: 'recycle' }],
-    ['recycle naming an empty quote', { mode: 'recycle', quote_id: '' }],
-    ['recycle naming an over-long quote', { mode: 'recycle', quote_id: 'q'.repeat(129) }],
+    ['the sender-paid recycle this solver no longer serves', { mode: 'recycle', quote_id: 'q-1' }],
     ['an unknown field beside the mode', { mode: 'purchase', price: '1' }],
     ['a bare string in place of the union', 'purchase'],
     ['recycle_receiver naming no taxi url', { mode: 'recycle_receiver', quote_id: 'q-1', taxi_key: XONLY }],
+    [
+      'recycle_receiver naming no quote',
+      { mode: 'recycle_receiver', taxi_url: 'https://taxi.example', taxi_key: XONLY },
+    ],
+    [
+      'recycle_receiver naming an empty quote',
+      { mode: 'recycle_receiver', quote_id: '', taxi_url: 'https://taxi.example', taxi_key: XONLY },
+    ],
+    [
+      'recycle_receiver naming an over-long quote',
+      { mode: 'recycle_receiver', quote_id: 'q'.repeat(129), taxi_url: 'https://taxi.example', taxi_key: XONLY },
+    ],
     [
       'recycle_receiver naming an upper-case taxi key',
       { mode: 'recycle_receiver', quote_id: 'q-1', taxi_url: 'https://taxi.example', taxi_key: XONLY.toUpperCase() },
@@ -212,40 +218,46 @@ describe('assetRfqQuotePayload', () => {
     expect(assetRfqQuotePayload(row(), RFQ_ID)).toMatchObject({ pair: `arkade:BTC->arkade:${ASSET_A}` })
   })
 
-  it('echoes a recycle carrier as decimal strings, expiring no later than the quote', () => {
+  it('echoes a carrier as decimal strings, expiring no later than the quote', () => {
     const terms = {
-      mode: 'recycle' as const,
+      mode: 'recycle_receiver' as const,
       quoteId: 'q-1',
       physicalSats: 330n,
-      loanSats: 329n,
-      receiptSats: 1n,
-      serviceFareSats: 4n,
-      pricedSats: 5n,
+      loanSats: 330n,
+      receiptSats: 0n,
+      serviceFareSats: 0n,
+      pricedSats: 0n,
       expiresAt: 5_000,
+      taxiUrl: 'https://taxi.example',
+      taxiKey: XONLY,
     }
     const quote = assetRfqQuotePayload(row({ carrierTerms: terms }), RFQ_ID) as { profile: Record<string, unknown> }
     expect(quote.profile.carrier).toEqual({
-      mode: 'recycle',
+      mode: 'recycle_receiver',
       quote_id: 'q-1',
       physical_sats: '330',
-      loan_sats: '329',
-      receipt_sats: '1',
-      service_fare_sats: '4',
-      priced_sats: '5',
+      loan_sats: '330',
+      receipt_sats: '0',
+      service_fare_sats: '0',
+      priced_sats: '0',
       expires_at: 2_000,
+      taxi_url: 'https://taxi.example',
+      taxi_key: XONLY,
     })
   })
 
   it('echoes the Taxi expiry when the Taxi quote lapses before the row', () => {
     const terms = {
-      mode: 'recycle' as const,
+      mode: 'recycle_receiver' as const,
       quoteId: 'q-1',
       physicalSats: 330n,
-      loanSats: 329n,
-      receiptSats: 1n,
-      serviceFareSats: 4n,
-      pricedSats: 5n,
+      loanSats: 330n,
+      receiptSats: 0n,
+      serviceFareSats: 0n,
+      pricedSats: 0n,
       expiresAt: 1_500,
+      taxiUrl: 'https://taxi.example',
+      taxiKey: XONLY,
     }
     const quote = assetRfqQuotePayload(row({ carrierTerms: terms }), RFQ_ID) as {
       profile: { carrier: { expires_at: number } }

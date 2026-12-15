@@ -23,8 +23,8 @@
  * minus its 2-byte prefix", and `user` is the cancel path's signer). They come
  * from the client because they ARE the client — the covenant pins the fill's
  * output to that script, which is what makes the swap trustless for it.
- * On a recycle or recycle_receiver RFQ that script is the Taxi's receive
- * covenant, paying the payee; a purchase keeps the client's own script.
+ * On a recycle_receiver RFQ that script is the Taxi's receive covenant,
+ * paying the payee; a purchase keeps the client's own script.
  */
 
 import { z } from 'zod'
@@ -37,9 +37,7 @@ import { type RfqState } from './payloads.js'
 
 /** `recycle_receiver` names the payee's own Taxi, priced at zero. */
 export type AssetRfqCarrierChoice =
-  | { mode: 'purchase' }
-  | { mode: 'recycle'; quoteId: string }
-  | { mode: 'recycle_receiver'; quoteId: string; taxiUrl: string; taxiKey: string }
+  { mode: 'purchase' } | { mode: 'recycle_receiver'; quoteId: string; taxiUrl: string; taxiKey: string }
 
 const RFQ_ID = z
   .string()
@@ -74,7 +72,6 @@ const CARRIER_QUOTE_ID = z.string().min(1).max(128)
 
 const AssetRfqCarrierField = z.discriminatedUnion('mode', [
   z.object({ mode: z.literal('purchase') }).strict(),
-  z.object({ mode: z.literal('recycle'), quote_id: CARRIER_QUOTE_ID }).strict(),
   z
     .object({
       mode: z.literal('recycle_receiver'),
@@ -128,8 +125,6 @@ export const assetRfqCarrierChoice = (profile: {
   switch (choice.mode) {
     case 'purchase':
       return { mode: 'purchase' }
-    case 'recycle':
-      return { mode: 'recycle', quoteId: choice.quote_id }
     case 'recycle_receiver':
       return { mode: 'recycle_receiver', quoteId: choice.quote_id, taxiUrl: choice.taxi_url, taxiKey: choice.taxi_key }
     default: {

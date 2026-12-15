@@ -106,8 +106,8 @@ const directedFill = (depositKeys = [solverKey, gateKey], paid = false): JointGr
     const held = [{ assetId: ASSET, amount: 100n }]
     for (const [script, amount] of [
       [payTo(0xa1), 330n],
-      [payTo(0xc3), 1_999n],
-      [payTo(0xb2), 671n],
+      [payTo(0xc3), 2_000n],
+      [payTo(0xb2), 670n],
     ] as const)
       ark.addOutput({ script, amount })
     ark.addOutput(
@@ -207,14 +207,16 @@ describe('the carrier fill settle', () => {
     // The native handle must go even when an assertion below never reaches its own close.
     onTestFinished(() => store.close())
     const carrierTerms = {
-      mode: 'recycle' as const,
+      mode: 'recycle_receiver' as const,
       quoteId: 'q-1',
       physicalSats: 330n,
-      loanSats: 329n,
-      receiptSats: 1n,
+      loanSats: 330n,
+      receiptSats: 0n,
       serviceFareSats: 0n,
-      pricedSats: 1n,
+      pricedSats: 0n,
       expiresAt: 1_600,
+      taxiUrl: 'https://taxi.example',
+      taxiKey: 'cc'.repeat(32),
     }
     await store.insertQuote({
       id: 'row',
@@ -1120,7 +1122,7 @@ describe('the carrier fill settle', () => {
     await store.close()
   })
 
-  it('replays a stored fill only to the Taxi it was bound to', async () => {
+  it('replays a stored fill to the Taxi its row names, never the one this solver configures', async () => {
     const { store } = await submitted()
     const posted: string[] = []
     vi.stubGlobal('fetch', async (input: string | URL | Request) => {
@@ -1152,10 +1154,30 @@ describe('the carrier fill settle', () => {
         .catch(() => undefined)
     try {
       await replayVia('https://taxi-b.example')
-      expect(posted).toEqual([])
       await replayVia('https://taxi.example')
-      expect(posted).toHaveLength(1)
-      expect(posted[0]).toMatch(/^https:\/\/taxi\.example\//)
+      expect(posted).toHaveLength(2)
+      expect(posted.filter((url) => url.startsWith('https://taxi.example/'))).toHaveLength(2)
+      // The attempt was bound to the Taxi the row named then, so a row naming another is not replayed.
+      await (store as unknown as { driver: { run: (text: string, params: unknown[]) => Promise<unknown> } }).driver.run(
+        'UPDATE asset_rfq_swap SET carrier_terms = ? WHERE id = ?',
+        [
+          JSON.stringify({
+            mode: 'recycle_receiver',
+            quote_id: 'q-1',
+            physical_sats: '330',
+            loan_sats: '330',
+            receipt_sats: '0',
+            service_fare_sats: '0',
+            priced_sats: '0',
+            expires_at: 1_600,
+            taxi_url: 'https://taxi-c.example',
+            taxi_key: 'cc'.repeat(32),
+          }),
+          'row',
+        ],
+      )
+      await replayVia('https://taxi.example')
+      expect(posted).toHaveLength(2)
     } finally {
       vi.unstubAllGlobals()
       await store.close()

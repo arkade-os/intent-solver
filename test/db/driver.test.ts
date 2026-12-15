@@ -345,17 +345,19 @@ describe('AssetRfqSwapStore.migrate', () => {
       solverPubkey: 'f'.repeat(64),
       validUntil: 2_000,
       carrierTerms: {
-        mode: 'recycle',
+        mode: 'recycle_receiver',
         quoteId: 'q-1',
         physicalSats: 330n,
-        loanSats: 329n,
-        receiptSats: 1n,
+        loanSats: 330n,
+        receiptSats: 0n,
         serviceFareSats: 0n,
-        pricedSats: 1n,
+        pricedSats: 0n,
         expiresAt: 5_000,
+        taxiUrl: 'https://taxi.example.com',
+        taxiKey: '11'.repeat(32),
       },
     })
-    expect((await store.get('swap-2')).carrierTerms?.loanSats).toBe(329n)
+    expect((await store.get('swap-2')).carrierTerms?.loanSats).toBe(330n)
   })
 
   it('can quote against the migrated table, which is what a missing ALTER breaks', async () => {

@@ -1050,7 +1050,7 @@ That one needs wallet-level idempotency to fix properly, which the port does not
 have. Until then it is an operator procedure: confirm on the backend that no
 payment exists, then treat it as `not-paid`.
 
-### Every recycle carrier quote refused as `pricing_unavailable`
+### Every recycle_receiver carrier quote refused as `pricing_unavailable`
 
 The **request refusals** tab (§ _Request refusals_ above) shows the reason
 `pricing_unavailable` against this detail — the client is told only the reason:
@@ -1060,7 +1060,7 @@ the Taxi's quote lifetime (quoteTtlSeconds) leaves a wallet no window to fund th
 ```
 
 A carrier quote binds for `offers.carrierFundingWindowSeconds` plus the 30
-seconds `@arkade-os/swap` 0.1.23 keeps for the wallet, and a recycle mode is
+seconds `@arkade-os/swap` 0.1.23 keeps for the wallet, and a `recycle_receiver` is
 clamped another 30 seconds short of the Taxi quote's own expiry for the fill.
 So the Taxi's `quoteTtlSeconds` must exceed that window plus 60 seconds, plus
 latency, for the full window, and 60 seconds plus latency for any window at
@@ -1076,7 +1076,7 @@ means no window at all, never just a short one.
 
 ### An asset RFQ row parked by its Taxi carrier
 
-An asset RFQ fill on Taxi carrier terms (`recycle` or `recycle_receiver`)
+An asset RFQ fill on Taxi carrier terms (`recycle_receiver`)
 spends solver coins as carrier inputs, pinned while the attempt is unresolved.
 Once the conflict deadline has passed, reconciliation moves the row from
 `filling` to `stuck` if the chain shows those inputs spent in a way neither

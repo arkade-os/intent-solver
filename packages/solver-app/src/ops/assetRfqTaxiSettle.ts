@@ -216,7 +216,7 @@ export const carrierFillSigner =
 export const createTaxiReceiveCarrierSettler = (deps: TaxiCarrierSettleDeps): Pick<ReceiveCarrierQuotes, 'settle'> => {
   const settleOnce = async (row: AssetRfqSwapRow): Promise<ReceiveCarrierSettleOutcome> => {
     const terms = row.carrierTerms
-    if ((terms?.mode !== 'recycle' && terms?.mode !== 'recycle_receiver') || terms.quoteId === undefined) {
+    if (terms?.mode !== 'recycle_receiver' || terms.quoteId === undefined) {
       throw new Error(`asset rfq swap ${row.id} is not a recycle, so it has no carrier fill to settle`)
     }
     if (row.toAssetId === null) throw new Error(`carrier fill ${row.id} pays no asset leg to recycle a carrier for`)
