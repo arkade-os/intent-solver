@@ -541,6 +541,38 @@ describe('durable direct-fill attempts', () => {
     },
   )
 
+  it('admits a proceeds script the wallet took while open, across a reopen, and no script it never held', async () => {
+    const { db } = database()
+    const rotated = '5120' + 'ee'.repeat(32)
+    const held = [script]
+    const walletScripts = vi.fn(async () => held)
+    const store = await DirectFillAttempts.open(
+      db,
+      createReservationLedger(),
+      'wallet',
+      script,
+      undefined,
+      walletScripts,
+    )
+    await expect(store.prepare({ ...input, proceedsScript: rotated })).rejects.toThrow(
+      'invalid direct fill journal row',
+    )
+    held.push(rotated)
+    const prepared = await store.prepare({ ...input, proceedsScript: rotated })
+    store.finishInvocation(prepared.key)
+
+    const reopened = await DirectFillAttempts.open(
+      db,
+      createReservationLedger(),
+      'wallet',
+      '5120' + 'dd'.repeat(32),
+      undefined,
+      walletScripts,
+    )
+    expect(await reopened.list()).toEqual([prepared])
+    expect(reopened.invalid().size).toBe(0)
+  })
+
   it('refuses to open over a row that cannot even name the inputs it holds', async () => {
     const { db } = database()
     const store = await DirectFillAttempts.open(db, createReservationLedger(), 'wallet', script)

@@ -58,6 +58,14 @@ const keyOf = directFillKeyOf
 // Key order matters and holds: each side is a stored body's JSON.parse, or the object that body was stringified from.
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b)
 const TXID = /^[0-9a-f]{64}$/
+const P2TR = /^5120[0-9a-f]{64}$/
+const proceedsOf = (body: string): unknown => {
+  try {
+    return (JSON.parse(body) as { proceedsScript?: unknown } | null)?.proceedsScript
+  } catch {
+    return undefined
+  }
+}
 const outpointValid = (coin: DirectFillOutpoint): boolean =>
   typeof coin?.txid === 'string' && TXID.test(coin.txid) && Number.isSafeInteger(coin.vout) && coin.vout >= 0
 
@@ -73,33 +81,50 @@ export class DirectFillAttempts {
   private readonly pins = new Map<string, ReleaseReservation>()
   private readonly active = new Set<string>()
   private readonly damaged = new Map<string, string>()
+  private readonly owned: Set<string>
 
   private constructor(
     private readonly db: SQLExecutor,
     private readonly reservations: ReservationLedger,
     private readonly walletIdentity: string,
-    private readonly proceedsScript: string,
+    proceedsScript: string,
     private readonly now: () => number,
-  ) {}
+    private readonly walletScripts?: () => Promise<readonly string[]>,
+  ) {
+    this.owned = new Set([proceedsScript])
+  }
 
+  /**
+   * `walletScripts`: every script the wallet holds, past ones included. Its address can change
+   * while it is open (a signer rotation, an executor watch), and a row may name any of them: the
+   * proceeds script is where a conflict sends the pinned coins, so it must stay the wallet's own.
+   */
   static async open(
     db: SQLExecutor,
     reservations: ReservationLedger,
     walletIdentity: string,
     proceedsScript: string,
     now: () => number = () => Math.floor(Date.now() / 1000),
+    walletScripts?: () => Promise<readonly string[]>,
   ): Promise<DirectFillAttempts> {
     await db.run(`CREATE TABLE IF NOT EXISTS direct_fill_attempt (
       id TEXT PRIMARY KEY, wallet_identity TEXT NOT NULL, deposit TEXT NOT NULL,
       acknowledged INTEGER NOT NULL DEFAULT 0, body TEXT NOT NULL)`)
     await db.run(`CREATE UNIQUE INDEX IF NOT EXISTS direct_fill_deposit_hold
       ON direct_fill_attempt(wallet_identity, deposit) WHERE acknowledged = 0`)
-    if (!/^5120[0-9a-f]{64}$/.test(proceedsScript))
-      throw new Error('direct fill requires the current wallet P2TR script')
-    const store = new DirectFillAttempts(db, reservations, walletIdentity, proceedsScript, now)
+    if (!P2TR.test(proceedsScript)) throw new Error('direct fill requires the current wallet P2TR script')
+    const store = new DirectFillAttempts(db, reservations, walletIdentity, proceedsScript, now, walletScripts)
     // A `prepared` row is left to the recovery sweep: a one-shot opening this file may sit beside a live fill.
     for (const attempt of await store.list()) store.pin(attempt)
     return store
+  }
+
+  /** Re-reads the wallet's scripts for one this store has not seen. A failed read leaves the row refused. */
+  private async learn(script: unknown): Promise<void> {
+    if (!this.walletScripts || typeof script !== 'string' || this.owned.has(script)) return
+    try {
+      for (const held of await this.walletScripts()) if (P2TR.test(held)) this.owned.add(held)
+    } catch {}
   }
 
   private parse(row: AttemptRow): DirectFillAttempt {
@@ -128,7 +153,7 @@ export class DirectFillAttempts {
       ) ||
       new Set(attempt.funding.map((coin) => `${coin.txid}:${coin.vout}`)).size !== attempt.funding.length ||
       !/^(?:[0-9a-f]{2})+$/.test(attempt.offerPkScript) ||
-      attempt.proceedsScript !== this.proceedsScript ||
+      !this.owned.has(attempt.proceedsScript) ||
       !Number.isSafeInteger(attempt.createdAt) ||
       attempt.createdAt < 0 ||
       !['prepared', 'submitting', 'cancelling', 'settled', 'cancelled', 'abandoned', 'rejected'].includes(
@@ -190,6 +215,7 @@ export class DirectFillAttempts {
   async read(key: string): Promise<DirectFillAttempt | undefined> {
     const row = await this.db.get<AttemptRow>('SELECT * FROM direct_fill_attempt WHERE id = ?', [key])
     if (!row) return undefined
+    await this.learn(proceedsOf(row.body))
     // Pinned wherever it is read: a prepare that lost its read-back left a durable row unpinned.
     const attempt = this.parse(row)
     this.pin(attempt)
@@ -209,6 +235,7 @@ export class DirectFillAttempts {
       if (this.pins.get(key) !== release) continue
       if (!row) throw new Error(`direct fill ${key} pinned journal row vanished`)
       if (row.acknowledged !== 1) continue
+      await this.learn(proceedsOf(row.body))
       // NOT the column alone: a damaged row keeps its pin, and the scan below never reads this one.
       try {
         this.parse(row)
@@ -223,6 +250,7 @@ export class DirectFillAttempts {
     const rows = await this.db.all<AttemptRow>('SELECT * FROM direct_fill_attempt WHERE acknowledged = 0 ORDER BY id')
     const attempts: DirectFillAttempt[] = []
     for (const row of rows) {
+      await this.learn(proceedsOf(row.body))
       try {
         const attempt = this.parse(row)
         this.damaged.delete(row.id)
@@ -261,6 +289,7 @@ export class DirectFillAttempts {
   async prepare(
     input: Pick<DirectFillAttempt, 'parent' | 'deposit' | 'funding' | 'offerPkScript' | 'proceedsScript'>,
   ): Promise<DirectFillAttempt> {
+    await this.learn(input.proceedsScript)
     const attempt: DirectFillAttempt = {
       ...input,
       key: keyOf(input.parent),

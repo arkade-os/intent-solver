@@ -396,6 +396,8 @@ export const createArkadeContext = async (config: ArkadeWalletConfig): Promise<A
       reservations,
       directFillWalletIdentity(config.operatorUrl, await identity.xOnlyPublicKey()),
       hex.encode(ArkAddress.decode(await wallet.getAddress()).pkScript),
+      undefined,
+      () => wallet.getWalletScripts(),
     )
     return {
       wallet,
