@@ -198,8 +198,10 @@ cadence, and awaits the last pass before `services.close()`:
 await services.directFillRecovery?.sweep()
 ```
 
-Without it, a fill whose reply was lost keeps its funding pinned, and an RFQ
-whose fill arkd refused waits until its quote expires instead of retrying.
+Without it, a fill whose reply was lost keeps its funding pinned. An RFQ whose
+fill arkd refused waits until its quote expires instead of retrying, and expiry
+refuses the RFQ without releasing that fill's pin: only the sweep acknowledges
+the refused attempt, so quote expiry is no substitute for it.
 Only the one long-running process passes `directFills: 'active'` or runs this
 sweep. A one-shot command that does would abandon the daemon's fill between
 journal and submission (`services.ts:507-508`).

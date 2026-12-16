@@ -181,8 +181,9 @@ SELECT 'offer:' || id FROM offer_fill WHERE state = 'filling' AND fill_phase = '
 SELECT id FROM direct_fill_attempt WHERE acknowledged = 0;
 ```
 
-Every id the first two queries return must appear in the third. If one is
-missing, do not start the solver on that set; restore an earlier point that all
+Every id the first two queries return must appear in the third. The swap file
+and `storage.walletDb` are separate databases, so run each block in its own
+SQLite session and compare the ids by hand. If one is missing, do not start the solver on that set; restore an earlier point that all
 the files cover. The queries see only parents still `filling`: one already parked
 `stuck` with `fill outcome unknown after restart` can have lost its journal row
 too, so they do not replace restoring from one point.
