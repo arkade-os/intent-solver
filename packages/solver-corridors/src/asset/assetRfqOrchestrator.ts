@@ -969,7 +969,8 @@ export class AssetRfqSwapService {
       const before = await this.deps.store.findById(proof.id)
       const recovered = await this.deps.store.recoverDirectFill(proof, fillTxid)
       // DETACHED: the boot sweep awaits this before ingress, and a stalled feed held the door per row.
-      if (recovered && before?.state !== 'filled' && before?.fillPriceMantissa === null)
+      // `fillTxid` too: a replay onto a stuck row this proof already reached must not start a second read.
+      if (recovered && before?.state !== 'filled' && before?.fillTxid === null && before.fillPriceMantissa === null)
         this.track(this.recordFillMark(before))
       return recovered
     })

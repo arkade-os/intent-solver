@@ -1590,6 +1590,37 @@ describe('a direct fill the journal proved after its reply was lost', () => {
     expect(reads).toBe(2)
   })
 
+  it('reads the mark once when a replay finds the fill already on a stuck row', async () => {
+    let release!: () => void
+    const held = new Promise<void>((resolve) => (release = resolve))
+    let reads = 0
+    const { service, store } = await harness({
+      newId: sequentialIds(),
+      depositAt: async () => deposit(),
+      fetchPrice: async () => {
+        reads += 1
+        if (reads > 2) await held
+        return { mantissa: 100_000n, scale: 0 }
+      },
+      settle: async () => {
+        throw new Error('accepted fill reply lost')
+      },
+    })
+    await service.quote(request())
+    await service.tick('swap-1')
+    await service.tick('swap-1')
+    expect(await service.quote(request({ rfqId: 'f'.repeat(64) }))).toMatchObject({ accepted: true })
+    const proof = { id: 'swap-1', depositTxid: deposit().txid, depositVout: 0, offerPkScript: OFFER_SCRIPT }
+
+    expect(await service.recoverDirectFill(proof, 'fb'.repeat(32))).toBe(true)
+    await vi.waitFor(() => expect(reads).toBe(3))
+    expect(await service.recoverDirectFill(proof, 'fb'.repeat(32))).toBe(true)
+    expect(await store.get('swap-1')).toMatchObject({ state: 'stuck', fillTxid: 'fb'.repeat(32) })
+    release()
+    await service.stop()
+    expect(reads).toBe(3)
+  })
+
   it('returns the durable recovery without waiting for the mark, so a stalled feed cannot hold boot', async () => {
     let release!: () => void
     const held = new Promise<void>((resolve) => (release = resolve))
