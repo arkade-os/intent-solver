@@ -322,12 +322,8 @@ describe('a fill whose journal write fails around the send', () => {
   const filling = async (failWhen: (next: DirectFillAttempt) => Fault, parent?: OfferFillStore, hang = false) => {
     const db = sqliteExecutor(':memory:')
     onTestFinished(() => db.close())
-    const directFills = await DirectFillAttempts.open(
-      db,
-      createReservationLedger(),
-      'wallet',
-      hex.encode(proceeds.pkScript),
-    )
+    const pins = createReservationLedger()
+    const directFills = await DirectFillAttempts.open(db, pins, 'wallet', hex.encode(proceeds.pkScript))
     const change = directFills.change.bind(directFills)
     vi.spyOn(directFills, 'change').mockImplementation(async (expected, next) => {
       const fault = failWhen(next)
@@ -370,7 +366,7 @@ describe('a fill whose journal write fails around the send', () => {
         ...(parent ? { parent: { kind: 'offer' as const, id: PARENT_ID } } : {}),
       }),
     )
-    return { error, directFills, fetch }
+    return { error, directFills, fetch, pins }
   }
 
   afterEach(() => {
@@ -417,7 +413,10 @@ describe('a fill whose journal write fails around the send', () => {
     const parent = await latchedParent()
     const running = filling(() => false, parent, true)
     await vi.advanceTimersByTimeAsync(DIRECT_FILL_SEND_TIMEOUT_MS + 1_000)
-    const { error, directFills } = await running
+    const { error, directFills, fetch, pins } = await running
+    // Before any read: `read` and `list` re-pin an unacknowledged row.
+    expect([...pins.reserved()]).toEqual([`${fundingCoin.txid}:0`])
+    expect(fetch).toHaveBeenCalledOnce()
     expect(error).toBeInstanceOf(Error)
     expect(error).not.toBeInstanceOf(OfferNotSubmittedError)
     expect(error).not.toBeInstanceOf(OfferSubmitRejectedError)
