@@ -86,6 +86,7 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
   const unfinalizable = new Map<string, { recheckAt: number; error: string }>()
   const errors = new Map<string, string>()
   let running: Promise<void> | undefined
+  let runningLocalOnly = false
   const report = (key: string, error: unknown): void => {
     try {
       deps.onError?.(key, error)
@@ -265,11 +266,17 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
     await submitDirectFillConflict(graphDeps, conflict, attempt.funding)
   }
 
-  return {
+  const recovery = {
     /** `localOnly` is the subset ingress depends on, bounded by SQLite rather than by the attempt
      * count times the arkd deadline; `signal` stops further attempts starting. @see cli.ts */
     sweep(opts?: { localOnly?: boolean; signal?: AbortSignal }): Promise<void> {
+      // A local-only pass skips the remote phases, so it cannot answer a full request.
+      if (running && runningLocalOnly && !opts?.localOnly) {
+        const full = (): Promise<void> => recovery.sweep(opts)
+        return running.then(full, full)
+      }
       if (running) return running
+      runningLocalOnly = opts?.localOnly === true
       running = (async () => {
         const attempts = await deps.attempts.list()
         // Reported every pass, never swept: only a human resolves these, and the pins hold meanwhile.
@@ -318,6 +325,7 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
       }
     },
   }
+  return recovery
 }
 
 export const directFillRecoveryFor = async (

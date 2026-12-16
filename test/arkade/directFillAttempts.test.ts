@@ -770,6 +770,29 @@ describe('durable direct-fill attempts', () => {
     expect((await store.list())[0]?.phase).toBe('submitting')
   })
 
+  it('runs a full sweep asked for during a local-only pass rather than handing back that pass', async () => {
+    const { db } = database()
+    const store = await DirectFillAttempts.open(db, createReservationLedger(), 'wallet', script)
+    await submitting(store)
+    const ark = {
+      getPendingTxs: vi.fn().mockRejectedValue(new Error('arkd down')),
+      submitTx: vi.fn(),
+      finalizeTx: vi.fn(),
+    }
+    const recovery = createDirectFillRecovery({
+      attempts: store,
+      parent: () => null,
+      chain: { getVtxos: async ({ outpoints }) => ({ vtxos: outpoints }), getVirtualTxs: vi.fn() },
+      graph: { ark, signer: solver, serverKey, solverKeys: [hex.encode(solverKey)] },
+      coins: async () => [],
+      serverUnrollScript: unroll,
+      onError: () => {},
+    })
+    const local = recovery.sweep({ localOnly: true })
+    await Promise.all([local, recovery.sweep(), recovery.sweep()])
+    expect(ark.getPendingTxs).toHaveBeenCalledOnce()
+  })
+
   it('pins a committed row it could not read back as soon as the journal reads it again', async () => {
     const { db } = database()
     let failReads = 0
