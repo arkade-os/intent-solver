@@ -210,8 +210,9 @@ export const assetRfqStateFromRow = (row: AssetRfqSwapRow): RfqState => {
       return 'filling'
     case 'filled':
       return 'settled'
+    // Recovery proves a fill yet keeps the row stuck while a later negotiation holds its script.
     case 'stuck':
-      return 'stuck'
+      return row.fillTxid !== null ? 'settled' : 'stuck'
     // Both a declined quote and one that lapsed unfunded. § 8 folds expiry into
     // `refused` for the send leg the same way, distinguished by the reason —
     // and here nothing was ever exposed in either case.

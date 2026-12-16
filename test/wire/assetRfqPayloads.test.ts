@@ -295,6 +295,10 @@ describe('assetRfqStateFromRow — the § 8 vocabulary', () => {
   it('treats a confirmed fill as settled rather than as collection in progress', () => {
     expect(assetRfqStateFromRow(row({ state: 'filled' }))).toBe('settled')
   })
+
+  it('reports a stuck row that carries a proven fill as settled', () => {
+    expect(assetRfqStateFromRow(row({ state: 'stuck', fillTxid: 'ff'.repeat(32) }))).toBe('settled')
+  })
 })
 
 describe('assetRfqStatusPayload', () => {
