@@ -392,8 +392,7 @@ export const fulfillOffer = async (
         : fillOffer(ctx.wallet, ctx.operatorUrl, binding, {
             ...fill,
             emulator,
-            // No `emulatorPubkey`: that override is 33-byte COMPRESSED, and an offer's
-            // x-only 32 cannot be widened — the parity bit is not in it.
+            // No `emulatorPubkey`: the override is 33-byte compressed, and x-only has no parity bit to widen.
           })
     ).catch(async (error: unknown) => {
       // `resolveDeposit`, inside `fillOffer` nine lines above its only `send()`: nothing was

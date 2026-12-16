@@ -741,10 +741,7 @@ export class AssetRfqSwapStore extends BaseSwapStore<AssetRfqSwapRow, AssetRfqSw
     return this.refuseCarrierAttempt(id, expected, { ...expected, phase: 'not_submitted' }, reason)
   }
 
-  /**
-   * The ONE exit a latched attempt has without the chain, for a caller that can prove the request
-   * expired before any POST. Safe because the CAS compares these exact `submitting` bytes.
-   */
+  /** For a caller that can prove the request expired before any POST was sent. */
   async refuseExpiredCarrierAttempt(id: string, expected: CarrierAttempt, reason: string): Promise<boolean> {
     if (expected.phase !== 'submitting') {
       throw new Error(`carrier attempt ${id} is '${expected.phase}', not submitting: it holds no latch to give back`)

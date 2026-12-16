@@ -1094,7 +1094,6 @@ export const createServices = async (
     tickErrorLogger('direct fill recovery'),
     tickErrors,
   )
-  // LOCAL only: ingress opens on the far side, so an unsent row hands its latch back first.
   if (opts?.directFills === 'active') await directFillRecovery.sweep({ localOnly: true })
 
   // ONE reading, whole house: a narrower one lends out headroom another corridor
