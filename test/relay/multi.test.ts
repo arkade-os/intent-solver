@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { devCodec, type WireCodec } from '@arkade-os/solver-transport/relay/connection.js'
 import type {
   RelayConnection,
   RelayEvent,
@@ -95,6 +96,19 @@ describe('multiRelayConnection', () => {
     await expect(connection.subscribe({}, () => {})).rejects.toBe(failure)
 
     expect(first.closeSubscription).toHaveBeenCalledOnce()
+  })
+
+  it('refuses connections with different wire codecs', () => {
+    const first = relay()
+    const second = relay()
+    const otherCodec: WireCodec = { ...devCodec }
+
+    expect(() =>
+      multiRelayConnection([
+        { ...first.connection, wireCodec: devCodec },
+        { ...second.connection, wireCodec: otherCodec },
+      ]),
+    ).toThrow('multi-relay connections must share a wire codec')
   })
 
   it('refuses an empty relay group', () => {

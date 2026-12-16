@@ -1,4 +1,10 @@
-import type { RelayConnection, RelayEvent, RelayFilter, RelaySubscription } from './connection.js'
+import {
+  relayPublication,
+  type RelayConnection,
+  type RelayEvent,
+  type RelayFilter,
+  type RelaySubscription,
+} from './connection.js'
 
 const MAX_SEEN_EVENT_IDS = 4096
 
@@ -8,10 +14,14 @@ const MAX_SEEN_EVENT_IDS = 4096
  */
 export const multiRelayConnection = (connections: readonly RelayConnection[]): RelayConnection => {
   if (connections.length === 0) throw new Error('at least one relay connection is required')
+  const codecs = new Set(connections.map((connection) => connection.wireCodec).filter((codec) => codec !== undefined))
+  if (codecs.size > 1) throw new Error('multi-relay connections must share a wire codec')
+  const wireCodec = codecs.values().next().value
 
   return {
-    publish: async (event) => {
-      const results = await Promise.allSettled(connections.map((c) => c.publish(event)))
+    wireCodec,
+    publish: async (event, publication = relayPublication(event)) => {
+      const results = await Promise.allSettled(connections.map((c) => c.publish(event, publication)))
       const failures = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected')
       if (failures.length === connections.length)
         throw new AggregateError(
