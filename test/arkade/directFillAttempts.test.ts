@@ -573,6 +573,39 @@ describe('durable direct-fill attempts', () => {
     expect(reopened.invalid().size).toBe(0)
   })
 
+  it('names an unreadable wallet in the refusal it causes, and admits the row once a read succeeds', async () => {
+    const { db } = database()
+    const rotated = '5120' + 'ee'.repeat(32)
+    const store = await DirectFillAttempts.open(
+      db,
+      createReservationLedger(),
+      'wallet',
+      script,
+      undefined,
+      async () => [rotated],
+    )
+    const prepared = await store.prepare({ ...input, proceedsScript: rotated })
+    store.finishInvocation(prepared.key)
+
+    const walletScripts = vi
+      .fn<() => Promise<readonly string[]>>()
+      .mockRejectedValueOnce(new Error('wallet offline'))
+      .mockResolvedValue([rotated])
+    const reopened = await DirectFillAttempts.open(
+      db,
+      createReservationLedger(),
+      'wallet',
+      script,
+      undefined,
+      walletScripts,
+    )
+    expect(reopened.invalid().get(prepared.key)).toBe(
+      `invalid direct fill journal row ${prepared.key}: wallet scripts unreadable: wallet offline`,
+    )
+    expect(await reopened.list()).toEqual([prepared])
+    expect(reopened.invalid().size).toBe(0)
+  })
+
   it('refuses to open over a row that cannot even name the inputs it holds', async () => {
     const { db } = database()
     const store = await DirectFillAttempts.open(db, createReservationLedger(), 'wallet', script)

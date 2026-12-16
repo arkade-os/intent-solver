@@ -82,6 +82,7 @@ export class DirectFillAttempts {
   private readonly active = new Set<string>()
   private readonly damaged = new Map<string, string>()
   private readonly owned: Set<string>
+  private unread?: string
 
   private constructor(
     private readonly db: SQLExecutor,
@@ -119,12 +120,15 @@ export class DirectFillAttempts {
     return store
   }
 
-  /** Re-reads the wallet's scripts for one this store has not seen. A failed read leaves the row refused. */
+  /** Re-reads the wallet's scripts for one this store has not seen. A failed read leaves the row refused, saying why. */
   private async learn(script: unknown): Promise<void> {
+    this.unread = undefined
     if (!this.walletScripts || typeof script !== 'string' || this.owned.has(script)) return
     try {
       for (const held of await this.walletScripts()) if (P2TR.test(held)) this.owned.add(held)
-    } catch {}
+    } catch (error) {
+      this.unread = messageOf(error)
+    }
   }
 
   private parse(row: AttemptRow): DirectFillAttempt {
@@ -161,8 +165,11 @@ export class DirectFillAttempts {
       ) ||
       typeof attempt.acknowledged !== 'boolean' ||
       Number(attempt.acknowledged) !== row.acknowledged
-    )
-      throw new Error(`invalid direct fill journal row ${row.id}`)
+    ) {
+      const unread =
+        this.unread && !this.owned.has(attempt?.proceedsScript) ? `: wallet scripts unreadable: ${this.unread}` : ''
+      throw new Error(`invalid direct fill journal row ${row.id}${unread}`)
+    }
     if (!['prepared', 'abandoned'].includes(attempt.phase)) {
       if (!attempt.graph) throw new Error(`direct fill ${row.id} has no committed graph`)
       const built = validateDirectFillGraph(attempt.graph, [attempt.deposit, ...attempt.funding])
