@@ -888,6 +888,10 @@ export const createServices = async (
   // Gated on the table, never opened outright: `open` would add DDL to one that never served offers.
   const openOffers = servesOffers || recoverOffers || (await OfferFillStore.tableExists(swapFile))
   const offerStore = openOffers ? await OfferFillStore.open(swapFile) : null
+  // Unserved, nothing here claims a row until restart, so `selecting` is a gone process's and sent nothing.
+  if (offerStore && !servesOffers)
+    for (const row of await offerStore.listNonTerminal())
+      if (row.state === 'filling' && row.fillPhase === 'selecting') await offerStore.revertUnsubmitted(row.id)
   const leg = (assetId: string | null, amount: bigint) =>
     `${amount} ${assetId === null ? 'sats' : (assetSymbols.get(assetId) ?? assetId.slice(0, 8))}`
   // NOT a corridor, so no descriptor: an offer fill has no HTLC, deadline or

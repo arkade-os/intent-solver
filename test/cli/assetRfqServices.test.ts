@@ -26,6 +26,7 @@ import { AssetRfqSwapStore } from '@arkade-os/solver-corridors/db/assetRfqSwaps.
 import { betterSqliteDriver } from '@arkade-os/solver-corridors/db/driver.js'
 import { resolveDbLayout } from '@arkade-os/solver-corridors/db/layout.js'
 import { DEFAULT_SERVING, type AssetMarketPricingView } from '@arkade-os/solver-core/core/assetMarketConfig.js'
+import { OFFER_CONTRACT_V1 } from '@arkade-os/solver-core/core/offerContract.js'
 import { createServicesBody } from '../support/createServicesBody.js'
 
 const USDA = '1a'.repeat(34)
@@ -71,6 +72,43 @@ describe('createServices — the asset RFQ service', () => {
       db.close()
     }
   })
+
+  it.each([true, false])(
+    'with serving %s, hands back a gone process selecting claim only while unserved',
+    async (served) => {
+      const swapFile = betterSqliteDriver(':memory:')
+      const seeded = await OfferFillStore.open(swapFile)
+      await seeded.insertIntent({
+        id: 'claimed',
+        offerTxid: 'aa'.repeat(32),
+        offerVout: 0,
+        offerPkScript: '66'.repeat(34),
+        contractVersion: OFFER_CONTRACT_V1,
+        wantAssetId: null,
+        wantAmount: 2_000n,
+        offerAssetId: USDA,
+        offerAmount: 50_000n,
+      })
+      await seeded.transition('claimed', 'fillable', 'filling', { fill_phase: 'selecting' })
+      const source = body()
+      const branch = source.slice(source.indexOf('const recoverOffers ='), source.indexOf('const leg ='))
+      try {
+        await runInNewContext(`(async () => { ${branch} })()`, {
+          arkade: { directFills: { list: async () => [] } },
+          servesOffers: served,
+          OfferFillStore,
+          swapFile,
+        })
+        expect(await seeded.findById('claimed')).toMatchObject(
+          served ? { state: 'filling', fillPhase: 'selecting' } : { state: 'fillable', fillPhase: null },
+        )
+      } finally {
+        await seeded.close()
+        await swapFile.close()
+      }
+    },
+  )
+
   it('constructs one, which is the whole of #23', () => {
     expect(body()).toContain('new AssetRfqSwapService(')
   })
