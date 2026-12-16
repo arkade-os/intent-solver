@@ -64,6 +64,7 @@ const makeDeps = (over: { nostrAdPublish?: AdPublishMode; adPublisher?: AdPublis
         arkade: { operatorUrl: 'http://arkade' },
         emulatorUrl: 'http://emu',
         relayUrl: 'wss://relay.example',
+        relayUrls: ['wss://relay.example'],
         solverName: 'test-solver',
         cardRelays: [],
         network: 'mutinynet',

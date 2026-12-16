@@ -650,7 +650,13 @@ describe('EVM card discovery', () => {
       assetMarkets: [],
       liveOfferMarkets: [],
       assetRfqMarkets: [],
-      config: { ...base.config, solverName: 'evm-solver', relayUrl: 'wss://relay.example', cardRelays: [] },
+      config: {
+        ...base.config,
+        solverName: 'evm-solver',
+        relayUrl: 'wss://relay.example',
+        relayUrls: ['wss://relay.example'],
+        cardRelays: [],
+      },
       bootPolicy: {
         ...base.bootPolicy,
         corridorEnabled: { 'arkade:BTC->lightning:BTC': true, 'lightning:BTC->arkade:BTC': true },

@@ -104,6 +104,7 @@ const FULL_ENV: Record<string, string> = {
   EVM_RECEIVE_USDC_MIN_UNITS: '2000000',
   EVM_RECEIVE_USDC_MAX_UNITS: '2000000000',
   RELAY_URL: 'wss://relay.example',
+  RELAY_URLS: 'wss://relay-backup.example, wss://relay-third.example',
   RELAY_PROTOCOL: 'dev',
   RELAY_HEALTH_PATH: '/data/relay-health',
   OPEN_RFQ_MAX_BIDS_PER_MIN: '10',

@@ -17,9 +17,9 @@
  * against a live strfry 1.0.4 (`scripts/probe-relay.mjs`).
  */
 
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, vi } from 'vitest'
 import { WebSocketServer, WebSocket as WsClient } from 'ws'
-import { finalizeEvent, type Event } from 'nostr-tools/pure'
+import { finalizeEvent, verifyEvent, type Event } from 'nostr-tools/pure'
 import { matchFilter, type Filter } from 'nostr-tools/filter'
 import { encrypt, getConversationKey } from 'nostr-tools/nip44'
 import {
@@ -34,6 +34,7 @@ import {
   type RelayNotice,
   type WebSocketRelayOptions,
 } from '@arkade-os/solver-transport/relay/connection.js'
+import { multiRelayConnection } from '@arkade-os/solver-transport/relay/multi.js'
 
 /** ws's WebSocket where the connection expects the DOM one. */
 const Ctor = WsClient as unknown as typeof WebSocket
@@ -175,6 +176,93 @@ const connect = (
 }
 
 describe('the production transport: webSocketRelayConnection + nostrCodec over NIP-01', () => {
+  it('delivers the same signed event again after a one-relay reconnect', async () => {
+    const relay = startNostrRelay(0)
+    const { connection, port } = connect(relay, { reconnectDelaysMs: [40] })
+    const merged = multiRelayConnection([connection])
+    const received: RelayEvent[] = []
+    await merged.subscribe({ recipient: solver.pubkey }, (event) => void received.push(event))
+    await until(() => relay.seenFilters.length === 1)
+
+    const raw = new WsClient(`ws://127.0.0.1:${port}`)
+    await new Promise((resolve) => raw.on('open', resolve))
+    const event = directedFromClient({ v: 1, type: 'rfq_request' }, Math.floor(Date.now() / 1000))
+    raw.send(JSON.stringify(['EVENT', event]))
+    await until(() => received.length === 1)
+    for (const socket of relay.server.clients) socket.terminate()
+    await until(() => received.length === 2)
+
+    expect(received.map((item) => item.id)).toEqual([event.id, event.id])
+  })
+
+  it.each(['both relays online', 'one relay online', 'both relays offline'])(
+    'shares each signed event across relays and reconnect queues with %s',
+    async (state) => {
+      let firstRelay = startNostrRelay(0)
+      let secondRelay = startNostrRelay(0)
+      const firstPort = (firstRelay.server.address() as { port: number }).port
+      const secondPort = (secondRelay.server.address() as { port: number }).port
+      let firstOnline = true
+      let secondOnline = true
+      const codec = nostrCodec(solver)
+      codec.encodeEvent = vi.fn(codec.encodeEvent)
+      const first = webSocketRelayConnection(`ws://127.0.0.1:${firstPort}`, {
+        codec,
+        WebSocketCtor: Ctor,
+        reconnectDelaysMs: [40],
+      })
+      const second = webSocketRelayConnection(`ws://127.0.0.1:${secondPort}`, {
+        codec,
+        WebSocketCtor: Ctor,
+        reconnectDelaysMs: [40],
+      })
+      cleanups.push(async () => {
+        await first.close()
+        await second.close()
+        if (firstOnline) await stopServer(firstRelay.server)
+        if (secondOnline) await stopServer(secondRelay.server)
+      })
+      await until(() => first.isConnected() && second.isConnected())
+      if (state !== 'both relays online') {
+        await stopServer(secondRelay.server)
+        secondOnline = false
+      }
+      if (state === 'both relays offline') {
+        await stopServer(firstRelay.server)
+        firstOnline = false
+      }
+      await until(() => first.isConnected() === firstOnline && second.isConnected() === secondOnline)
+
+      const connection = multiRelayConnection([first, second])
+      const event: RelayEvent = {
+        id: 'logical-id',
+        author: solver.pubkey,
+        recipient: client.pubkey,
+        createdAtMs: Date.now(),
+        payload: { v: 1, type: 'rfq_refusal' },
+      }
+      await connection.publish(event)
+      await connection.publish(event)
+      expect(codec.encodeEvent).toHaveBeenCalledTimes(firstOnline ? 2 : 0)
+
+      if (!secondOnline) {
+        secondRelay = startNostrRelay(secondPort)
+        secondOnline = true
+      }
+      if (!firstOnline) {
+        firstRelay = startNostrRelay(firstPort)
+        firstOnline = true
+      }
+      await until(() => firstRelay.published.length === 2 && secondRelay.published.length === 2)
+
+      expect(codec.encodeEvent).toHaveBeenCalledTimes(2)
+      expect(secondRelay.published).toEqual(firstRelay.published)
+      expect(firstRelay.published.every(verifyEvent)).toBe(true)
+      expect(firstRelay.published[0]!.id).not.toBe(firstRelay.published[1]!.id)
+      expect(firstRelay.published[0]!.content).not.toBe(firstRelay.published[1]!.content)
+    },
+  )
+
   it('carries a directed request in and a sealed reply back out', async () => {
     const relay = startNostrRelay(0)
     const received: RelayEvent[] = []

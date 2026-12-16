@@ -484,6 +484,8 @@ export interface Config {
   adminRestartEnabled: boolean
   /** Outbound relay URL for `relay` mode; null when not configured. */
   relayUrl: string | null
+  /** Outbound relay URLs, including `relay.url` first when it is also configured. */
+  relayUrls: readonly string[]
   /**
    * Wire dialect for `relay` mode. 'nostr' (default) speaks NIP-01 to a real
    * relay; 'dev' speaks the broker framing of `scripts/mock-relay.mjs`.
@@ -958,6 +960,10 @@ const solverNameFromEnv = (env: Knobs): string | null => {
 }
 
 export const configFromKnobs = (env: Knobs): Config => {
+  const relayUrls = [env.RELAY_URL?.trim(), ...(env.RELAY_URLS ?? '').split(',').map((url) => url.trim())].filter(
+    (url): url is string => Boolean(url),
+  )
+  const uniqueRelayUrls = [...new Set(relayUrls)]
   const raw = env.SWAP_NETWORK ?? DEFAULT_NETWORK
   if (!isSwapNetwork(raw)) {
     throw new Error(`SWAP_NETWORK must be one of ${Object.keys(NETWORKS).join(', ')}, got ${raw}`)
@@ -1112,7 +1118,8 @@ export const configFromKnobs = (env: Knobs): Config => {
       .filter(Boolean),
     adminRestartEnabled: env.ADMIN_RESTART_ENABLED?.trim() === 'true',
     /** Outbound relay URL for the `relay` command; unset = relay mode unavailable. */
-    relayUrl: env.RELAY_URL?.trim() || null,
+    relayUrls: uniqueRelayUrls,
+    relayUrl: uniqueRelayUrls[0] ?? null,
     // Defaults to the production dialect: a deployment pointed at a real
     // Nostr relay with the dev framing connects and then goes silently deaf —
     // the worst failure shape — so speaking Nostr must not need a knob.

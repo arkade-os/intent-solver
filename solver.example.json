@@ -132,6 +132,7 @@
   },
   "relay": {
     "url": "wss://relay.example.com",
+    "urls": ["wss://relay-backup.example.com"],
     "protocol": "nostr",
     "healthPath": ".data/relay-health",
     "openRfqMaxBidsPerMinute": 30,
