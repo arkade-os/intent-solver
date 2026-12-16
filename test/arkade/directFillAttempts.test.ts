@@ -193,7 +193,9 @@ describe('durable direct-fill attempts', () => {
     const settled: DirectFillAttempt = { ...sent, phase: 'settled', outcomeTxid: fixture.arkTx.id }
     await store.change(sent, settled)
     failAck = true
-    await expect(store.acknowledge(settled)).rejects.toThrow('read unavailable')
+    await expect(store.acknowledge(settled)).rejects.toThrow(
+      'ack reply lost; its read-back also failed: read unavailable',
+    )
     expect(pins.reserved().size).toBe(1)
     expect(await store.list()).toEqual([])
     expect(pins.reserved().size).toBe(0)

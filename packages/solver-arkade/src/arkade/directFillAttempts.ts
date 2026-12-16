@@ -196,6 +196,13 @@ export class DirectFillAttempts {
     return attempt
   }
 
+  /** {@link read} after a failed write, keeping both errors if it fails too. */
+  private readBack(key: string, error: unknown): Promise<DirectFillAttempt | undefined> {
+    return this.read(key).catch((unread: unknown) => {
+      throw new AggregateError([error, unread], `${messageOf(error)}; its read-back also failed: ${messageOf(unread)}`)
+    })
+  }
+
   async list(): Promise<DirectFillAttempt[]> {
     for (const [key, release] of this.pins) {
       const row = await this.db.get<AttemptRow>('SELECT * FROM direct_fill_attempt WHERE id = ?', [key])
@@ -305,12 +312,7 @@ export class DirectFillAttempts {
       return attempt
     } catch (error) {
       this.active.delete(attempt.key)
-      const stored = await this.read(attempt.key).catch((unread: unknown) => {
-        throw new AggregateError(
-          [error, unread],
-          `${messageOf(error)}; its read-back also failed: ${messageOf(unread)}`,
-        )
-      })
+      const stored = await this.readBack(attempt.key, error)
       if (stored) this.pin(stored)
       throw error
     }
@@ -373,7 +375,7 @@ export class DirectFillAttempts {
     try {
       if (!(await this.change(expected, next)) && !same(await this.read(expected.key), next)) return false
     } catch (error) {
-      if (!same(await this.read(expected.key), next)) throw error
+      if (!same(await this.readBack(expected.key, error), next)) throw error
     }
     // Only this attempt's own pin: a retry during the await installed the replacement's, which it still holds.
     if (this.pins.get(expected.key) === release) {
