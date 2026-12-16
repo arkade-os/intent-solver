@@ -722,17 +722,21 @@ export class AssetRfqSwapService {
         this.deps.onError?.(id, error)
       } catch {}
     }
+    // Once per drive: one already running has its reporter, or a `tick` awaiting it.
+    const background = (id: string, start: () => Promise<void>): void => {
+      if (!this.named.has(id)) start().catch((error: unknown) => report(id, error))
+    }
     const work = this.serialise(async () => {
       const driven: string[] = []
       for (const row of await this.deps.store.listNonTerminal()) {
         // SCHEDULED, not driven: its Taxi work runs off this queue and may still fail.
         if (payeeNamed(row)) {
-          this.driveNamed(row.id).catch((error: unknown) => report(row.id, error))
+          background(row.id, () => this.driveNamed(row.id))
           continue
         }
         try {
           const handoff = await this.drive(row.id)
-          if (handoff) void handoff().catch((error: unknown) => report(row.id, error))
+          if (handoff) background(row.id, handoff)
           else driven.push(row.id)
         } catch (error) {
           report(row.id, error)

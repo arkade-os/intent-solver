@@ -2001,6 +2001,21 @@ describe('a carrier fill', () => {
     expect(unhandled).not.toHaveBeenCalled()
   })
 
+  it('reports a named drive once however many sweeps find it running, and still fails its tick', async () => {
+    const onError = vi.fn()
+    const { service, store } = await funded(adapter(), { onError })
+    let fail!: (error: Error) => void
+    vi.spyOn(store, 'findById').mockImplementationOnce(() => new Promise((_, reject) => (fail = reject)))
+    await service.tickAll()
+    await service.tickAll()
+    const ticked = service.tick('swap-1').catch((error: unknown) => error)
+    await service.tickAll()
+    fail(new Error('db busy'))
+    expect(await ticked).toEqual(new Error('db busy'))
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(onError).toHaveBeenCalledExactlyOnceWith('swap-1', new Error('db busy'))
+  })
+
   it('drives nothing once stopped', async () => {
     const carrier = adapter()
     const { service, store } = await funded(carrier)
