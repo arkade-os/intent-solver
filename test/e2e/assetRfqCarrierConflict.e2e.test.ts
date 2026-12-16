@@ -197,7 +197,12 @@ const seed = async (coin: CarrierCoin) => {
   ).toBe(true)
   const prepared = (await store.readCarrierAttempt(id))!
   expect(
-    await store.bindCarrierAttempt(id, prepared, { fill_id: 'fill-conflict', expires_at: deadline, graph: fill.graph }),
+    await store.bindCarrierAttempt(id, prepared, {
+      operation_id: id,
+      quote_id: 'q-conflict',
+      expires_at: deadline,
+      graph: fill.graph,
+    }),
   ).toBe(true)
   expect(await store.markCarrierAttemptSubmitting(id, (await store.readCarrierAttempt(id))!)).toBe(true)
 
