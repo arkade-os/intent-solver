@@ -396,6 +396,8 @@ for (const kind of ['public', 'rfq'] as const) {
       }))
     it('rolls back parent change when its audit insert fails', () =>
       fixture(async (store, driver) => {
+        store.onTransition = vi.fn()
+        const before = await events(driver)
         const run = driver.run.bind(driver)
         const spy = vi
           .spyOn(driver, 'run')
@@ -405,6 +407,8 @@ for (const kind of ['public', 'rfq'] as const) {
         await expect(store.recoverDirectFill(proof, original)).rejects.toThrow('audit failed')
         spy.mockRestore()
         expect(await store.findById(proof.id)).toMatchObject({ state: 'filling', fillTxid: null })
+        expect(await events(driver)).toEqual(before)
+        expect(store.onTransition).not.toHaveBeenCalled()
       }))
     it('does not audit a lost compare-and-swap', () =>
       fixture(async (store, driver) => {
