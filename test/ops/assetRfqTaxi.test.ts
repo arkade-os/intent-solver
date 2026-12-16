@@ -8,7 +8,6 @@ import { MultisigTapscript, VtxoScript } from '@arkade-os/sdk'
 import { hex } from '@scure/base'
 import { verifyReceiveQuote } from '@arkade-taxi/client'
 import {
-  carrierAdmissionSlack,
   carrierCoins,
   createTaxiReceiveCarrierReader,
   taxiClientCache,
@@ -189,7 +188,7 @@ describe('the Taxi quote reader', () => {
       await reader([]).resolve(request({ admission }))
       return vi.mocked(verifyReceiveQuote).mock.lastCall?.[0].expect.minInputExpiryFloor
     }
-    expect(await floor(true)).toEqual({ kind: 'height', value: 1_010n + carrierAdmissionSlack('height', 30) })
+    expect(await floor(true)).toEqual({ kind: 'height', value: 1_018n })
     expect(await floor(false)).toEqual({ kind: 'height', value: 1_010n })
   })
 

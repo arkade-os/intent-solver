@@ -33,6 +33,7 @@ const unroll = CSVMultisigTapscript.encode({ pubkeys: [serverKey], timelock: { t
 const script = hex.encode(tree.pkScript)
 const deposit = { txid: '01'.repeat(32), vout: 0 }
 const funding = [{ txid: '02'.repeat(32), vout: 0, value: 5_000, script, assets: [] }]
+const fundingPin = new Set([`${funding[0]!.txid}:0`])
 const input = {
   parent: { kind: 'offer' as const, id: 'row' },
   deposit,
@@ -408,14 +409,16 @@ describe('durable direct-fill attempts', () => {
     const store = await DirectFillAttempts.open(db, createReservationLedger(), 'wallet', script)
     await store.prepare(input)
     const pins = createReservationLedger()
-    pins.reserve(funding)
+    const sibling = pins.reserve(funding)
     // Opening is what a one-shot CLI does beside the daemon that may be mid-fill.
     const restarted = await DirectFillAttempts.open(db, pins, 'wallet', script)
     expect((await restarted.list())[0]?.phase).toBe('prepared')
     await recoveryFor(restarted).sweep()
+    expect(pins.reserved()).toEqual(fundingPin)
+    sibling()
+    expect(pins.reserved().size).toBe(0)
     expect(await restarted.list()).toEqual([])
     expect((await restarted.read(input.parent.kind + ':' + input.parent.id))?.phase).toBe('abandoned')
-    expect(pins.reserved().size).toBe(1)
   })
 
   it('hands the parent back the attempt it left prepared, before closing the row', async () => {
@@ -614,11 +617,11 @@ describe('durable direct-fill attempts', () => {
       conflictAfterSeconds: 0,
     })
     await recovery.sweep()
+    expect(pins.reserved()).toEqual(fundingPin)
     for (const call of [...Object.values(chain), ...Object.values(ark), ...Object.values(parent), coins]) {
       expect(call).not.toHaveBeenCalled()
     }
     expect((await store.read(sent.key))?.phase).toBe('submitting')
-    expect(pins.reserved().size).toBe(1)
     store.finishInvocation(sent.key)
     await recovery.sweep()
     expect(chain.getVirtualTxs).toHaveBeenCalledOnce()
@@ -853,9 +856,9 @@ describe('durable direct-fill attempts', () => {
       onError,
     })
     await recovery.sweep()
+    expect(pins.reserved()).toEqual(fundingPin)
     expect(ark.submitTx).not.toHaveBeenCalled()
     expect((await store.list())[0]?.phase).toBe('submitting')
-    expect(pins.reserved().size).toBe(1)
   })
 
   const unspendable: { isSpent?: boolean; isSwept?: boolean; expiresAt?: Date }[] = [
@@ -900,9 +903,9 @@ describe('durable direct-fill attempts', () => {
         now: () => 2_000,
       })
       await recovery.sweep()
+      expect(pins.reserved()).toEqual(fundingPin)
       expect(ark.submitTx).not.toHaveBeenCalled()
       expect((await store.list())[0]?.phase).toBe('submitting')
-      expect(pins.reserved().size).toBe(1)
 
       finalized = true
       await recovery.sweep()
@@ -943,10 +946,10 @@ describe('durable direct-fill attempts', () => {
     expect(onError).toHaveBeenLastCalledWith('offer:row', new Error('arkd finalizeTx did not answer within 20ms'))
 
     await recovery.sweep()
+    expect(pins.reserved()).toEqual(fundingPin)
     expect(ark.finalizeTx).toHaveBeenCalledOnce()
     expect(onError).toHaveBeenLastCalledWith('offer:row', new Error('arkd finalizeTx is still outstanding'))
     expect((await store.list())[0]).toEqual(sent)
-    expect(pins.reserved().size).toBe(1)
   })
 
   it('falls back to its conflict when a pending fill the emulator alone can finalize outlives the bound, its inputs still unspent', async () => {
@@ -966,9 +969,9 @@ describe('durable direct-fill attempts', () => {
     expect((await recovery.diagnostics()).attempts[0]?.error).toMatch(/Missing signatures/)
     clock = 2_000
     await recovery.sweep()
+    expect(pins.reserved()).toEqual(fundingPin)
     expect(ark.submitTx).toHaveBeenCalledOnce()
     expect((await store.list())[0]?.phase).toBe('cancelling')
-    expect(pins.reserved().size).toBe(1)
     expect(onError).toHaveBeenCalledOnce()
     // The signing error belonged to the original graph, which is no longer the one being probed.
     expect((await recovery.diagnostics()).attempts[0]?.error).toBeNull()
@@ -995,10 +998,10 @@ describe('durable direct-fill attempts', () => {
     expect(sent.phase).toBe('cancelling')
 
     await recovery.sweep()
+    expect(pins.reserved()).toEqual(fundingPin)
     expect(ark.submitTx).toHaveBeenCalledOnce()
     expect(onError).toHaveBeenLastCalledWith('offer:row', new Error('arkd submitTx is still outstanding'))
     expect((await store.list())[0]).toEqual(sent)
-    expect(pins.reserved().size).toBe(1)
 
     reply!()
     await new Promise((settled) => setTimeout(settled, 0))
@@ -1056,9 +1059,9 @@ describe('durable direct-fill attempts', () => {
       arkTimeoutMs: 20,
     })
     await recovery.sweep()
+    expect(pins.reserved()).toEqual(fundingPin)
     expect(onError).toHaveBeenCalledWith('offer:row', new Error('arkd getPendingTxs did not answer within 20ms'))
     expect((await store.list())[0]?.phase).toBe('submitting')
-    expect(pins.reserved().size).toBe(1)
     await recovery.sweep()
     expect(ark.getPendingTxs).toHaveBeenCalledTimes(2)
   })
@@ -1095,11 +1098,11 @@ describe('durable direct-fill attempts', () => {
       arkTimeoutMs: 20,
     })
     await recovery.sweep()
+    expect(pins.reserved()).toEqual(fundingPin)
     expect(onError).toHaveBeenCalledWith('offer:row', new Error('the indexer getVtxos did not answer within 20ms'))
     expect(await store.read(later.key)).toMatchObject({ phase: 'abandoned', acknowledged: true })
     expect((await store.list()).map((attempt) => attempt.key)).toEqual(['offer:row'])
     expect((await store.list())[0]?.phase).toBe('submitting')
-    expect(pins.reserved().size).toBe(1)
   })
 
   it('gives up a wallet coin read that never answers, leaving the attempt pinned', async () => {
@@ -1120,10 +1123,10 @@ describe('durable direct-fill attempts', () => {
       arkTimeoutMs: 20,
     })
     await recovery.sweep()
+    expect(pins.reserved()).toEqual(fundingPin)
     expect(onError).toHaveBeenCalledWith('offer:row', new Error('the wallet coin read did not answer within 20ms'))
     expect(ark.submitTx).not.toHaveBeenCalled()
     expect((await store.list())[0]?.phase).toBe('submitting')
-    expect(pins.reserved().size).toBe(1)
   })
 
   it('repairs what needs no network at boot, leaving a submitting row for the cadence', async () => {
@@ -1135,6 +1138,7 @@ describe('durable direct-fill attempts', () => {
       ...input,
       parent: { kind: 'rfq' as const, id: 'latched' },
       deposit: { ...deposit, vout: 3 },
+      funding: [{ ...funding[0]!, txid: '03'.repeat(32) }],
     })
     store.finishInvocation(stale.key)
     const chain = {
@@ -1157,18 +1161,18 @@ describe('durable direct-fill attempts', () => {
       onError,
     })
     await recovery.sweep({ localOnly: true })
+    expect(pins.reserved()).toEqual(fundingPin)
     expect(chain.getVtxos).not.toHaveBeenCalled()
     expect(onError).not.toHaveBeenCalled()
     expect((await store.read('rfq:latched'))?.acknowledged).toBe(true)
     expect((await store.list()).map((attempt) => attempt.phase)).toEqual(['submitting'])
-    expect(pins.reserved().size).toBe(1)
   })
 
   it('starts no further attempt once shutdown is signalled, and keeps the rest pinned', async () => {
     const { db } = database()
     const pins = createReservationLedger()
     const store = await DirectFillAttempts.open(db, pins, 'wallet', script)
-    const first = await store.prepare(input)
+    const first = await store.prepare({ ...input, funding: [{ ...funding[0]!, txid: '03'.repeat(32) }] })
     store.finishInvocation(first.key)
     const second = await store.prepare({
       ...input,
@@ -1186,9 +1190,9 @@ describe('durable direct-fill attempts', () => {
       }),
     }
     await recoveryFor(store, () => parent).sweep({ signal: stopping.signal })
+    expect(pins.reserved()).toEqual(fundingPin)
     expect(parent.revertDirectFill).toHaveBeenCalledOnce()
     expect((await store.list()).map((attempt) => attempt.key)).toEqual(['rfq:second'])
-    expect(pins.reserved().size).toBe(1)
   })
 
   it('does not clean up a prepared attempt while its builder is active', async () => {
@@ -1197,8 +1201,8 @@ describe('durable direct-fill attempts', () => {
     const store = await DirectFillAttempts.open(db, pins, 'wallet', script)
     await store.prepare(input)
     await recoveryFor(store).sweep()
+    expect(pins.reserved()).toEqual(fundingPin)
     expect((await store.list())[0]?.phase).toBe('prepared')
-    expect(pins.reserved().size).toBe(1)
   })
 
   it('replays the durable outcome after a parent write failure, then acknowledges before releasing', async () => {

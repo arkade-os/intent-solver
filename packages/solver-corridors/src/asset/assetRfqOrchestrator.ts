@@ -722,7 +722,7 @@ export class AssetRfqSwapService {
         this.deps.onError?.(id, error)
       } catch {}
     }
-    // Once per drive: one already running has its reporter, or a `tick` awaiting it.
+    // Once per named drive: one already running has its reporter, or a `tick` awaiting it.
     const background = (id: string, start: () => Promise<void>): void => {
       if (!this.named.has(id)) start().catch((error: unknown) => report(id, error))
     }
