@@ -199,9 +199,11 @@ export const fulfillOffer = async (
   ctx: ArkadeContext,
   emulatorUrl: string,
   offer: Offer,
-  deposit: OfferDepositOutpoint,
+  reference: OfferDepositOutpoint,
   options?: FulfillOptions,
 ): Promise<string> => {
+  // The SDK resolves either case; the journal and the outpoint keys take lowercase.
+  const deposit = { ...reference, txid: reference.txid.toLowerCase() }
   const serverPubkey = ctx.wallet.arkServerPublicKey
   if (!offerIsConsistent(offer, serverPubkey)) {
     // § 5.1: a taker MUST abort on mismatch. Checked again here rather than
@@ -412,7 +414,7 @@ export const fulfillOffer = async (
       const spent = accepted ? null : spentOutpointsIn(error)
       // Rethrown as it was: unclassified keeps meaning "outcome unknown".
       if (spent === null) throw error
-      const depositSpent = spent.includes(outpointKey(deposit.txid, deposit.vout).toLowerCase())
+      const depositSpent = spent.includes(outpoint)
       // THE SHAPE THAT PROVES NOTHING: arkd lists every already-spent input, so
       // the deposit named BESIDE a coin of ours is also what a fill of ours that
       // landed looks like. @see spec/tla OfferFill_RejectedProof.cfg

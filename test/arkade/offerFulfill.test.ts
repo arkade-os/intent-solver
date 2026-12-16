@@ -319,7 +319,12 @@ describe('a fill whose journal write fails around the send', () => {
     return store
   }
 
-  const filling = async (failWhen: (next: DirectFillAttempt) => Fault, parent?: OfferFillStore, hang = false) => {
+  const filling = async (
+    failWhen: (next: DirectFillAttempt) => Fault,
+    parent?: OfferFillStore,
+    hang = false,
+    reference = deposit,
+  ) => {
     const db = sqliteExecutor(':memory:')
     onTestFinished(() => db.close())
     const pins = createReservationLedger()
@@ -361,7 +366,7 @@ describe('a fill whose journal write fails around the send', () => {
       { directFills, operatorUrl: 'http://arkd.test', reservations: pins },
     )
     const error = await rejectionOf(
-      fulfillOffer(spending, 'http://emulator.test', offerWith({ swapPkScript: honest }), deposit, {
+      fulfillOffer(spending, 'http://emulator.test', offerWith({ swapPkScript: honest }), reference, {
         markSubmitting: parent ? () => parent.markSubmitting(PARENT_ID) : async () => true,
         ...(parent ? { parent: { kind: 'offer' as const, id: PARENT_ID } } : {}),
       }),
@@ -385,6 +390,14 @@ describe('a fill whose journal write fails around the send', () => {
     expect((error as OfferSubmitRejectedError).spentOutpoints).toEqual([])
     expect((await directFills.read(`standalone:${deposit.txid}:0`))?.phase).toBe('abandoned')
     expect(await directFills.list()).toEqual([])
+  })
+
+  it('journals and spends an uppercase deposit reference as the lowercase outpoint', async () => {
+    const upper = { ...deposit, txid: deposit.txid.toUpperCase() }
+    const { error, directFills } = await filling(whenSubmitting('uncommitted'), undefined, false, upper)
+    expect(error).toBeInstanceOf(OfferSubmitRejectedError)
+    expect((await directFills.read(`standalone:${deposit.txid}:0`))?.deposit).toEqual({ txid: deposit.txid, vout: 0 })
+    expect(vi.mocked(fillOffer).mock.calls[0]![3]).toMatchObject({ fundingOutpoint: { txid: deposit.txid, vout: 0 } })
   })
 
   it('refuses the unsent write with the walk-back the latched parent can apply', async () => {
