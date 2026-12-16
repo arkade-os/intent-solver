@@ -52,7 +52,7 @@ import {
   completeTaxiReceiveCarrier,
   taxiReceiveCarrierObserverFor,
 } from '@arkade-os/solver-app/ops/assetRfqTaxiAdapter.js'
-import { TaxiLookupError, TaxiRateLimitedError } from '@arkade-os/solver-app/ops/taxiUrlGuard.js'
+import { TaxiConnectError, TaxiLookupError, TaxiRateLimitedError } from '@arkade-os/solver-app/ops/taxiUrlGuard.js'
 import type { CarrierAttempt } from '@arkade-os/solver-corridors/db/carrierAttempt.js'
 
 const seed = (n: number) => new Uint8Array(32).fill(n)
@@ -1089,6 +1089,7 @@ describe('the carrier fill settle', () => {
   it.each([
     ['the limiter', () => new TaxiRateLimitedError('taxi host is rate-limited: taxi.example')],
     ['a failed pinned lookup', () => new TaxiLookupError(new Error('getaddrinfo EAI_AGAIN taxi.example'))],
+    ['a refused connection', () => new TaxiConnectError(new Error('connect ECONNREFUSED 203.0.113.7:443'))],
   ])(
     'keeps the replay token for a refusal by %s before the POST, and spends it for a failure after one',
     async (_, refusal) => {
