@@ -10,6 +10,7 @@ import {
   Transaction,
   VtxoScript,
   VtxoTaprootTree,
+  verifyTapscriptSignatures,
 } from '@arkade-os/sdk'
 import { base64, hex } from '@scure/base'
 import {
@@ -48,6 +49,12 @@ const coin = (seed: number, tree = ownTree) => ({
 })
 const encode = (tx: Transaction) => base64.encode(tx.toPSBT())
 const parse = (psbt: string) => Transaction.fromPSBT(base64.decode(psbt))
+const assertCosigned = (psbt: string, owner: Uint8Array) =>
+  verifyTapscriptSignatures(
+    parse(psbt),
+    0,
+    [owner, serverKey].map((key) => hex.encode(key)),
+  )
 const deps = (): DirectFillGraphDeps => ({
   serverKey,
   solverKeys: [hex.encode(solverKey)],
@@ -243,6 +250,7 @@ describe('direct fill committed graph recovery', () => {
     const finalized = vi.mocked(context.ark.finalizeTx).mock.calls[0]!
     expect(finalized[0]).toBe(response.arkTxid)
     expect(finalized[1].map((psbt) => parse(psbt).id)).toEqual(graph.checkpoints.map((psbt) => parse(psbt).id))
+    finalized[1].forEach((psbt, i) => assertCosigned(psbt, [foreignKey, solverKey][i]!))
     expect(vi.mocked(context.signer.sign).mock.calls).toHaveLength(1)
   })
 
@@ -452,6 +460,6 @@ describe('direct fill committed graph recovery', () => {
     const finalized = vi.mocked(context.ark.finalizeTx).mock.calls[0]!
     expect(finalized[0]).toBe(accepted.arkTxid)
     expect(finalized[1].map((psbt) => parse(psbt).id)).toEqual(graph.checkpoints.map((psbt) => parse(psbt).id))
-    expect(await directFillFinalized(chainFor(graph, inputs), graph, inputs)).toBe(true)
+    for (const psbt of finalized[1]) assertCosigned(psbt, solverKey)
   })
 })

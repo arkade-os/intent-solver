@@ -624,7 +624,7 @@ describe('the carrier fill settle', () => {
         vtxos: outpoints.flatMap((point) =>
           point.txid === '71'.repeat(32)
             ? [{ ...point, spentBy: checkpoint.id }]
-            : delivered && point.txid === finalTx.id
+            : point.txid === finalTx.id && point.vout === (delivered ? 0 : 1)
               ? [point]
               : [],
         ),
@@ -654,7 +654,11 @@ describe('the carrier fill settle', () => {
         indexerProvider: {
           getVtxos: async ({ outpoints }: { outpoints: { txid: string; vout: number }[] }) => ({
             vtxos: outpoints.flatMap((point) =>
-              point.txid === '71'.repeat(32) ? [{ ...point, spentBy: checkpoint.id }] : [point],
+              point.txid === '71'.repeat(32)
+                ? [{ ...point, spentBy: checkpoint.id }]
+                : point.txid === finalTx.id && point.vout === 0
+                  ? [point]
+                  : [],
             ),
           }),
           getVirtualTxs: async () => ({ txs: [base64.encode(checkpoint.toPSBT()), base64.encode(finalTx.toPSBT())] }),
