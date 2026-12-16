@@ -15,6 +15,7 @@ import { resolveOnchainEsploraUrl } from '@arkade-os/solver-app/config.js'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
+import ts from 'typescript'
 import { OfferFillStore } from '@arkade-os/solver-corridors/db/offerFills.js'
 import { DirectFillAttempts } from '@arkade-os/solver-arkade/arkade/directFillAttempts.js'
 import { createReservationLedger } from '@arkade-os/solver-arkade/arkade/reservations.js'
@@ -466,11 +467,47 @@ describe('createServices — the Taxi receive carrier', () => {
     }
   })
 
-  it('drains carrier work before the notifier flushes and the shared swap file closes', () => {
-    const source = body()
-    const drain = source.indexOf("['assetRfqService', () => assetRfqService.stop()]")
-    expect(drain).toBeGreaterThan(0)
-    expect(drain).toBeLessThan(source.indexOf("['notifier', () => notifier.flush()]"))
-    expect(drain).toBeLessThan(source.indexOf("['store', () => store.close()]"))
+  it('drains carrier work before the notifier flushes and the shared swap file closes', async () => {
+    const file = ts.createSourceFile('services.ts', body(), ts.ScriptTarget.Latest, true)
+    const closeOf = (node: ts.Node): ts.Node | undefined =>
+      ts.isPropertyAssignment(node) && node.name.getText(file) === 'close'
+        ? node.initializer
+        : ts.forEachChild(node, closeOf)
+    const compiled = ts.transpileModule(`const close = ${closeOf(file)!.getText(file)}`, {
+      compilerOptions: { target: ts.ScriptTarget.ES2022 },
+    }).outputText
+    const started: string[] = []
+    let release!: () => void
+    const held = new Promise<void>((resolve) => (release = resolve))
+    const record = (name: string, result?: Promise<void>) => () => {
+      started.push(name)
+      return result
+    }
+    const absent = [
+      'balanceReportInFlight',
+      'rebalanceTimer',
+      'runtimeRebalance',
+      'railWatch',
+      'payoutFundingRegistration',
+      'rail',
+    ]
+    const closers = ['onchainStore', 'receiveStore', 'offerStore', 'assetRfqStore', 'adminStore', 'arkade']
+    const close = runInNewContext(`${compiled}; close`, {
+      ...Object.fromEntries(absent.map((name) => [name, undefined])),
+      ...Object.fromEntries(closers.map((name) => [name, { close: () => {} }])),
+      balanceReportsClosed: false,
+      followUnreadable: () => {},
+      clearInterval: () => {},
+      log: (...args: unknown[]) => void started.push(args.join(' ')),
+      assetRfqService: { stop: record('assetRfqService', held) },
+      notifier: { flush: record('notifier') },
+      store: { close: record('store') },
+    }) as () => Promise<void>
+    const closing = close()
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(started).toEqual(['assetRfqService'])
+    release()
+    await closing
+    expect(started).toEqual(['assetRfqService', 'notifier', 'store'])
   })
 })
