@@ -560,8 +560,8 @@ describe('the direct-fill journal around a fill', () => {
     state.finalized = false
     const txid = await fulfillOffer(context, 'http://emulator.test', offer(), at)
     expect(txid).toBe(Transaction.fromPSBT(base64.decode(state.arkTx!)).id)
-    expect((await directFills.list())[0]?.phase).toBe('submitting')
     expect(context.reservations.reserved().size).toBe(1)
+    expect((await directFills.list())[0]?.phase).toBe('submitting')
 
     state.finalized = true
     await createDirectFillRecovery({
@@ -642,8 +642,8 @@ describe('the direct-fill journal around a fill', () => {
     const outcome = await fulfillOffer(context, 'http://emulator.test', offer(), at, { parent }).catch((e) => e)
     state.submitError = undefined
     expect(outcome).toMatchObject({ depositSpent: false, spentOutpoints: [`${coin.txid}:${coin.vout}`] })
-    expect(await directFills.read('rfq:row')).toMatchObject({ phase: 'rejected', acknowledged: false })
     expect(context.reservations.reserved().size).toBe(1)
+    expect(await directFills.read('rfq:row')).toMatchObject({ phase: 'rejected', acknowledged: false })
 
     const early = await fulfillOffer(context, 'http://emulator.test', offer(), at, { parent }).catch((e) => e)
     expect(early).toBeInstanceOf(OfferNotSubmittedError)
@@ -697,8 +697,8 @@ describe('the direct-fill journal around a fill', () => {
     expect(locked).toBe(1)
     expect(outcome).toBeInstanceOf(OfferSubmitRejectedError)
     const key = `standalone:${at.txid}:${at.vout}`
-    expect(await directFills.read(key)).toMatchObject({ phase: 'rejected', acknowledged: false })
     expect(context.reservations.reserved().size).toBe(1)
+    expect(await directFills.read(key)).toMatchObject({ phase: 'rejected', acknowledged: false })
 
     await sweepFor(context, null)
     expect(await directFills.read(key)).toMatchObject({ phase: 'rejected', acknowledged: true })
@@ -1114,7 +1114,8 @@ describe('a fill arkd co-signs itself', () => {
   it('bounds a finalize arkd never answers, leaving the accepted graph for the sweep', async () => {
     const at = deposit()
     state.arkd = 'accept'
-    state.onArkdFinalize = () => new Promise<void>(() => {})
+    const finalize = vi.fn(() => new Promise<void>(() => {}))
+    state.onArkdFinalize = finalize
     const context = ctx([fundingCoin(80_000)], undefined, signer)
     vi.useFakeTimers()
     onTestFinished(() => void vi.useRealTimers())
@@ -1122,13 +1123,14 @@ describe('a fill arkd co-signs itself', () => {
     await vi.advanceTimersByTimeAsync(DIRECT_FILL_SEND_TIMEOUT_MS + 1_000)
     const outcome = await running
 
-    expect(outcome).toBeInstanceOf(Error)
+    expect(finalize).toHaveBeenCalledOnce()
+    expect((outcome as Error).message).toMatch(/^the finalize of the fill [0-9a-f]{64} did not answer within /)
     expect(outcome).not.toBeInstanceOf(OfferNotSubmittedError)
     expect(outcome).not.toBeInstanceOf(OfferSubmitRejectedError)
     const key = `standalone:${at.txid}:${at.vout}`
+    expect(context.reservations.reserved().size).toBe(1)
     expect(await directFills.read(key)).toMatchObject({ phase: 'submitting', acknowledged: false })
     expect(directFills.invocationActive(key)).toBe(false)
-    expect(context.reservations.reserved().size).toBe(1)
   })
 
   it('keeps the pins through a lost reply, and the sweep finalizes what arkd holds', async () => {
@@ -1139,8 +1141,8 @@ describe('a fill arkd co-signs itself', () => {
     await expect(fulfillOffer(context, 'http://emulator.test', v2Offer(), at)).rejects.toThrow(
       'accepted fill reply lost',
     )
-    expect((await directFills.list())[0]?.phase).toBe('submitting')
     expect(context.reservations.reserved().size).toBe(1)
+    expect((await directFills.list())[0]?.phase).toBe('submitting')
 
     const recovery = createDirectFillRecovery({
       attempts: directFills,
@@ -1188,8 +1190,8 @@ describe('a fill arkd co-signs itself', () => {
     }
     const outcome = await fulfillOffer(context, 'http://emulator.test', v2Offer(), at, { parent }).catch((e) => e)
     expect(outcome).toMatchObject({ depositSpent: false, spentOutpoints: [`${coin.txid}:${coin.vout}`] })
-    expect(await directFills.read('rfq:row')).toMatchObject({ phase: 'rejected', acknowledged: false })
     expect(context.reservations.reserved().size).toBe(1)
+    expect(await directFills.read('rfq:row')).toMatchObject({ phase: 'rejected', acknowledged: false })
 
     state.onArkdSubmit = undefined
     await sweepFor(context, walkedBack)
@@ -1212,8 +1214,8 @@ describe('a fill arkd co-signs itself', () => {
     expect(finalizeTx).toHaveBeenCalled()
     expect(outcome).toBe(refusal)
     expect(outcome).not.toBeInstanceOf(OfferSubmitRejectedError)
-    expect((await directFills.list())[0]?.phase).toBe('submitting')
     expect(context.reservations.reserved().size).toBe(1)
+    expect((await directFills.list())[0]?.phase).toBe('submitting')
   })
 
   it('leaves arkd naming the deposit beside one of our coins unclassified', async () => {

@@ -49,11 +49,11 @@ const coin = (seed: number, tree = ownTree) => ({
 })
 const encode = (tx: Transaction) => base64.encode(tx.toPSBT())
 const parse = (psbt: string) => Transaction.fromPSBT(base64.decode(psbt))
-const assertCosigned = (psbt: string, owner: Uint8Array) =>
+const assertCosigned = (psbt: string, ...owners: Uint8Array[]) =>
   verifyTapscriptSignatures(
     parse(psbt),
     0,
-    [owner, serverKey].map((key) => hex.encode(key)),
+    [...owners, serverKey].map((key) => hex.encode(key)),
   )
 const deps = (): DirectFillGraphDeps => ({
   serverKey,
@@ -298,9 +298,10 @@ describe('direct fill committed graph recovery', () => {
     vi.mocked(context.ark.getPendingTxs).mockResolvedValue([preserved])
     expect(await recoverDirectFillGraph(context, graph, inputs, [inputs[1]!])).toBe(true)
     expect(vi.mocked(context.signer.sign).mock.calls).toHaveLength(1)
-    expect(vi.mocked(context.ark.finalizeTx).mock.calls[0]![1].map((psbt) => parse(psbt).id)).toEqual(
-      graph.checkpoints.map((psbt) => parse(psbt).id),
-    )
+    const finalized = vi.mocked(context.ark.finalizeTx).mock.calls[0]![1]
+    expect(finalized.map((psbt) => parse(psbt).id)).toEqual(graph.checkpoints.map((psbt) => parse(psbt).id))
+    assertCosigned(finalized[0]!, solverKey, emulatorKey)
+    assertCosigned(finalized[1]!, solverKey)
     expect(context.ark.submitTx).not.toHaveBeenCalled()
   })
 
@@ -315,6 +316,9 @@ describe('direct fill committed graph recovery', () => {
     expect(await recoverDirectFillGraph(context, graph, inputs, [inputs[1]!])).toBe(true)
     expect(vi.mocked(context.signer.sign).mock.calls).toHaveLength(2)
     expect(vi.mocked(context.signer.sign).mock.calls[1]![0].id).toBe(ownServerOnly.id)
+    vi.mocked(context.ark.finalizeTx).mock.calls[0]![1].forEach((psbt, i) =>
+      assertCosigned(psbt, [foreignKey, solverKey][i]!),
+    )
     await expect(recoverDirectFillGraph(context, graph, inputs, [inputs[0]!])).rejects.toThrow('not controlled')
   })
 
