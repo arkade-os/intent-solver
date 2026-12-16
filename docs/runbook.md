@@ -129,7 +129,9 @@ truth.
 funded script whose row is lost is unclaimable AND unrefundable by us (clients
 can still be refunded by anyone reconstructing the script, but do not rely on
 it). Snapshot at least every few minutes; SQLite online backup or litestream
-both work. `storage.walletDb` is wallet cache + state; back it up too, it is cheap.
+both work. `storage.walletDb` is money-critical too: beside the wallet cache and
+state it holds the direct-fill journal, the only record of which coins an
+unresolved fill still holds (see the restore rule below).
 
 WHICH files those are depends on when the deployment was first started, and the
 service picks whichever it finds — it never moves rows between them.
@@ -160,6 +162,30 @@ any one of them means the five-file layout. Moving an existing deployment onto
 the single file is deliberately not automatic — it would mean copying funded
 rows between databases at startup, and a half-finished copy is worse than the
 files it replaced.
+
+**Restore `storage.walletDb` and the swap files from one point in time.** A
+direct fill's parent row lives in a swap file and its journal row, which pins
+the fill's coins, in `storage.walletDb`. Nothing checks at boot that the two
+agree: a wallet file older than the swap file can lack the journal row of a fill
+its parent already latched, and the wallet may then spend that fill's coins on
+other work while its outcome is still unknown. litestream streams each file on
+its own, so restore every file to a time all the streams cover. Before starting
+a restored set, check that every latched parent has its journal row:
+
+```sql
+-- swap file(s): each parent latched for a direct fill
+SELECT 'rfq:' || id FROM asset_rfq_swap
+  WHERE state = 'filling' AND fill_phase = 'submitting' AND carrier_attempt IS NULL;
+SELECT 'offer:' || id FROM offer_fill WHERE state = 'filling' AND fill_phase = 'submitting';
+-- storage.walletDb: the journal's unresolved attempts
+SELECT id FROM direct_fill_attempt WHERE acknowledged = 0;
+```
+
+Every id the first two queries return must appear in the third. If one is
+missing, do not start the solver on that set; restore an earlier point that all
+the files cover. The queries see only parents still `filling`: one already parked
+`stuck` with `fill outcome unknown after restart` can have lost its journal row
+too, so they do not replace restoring from one point.
 
 ### Balance checkpoints
 
