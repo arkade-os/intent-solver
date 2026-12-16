@@ -894,7 +894,10 @@ the reasons to take one.
   refused with `not filled: receive-carrier adapter unavailable`. Setting the
   knob again does not resume
   it, so the payee must cancel and quote again. Stop quoting, and unset it only
-  once every such quote is past its `valid_until` and no such row is `funded`.
+  once every such quote is more than 30 seconds past its `valid_until` and no
+  such row is `funded`. A carrier fill stays valid until up to 30 seconds after
+  its row's `valid_until`, and only a build with the knob set can replay one
+  whose first request went unanswered.
 - **Gate the emulator at the network level.** This service only ever calls
   out to `rails.arkade.emulatorUrl` — it is external Arkade-ecosystem infrastructure,
   not something this repo hosts, so there is no application-level fix here.
