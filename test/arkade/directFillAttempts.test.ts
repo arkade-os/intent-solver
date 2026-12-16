@@ -19,7 +19,11 @@ import {
   type DirectFillAttempt,
 } from '@arkade-os/solver-arkade/arkade/directFillAttempts.js'
 import { createReservationLedger } from '@arkade-os/solver-arkade/arkade/reservations.js'
-import { createDirectFillRecovery, type DirectFillRecoveryDeps } from '@arkade-os/solver-app/ops/directFillRecovery.js'
+import {
+  createDirectFillRecovery,
+  directFillRecoveryFor,
+  type DirectFillRecoveryDeps,
+} from '@arkade-os/solver-app/ops/directFillRecovery.js'
 import type { DirectFillRevert } from '@arkade-os/solver-corridors/db/offerFills.js'
 import { TickErrorTracker } from '@arkade-os/solver-app/ops/tickErrors.js'
 import { DirectFillUnfinalizableError, type DirectFillChain } from '@arkade-os/solver-arkade/arkade/directFillGraph.js'
@@ -1082,6 +1086,50 @@ describe('durable direct-fill attempts', () => {
     expect(onError).toHaveBeenCalledOnce()
     // A `cancelling` pass still probes the original, which is still pending.
     expect((await recovery.diagnostics()).attempts[0]?.error).toMatch(/Missing signatures/)
+  })
+
+  it('checks and cancels a fill under the signer arkd rotated to after recovery was built', async () => {
+    const { db } = database()
+    const store = await DirectFillAttempts.open(db, createReservationLedger(), 'wallet', script, () => 1_000)
+    const ark = arkHolding(await pendingDirected(store))
+    const retired = await SingleKey.fromHex('33'.repeat(32)).xOnlyPublicKey()
+    const retiredUnroll = CSVMultisigTapscript.encode({ pubkeys: [retired], timelock: { type: 'blocks', value: 10n } })
+    let operator = { key: retired, unroll: retiredUnroll }
+    const coins = funding.map((coin) => ({ ...coin, forfeitTapLeafScript: tree.leaves[0]!, tapTree: tree.encode() }))
+    const wallet = {
+      arkProvider: ark,
+      indexerProvider: {
+        getVtxos: async ({ outpoints }: { outpoints: { txid: string; vout: number }[] }) => ({
+          vtxos: outpoints.map((point) => ({ ...point, expiresAt: new Date(Date.now() + 3_600_000) })),
+        }),
+        getVirtualTxs: async () => ({ txs: [] }),
+      },
+      getSpendableVtxos: async () => coins,
+      get arkServerPublicKey() {
+        return operator.key
+      },
+      get serverUnrollScript() {
+        return operator.unroll
+      },
+    }
+    const onError = vi.fn()
+    const recovery = await directFillRecoveryFor(
+      { directFills: store, identity: solver, wallet } as never,
+      () => null,
+      onError,
+    )
+    operator = { key: serverKey, unroll }
+    await recovery.sweep()
+    expect(onError).not.toHaveBeenCalledWith('offer:row', new Error('direct fill leaf does not name its server'))
+    expect(ark.submitTx).toHaveBeenCalledOnce()
+    const [cancelling] = await store.list()
+    expect(cancelling?.phase).toBe('cancelling')
+    const live = buildOffchainTx(
+      coins.map((coin) => ({ ...coin, tapLeafScript: coin.forfeitTapLeafScript })),
+      [{ script: tree.pkScript, amount: 5_000n }],
+      unroll,
+    )
+    expect(cancelling?.conflict?.checkpoints).toEqual(live.checkpoints.map(encode))
   })
 
   it('starts no second conflict submission while the first POST is still outstanding', async () => {

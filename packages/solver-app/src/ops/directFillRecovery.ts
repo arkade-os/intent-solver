@@ -107,6 +107,10 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
   }
   const graphDeps: DirectFillGraphDeps = {
     ...deps.graph,
+    // NOT the spread's copy: `directFillRecoveryFor` hands over a live key.
+    get serverKey() {
+      return deps.graph.serverKey
+    },
     ark: {
       getPendingTxs: (intent) => bounded('arkd getPendingTxs', deps.graph.ark.getPendingTxs(intent)),
       submitTx: (arkTx, checkpoints) =>
@@ -336,17 +340,22 @@ export const directFillRecoveryFor = async (
   createDirectFillRecovery({
     attempts: ctx.directFills,
     chain: ctx.wallet.indexerProvider,
+    // Getters, as the fill path reads both live: SDK 0.5.21 moves them on an in-process signer rotation.
     graph: {
       ark: ctx.wallet.arkProvider,
       signer: ctx.identity,
-      serverKey: ctx.wallet.arkServerPublicKey,
+      get serverKey() {
+        return ctx.wallet.arkServerPublicKey
+      },
       solverKeys: [hex.encode(await ctx.identity.xOnlyPublicKey())],
     },
     coins: async () => {
       const coins = await ctx.wallet.getSpendableVtxos({ withRecoverable: false, genericallySpendableOnly: true })
       return coins.map((coin) => ({ ...coin, script: hex.encode(VtxoScript.decode(coin.tapTree).pkScript) }))
     },
-    serverUnrollScript: ctx.wallet.serverUnrollScript,
+    get serverUnrollScript() {
+      return ctx.wallet.serverUnrollScript
+    },
     parent,
     onError,
     backoff,
