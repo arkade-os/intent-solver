@@ -92,7 +92,8 @@ export const createLegacyDirectedOfferIndex = (legacyDirected: string): string =
   `CREATE INDEX IF NOT EXISTS idx_asset_rfq_swap_legacy_directed_offer
       ON asset_rfq_swap(offer_pk_script) WHERE ${legacyDirected}`
 
-export const recordFillMark = `UPDATE asset_rfq_swap SET fill_price_mantissa = ?, fill_price_scale = ? WHERE id = ?`
+export const recordFillMark = `UPDATE asset_rfq_swap SET fill_price_mantissa = ?, fill_price_scale = ?
+      WHERE id = ? AND fill_price_mantissa IS NULL`
 
 export const insertQuote = `INSERT INTO asset_rfq_swap (
          id, state, created_at, updated_at, rfq_id, pair, from_asset_id, from_amount,

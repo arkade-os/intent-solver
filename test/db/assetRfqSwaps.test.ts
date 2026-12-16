@@ -557,6 +557,15 @@ describe('reads the sweep and the console depend on', () => {
     await store.close()
   })
 
+  it('keeps the first fill mark when a replayed recovery records a second', async () => {
+    const store = await open()
+    await store.insertQuote(quote())
+    await store.recordFillMark('swap-1', { mantissa: 100_000n, scale: 0 })
+    await store.recordFillMark('swap-1', { mantissa: 90_000n, scale: 2 })
+    expect(await store.get('swap-1')).toMatchObject({ fillPriceMantissa: 100_000n, fillPriceScale: 0 })
+    await store.close()
+  })
+
   it('throws on an id it does not hold, which is how fall-through reads it', async () => {
     const store = await open()
     await expect(store.get('nope')).rejects.toThrow(/no asset rfq swap/)

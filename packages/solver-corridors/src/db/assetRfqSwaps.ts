@@ -323,7 +323,8 @@ export class AssetRfqSwapStore extends BaseSwapStore<AssetRfqSwapRow, AssetRfqSw
    * observation with no bearing on the state machine, and a general column
    * setter on a money table is a larger surface than this needs. Never touches
    * `state`, so it cannot race a transition — the worst case is landing on a row
-   * another worker has already moved on, and the value is still true.
+   * another worker has already moved on, and the value is still true. Write-once:
+   * a replayed recovery can read the feed twice, and the first mark stands.
    */
   async recordFillMark(id: string, mark: { mantissa: bigint; scale: number }): Promise<void> {
     // `updated_at` is deliberately NOT touched. On this corridor it is
