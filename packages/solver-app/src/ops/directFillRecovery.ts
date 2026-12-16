@@ -260,7 +260,7 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
     )
     const next: DirectFillAttempt = { ...attempt, phase: 'cancelling', conflict }
     if (!(await deps.attempts.change(attempt, next))) return
-    // The cached error is the ORIGINAL graph's, and no later pass probes that graph again.
+    // The cached error is the original graph's pending finalization, which no `cancelling` pass retries.
     unfinalizable.delete(attempt.key)
     await submitDirectFillConflict(graphDeps, conflict, attempt.funding)
   }

@@ -938,7 +938,7 @@ export class AssetRfqSwapService {
       await this.deps.store.revertUnsubmitted(row.id)
       return
     }
-    // Deferred, not parked: `stuck` is a state the journal's walk-back cannot leave.
+    // Deferred: a `stuck` park would be needless while the journal may still prove this fill unsent.
     if (await this.unsentAttempt(row)) return
     await this.deps.store.fail(row.id, 'filling', 'fill outcome unknown after restart; check the offer address')
   }

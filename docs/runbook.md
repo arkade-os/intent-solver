@@ -841,6 +841,20 @@ the reasons to take one.
   swaps quoted under the old key refuse to pay (the lockup takes the covenant
   refund back to the client), and a swap already paid can only be claimed by
   the OLD key — keep it until every in-flight swap is terminal.
+- **Rolling back to a build without the direct-fill journal** is drain-first
+  too. Such a build reads neither `direct_fill_attempt` nor `carrier_attempt`,
+  so it starts without their pins and can spend a coin whose fill outcome is
+  still open. Stop quoting and let in-flight fills finish. Then keep this build
+  running until `GET /api/diagnostics` reports `directFills.unresolved` as `0`
+  (`null`, or a `directFillsError`, is not zero), and a restart of it logs no
+  `receive carrier: re-pinned the inputs of N unresolved attempt(s)` or
+  `receive carrier: quarantined` line. Some rows never resolve on their own: an
+  `invalid` or unfinalizable journal row, a
+  [row parked by its Taxi carrier](#an-asset-rfq-row-parked-by-its-taxi-carrier),
+  or one an operator parked after its carrier attempt was prepared. Roll back
+  over such a row only once arkd's indexer shows every input it holds spent:
+  `funding` in the journal row's `body`, `snapshot.inputs` in its
+  `carrier_attempt`.
 - **Gate the emulator at the network level.** This service only ever calls
   out to `rails.arkade.emulatorUrl` — it is external Arkade-ecosystem infrastructure,
   not something this repo hosts, so there is no application-level fix here.
