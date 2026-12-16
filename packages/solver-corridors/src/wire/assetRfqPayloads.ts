@@ -32,7 +32,8 @@ import { WIRE_ASSET_AMOUNT } from '@arkade-os/solver-core/core/wireAmount.js'
 import { MAX_PAIR_LENGTH } from '@arkade-os/solver-core/core/marketKey.js'
 import { EMULATOR_PUBKEY } from '@arkade-os/solver-core/core/rfqProtocol.js'
 import type { AssetLeg } from '@arkade-os/solver-core/core/assetRfq.js'
-import { carrierTermsToJson, type AssetRfqSwapRow } from '../db/assetRfqSwaps.js'
+import type { AssetRfqSwapRow } from '../db/assetRfqSwaps.js'
+import { carrierTermsToJson } from '../db/carrierTerms.js'
 import { type RfqState } from './payloads.js'
 
 /** `recycle_receiver` names the payee's own Taxi, priced at zero. */

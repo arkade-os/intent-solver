@@ -16,6 +16,9 @@
  */
 
 import { describe, it, expect } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { valueImports } from '../support/importScan.js'
 import {
   AssetRfqRequest,
   assetRfqCarrierChoice,
@@ -330,5 +333,18 @@ describe('assetRfqPairFor', () => {
   it('spells a BTC leg as the ticker and an asset leg as its id', () => {
     expect(assetRfqPairFor(null, ASSET_A)).toBe(`arkade:BTC->arkade:${ASSET_A}`)
     expect(assetRfqPairFor(ASSET_A, null)).toBe(`arkade:${ASSET_A}->arkade:BTC`)
+  })
+})
+
+describe('the RFQ wire module', () => {
+  const source = (path: string) =>
+    readFileSync(fileURLToPath(new URL(`../../packages/solver-corridors/src/${path}`, import.meta.url)), 'utf8')
+
+  it('value-imports no store, so parsing an RFQ loads no SQLite binding', () => {
+    const fromDb = valueImports(source('wire/assetRfqPayloads.ts')).filter((specifier) =>
+      specifier.startsWith('../db/'),
+    )
+    expect(fromDb).toEqual(['../db/carrierTerms.js'])
+    expect(valueImports(source('db/carrierTerms.ts'))).toEqual([])
   })
 })
