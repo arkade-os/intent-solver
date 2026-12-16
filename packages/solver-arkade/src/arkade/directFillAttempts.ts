@@ -1,4 +1,5 @@
 import type { SQLExecutor } from '@arkade-os/sdk/repositories/sqlite'
+import { messageOf } from '@arkade-os/solver-core/util/poll.js'
 import { hex } from '@scure/base'
 import type { ReservationLedger, ReleaseReservation } from './reservations.js'
 import {
@@ -304,7 +305,12 @@ export class DirectFillAttempts {
       return attempt
     } catch (error) {
       this.active.delete(attempt.key)
-      const stored = await this.read(attempt.key)
+      const stored = await this.read(attempt.key).catch((unread: unknown) => {
+        throw new AggregateError(
+          [error, unread],
+          `${messageOf(error)}; its read-back also failed: ${messageOf(unread)}`,
+        )
+      })
       if (stored) this.pin(stored)
       throw error
     }

@@ -791,7 +791,7 @@ describe('durable direct-fill attempts', () => {
     }
     const pins = createReservationLedger()
     const store = await DirectFillAttempts.open(faulty, pins, 'wallet', script)
-    await expect(store.prepare(input)).rejects.toThrow('read unavailable')
+    await expect(store.prepare(input)).rejects.toThrow('insert reply lost; its read-back also failed: read unavailable')
     expect(pins.reserved().size).toBe(0)
     expect((await store.list()).map((attempt) => attempt.phase)).toEqual(['prepared'])
     expect(pins.reserved()).toEqual(new Set([`${funding[0]!.txid}:0`]))
