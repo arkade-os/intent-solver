@@ -251,9 +251,10 @@ describe('the carrier fill settle', () => {
     }
     const floor = { kind: 'height' as const, value: 1_500n }
     const atPost: (CarrierAttempt | null)[] = []
+    // Bound before `over` can spy on the store, so a test that fails its reads still sees the POST's store.
+    const readAtPost = store.readCarrierAttempt.bind(store)
     const submitFill = vi.fn(async (_request: unknown) => {
-      // Tolerant, so a test that fails the store's reads observes the POST rather than this probe.
-      atPost.push(await store.readCarrierAttempt('row').catch(() => null))
+      atPost.push(await readAtPost('row'))
       return post()
     })
     const pins = createCarrierPinLedger()
@@ -476,18 +477,20 @@ describe('the carrier fill settle', () => {
   })
 
   it('sends the fill when a store read fails after the latch: the CAS is the last fallible step', async () => {
-    let reads = 0
-    const { store, submitFill, pins, unanswered } = await submitted(undefined, undefined, (opened) => {
-      const read = opened.readCarrierAttempt.bind(opened)
-      vi.spyOn(opened, 'readCarrierAttempt').mockImplementation(async (id) => {
-        if (++reads === 2) throw new Error('read failed')
-        return read(id)
+    const { store, submitFill, pins, unanswered, atPost } = await submitted(undefined, undefined, (opened) => {
+      const mark = opened.markCarrierAttemptSubmitting.bind(opened)
+      vi.spyOn(opened, 'markCarrierAttemptSubmitting').mockImplementation(async (id, expected) => {
+        const marked = await mark(id, expected)
+        if (marked) vi.spyOn(opened, 'readCarrierAttempt').mockRejectedValue(new Error('read failed'))
+        return marked
       })
       return {}
     })
     expect(submitFill).toHaveBeenCalledOnce()
+    expect(atPost.map((attempt) => attempt?.phase)).toEqual(['submitting'])
     expect(unanswered.size).toBe(0)
     expect(pins.heldFor('row')).toHaveLength(1)
+    await expect(store.readCarrierAttempt('row')).rejects.toThrow('read failed')
     await store.close()
   })
 
