@@ -211,9 +211,14 @@ describe('the Taxi quote reader', () => {
   })
 
   it('anchors the floor on the tip after the Taxi answers, so a block mined meanwhile raises it', async () => {
-    await reader([], [], () => serverKey, [], [], (served) => (served ? 1_001 : 1_000)).resolve(
-      request({ admission: false }),
-    )
+    await reader(
+      [],
+      [],
+      () => serverKey,
+      [],
+      [],
+      (served) => (served ? 1_001 : 1_000),
+    ).resolve(request({ admission: false }))
     const expectations = vi.mocked(verifyReceiveQuote).mock.lastCall?.[0].expect
     expect(expectations?.minInputExpiryFloor).toEqual({ kind: 'height', value: 1_011n })
   })
