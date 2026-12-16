@@ -11,7 +11,13 @@ export const multiRelayConnection = (connections: readonly RelayConnection[]): R
 
   return {
     publish: async (event) => {
-      await Promise.all(connections.map((connection) => connection.publish(event)))
+      const results = await Promise.allSettled(connections.map((c) => c.publish(event)))
+      const failures = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected')
+      if (failures.length === connections.length)
+        throw new AggregateError(
+          failures.map((f) => f.reason),
+          'all relay publishes failed',
+        )
     },
     subscribe: async (filter: RelayFilter, onEvent: (event: RelayEvent) => void | Promise<void>) => {
       const recentIds = new Set<string>()
@@ -23,6 +29,7 @@ export const multiRelayConnection = (connections: readonly RelayConnection[]): R
             await connection.subscribe(filter, async (event) => {
               if (!active || recentIds.has(event.id)) return
               recentIds.add(event.id)
+              // Set preserves insertion order; delete the oldest to keep the window bounded.
               if (recentIds.size > MAX_SEEN_EVENT_IDS) recentIds.delete(recentIds.values().next().value!)
               await onEvent(event)
             }),
@@ -44,13 +51,13 @@ export const multiRelayConnection = (connections: readonly RelayConnection[]): R
       return {
         close: async () => {
           active = false
-          await Promise.all(subscriptions.map((subscription) => subscription.close()))
+          await Promise.allSettled(subscriptions.map((subscription) => subscription.close()))
         },
       }
     },
     isConnected: () => connections.some((connection) => connection.isConnected()),
     close: async () => {
-      await Promise.all(connections.map((connection) => connection.close()))
+      await Promise.allSettled(connections.map((connection) => connection.close()))
     },
   }
 }

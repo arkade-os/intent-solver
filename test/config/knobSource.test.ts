@@ -40,6 +40,16 @@ describe('configFromKnobs', () => {
     expect(config.relayUrl).toBe('wss://primary')
   })
 
+  it('uses the first relay from RELAY_URLS when RELAY_URL is unset', () => {
+    const config = configFromKnobs({
+      ...minimalRegtestKnobs,
+      RELAY_URLS: 'wss://first, wss://second',
+    })
+
+    expect(config.relayUrls).toEqual(['wss://first', 'wss://second'])
+    expect(config.relayUrl).toBe(config.relayUrls[0])
+  })
+
   it.each(['ln*solver', 'ln_solver', 'ln`solver', 'ln~solver', 'ln\nsolver'])(
     'refuses a solver name Slack would reformat: %j',
     (solverName) => {

@@ -85,6 +85,18 @@ describe('multiRelayConnection', () => {
     expect(second.closeSubscription).toHaveBeenCalledOnce()
   })
 
+  it('closes already-opened subscriptions when a later subscribe fails', async () => {
+    const first = relay()
+    const second = relay()
+    const failure = new Error('subscribe failed')
+    vi.spyOn(second.connection, 'subscribe').mockRejectedValue(failure)
+    const connection = multiRelayConnection([first.connection, second.connection])
+
+    await expect(connection.subscribe({}, () => {})).rejects.toBe(failure)
+
+    expect(first.closeSubscription).toHaveBeenCalledOnce()
+  })
+
   it('refuses an empty relay group', () => {
     expect(() => multiRelayConnection([])).toThrow('at least one relay connection is required')
   })
