@@ -52,7 +52,7 @@ const coin = (seed: number, over: Record<string, unknown> = {}) => ({
 })
 
 const reader = (
-  coins: ReturnType<typeof coin>[],
+  coins: ReturnType<typeof coin>[] | (() => Promise<ReturnType<typeof coin>[]>),
   reserved: string[] = [],
   live: () => Uint8Array = () => serverKey,
   assetRules: unknown[] = [],
@@ -85,7 +85,7 @@ const reader = (
       inputExpiryMargin: 10n,
     },
     maxServiceFareSats: 1_000n,
-    coins: async () => coins,
+    coins: typeof coins === 'function' ? coins : async () => coins,
     reserved: () => new Set(reserved),
     solverKeys: [hex.encode(solverKey)],
     serverKey: live,
@@ -151,7 +151,21 @@ describe('the Taxi quote reader', () => {
       coin(3, { expiresAtHeight: 1_499 }),
       coin(4, { expiresAtHeight: undefined, expiresAt: new Date(2_000_000 * 1000) }),
     ]
-    const { inventory, verified } = await reader(coins, [`${coin(2).txid}:0`]).available(request())
+    const reserved: string[] = []
+    let started!: () => void
+    const readStarted = new Promise<void>((resolve) => (started = resolve))
+    let release!: () => void
+    const held = new Promise<void>((resolve) => (release = resolve))
+    const pending = reader(async () => {
+      started()
+      await held
+      return coins
+    }, reserved).available(request())
+    await readStarted
+    // Reserved mid-read: only a snapshot taken after the wallet answers sees it.
+    reserved.push(`${coin(2).txid}:0`)
+    release()
+    const { inventory, verified } = await pending
     expect(inventory.get(ASSET)).toBe(7n)
     expect(inventory.get(null)).toBe(5_000n - 330n)
     // Answered beside it, so the caller can refuse terms that moved since pricing.
