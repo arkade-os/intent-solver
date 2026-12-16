@@ -346,7 +346,7 @@ describe('the RFQ wire module', () => {
 
   it('value-imports no store, so parsing an RFQ loads no SQLite binding', () => {
     const fromDb = valueImports(source('wire/assetRfqPayloads.ts')).filter((specifier) =>
-      specifier.startsWith('../db/'),
+      /^(?:\.\.|@arkade-os\/solver-corridors)\/db\//.test(specifier),
     )
     expect(fromDb).toEqual(['../db/carrierTerms.js'])
     expect(valueImports(source('db/carrierTerms.ts'))).toEqual([])
