@@ -36,7 +36,7 @@ const state = vi.hoisted(() => ({
   checkpointTxs: [] as string[],
   prevTxs: new Map<string, string>(),
   submitError: undefined as Error | undefined,
-  /** arkd accepted the fill, and its reply never came back. */
+  /** The emulator accepted the fill, and its reply never came back; `arkd: 'lost'` is arkd's. */
   replyLost: false,
   /** Whether the indexer shows the last accepted fill yet. */
   finalized: true,
