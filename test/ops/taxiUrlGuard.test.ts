@@ -176,16 +176,18 @@ describe('a guarded Taxi fetch', () => {
     const big = new Uint8Array(256 * 1024 + 1)
     const declared = async () => new Response(big, { headers: { 'content-length': String(big.length) } })
     await expect(guardedTaxiFetch(declared, limiter())('https://taxi.example.com')).rejects.toThrow('content-length')
+    const cancel = vi.fn()
     const streamed = async () =>
       new Response(
         new ReadableStream<Uint8Array>({
           start(controller) {
             controller.enqueue(big)
-            controller.close()
           },
+          cancel,
         }),
       )
     await expect(guardedTaxiFetch(streamed, limiter())('https://taxi.example.com')).rejects.toThrow('over 262144 bytes')
+    expect(cancel).toHaveBeenCalledOnce()
   })
 
   it.each([
