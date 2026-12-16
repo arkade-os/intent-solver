@@ -40,6 +40,7 @@ import {
 import {
   CarrierReplayUnsentError,
   createTaxiReceiveCarrierObserver,
+  type CarrierSpentVtxo,
 } from '@arkade-os/solver-app/ops/assetRfqTaxiProof.js'
 import {
   carrierFillSigner,
@@ -737,6 +738,52 @@ describe('the carrier fill settle', () => {
       expect(conflicts).toEqual([])
       expect((await store.readCarrierAttempt('row'))?.phase).toBe('submitting')
       expect(pins.heldFor('row')).toHaveLength(1)
+    }
+    await store.close()
+  })
+
+  it('parks on a foreign spender even when a sibling input is unindexed or unattributed', async () => {
+    const { store, pins } = await submitted()
+    const stored = (await store.readCarrierAttempt('row'))!
+    const [held, quiet] = [
+      { txid: '72'.repeat(32), vout: 0 },
+      { txid: '73'.repeat(32), vout: 0 },
+    ]
+    const foreign = 'ee'.repeat(32)
+    for (const inputs of [
+      [held, quiet],
+      [quiet, held],
+    ]) {
+      for (const over of [null, { isSpent: true }, { isSwept: true }]) {
+        const cancel = createCarrierConflictCanceller({
+          store,
+          chain: {
+            getVtxos: async ({ outpoints }) => ({
+              vtxos: outpoints.flatMap((point): CarrierSpentVtxo[] =>
+                point.txid !== quiet.txid ? [{ ...point, spentBy: foreign }] : over ? [{ ...point, ...over }] : [],
+              ),
+            }),
+            getVirtualTxs: async () => ({ txs: [] }),
+          },
+          pins,
+          ark: () => {
+            throw new Error('a stuck attempt sends nothing')
+          },
+          serverUnrollScript: () =>
+            CSVMultisigTapscript.encode({ timelock: { type: 'blocks', value: 10n }, pubkeys: [SERVER_KEY] }),
+          signer: solver,
+          coins: async () => [],
+          solverKeys: [me],
+          serverKey: () => SERVER_KEY,
+          now: () => 100_000,
+        })
+        const attempt = { ...stored, snapshot: { ...stored.snapshot, inputs } }
+        expect(await cancel(await store.get('row'), attempt)).toEqual({
+          status: 'stuck',
+          reason: `carrier input spent by ${foreign}, which is neither the fill nor its conflict`,
+        })
+        expect(pins.heldFor('row')).toHaveLength(1)
+      }
     }
     await store.close()
   })

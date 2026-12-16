@@ -138,12 +138,12 @@ const evidenceOf = async (
 ): Promise<Evidence> => {
   const { vtxos } = await chain.getVtxos({ outpoints: pinned.map(({ txid, vout }) => ({ txid, vout })) })
   const ids = new Set<string>()
+  let unknown = false
   for (const coin of pinned) {
     const seen = vtxos.find((vtxo) => vtxo.txid === coin.txid && vtxo.vout === coin.vout)
-    if (seen === undefined) return { kind: 'unknown' }
-    const named = [seen.spentBy, seen.arkTxId, seen.settledBy].filter((id): id is string => Boolean(id))
+    const named = [seen?.spentBy, seen?.arkTxId, seen?.settledBy].filter((id): id is string => Boolean(id))
     // Spent or swept with nobody to attribute it to: no conflict to act on, so the pins stay.
-    if (named.length === 0 && (seen.isSpent === true || seen.isSwept === true)) return { kind: 'unknown' }
+    if (seen === undefined || (named.length === 0 && (seen.isSpent === true || seen.isSwept === true))) unknown = true
     for (const id of named) ids.add(id)
   }
   const spenders = [...ids]
@@ -154,6 +154,8 @@ const evidenceOf = async (
   const byFill = spenders.some((id) => fillIds.has(id) && !conflictIds.has(id))
   const byConflict = spenders.some((id) => conflictIds.has(id) && !fillIds.has(id))
   if (byFill && byConflict) return { kind: 'stuck', reason: 'carrier inputs spent by both the fill and its conflict' }
+  // Only now: an unreadable input must not hide what the others already prove.
+  if (unknown) return { kind: 'unknown' }
   return { kind: byConflict ? 'conflict' : byFill ? 'fill' : 'unspent' }
 }
 
