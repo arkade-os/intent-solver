@@ -1007,72 +1007,80 @@ describe('the carrier fill settle', () => {
     await store.close()
   })
 
-  it('bounds the indexer reads both carriers make, keeping the attempt, its pin and its replay on a timeout', async () => {
-    const { store, pins, unanswered } = await submitted()
-    unanswered.add('row')
-    let stall = true
-    const reads: string[] = []
-    const chain = {
-      getVtxos: (opts: { outpoints: { txid: string; vout: number }[] }) => {
-        reads.push('getVtxos')
-        return stall
-          ? new Promise<never>(() => {})
-          : Promise.resolve({ vtxos: opts.outpoints.map((at) => ({ ...at })) })
-      },
-      getVirtualTxs: async () => ({ txs: [] }),
-    }
-    const posted: string[] = []
-    vi.stubGlobal('fetch', async (input: string | URL | Request) => {
-      posted.push(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url)
-      return new Response('{}', { status: 200 })
-    })
-    onTestFinished(() => {
-      vi.unstubAllGlobals()
-    })
-    const ctx = { wallet: { arkServerPublicKey: SERVER_KEY, indexerProvider: chain }, identity: solver }
-    const full = completeTaxiReceiveCarrier({} as never, {
-      taxiUrl: 'https://taxi.example',
-      policy: { isMainnet: false, allowPrivate: true },
-      store,
-      chain: chain as never,
-      pins,
-      coins: async () => [],
-      reserved: () => new Set(),
-      reserve: () => () => {},
-      wallet: {} as never,
-      identity: solver,
-      operatorUrl: 'http://arkd.invalid',
-      dustSats: 330n,
-      offerHex: () => '00',
-      proceedsAddress: new ArkAddress(SERVER_KEY, solverKey, 'tark').encode(),
-      solverKeys: [me],
-      serverKey: () => SERVER_KEY,
-      now: () => 1_000,
-      unanswered,
-    }).reconcile
-    const observerOnly = (await taxiReceiveCarrierObserverFor({ ctx: ctx as never, store, pins })).reconcile
+  it.each(['getVtxos', 'getVirtualTxs'] as const)(
+    'bounds the indexer %s read both carriers make, keeping the attempt, its pin and its replay on a timeout',
+    async (stalled) => {
+      const { store, pins, unanswered } = await submitted()
+      unanswered.add('row')
+      const graph = (await store.readCarrierAttempt('row'))!.binding!.graph as { checkpoints: string[] }
+      // Spent by the bound deposit checkpoint, so the proof goes on to read the graph back.
+      const spentBy =
+        stalled === 'getVirtualTxs' ? Transaction.fromPSBT(base64.decode(graph.checkpoints[0]!)).id : undefined
+      let stall = true
+      const reads: string[] = []
+      const answer = <T>(method: typeof stalled, value: T): Promise<T> => {
+        if (method !== stalled) return Promise.resolve(value)
+        reads.push(method)
+        return stall ? new Promise<never>(() => {}) : Promise.resolve(value)
+      }
+      const chain = {
+        getVtxos: (opts: { outpoints: { txid: string; vout: number }[] }) =>
+          answer('getVtxos', { vtxos: opts.outpoints.map((at) => ({ ...at, spentBy })) }),
+        getVirtualTxs: () => answer('getVirtualTxs', { txs: [] }),
+      }
+      const posted: string[] = []
+      vi.stubGlobal('fetch', async (input: string | URL | Request) => {
+        posted.push(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url)
+        return new Response('{}', { status: 200 })
+      })
+      onTestFinished(() => {
+        vi.unstubAllGlobals()
+      })
+      const ctx = { wallet: { arkServerPublicKey: SERVER_KEY, indexerProvider: chain }, identity: solver }
+      const full = completeTaxiReceiveCarrier({} as never, {
+        taxiUrl: 'https://taxi.example',
+        policy: { isMainnet: false, allowPrivate: true },
+        store,
+        chain: chain as never,
+        pins,
+        coins: async () => [],
+        reserved: () => new Set(),
+        reserve: () => () => {},
+        wallet: {} as never,
+        identity: solver,
+        operatorUrl: 'http://arkd.invalid',
+        dustSats: 330n,
+        offerHex: () => '00',
+        proceedsAddress: new ArkAddress(SERVER_KEY, solverKey, 'tark').encode(),
+        solverKeys: [me],
+        serverKey: () => SERVER_KEY,
+        now: () => 1_000,
+        unanswered,
+      }).reconcile
+      const observerOnly = (await taxiReceiveCarrierObserverFor({ ctx: ctx as never, store, pins })).reconcile
 
-    vi.useFakeTimers()
-    onTestFinished(() => {
-      vi.useRealTimers()
-    })
-    const before = await store.readCarrierAttempt('row')
-    for (const reconcile of [full, observerOnly]) {
-      // Asserted before the clock moves, so the rejection is never momentarily unhandled.
-      const drive = expect(reconcile(await store.get('row'))).rejects.toThrow('the indexer getVtxos did not answer')
-      await vi.advanceTimersByTimeAsync(CARRIER_RECONCILE_CHAIN_TIMEOUT_MS)
-      await drive
-      expect(await store.readCarrierAttempt('row')).toEqual(before)
-      expect(pins.heldFor('row')).toHaveLength(1)
-      expect(posted).toEqual([])
-    }
-    stall = false
-    expect(reads).toHaveLength(2)
-    // The adapter holds the replay token in its OWN set, so only a later pass can show it survived.
-    await full(await store.get('row')).catch(() => undefined)
-    expect(posted).toHaveLength(1)
-    await store.close()
-  })
+      vi.useFakeTimers()
+      onTestFinished(() => {
+        vi.useRealTimers()
+      })
+      const before = await store.readCarrierAttempt('row')
+      for (const reconcile of [full, observerOnly]) {
+        // Asserted before the clock moves, so the rejection is never momentarily unhandled.
+        const drive = expect(reconcile(await store.get('row'))).rejects.toThrow(`the indexer ${stalled} did not answer`)
+        await vi.advanceTimersByTimeAsync(CARRIER_RECONCILE_CHAIN_TIMEOUT_MS)
+        await drive
+        expect(await store.readCarrierAttempt('row')).toEqual(before)
+        expect(pins.heldFor('row')).toHaveLength(1)
+        expect(posted).toEqual([])
+      }
+      stall = false
+      expect(reads).toHaveLength(2)
+      // The adapter holds the replay token in its OWN set, so only a later pass can show it survived.
+      await full(await store.get('row')).catch(() => undefined)
+      expect(posted).toHaveLength(1)
+      await store.close()
+    },
+  )
 
   it.each([
     ['the limiter', () => new TaxiRateLimitedError('taxi host is rate-limited: taxi.example')],
