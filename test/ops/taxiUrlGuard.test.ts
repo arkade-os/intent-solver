@@ -100,8 +100,11 @@ describe('a request-named Taxi URL', () => {
 
 describe('the address a Taxi host resolves to', () => {
   it('refuses a name with any private answer, or with none', async () => {
-    const mixed = resolver({ address: '93.184.216.34', family: 4 }, { address: '10.0.0.1', family: 4 })
-    await expect(publicTaxiAddress('taxi.example.com', mixed)).rejects.toThrow('private address')
+    const mixed = vi.fn(resolver({ address: '93.184.216.34', family: 4 }, { address: '10.0.0.1', family: 4 }))
+    await expect(publicTaxiAddress('taxi.example.com', mixed as unknown as typeof lookup)).rejects.toThrow(
+      'private address',
+    )
+    expect(mixed).toHaveBeenCalledWith('taxi.example.com', expect.objectContaining({ all: true }))
     const mapped = resolver({ address: '::ffff:7f00:1', family: 6 })
     await expect(publicTaxiAddress('taxi.example.com', mapped)).rejects.toThrow('private address')
     await expect(publicTaxiAddress('taxi.example.com', resolver())).rejects.toThrow('no addresses')
@@ -178,11 +181,14 @@ describe('a guarded Taxi fetch', () => {
     const declared = async () => new Response(big, { headers: { 'content-length': String(big.length) } })
     await expect(guardedTaxiFetch(declared, limiter())('https://taxi.example.com')).rejects.toThrow('content-length')
     const cancel = vi.fn()
+    // Each chunk under the cap, so only a running total refuses; the third keeps the stream open to cancel.
+    const half = new Uint8Array(128 * 1024 + 1)
     const streamed = async () =>
       new Response(
         new ReadableStream<Uint8Array>({
           start(controller) {
-            controller.enqueue(big)
+            for (const chunk of [half, half, half]) controller.enqueue(chunk)
+            controller.close()
           },
           cancel,
         }),
@@ -261,7 +267,13 @@ describe('a guarded Taxi fetch', () => {
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
     const port = (server.address() as { port: number }).port
     const pinned = createPinnedTaxiFetch(async () => [{ address: '127.0.0.1', family: 4 }])
-    const guarded = guardedTaxiFetch(pinned, limiter(), { timeoutMs: 500 })
+    const answered: string[] = []
+    const recorded: typeof fetch = async (input, init) => {
+      const response = await pinned(input, init)
+      answered.push(new URL(String(input)).pathname)
+      return response
+    }
+    const guarded = guardedTaxiFetch(recorded, limiter(), { timeoutMs: 500 })
     let stall: NodeJS.Timeout | undefined
     const stalled = new Promise<never>((_, reject) => {
       stall = setTimeout(reject, 3_000, new Error('body read never settled'))
@@ -269,6 +281,7 @@ describe('a guarded Taxi fetch', () => {
     try {
       expect(await (await guarded(`http://taxi.example:${port}/prompt`)).json()).toEqual({})
       await expect(Promise.race([guarded(`http://taxi.example:${port}/slow`), stalled])).rejects.toThrow(/abort/i)
+      expect(answered).toEqual(['/prompt', '/slow'])
     } finally {
       clearTimeout(stall)
       server.closeAllConnections()

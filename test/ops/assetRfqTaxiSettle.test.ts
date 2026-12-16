@@ -32,6 +32,7 @@ import {
 } from '@arkade-os/solver-core/core/rfqContract.js'
 import { AssetRfqSwapStore, type AssetRfqSwapRow } from '@arkade-os/solver-corridors/db/assetRfqSwaps.js'
 import { createCarrierPinLedger, restoreCarrierAttemptPins } from '@arkade-os/solver-app/ops/assetRfqTaxi.js'
+import { createReservationLedger } from '@arkade-os/solver-arkade/arkade/reservations.js'
 import {
   CARRIER_CANCEL_ARK_TIMEOUT_MS,
   createCarrierConflictCanceller,
@@ -256,6 +257,7 @@ describe('the carrier fill settle', () => {
       return post()
     })
     const pins = createCarrierPinLedger()
+    const wallet = createReservationLedger()
     const unanswered = new Set<string>()
     const settle = createTaxiReceiveCarrierSettler({
       store,
@@ -264,8 +266,8 @@ describe('the carrier fill settle', () => {
       receiveQuote: async () =>
         ({ quote: { inputExpiryFloor: { kind: 'height', value: '1500' } }, descriptor: { expiresAt: 1_600 } }) as never,
       coins: async () => [coin],
-      reserved: () => new Set(),
-      reserve: () => () => {},
+      reserved: wallet.reserved,
+      reserve: wallet.reserve,
       pins,
       dustSats: 330n,
       offerHex: () => '00',
@@ -279,7 +281,7 @@ describe('the carrier fill settle', () => {
     }).settle
 
     const outcome = await settle(await store.get('row')).catch((error: unknown) => error)
-    return { store, submitFill, coin, pins, outcome, unanswered, atPost }
+    return { store, submitFill, coin, pins, wallet, outcome, unanswered, atPost }
   }
 
   it('binds the signed graph before it posts, and posts exactly the bytes it bound', async () => {
@@ -312,7 +314,7 @@ describe('the carrier fill settle', () => {
   })
 
   it('never latches a fill past the deadline the Taxi now grants, even when the covenant still verifies', async () => {
-    const { store, submitFill, pins, outcome, unanswered } = await submitted(undefined, undefined, () => ({
+    const { store, submitFill, pins, wallet, outcome, unanswered } = await submitted(undefined, undefined, () => ({
       resolve: async () => ({ inputExpiryFloor: { kind: 'height', value: 1_500n }, expiresAt: 1_500 }) as never,
     }))
     expect(String(outcome)).toContain('is bound until 1530 and the Taxi now serves 1500')
@@ -320,6 +322,7 @@ describe('the carrier fill settle', () => {
     expect(unanswered.size).toBe(0)
     expect((await store.readCarrierAttempt('row'))?.phase).toBe('not_submitted')
     expect(pins.heldFor('row')).toHaveLength(0)
+    expect(wallet.reserved()).toEqual(new Set())
     await store.close()
   })
 
@@ -420,13 +423,14 @@ describe('the carrier fill settle', () => {
 
   it('keeps a POST that timed out as submitted, pinned, for reconciliation rather than release', async () => {
     const timedOut = new DOMException('The operation was aborted due to timeout', 'TimeoutError')
-    const { store, pins, outcome, unanswered } = await submitted(async () => {
+    const { store, pins, wallet, coin, outcome, unanswered } = await submitted(async () => {
       throw timedOut
     })
     expect(unanswered).toEqual(new Set(['row']))
     expect(outcome).toBe(timedOut)
     expect((await store.readCarrierAttempt('row'))?.phase).toBe('submitting')
     expect(pins.heldFor('row')).toHaveLength(1)
+    expect(wallet.reserved()).toEqual(new Set([`${coin.txid}:${coin.vout}`]))
     expect((await store.get('row')).state).toBe('filling')
 
     const replayed: unknown[] = []

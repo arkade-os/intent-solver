@@ -779,8 +779,9 @@ describe('durable direct-fill attempts', () => {
     const { db } = database()
     const store = await DirectFillAttempts.open(db, createReservationLedger(), 'wallet', script)
     await submitting(store)
+    let fail!: (error: Error) => void
     const ark = {
-      getPendingTxs: vi.fn().mockRejectedValue(new Error('arkd down')),
+      getPendingTxs: vi.fn(() => new Promise<never>((_, reject) => (fail = reject))),
       submitTx: vi.fn(),
       finalizeTx: vi.fn(),
     }
@@ -794,7 +795,14 @@ describe('durable direct-fill attempts', () => {
       onError: () => {},
     })
     const local = recovery.sweep({ localOnly: true })
-    await Promise.all([local, recovery.sweep(), recovery.sweep()])
+    const settled: number[] = []
+    const full = [recovery.sweep(), recovery.sweep()].map((sweep, caller) => sweep.then(() => settled.push(caller)))
+    await local
+    await vi.waitFor(() => expect(ark.getPendingTxs).toHaveBeenCalledOnce())
+    expect(settled).toEqual([])
+    fail(new Error('arkd down'))
+    await Promise.all(full)
+    expect(settled.sort()).toEqual([0, 1])
     expect(ark.getPendingTxs).toHaveBeenCalledOnce()
   })
 
