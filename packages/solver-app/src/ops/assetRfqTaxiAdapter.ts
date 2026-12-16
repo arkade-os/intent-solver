@@ -32,7 +32,13 @@ import {
 import { deadlined } from '@arkade-os/solver-arkade/arkade/directFillGraph.js'
 import { createCarrierConflictCanceller, type CarrierConflictStore } from './assetRfqTaxiCancel.js'
 import { createCarrierFillRebuilder } from './assetRfqTaxiRebuild.js'
-import { normalizeTaxiUrl, TaxiLookupError, TaxiRateLimitedError, type TaxiUrlPolicy } from './taxiUrlGuard.js'
+import {
+  normalizeTaxiUrl,
+  TaxiConnectError,
+  TaxiLookupError,
+  TaxiRateLimitedError,
+  type TaxiUrlPolicy,
+} from './taxiUrlGuard.js'
 
 export interface TaxiCarrierFillComposition {
   /** Only a row naming no Taxi of its own needs it. */
@@ -70,10 +76,11 @@ const boundedChain = (chain: CarrierChainReader): CarrierChainReader => ({
     deadlined(CARRIER_RECONCILE_CHAIN_TIMEOUT_MS, 'the indexer getVirtualTxs', chain.getVirtualTxs(txids)),
 })
 
-/** Only the limiter or pinned-lookup cause proves nothing was sent; an error code alone does not. */
+/** Only the limiter or a pinned lookup or connect cause proves nothing was sent; an error code alone does not. */
 const refusedBeforeSending = (error: unknown): boolean => {
   for (let at: unknown = error, depth = 0; at instanceof Error && depth < 4; at = at.cause, depth += 1) {
-    if (at instanceof TaxiRateLimitedError || at instanceof TaxiLookupError) return true
+    if (at instanceof TaxiRateLimitedError || at instanceof TaxiLookupError || at instanceof TaxiConnectError)
+      return true
   }
   return false
 }

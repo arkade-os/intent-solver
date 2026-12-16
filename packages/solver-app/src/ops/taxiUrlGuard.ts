@@ -153,7 +153,12 @@ export const createPinnedTaxiFetch =
         socket.destroy()
         reject(new Error(`taxi response was a protocol upgrade: HTTP ${incoming.statusCode}`))
       })
-      outgoing.on('error', reject)
+      // A fresh agent's socket writes the request only after it connects, so an error before then sent nothing.
+      let connected = false
+      outgoing.once('socket', (socket) => socket.once('connect', () => void (connected = true)))
+      outgoing.on('error', (error) =>
+        reject(connected || error instanceof TaxiLookupError ? error : new TaxiConnectError(error)),
+      )
       outgoing.end(body)
     })
   }
@@ -231,6 +236,14 @@ export class TaxiLookupError extends Error {
   constructor(cause: unknown) {
     super(cause instanceof Error ? cause.message : String(cause), { cause })
     this.name = 'TaxiLookupError'
+  }
+}
+
+/** The lookup held but no address connected, so no request byte was written. */
+export class TaxiConnectError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause })
+    this.name = 'TaxiConnectError'
   }
 }
 

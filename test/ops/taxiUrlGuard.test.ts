@@ -7,6 +7,7 @@ import {
   guardedTaxiFetch,
   normalizeTaxiUrl,
   publicTaxiAddress,
+  TaxiConnectError,
   TaxiLookupError,
   TaxiRateLimitedError,
 } from '@arkade-os/solver-app/ops/taxiUrlGuard.js'
@@ -419,6 +420,33 @@ describe('the pinned Taxi fetch', () => {
     const sent = pinnedFetch('https://taxi.example/v1/fills', { method: 'POST', body: 'signed' })
     await expect(sent).rejects.toBeInstanceOf(TaxiLookupError)
     await expect(sent).rejects.toThrow('getaddrinfo EAI_AGAIN taxi.example')
+  })
+
+  it('types a refused connection as one that never connected', async () => {
+    const { createServer } = await import('node:net')
+    const freed = createServer()
+    await new Promise<void>((resolve) => freed.listen(0, '127.0.0.1', resolve))
+    const port = (freed.address() as { port: number }).port
+    await new Promise<void>((resolve) => freed.close(() => resolve()))
+    const pinnedFetch = createPinnedTaxiFetch(async () => [{ address: '127.0.0.1', family: 4 }])
+    const sent = pinnedFetch(`http://taxi.example:${port}/v1/fills`, { method: 'POST', body: 'signed' })
+    await expect(sent).rejects.toBeInstanceOf(TaxiConnectError)
+    await expect(sent).rejects.toMatchObject({ cause: { code: 'ECONNREFUSED' } })
+  })
+
+  it('leaves an error after the connect untyped, since the request may have left', async () => {
+    const { createServer } = await import('node:net')
+    const server = createServer((socket) => socket.once('data', () => socket.destroy()))
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const port = (server.address() as { port: number }).port
+    const pinnedFetch = createPinnedTaxiFetch(async () => [{ address: '127.0.0.1', family: 4 }])
+    try {
+      const sent = pinnedFetch(`http://taxi.example:${port}/v1/fills`, { method: 'POST', body: 'signed' })
+      await expect(sent).rejects.toThrow()
+      await expect(sent).rejects.not.toBeInstanceOf(TaxiConnectError)
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
   })
 
   it('rejects rather than crashing when the status is above what a Response holds', async () => {
