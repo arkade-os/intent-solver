@@ -983,8 +983,8 @@ describe('durable direct-fill attempts', () => {
     expect(ark.submitTx).toHaveBeenCalledOnce()
     expect((await store.list())[0]?.phase).toBe('cancelling')
     expect(onError).toHaveBeenCalledOnce()
-    // The signing error belonged to the original graph, which is no longer the one being probed.
-    expect((await recovery.diagnostics()).attempts[0]?.error).toBeNull()
+    // A `cancelling` pass still probes the original, which is still pending.
+    expect((await recovery.diagnostics()).attempts[0]?.error).toMatch(/Missing signatures/)
   })
 
   it('starts no second conflict submission while the first POST is still outstanding', async () => {
@@ -1017,6 +1017,43 @@ describe('durable direct-fill attempts', () => {
     await new Promise((settled) => setTimeout(settled, 0))
     await recovery.sweep()
     expect(ark.submitTx).toHaveBeenCalledTimes(2)
+  })
+
+  it('finalizes an original that reached arkd after its conflict was recorded, instead of resubmitting the conflict', async () => {
+    const { db } = database()
+    const pins = createReservationLedger()
+    const store = await DirectFillAttempts.open(db, pins, 'wallet', script, () => 1_000)
+    await submitting(store)
+    let pending: Awaited<ReturnType<typeof pendingDirected>>[] = []
+    const ark = {
+      getPendingTxs: vi.fn(async () => pending),
+      submitTx: vi.fn(async () => {
+        throw new Error('VTXO_ALREADY_SPENT')
+      }),
+      finalizeTx: vi.fn(async () => {}),
+    }
+    const onError = vi.fn()
+    const recovery = unspentRecovery(store, ark as never, () => 2_000, onError)
+    await recovery.sweep()
+    expect(ark.submitTx).toHaveBeenCalledOnce()
+    expect((await store.list())[0]?.phase).toBe('cancelling')
+
+    pending = [
+      {
+        arkTxid: fixture.arkTx.id,
+        finalArkTx: encode(await server.sign(Transaction.fromPSBT(base64.decode(graph.arkTx)), [0, 1])),
+        signedCheckpointTxs: await Promise.all(
+          graph.checkpoints.map(async (psbt) =>
+            encode(await server.sign(Transaction.fromPSBT(base64.decode(psbt)), [0])),
+          ),
+        ),
+      },
+    ]
+    await recovery.sweep()
+    expect(ark.finalizeTx).toHaveBeenCalledOnce()
+    expect(ark.finalizeTx.mock.calls[0]![0]).toBe(fixture.arkTx.id)
+    expect(ark.submitTx).toHaveBeenCalledOnce()
+    expect(pins.reserved()).toEqual(fundingPin)
   })
 
   it('drops a cached signing error once its attempt is no longer unresolved', async () => {

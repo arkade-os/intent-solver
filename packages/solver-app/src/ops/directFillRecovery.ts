@@ -221,11 +221,12 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
     if (originalFinalized) return record(attempt, 'settled', validateDirectFillGraph(graph, expected).txid)
     if (conflictFinalized)
       return record(attempt, 'cancelled', validateDirectFillGraph(attempt.conflict!, attempt.funding).txid)
+    // In `cancelling` too: an original that reaches arkd after the conflict was recorded holds its inputs.
+    if (await finalizePending(attempt, expected)) return
     if (attempt.phase === 'cancelling') {
       await submitDirectFillConflict(graphDeps, attempt.conflict!, attempt.funding)
       return
     }
-    if (await finalizePending(attempt, expected)) return
     if (now() - attempt.createdAt < (deps.conflictAfterSeconds ?? DIRECT_FILL_CONFLICT_AFTER_SECONDS)) return
 
     const { vtxos } = await chain.getVtxos({ outpoints: attempt.funding })
@@ -261,8 +262,6 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
     )
     const next: DirectFillAttempt = { ...attempt, phase: 'cancelling', conflict }
     if (!(await deps.attempts.change(attempt, next))) return
-    // The cached error is the original graph's pending finalization, which no `cancelling` pass retries.
-    unfinalizable.delete(attempt.key)
     await submitDirectFillConflict(graphDeps, conflict, attempt.funding)
   }
 
