@@ -1026,6 +1026,9 @@ describe('the carrier fill settle', () => {
       posted.push(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url)
       return new Response('{}', { status: 200 })
     })
+    onTestFinished(() => {
+      vi.unstubAllGlobals()
+    })
     const ctx = { wallet: { arkServerPublicKey: SERVER_KEY, indexerProvider: chain }, identity: solver }
     const full = completeTaxiReceiveCarrier({} as never, {
       taxiUrl: 'https://taxi.example',
@@ -1052,7 +1055,6 @@ describe('the carrier fill settle', () => {
     vi.useFakeTimers()
     onTestFinished(() => {
       vi.useRealTimers()
-      vi.unstubAllGlobals()
     })
     const before = await store.readCarrierAttempt('row')
     for (const reconcile of [full, observerOnly]) {
