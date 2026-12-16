@@ -770,13 +770,15 @@ describe('durable direct-fill attempts', () => {
       },
     }
     const pins = createReservationLedger()
-    pins.reserve(funding)
+    const sibling = pins.reserve(funding)
     const store = await DirectFillAttempts.open(faulty, pins, 'wallet', script)
     await expect(store.prepare(input)).rejects.toThrow('insert reply lost')
+    sibling()
+    expect(pins.reserved().size).toBe(1)
     const recovery = recoveryFor(store)
     await recovery.sweep()
     expect(await store.list()).toEqual([])
-    expect(pins.reserved().size).toBe(1)
+    expect(pins.reserved().size).toBe(0)
     expect((await store.read('offer:row'))?.phase).toBe('abandoned')
   })
 

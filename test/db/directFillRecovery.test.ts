@@ -342,6 +342,7 @@ for (const kind of ['public', 'rfq'] as const) {
         const again = betterSqliteDriver(database!.file)
         const reopened = kind === 'public' ? await OfferFillStore.open(again) : await AssetRfqSwapStore.open(again)
         try {
+          expect(await reopened.findById(proof.id)).toMatchObject({ state: 'filled', fillTxid: original })
           const before = await events(again)
           expect(await reopened.recoverDirectFill(proof, original)).toBe(true)
           expect(await reopened.findById(proof.id)).toMatchObject({ state: 'filled', fillTxid: original })
