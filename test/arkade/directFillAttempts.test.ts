@@ -1085,7 +1085,7 @@ describe('durable direct-fill attempts', () => {
     ]
     await recovery.sweep()
     expect(ark.finalizeTx).toHaveBeenCalledOnce()
-    expect(ark.finalizeTx.mock.calls[0]![0]).toBe(fixture.arkTx.id)
+    expect(ark.finalizeTx).toHaveBeenCalledWith(fixture.arkTx.id, expect.any(Array))
     expect(ark.submitTx).toHaveBeenCalledOnce()
     expect(pins.reserved()).toEqual(fundingPin)
   })
