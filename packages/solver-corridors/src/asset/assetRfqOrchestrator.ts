@@ -808,6 +808,11 @@ export class AssetRfqSwapService {
       this.deps.onError?.(row.id, error)
       return null
     })
+    // Before the reads too: a Taxi read spends fill budget a still-valid row could use.
+    if (this.now() > row.validUntil) {
+      await this.deps.store.fail(row.id, 'funded', 'not filled: quote_expired')
+      return
+    }
     const [deposit, available] = await Promise.all([
       this.findDeposit(row),
       carrier ? this.carrierFillInventory(row, carrier) : this.deps.balance(),

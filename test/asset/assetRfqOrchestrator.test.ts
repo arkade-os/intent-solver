@@ -2133,6 +2133,24 @@ describe('a carrier fill', () => {
     await service.tick('swap-1')
     expect(await store.get('swap-1')).toMatchObject({ state: 'refused', failureReason: 'not filled: quote_expired' })
   })
+
+  it('reads the Taxi at the deadline itself, and refuses a lapsed row without a read', async () => {
+    const available = vi.fn<ReceiveCarrierQuotes['available']>(async (read) => {
+      if (!read.admission) throw new Error('the Taxi rate budget refused the read')
+      return { inventory: new Map([[ASSET_A, 10n ** 18n]]), verified: quoteOf() }
+    })
+    const { service, store, tick } = await funded(adapter({ available }), { onError: () => {} })
+    available.mockClear()
+    tick(1_090)
+    await service.tick('swap-1')
+    expect(available).toHaveBeenCalledOnce()
+    expect((await store.get('swap-1')).state).toBe('funded')
+    available.mockClear()
+    tick(1_091)
+    await service.tick('swap-1')
+    expect(available).not.toHaveBeenCalled()
+    expect(await store.get('swap-1')).toMatchObject({ state: 'refused', failureReason: 'not filled: quote_expired' })
+  })
 })
 
 describe('payee-named Taxi rows', () => {
