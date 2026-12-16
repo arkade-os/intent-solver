@@ -1171,14 +1171,13 @@ What to do:
    unspent pinned input stays locked. Report the row id with what steps 1 and
    2 found.
 
-A row can also stay in `filling` past the deadline, because reconciliation
-judges only an attempt the indexer shows whole. If the indexer returns no
+A row can also stay in `filling` past the deadline. If the indexer returns no
 record for a pinned input, or reports one spent or swept without naming its
-spender, the row keeps every pin, even when another input already shows a
-foreign spender. Each pass checks again. The row moves only once the indexer
-returns every input and names the spender of each spent one, which for a swept
-input may never happen. Until then its unspent inputs stay out of the daemon's
-coin selection.
+spender, the row keeps every pin, unless another input already shows a spend
+that parks it as above. Each pass checks again. The row moves only once the
+indexer returns every input and names the spender of each spent one, which for
+a swept input may never happen. Until then its unspent inputs stay out of the
+daemon's coin selection, and nothing alerts on the row.
 
 ### An asset RFQ carrier attempt this build cannot read
 
