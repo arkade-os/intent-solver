@@ -417,6 +417,8 @@ export class DirectFillAttempts {
     if (this.pins.get(expected.key) === release) {
       release?.()
       this.pins.delete(expected.key)
+      // Neither scan revisits an acknowledged, unpinned row, so a refusal left here would stand for good.
+      this.damaged.delete(expected.key)
     }
     return true
   }

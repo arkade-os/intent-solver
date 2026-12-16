@@ -606,6 +606,36 @@ describe('durable direct-fill attempts', () => {
     expect(reopened.invalid().size).toBe(0)
   })
 
+  it('drops a refusal once its row is read, closed and acknowledged before the next listing', async () => {
+    const { db } = database()
+    const rotated = '5120' + 'ee'.repeat(32)
+    const store = await DirectFillAttempts.open(
+      db,
+      createReservationLedger(),
+      'wallet',
+      script,
+      undefined,
+      async () => [rotated],
+    )
+    const prepared = await store.prepare({ ...input, proceedsScript: rotated })
+    store.finishInvocation(prepared.key)
+    const pins = createReservationLedger()
+    const walletScripts = vi
+      .fn<() => Promise<readonly string[]>>()
+      .mockRejectedValueOnce(new Error('wallet offline'))
+      .mockResolvedValue([rotated])
+    const reopened = await DirectFillAttempts.open(db, pins, 'wallet', script, undefined, walletScripts)
+    expect(reopened.invalid().size).toBe(1)
+
+    const abandoned: DirectFillAttempt = { ...(await reopened.read(prepared.key))!, phase: 'abandoned' }
+    expect(await reopened.change(prepared, abandoned)).toBe(true)
+    expect(await reopened.acknowledge(abandoned)).toBe(true)
+    expect(pins.reserved().size).toBe(0)
+    expect(reopened.invalid().size).toBe(0)
+    expect(await reopened.list()).toEqual([])
+    expect(reopened.invalid().size).toBe(0)
+  })
+
   it('refuses to open over a row that cannot even name the inputs it holds', async () => {
     const { db } = database()
     const store = await DirectFillAttempts.open(db, createReservationLedger(), 'wallet', script)
