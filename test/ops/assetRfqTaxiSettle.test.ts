@@ -1170,10 +1170,13 @@ describe('the carrier fill settle', () => {
         unanswered: ['row'],
       })
         .reconcile(await store.get('row'))
-        .catch(() => undefined)
+        .catch((error: unknown) => error)
     try {
-      await replayVia('https://taxi-b.example')
-      await replayVia('https://taxi.example')
+      for (const configured of ['https://taxi-b.example', 'https://taxi.example']) {
+        const failed = await replayVia(configured)
+        expect(failed).toBeInstanceOf(TaxiError)
+        expect(String(failed)).toContain('POST /v1/fills failed with HTTP 500')
+      }
       expect(posted).toHaveLength(2)
       expect(posted.filter((url) => url.startsWith('https://taxi.example/'))).toHaveLength(2)
       // The attempt was bound to the Taxi the row named then, so a row naming another is not replayed.
@@ -1195,7 +1198,9 @@ describe('the carrier fill settle', () => {
           'row',
         ],
       )
-      await replayVia('https://taxi.example')
+      const refused = await replayVia('https://taxi.example')
+      expect(refused).toBeInstanceOf(CarrierReplayUnsentError)
+      expect(String(refused)).toContain('is bound to https://taxi.example, not https://taxi-c.example')
       expect(posted).toHaveLength(2)
     } finally {
       vi.unstubAllGlobals()
