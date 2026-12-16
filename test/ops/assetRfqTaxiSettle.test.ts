@@ -1188,20 +1188,19 @@ describe('the carrier fill settle', () => {
     }
   })
 
-  it('forgets a settled row, so neither its replay token nor its error history outlives it', async () => {
+  it('forgets the replay token of a settled row, also when it reads the attempt already settled', async () => {
     const { store, pins } = await submitted()
     const graph = (await store.readCarrierAttempt('row'))!.binding!.graph as { ark_tx: string; checkpoints: string[] }
     const finalTx = Transaction.fromPSBT(base64.decode(graph.ark_tx))
     const checkpoint = Transaction.fromPSBT(base64.decode(graph.checkpoints[0]!))
     const unanswered = new Set(['row'])
+    const getVtxos = vi.fn(async ({ outpoints }: { outpoints: { txid: string; vout: number }[] }) => ({
+      vtxos: outpoints.map((point) => (point.txid === '71'.repeat(32) ? { ...point, spentBy: checkpoint.id } : point)),
+    }))
     const reconcile = createTaxiReceiveCarrierObserver({
       store,
       chain: {
-        getVtxos: async ({ outpoints }: { outpoints: { txid: string; vout: number }[] }) => ({
-          vtxos: outpoints.map((point) =>
-            point.txid === '71'.repeat(32) ? { ...point, spentBy: checkpoint.id } : point,
-          ),
-        }),
+        getVtxos,
         getVirtualTxs: async () => ({ txs: [base64.encode(checkpoint.toPSBT()), base64.encode(finalTx.toPSBT())] }),
       },
       pins,
@@ -1211,6 +1210,12 @@ describe('the carrier fill settle', () => {
     }).reconcile
     expect(await reconcile(await store.get('row'))).toEqual({ status: 'settled', txid: finalTx.id })
     expect(unanswered.size).toBe(0)
+
+    const reads = getVtxos.mock.calls.length
+    unanswered.add('row')
+    expect(await reconcile(await store.get('row'))).toEqual({ status: 'settled', txid: finalTx.id })
+    expect(unanswered.size).toBe(0)
+    expect(getVtxos).toHaveBeenCalledTimes(reads)
     await store.close()
   })
 

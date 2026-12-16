@@ -1618,9 +1618,13 @@ describe('a direct fill the journal proved after its reply was lost', () => {
     await vi.waitFor(() => expect(answered).toBe(true))
     expect(await recovered).toBe(true)
     expect(await store.get('swap-1')).toMatchObject({ state: 'filled', fillPriceMantissa: null })
-    release()
     // Drained on shutdown, not dropped: the mark is a store write the stores must outlive.
-    await service.stop()
+    let stopped = false
+    const stopping = service.stop().then(() => void (stopped = true))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(stopped).toBe(false)
+    release()
+    await stopping
     expect((await store.get('swap-1')).fillPriceMantissa).toBe(90_000n)
   })
 })

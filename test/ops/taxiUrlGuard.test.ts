@@ -249,6 +249,31 @@ describe('a guarded Taxi fetch', () => {
     expect(after).toBeInstanceOf(Response)
     expect(base).toHaveBeenCalledTimes(2)
   })
+
+  it('times out a pinned body that outlasts the deadline after prompt headers', async () => {
+    const { createServer } = await import('node:http')
+    const server = createServer((request, response) => {
+      response.writeHead(200, { 'content-type': 'application/json' })
+      if (request.url === '/prompt') response.end('{}')
+      else response.write('{')
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const port = (server.address() as { port: number }).port
+    const pinned = createPinnedTaxiFetch(async () => [{ address: '127.0.0.1', family: 4 }])
+    const guarded = guardedTaxiFetch(pinned, limiter(), { timeoutMs: 500 })
+    let stall: NodeJS.Timeout | undefined
+    const stalled = new Promise<never>((_, reject) => {
+      stall = setTimeout(reject, 3_000, new Error('body read never settled'))
+    })
+    try {
+      expect(await (await guarded(`http://taxi.example:${port}/prompt`)).json()).toEqual({})
+      await expect(Promise.race([guarded(`http://taxi.example:${port}/slow`), stalled])).rejects.toThrow(/abort/i)
+    } finally {
+      clearTimeout(stall)
+      server.closeAllConnections()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
+  })
 })
 
 describe('the pinned Taxi fetch', () => {
