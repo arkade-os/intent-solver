@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { Hono } from 'hono'
 import { registerDiagnosticsRoutes } from '@arkade-os/solver-app/admin/routes/diagnostics.js'
 import { buildAdminApp } from '@arkade-os/solver-app/admin/server.js'
+import type { createDirectFillRecovery } from '@arkade-os/solver-app/ops/directFillRecovery.js'
 import type { SolverCard } from '@arkade-os/solver-core/core/registryCard.js'
 import { AdPublisher, type AdPublishMode } from '@arkade-os/solver-transport/relay/adPublisher.js'
 
@@ -48,7 +49,7 @@ const makeDeps = (
     relay?: { url: string; isConnected: () => boolean }
     nostrAdPublish?: AdPublishMode
     adPublisher?: AdPublisher
-    directFillDiagnostics?: () => Promise<unknown>
+    directFillDiagnostics?: ReturnType<typeof createDirectFillRecovery>['diagnostics']
   } = {},
 ) =>
   ({
@@ -153,9 +154,22 @@ describe('GET /api/diagnostics', () => {
     const unavailable = await diagnose(makeDeps())
     expect(unavailable.body.directFills).toBeNull()
     expect(unavailable.body.directFillsError).toBeNull()
-    const healthy = await diagnose(makeDeps({ directFillDiagnostics: async () => ({ unresolved: 0, attempts: [] }) }))
-    expect(healthy.body.directFills).toEqual({ unresolved: 0, attempts: [] })
+    const healthy = await diagnose(
+      makeDeps({ directFillDiagnostics: async () => ({ unresolved: 0, attempts: [], invalid: [] }) }),
+    )
+    expect(healthy.body.directFills).toEqual({ unresolved: 0, attempts: [], invalid: [] })
     expect(healthy.body.directFillsError).toBeNull()
+  })
+
+  it('carries the journal rows recovery refused into the response', async () => {
+    const journal = {
+      unresolved: 1,
+      attempts: [],
+      invalid: [{ id: 'rfq:row', error: 'invalid direct fill journal row rfq:row' }],
+    }
+    const { body } = await diagnose(makeDeps({ directFillDiagnostics: async () => journal }))
+    expect(body.directFills).toEqual(journal)
+    expect(body.directFillsError).toBeNull()
   })
 
   it('stamps every probe so a frozen one is distinguishable from a fresh one', async () => {
