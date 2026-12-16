@@ -165,6 +165,24 @@ describe('createSwapOutcomeReporter', () => {
     expect(posted[0]).toContain('Swap STUCK')
   })
 
+  it.each([
+    [
+      'throws',
+      () => {
+        throw new Error('reporter down')
+      },
+    ],
+    ['rejects', () => Promise.reject(new Error('reporter down'))],
+  ])('still pages a stuck row when the error reporter %s', async (_label, onError) => {
+    const unreadable = async () => {
+      throw new Error('swap file locked')
+    }
+    const { report, posted } = reporter({ resolved: unreadable, terms: unreadable, onError })
+    report({ id: 'swap-1', from: 'paying', to: 'stuck' })
+    await vi.waitFor(() => expect(posted).toHaveLength(1))
+    expect(posted[0]).toContain('Swap STUCK')
+  })
+
   it('asks for no proof on a fulfilled transition', async () => {
     const resolved = vi.fn(async () => true)
     const { report, posted } = reporter({ resolved })

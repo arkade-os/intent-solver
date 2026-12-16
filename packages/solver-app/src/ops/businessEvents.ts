@@ -158,12 +158,19 @@ const message = (
   return [`${status} · ${corridor.replace('->', ' → ')} · ${size ?? 'amount unread'}`, balances.join(' · ')].join('\n')
 }
 
+// Neither a throw nor a rejection from the reporter may cost the page.
+const reportBestEffort = (onError: SwapOutcomeReporterOptions['onError'], error: unknown): void => {
+  try {
+    void Promise.resolve(onError?.(error)).catch(() => {})
+  } catch {}
+}
+
 const provenResolved = async (options: SwapOutcomeReporterOptions, id: string): Promise<boolean> => {
   if (!options.resolved) return false
   try {
     return await options.resolved(id)
   } catch (error) {
-    options.onError?.(error)
+    reportBestEffort(options.onError, error)
     return false
   }
 }
@@ -193,19 +200,19 @@ export const createSwapOutcomeReporter = (
             },
             (error) => {
               refreshed = false
-              onError?.(error)
+              reportBestEffort(onError, error)
             },
           )
           let size: string | null = null
           try {
             size = await terms(id)
           } catch (error) {
-            onError?.(error)
+            reportBestEffort(onError, error)
           }
           await balancesRead
           post(message(options, id, outcome, size, balances.current(), refreshed))
         } catch (error) {
-          onError?.(error)
+          reportBestEffort(onError, error)
         }
       })()
     })
