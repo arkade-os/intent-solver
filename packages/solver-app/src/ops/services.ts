@@ -888,8 +888,8 @@ export const createServices = async (
   // Gated on the table, never opened outright: `open` would add DDL to one that never served offers.
   const openOffers = servesOffers || recoverOffers || (await OfferFillStore.tableExists(swapFile))
   const offerStore = openOffers ? await OfferFillStore.open(swapFile) : null
-  // Unserved, nothing here claims a row until restart, so `selecting` is a gone process's and sent nothing.
-  if (offerStore && !servesOffers)
+  // The daemon alone, as for the journal sweep: unserved, it claims no row until restart, so `selecting` sent nothing.
+  if (offerStore && !servesOffers && opts?.directFills === 'active')
     for (const row of await offerStore.listNonTerminal())
       if (row.state === 'filling' && row.fillPhase === 'selecting') await offerStore.revertUnsubmitted(row.id)
   const leg = (assetId: string | null, amount: bigint) =>

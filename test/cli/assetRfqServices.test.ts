@@ -45,6 +45,7 @@ describe('createServices — the asset RFQ service', () => {
       runInNewContext(`(async () => { ${branch}; return offerStore })()`, {
         arkade: { directFills },
         servesOffers: false,
+        opts: undefined,
         OfferFillStore,
         swapFile,
       }) as Promise<OfferFillStore | null>
@@ -73,9 +74,13 @@ describe('createServices — the asset RFQ service', () => {
     }
   })
 
-  it.each([true, false])(
-    'with serving %s, hands back a gone process selecting claim only while unserved',
-    async (served) => {
+  it.each([
+    [true, 'active', false],
+    [false, 'active', true],
+    [false, undefined, false],
+  ] as const)(
+    'with serving %s and directFills %s, hands back a gone process selecting claim: %s',
+    async (served, directFills, handedBack) => {
       const swapFile = betterSqliteDriver(':memory:')
       const seeded = await OfferFillStore.open(swapFile)
       await seeded.insertIntent({
@@ -96,11 +101,12 @@ describe('createServices — the asset RFQ service', () => {
         await runInNewContext(`(async () => { ${branch} })()`, {
           arkade: { directFills: { list: async () => [] } },
           servesOffers: served,
+          opts: { directFills },
           OfferFillStore,
           swapFile,
         })
         expect(await seeded.findById('claimed')).toMatchObject(
-          served ? { state: 'filling', fillPhase: 'selecting' } : { state: 'fillable', fillPhase: null },
+          handedBack ? { state: 'fillable', fillPhase: null } : { state: 'filling', fillPhase: 'selecting' },
         )
       } finally {
         await seeded.close()
