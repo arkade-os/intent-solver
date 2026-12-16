@@ -181,6 +181,7 @@ jobs:
           repository: ArkLabsHQ/arkade-regtest
           ref: ${{ matrix.regtestRef || env.REGTEST_REF }}
           path: arkade-regtest
+          persist-credentials: false
 
       - name: Checkout the Taxi
         if: matrix.taxiRef
@@ -189,6 +190,7 @@ jobs:
           repository: ArkLabsHQ/arkade-taxi
           ref: ${{ matrix.taxiRef }}
           path: arkade-taxi
+          persist-credentials: false
 
       - name: Build the Taxi regtest image
         if: matrix.taxiRef
