@@ -774,12 +774,17 @@ describe('running solver to Taxi on regtest', () => {
         )
         expect(status).toMatchObject({ type: 'rfq_status', state: 'settled' })
         // Reconciliation settles a carrier fill on the bound Ark tx, not on the receiver's later recycle.
-        const boundArkTxid = Transaction.fromPSBT(base64.decode((await boundGraph(rfqId)).ark_tx)).id
+        const bound = await boundGraph(rfqId)
+        const boundArkTxid = Transaction.fromPSBT(base64.decode(bound.ark_tx)).id
         expect(status?.profile['fill_txid']).toBe(boundArkTxid)
         expect(new Set(fillBodies).size).toBe(1)
         expect(fillBodies.length).toBeLessThanOrEqual(2)
         expect(acceptedFills).toBe(fillBodies.length)
         expect(droppedFillReplies).toBe(fillBodies.length)
+        for (const body of fillBodies) {
+          const { arkTx, checkpoints } = JSON.parse(body) as { arkTx: string; checkpoints: string[] }
+          expect({ arkTx, checkpoints }).toEqual({ arkTx: bound.ark_tx, checkpoints: bound.checkpoints })
+        }
         // The Taxi gates the deposit but cannot sign as its taker: the posted graph carried this solver's signature.
         expect(await depositSigners(rfqId)).toEqual({ ark: [solverPublicKey], checkpoint: [solverPublicKey] })
         console.log(

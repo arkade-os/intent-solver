@@ -325,13 +325,26 @@ describe('e2e cancel-by-conflict against a real arkd', () => {
         const pendingCoin = { ...coin, txid: submitted.arkTxid, vout: 0 }
         expect((await indexer.getVtxos({ outpoints: [pendingCoin] })).vtxos).toEqual([])
         const { store, id, pins, due } = await seed(pendingCoin)
+        const pinKey = `${pendingCoin.txid}:${pendingCoin.vout}`
+        const writes: string[] = []
+        const ark: CarrierConflictArk = {
+          submitTx: async (arkTx, checkpoints) => {
+            writes.push('submitTx')
+            return provider.submitTx(arkTx, checkpoints)
+          },
+          finalizeTx: async (txid, checkpoints) => {
+            writes.push('finalizeTx')
+            return provider.finalizeTx(txid, checkpoints)
+          },
+          getPendingTxs: (intent) => provider.getPendingTxs(intent),
+        }
         try {
           const pass = async () =>
             createCarrierConflictCanceller({
               store,
               chain: indexer,
               pins,
-              ark: () => provider,
+              ark: () => ark,
               serverUnrollScript: () => arkade.ctx.wallet.serverUnrollScript,
               signer: arkade.ctx.identity,
               coins,
@@ -344,6 +357,8 @@ describe('e2e cancel-by-conflict against a real arkd', () => {
           expect(await store.readCarrierAttempt(id)).toEqual(submitting)
           expect((await store.get(id)).state).toBe('filling')
           expect(pins.heldFor(id)).toHaveLength(1)
+          expect(writes).toEqual([])
+          expect(arkade.ctx.reservations.reserved().has(pinKey)).toBe(true)
 
           const conflict = build(pendingCoin)
           const conflictSigned = await arkade.ctx.identity.sign(conflict.arkTx, [0])
@@ -366,6 +381,8 @@ describe('e2e cancel-by-conflict against a real arkd', () => {
           expect(await store.readCarrierAttempt(id)).toEqual(stored)
           expect((await store.get(id)).state).toBe('filling')
           expect(pins.heldFor(id)).toHaveLength(1)
+          expect(writes).toEqual([])
+          expect(arkade.ctx.reservations.reserved().has(pinKey)).toBe(true)
         } finally {
           for (const pin of pins.heldFor(id)) pin.release()
           await store.close()
