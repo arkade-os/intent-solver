@@ -44,7 +44,7 @@ const event = (id: string): RelayEvent => ({
 })
 
 describe('multiRelayConnection', () => {
-  it('fans publishes out and merges inbound events without duplicate delivery', async () => {
+  it('fans publishes out and forwards redeliveries to the handler', async () => {
     const first = relay()
     const second = relay()
     const connection = multiRelayConnection([first.connection, second.connection])
@@ -55,9 +55,29 @@ describe('multiRelayConnection', () => {
     await Promise.all([first.emit(request), second.emit(request)])
     await connection.publish(request)
 
-    expect(received).toEqual([request])
+    await first.emit(request)
+    expect(received).toEqual([request, request, request])
     expect(first.published).toEqual([request])
     expect(second.published).toEqual([request])
+  })
+
+  it('routes replies to the originating relay and connected relays only', async () => {
+    const first = relay()
+    const second = relay()
+    const third = relay()
+    first.setConnected(true)
+    second.setConnected(true)
+    const connection = multiRelayConnection([first.connection, second.connection, third.connection])
+    await connection.subscribe({}, async (request, delivery) => {
+      first.setConnected(false)
+      await delivery!.publish(request)
+    })
+
+    await first.emit(event('reply'))
+
+    expect(first.published).toEqual([event('reply')])
+    expect(second.published).toEqual([event('reply')])
+    expect(third.published).toEqual([])
   })
 
   it('reports connected when any relay is connected and closes every connection', async () => {

@@ -176,6 +176,25 @@ const connect = (
 }
 
 describe('the production transport: webSocketRelayConnection + nostrCodec over NIP-01', () => {
+  it('delivers the same signed event again after a one-relay reconnect', async () => {
+    const relay = startNostrRelay(0)
+    const { connection, port } = connect(relay, { reconnectDelaysMs: [40] })
+    const merged = multiRelayConnection([connection])
+    const received: RelayEvent[] = []
+    await merged.subscribe({ recipient: solver.pubkey }, (event) => void received.push(event))
+    await until(() => relay.seenFilters.length === 1)
+
+    const raw = new WsClient(`ws://127.0.0.1:${port}`)
+    await new Promise((resolve) => raw.on('open', resolve))
+    const event = directedFromClient({ v: 1, type: 'rfq_request' }, Math.floor(Date.now() / 1000))
+    raw.send(JSON.stringify(['EVENT', event]))
+    await until(() => received.length === 1)
+    for (const socket of relay.server.clients) socket.terminate()
+    await until(() => received.length === 2)
+
+    expect(received.map((item) => item.id)).toEqual([event.id, event.id])
+  })
+
   it.each(['both relays online', 'one relay online', 'both relays offline'])(
     'shares each signed event across relays and reconnect queues with %s',
     async (state) => {

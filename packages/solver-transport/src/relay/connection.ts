@@ -54,6 +54,11 @@ export interface RelaySubscription {
   close(): Promise<void>
 }
 
+export interface RelayDelivery {
+  /** Reply on the originating relay and any other currently connected relays. */
+  publish(event: RelayEvent): Promise<void>
+}
+
 /**
  * Something the relay said about OUR traffic that is not a delivered event.
  *
@@ -81,8 +86,11 @@ export interface RelayConnection {
   publish(event: RelayEvent, publication?: RelayPublication): Promise<void>
   /** Connections in a multi-relay group must share the same wire codec instance. */
   readonly wireCodec?: WireCodec
-  /** Ask the relay to stream matching events to `onEvent`. Outbound; no port. */
-  subscribe(filter: RelayFilter, onEvent: (event: RelayEvent) => void | Promise<void>): Promise<RelaySubscription>
+  /** Stream matching events; when supplied, delivery publishes replies with route-aware queueing. */
+  subscribe(
+    filter: RelayFilter,
+    onEvent: (event: RelayEvent, delivery?: RelayDelivery) => void | Promise<void>,
+  ): Promise<RelaySubscription>
   /**
    * Is there a live socket right now?
    *

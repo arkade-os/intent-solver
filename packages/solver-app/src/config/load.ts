@@ -114,7 +114,9 @@ export const readDocument = (env: NodeJS.ProcessEnv): unknown => {
 export const LEGACY_IGNORED = ['HOST', 'PORT'] as const
 
 const LEGACY = new Set(
-  PATHS.map(([, knob]) => legacyEnvName(knob)).filter((name) => !(LEGACY_IGNORED as readonly string[]).includes(name)),
+  PATHS.map(([, knob]) => legacyEnvName(knob)).filter(
+    (name) => name !== 'RELAY_URLS' && !(LEGACY_IGNORED as readonly string[]).includes(name),
+  ),
 )
 // No LND_ family: its settings are all exact ids above, and Kubernetes derives LND_PORT & co from a service named lnd.
 const LEGACY_FAMILY = /^(LN_SEND|LN_RECEIVE|ONCHAIN_SEND|EVM|ASSET|OFFER)_/
@@ -183,7 +185,10 @@ export const loadConfig = (opts: LoadOptions = {}): Config => {
   const doc = profile ? parseDocument(profile(parsed), lightningRailNames()) : parsed
   if (doc.rails?.arkade?.rebalanceRecovery !== undefined)
     console.warn('rails.arkade.rebalanceRecovery is obsolete and ignored. Remove this block from the solver config.')
-  const { knobs, pathOf, railBlock } = documentToKnobs(doc)
+  const { knobs: documentKnobs, pathOf, railBlock } = documentToKnobs(doc)
+  const knobs = env.RELAY_URLS?.trim()
+    ? { ...documentKnobs, RELAY_URLS: [documentKnobs.RELAY_URLS, env.RELAY_URLS].filter(Boolean).join(',') }
+    : documentKnobs
   const documentMarkets = marketsOf(doc.markets ?? [])
   try {
     return {

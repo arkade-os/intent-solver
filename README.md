@@ -436,7 +436,7 @@ would refuse; the export names each one it leaves out.
 | `rails.arkade.mnemonic`    | none          | throws `rails.arkade.mnemonic is not set` at `loadConfig`. Secret — never logged                                                    |
 | `rails.arkade.operatorUrl` | none          | throws `rails.arkade.operatorUrl is not set`. arkd endpoint                                                                         |
 | `rails.arkade.emulatorUrl` | none          | throws `rails.arkade.emulatorUrl is not set`. Co-signs covenant refunds — no network profile ships a default, on any network        |
-| `relay.url` / `relay.urls`  | none (`[]`)   | `relay` mode is unavailable, and `card` emits a listing with no RFQ transport. `url` is the legacy primary; `urls` adds active relays (or set comma-separated `RELAY_URLS`). Each must be `wss://` (or `ws://` against the mock relay) |
+| `relay.url` / `relay.urls` | none (`[]`) | `relay` mode is unavailable, and `card` emits a listing with no RFQ transport. `url` is the legacy primary; `urls` adds active relays. Comma-separated `RELAY_URLS` adds to the document, with duplicates removed. Each must be `wss://` (or `ws://` against the mock relay) |
 
 ### Config — optional, with defaults
 

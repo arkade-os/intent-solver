@@ -4,6 +4,7 @@ import { schnorr } from '@noble/curves/secp256k1.js'
 import { hex } from '@scure/base'
 import { RelayIngress } from '@arkade-os/solver-transport/ingress/relay.js'
 import { OpenRfqBidder } from '@arkade-os/solver-transport/ingress/openRfq.js'
+import { multiRelayConnection } from '@arkade-os/solver-transport/relay/multi.js'
 import { buildSolverCard } from '@arkade-os/solver-core/core/registryCard.js'
 import {
   decodeFrame,
@@ -334,6 +335,36 @@ describe('RelayIngress', () => {
     expect(second!).toEqual(first!)
     // And only one swap exists.
     expect((await store.findRecoverable()).length).toBe(1)
+  })
+
+  it('re-emits the existing quote for the same event through a merged relay', async () => {
+    await ingress.stop()
+    ingress = relayIngressFrom({
+      connection: multiRelayConnection([relay]),
+      service,
+      store,
+      onchainStore,
+      providerPubkey: PROVIDER,
+      now: () => clock * 1000,
+    })
+    await ingress.start()
+    const request: RelayEvent = {
+      id: 'same-signed-event',
+      author: CLIENT,
+      recipient: PROVIDER,
+      createdAtMs: Date.now(),
+      payload: rfqRequest(),
+    }
+
+    await Promise.all([relay.publish(request), relay.publish(request)])
+    await relay.publish(request)
+
+    const replies = relay.repliesTo(CLIENT)
+    expect(replies).toHaveLength(3)
+    expect(replies[0]!.payload).toEqual(replies[1]!.payload)
+    expect(replies[0]!.payload).toEqual(replies[2]!.payload)
+    expect((replies[0]!.payload as { type: string }).type).toBe('rfq_quote')
+    expect(await store.findRecoverable()).toHaveLength(1)
   })
 
   it('refuses a same-invoice retry naming a DIFFERENT refund_address, never a stale re-emit', async () => {
