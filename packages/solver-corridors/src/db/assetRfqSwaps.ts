@@ -663,7 +663,14 @@ export class AssetRfqSwapStore extends BaseSwapStore<AssetRfqSwapRow, AssetRfqSw
       )
         return 'unneeded'
       // Inline rather than through `revertFilling`, whose announcement would precede this commit.
-      if ((await this.driver.run(sql.revertFilling, [this.now(), proof.id, 'submitting'])).changes === 1) {
+      const reverted = await this.driver.run(sql.revertSubmittingDirectFill, [
+        this.now(),
+        proof.id,
+        proof.depositTxid,
+        proof.depositVout,
+        proof.offerPkScript,
+      ])
+      if (reverted.changes === 1) {
         await this.recordEvent(proof.id, 'filling', 'funded', null)
         from = 'filling'
         return 'reverted'

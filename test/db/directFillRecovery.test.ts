@@ -161,6 +161,22 @@ for (const kind of ['public', 'rfq'] as const) {
         expect(await store.revertDirectFill(proof)).toBe('unneeded')
         expect(await store.findById(proof.id)).toMatchObject(restored)
       }))
+    if (kind === 'rfq')
+      it('leaves a later deposit its latch where the proof was checked against a stale read', () =>
+        fixture(async (store, driver) => {
+          await driver.run(`UPDATE asset_rfq_swap SET fill_phase = 'selecting' WHERE id = ?`, [proof.id])
+          expect(await store.markSubmitting(proof.id)).toBe(true)
+          const stale = await store.findById(proof.id)
+          await driver.run('UPDATE asset_rfq_swap SET deposit_txid = ? WHERE id = ?', [conflict, proof.id])
+          const spy = vi.spyOn(store, 'findById').mockResolvedValue(stale!)
+          expect(await store.revertDirectFill(proof)).toBe('blocked')
+          spy.mockRestore()
+          expect(await store.findById(proof.id)).toMatchObject({
+            state: 'filling',
+            fillPhase: 'submitting',
+            depositTxid: conflict,
+          })
+        }))
     it('repairs a parent restart recovery parked, and leaves a later attempt its latch', () =>
       fixture(async (store, driver) => {
         const table = kind === 'public' ? 'offer_fill' : 'asset_rfq_swap'

@@ -125,6 +125,11 @@ export const ledgerRows = (byPair: boolean): string =>
 export const revertFilling = `UPDATE asset_rfq_swap SET state = 'funded', fill_phase = NULL, updated_at = ?
        WHERE id = ? AND state = 'filling' AND fill_phase = ?`
 
+// The proof's outpoint in the WHERE: funded -> filling rewrites the deposit, and D1 has no lock.
+export const revertSubmittingDirectFill = `UPDATE asset_rfq_swap SET state = 'funded', fill_phase = NULL, updated_at = ?
+       WHERE id = ? AND state = 'filling' AND fill_phase = 'submitting'
+       AND deposit_txid = ? AND deposit_vout = ? AND offer_pk_script = ?`
+
 export const phaseIsSubmitting = `fill_phase = 'submitting'`
 
 export const markSubmitting = `UPDATE asset_rfq_swap SET fill_phase = 'submitting', updated_at = ?
