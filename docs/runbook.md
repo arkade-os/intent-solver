@@ -844,17 +844,30 @@ the reasons to take one.
 - **Rolling back to a build without the direct-fill journal** is drain-first
   too. Such a build reads neither `direct_fill_attempt` nor `carrier_attempt`,
   so it starts without their pins and can spend a coin whose fill outcome is
-  still open. Stop quoting and let in-flight fills finish. Then keep this build
-  running until `GET /api/diagnostics` reports `directFills.unresolved` as `0`
+  still open. Stop quoting and let in-flight fills finish: every asset RFQ
+  quoted before the stop past its `valid_until`, and no `asset_rfq_swap` row
+  `funded` or `filling` other than the ones below that never resolve. A quote
+  still inside its funding window has no attempt for the checks below to see,
+  and the build before this journal has no Taxi carrier path to settle one.
+  Then keep this build running until `GET /api/diagnostics` reports
+  `directFills.unresolved` as `0`
   (`null`, or a `directFillsError`, is not zero), and a restart of it logs no
   `receive carrier: re-pinned the inputs of N unresolved attempt(s)` or
   `receive carrier: quarantined` line. Some rows never resolve on their own: an
-  `invalid` or unfinalizable journal row, a
-  [row parked by its Taxi carrier](#an-asset-rfq-row-parked-by-its-taxi-carrier),
+  `invalid` or unfinalizable journal row, a row its Taxi carrier parked or left
+  `filling` past the deadline
+  ([both here](#an-asset-rfq-row-parked-by-its-taxi-carrier)),
   or one an operator parked after its carrier attempt was prepared. Roll back
   over such a row only once arkd's indexer shows every input it holds spent:
   `funding` in the journal row's `body`, `snapshot.inputs` in its
   `carrier_attempt`.
+- **Unsetting `TAXI_URL` is drain-first** as well, because the knob also
+  enables the adapter that settles the receiver-paid (`recycle_receiver`)
+  quotes already issued. Without it, such a row that reaches `funded` is
+  refused with `not filled: receive-carrier adapter unavailable`. Setting the
+  knob again does not resume
+  it, so the payee must cancel and quote again. Stop quoting, and unset it only
+  once every such quote is past its `valid_until` and no such row is `funded`.
 - **Gate the emulator at the network level.** This service only ever calls
   out to `rails.arkade.emulatorUrl` — it is external Arkade-ecosystem infrastructure,
   not something this repo hosts, so there is no application-level fix here.

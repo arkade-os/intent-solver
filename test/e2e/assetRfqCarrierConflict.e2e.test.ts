@@ -56,7 +56,7 @@ beforeAll(async () => {
   if (!usable) {
     throw new Error(
       'this wallet holds no asset; mint one before running the carrier conflict e2e:\n' +
-        `  node --experimental-eventsource --env-file=${process.env.E2E_ENV_FILE ?? '.env.regtest.lnd'} scripts/regtest-mint-asset.mjs 1000000 ARFQ`,
+        `  pnpm build && node --experimental-eventsource --env-file=${process.env.E2E_ENV_FILE ?? '.env.regtest.lnd'} scripts/regtest-mint-asset.mjs 1000000 ARFQ`,
     )
   }
   assetId = usable.assetId

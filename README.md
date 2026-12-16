@@ -123,7 +123,7 @@ rather than the only source of one, and a solver serving its own corridors sets
 `lnBackend: null` and needs no rail at all.
 
 ```ts
-const services = await createServices(myConfig, { corridors: [mine] })
+const services = await createServices(myConfig, { corridors: [mine], directFills: 'active' })
 const app = buildApp({ corridors: services.corridors, readers: services.readers, network: 'bitcoin' })
 ```
 
