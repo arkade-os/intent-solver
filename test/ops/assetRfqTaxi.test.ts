@@ -238,10 +238,23 @@ describe('the Taxi quote reader', () => {
   })
 
   it.each([
-    ['a Taxi key the request did not name', { taxi: { url: 'https://taxi.example', operatorKey: 'ee'.repeat(32) } }],
-    ['a payout script that is not the verified covenant', { makerPkScript: `5120${'ef'.repeat(32)}` }],
-    ['a maker key that is not x-only', { makerPublicKey: `02${MAKER_KEY}` }],
-  ])('refuses %s', async (_why, over) => {
-    await expect(reader([]).resolve(request(over))).rejects.toThrow()
+    [
+      'a Taxi key the request did not name',
+      { taxi: { url: 'https://taxi.example', operatorKey: 'ee'.repeat(32) } },
+      'operator key differs from the one the request named',
+    ],
+    [
+      'a payout script that is not the verified covenant',
+      { makerPkScript: `5120${'ef'.repeat(32)}` },
+      "is not the verified quote's receive covenant",
+    ],
+    ['a maker key that is not x-only', { makerPublicKey: `02${MAKER_KEY}` }, 'is not an x-only public key'],
+  ])('refuses %s', async (_why, over, refusal) => {
+    await expect(reader([]).resolve(request(over))).rejects.toThrow(refusal)
+  })
+
+  it('answers a request naming the same Taxi under the operator key it serves', async () => {
+    const taxi = { url: 'https://taxi.example', operatorKey: OPERATOR }
+    expect(await reader([]).resolve(request({ taxi }))).toMatchObject({ quoteId: 'q-1', taxiKey: OPERATOR })
   })
 })
