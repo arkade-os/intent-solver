@@ -316,9 +316,9 @@ describe('direct fill committed graph recovery', () => {
     expect(await recoverDirectFillGraph(context, graph, inputs, [inputs[1]!])).toBe(true)
     expect(vi.mocked(context.signer.sign).mock.calls).toHaveLength(2)
     expect(vi.mocked(context.signer.sign).mock.calls[1]![0].id).toBe(ownServerOnly.id)
-    vi.mocked(context.ark.finalizeTx).mock.calls[0]![1].forEach((psbt, i) =>
-      assertCosigned(psbt, [foreignKey, solverKey][i]!),
-    )
+    const finalized = vi.mocked(context.ark.finalizeTx).mock.calls[0]![1]
+    expect(finalized.map((psbt) => parse(psbt).id)).toEqual(graph.checkpoints.map((psbt) => parse(psbt).id))
+    finalized.forEach((psbt, i) => assertCosigned(psbt, [foreignKey, solverKey][i]!))
     await expect(recoverDirectFillGraph(context, graph, inputs, [inputs[0]!])).rejects.toThrow('not controlled')
   })
 
