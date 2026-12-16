@@ -358,7 +358,7 @@ describe('a fill whose journal write fails around the send', () => {
     vi.stubGlobal('fetch', fetch)
     const spending = ctx(
       { getSpendableVtxos: async () => [fundingCoin], getAddress: async () => proceeds.encode() },
-      { directFills, operatorUrl: 'http://arkd.test' },
+      { directFills, operatorUrl: 'http://arkd.test', reservations: pins },
     )
     const error = await rejectionOf(
       fulfillOffer(spending, 'http://emulator.test', offerWith({ swapPkScript: honest }), deposit, {
@@ -377,7 +377,8 @@ describe('a fill whose journal write fails around the send', () => {
   const whenSubmitting = (fault: Fault) => (next: DirectFillAttempt) => (next.phase === 'submitting' ? fault : false)
 
   it('types a write that never reached submitting as provably unsent', async () => {
-    const { error, directFills, fetch } = await filling(whenSubmitting('uncommitted'))
+    const { error, directFills, fetch, pins } = await filling(whenSubmitting('uncommitted'))
+    expect(pins.reserved()).toEqual(new Set())
     expect(fetch).not.toHaveBeenCalled()
     expect(error).toBeInstanceOf(OfferSubmitRejectedError)
     expect((error as OfferSubmitRejectedError).depositSpent).toBe(false)
@@ -411,13 +412,16 @@ describe('a fill whose journal write fails around the send', () => {
     vi.useFakeTimers()
     onTestFinished(() => void vi.useRealTimers())
     const parent = await latchedParent()
-    const running = filling(() => false, parent, true)
-    await vi.advanceTimersByTimeAsync(DIRECT_FILL_SEND_TIMEOUT_MS + 1_000)
+    let settled = false
+    const running = filling(() => false, parent, true).finally(() => void (settled = true))
+    await vi.advanceTimersByTimeAsync(DIRECT_FILL_SEND_TIMEOUT_MS - 1)
+    expect(settled).toBe(false)
+    await vi.advanceTimersByTimeAsync(1_001)
     const { error, directFills, fetch, pins } = await running
     // Before any read: `read` and `list` re-pin an unacknowledged row.
     expect([...pins.reserved()]).toEqual([`${fundingCoin.txid}:0`])
     expect(fetch).toHaveBeenCalledOnce()
-    expect(error).toBeInstanceOf(Error)
+    expect((error as Error).message).toMatch(/^the dispatch of the fill of \S+ did not answer within /)
     expect(error).not.toBeInstanceOf(OfferNotSubmittedError)
     expect(error).not.toBeInstanceOf(OfferSubmitRejectedError)
     const key = `offer:${PARENT_ID}`

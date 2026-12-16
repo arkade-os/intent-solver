@@ -8,6 +8,7 @@ import { MultisigTapscript, VtxoScript } from '@arkade-os/sdk'
 import { hex } from '@scure/base'
 import { verifyReceiveQuote } from '@arkade-taxi/client'
 import {
+  carrierAdmissionSlack,
   carrierCoins,
   createTaxiReceiveCarrierReader,
   taxiClientCache,
@@ -181,7 +182,15 @@ describe('the Taxi quote reader', () => {
     await reader([]).resolve(request())
     const expectations = vi.mocked(verifyReceiveQuote).mock.lastCall?.[0].expect
     expect(expectations?.minRecoveryLocktime).toEqual({ kind: 'time', value: 1n })
-    expect(expectations?.minInputExpiryFloor).toMatchObject({ kind: 'height' })
+  })
+
+  it('anchors the input expiry floor on the tip plus margin, and adds the slack only at admission', async () => {
+    const floor = async (admission: boolean) => {
+      await reader([]).resolve(request({ admission }))
+      return vi.mocked(verifyReceiveQuote).mock.lastCall?.[0].expect.minInputExpiryFloor
+    }
+    expect(await floor(true)).toEqual({ kind: 'height', value: 1_010n + carrierAdmissionSlack('height', 30) })
+    expect(await floor(false)).toEqual({ kind: 'height', value: 1_010n })
   })
 
   it('verifies against the wallet key of the moment, not the one captured when it was built', async () => {

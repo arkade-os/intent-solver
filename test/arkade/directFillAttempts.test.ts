@@ -454,10 +454,10 @@ describe('durable direct-fill attempts', () => {
     const onError = vi.fn()
     const recovery = recoveryFor(restarted, () => parent, onError)
     await recovery.sweep()
+    expect(pins.reserved()).toEqual(new Set([`${funding[0]!.txid}:0`]))
     const key = `${input.parent.kind}:${input.parent.id}`
     expect((await restarted.read(key))?.phase).toBe('abandoned')
     expect((await restarted.read(key))?.acknowledged).toBe(false)
-    expect(pins.reserved().size).toBe(1)
     expect(onError).toHaveBeenCalledWith(key, new Error(`direct fill ${key} parent has not taken its latch back`))
     expect((await recovery.diagnostics()).attempts[0]?.error).toBe(
       `direct fill ${key} parent has not taken its latch back`,
