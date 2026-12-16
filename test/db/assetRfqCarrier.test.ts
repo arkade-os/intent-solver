@@ -355,4 +355,18 @@ describe('an asset RFQ carrier attempt', () => {
     expect(await store.bindCarrierAttempt('g', stored, { graph: 'g' })).toBe(true)
     await store.close()
   })
+
+  it('refuses a cancel that drops an own __proto__ key from the binding', async () => {
+    const store = await AssetRfqSwapStore.open(':memory:', () => 1_000)
+    await filling(store, 'h', receiver)
+    await store.prepareCarrierAttempt('h', {})
+    await store.bindCarrierAttempt('h', await attempt(store, 'h'), JSON.parse('{"__proto__":{},"graph":"g"}'))
+    await store.markCarrierAttemptSubmitting('h', await attempt(store, 'h'))
+    const sent = await attempt(store, 'h')
+    expect(Object.keys(sent.binding!)).toEqual(['__proto__', 'graph'])
+    await expect(
+      store.cancelCarrierAttempt('h', sent, { ...sent, phase: 'cancelling', binding: { graph: 'g', conflict: 'k' } }),
+    ).rejects.toThrow('only extend it')
+    await store.close()
+  })
 })

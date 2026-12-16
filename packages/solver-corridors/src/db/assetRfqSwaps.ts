@@ -829,7 +829,7 @@ export class AssetRfqSwapStore extends BaseSwapStore<AssetRfqSwapRow, AssetRfqSw
     if (!same(detachJsonObject(next.snapshot, 'snapshot'), detachJsonObject(expected.snapshot, 'snapshot'))) {
       throw new Error(`carrier attempt ${id} cannot replace its snapshot while cancelling`)
     }
-    if (Object.keys(before).some((key) => !same(after[key], before[key]))) {
+    if (Object.keys(before).some((key) => !Object.hasOwn(after, key) || !same(after[key], before[key]))) {
       throw new Error(`carrier attempt ${id} cannot rewrite its binding while cancelling, only extend it`)
     }
     return this.casCarrierAttempt(id, expected, next)
