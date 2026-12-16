@@ -51,7 +51,7 @@ import {
   completeTaxiReceiveCarrier,
   taxiReceiveCarrierObserverFor,
 } from '@arkade-os/solver-app/ops/assetRfqTaxiAdapter.js'
-import { TaxiRateLimitedError } from '@arkade-os/solver-app/ops/taxiUrlGuard.js'
+import { TaxiLookupError, TaxiRateLimitedError } from '@arkade-os/solver-app/ops/taxiUrlGuard.js'
 import type { CarrierAttempt } from '@arkade-os/solver-corridors/db/carrierAttempt.js'
 
 const seed = (n: number) => new Uint8Array(32).fill(n)
@@ -387,14 +387,16 @@ describe('the carrier fill settle', () => {
     const { store } = await submitted()
     const pins = createCarrierPinLedger()
     const unresolved = await store.listUnresolvedCarrierAttempts()
+    const reserve = vi.fn(() => () => {})
     await expect(
       restoreCarrierAttemptPins({
         attempts: async () => unresolved.records,
         quarantined: [{ id: 'unreadable', snapshot: {}, reason: 'phase unknown' }],
-        reserve: () => () => {},
+        reserve,
         pins,
       }),
     ).rejects.toThrow('unreadable')
+    expect(reserve).not.toHaveBeenCalled()
     expect(pins.heldFor('row')).toHaveLength(0)
     await store.close()
   })
@@ -1063,68 +1065,74 @@ describe('the carrier fill settle', () => {
     await store.close()
   })
 
-  it('keeps the replay token for a refusal before the POST, and spends it for a failure after one', async () => {
-    const { store, pins } = await submitted()
-    // The limiter lives inside the client's own fetch, so the client wraps it exactly like this.
-    let reply: () => Response = () => {
-      throw new TaxiRateLimitedError('taxi host is rate-limited: taxi.example')
-    }
-    let reached = 0
-    vi.stubGlobal('fetch', async () => {
-      reached += 1
-      return reply()
-    })
-    onTestFinished(() => {
-      vi.unstubAllGlobals()
-    })
-    // ONE adapter across every pass: the replay token is its state, not the caller's.
-    const reconcile = completeTaxiReceiveCarrier({} as never, {
-      taxiUrl: 'https://taxi.example',
-      policy: { isMainnet: false, allowPrivate: true },
-      store,
-      chain: { getVtxos: async () => ({ vtxos: [] }), getVirtualTxs: async () => ({ txs: [] }) } as never,
-      pins,
-      coins: async () => [],
-      reserved: () => new Set(),
-      reserve: () => () => {},
-      wallet: {} as never,
-      identity: solver,
-      operatorUrl: 'http://arkd.invalid',
-      dustSats: 330n,
-      offerHex: () => '00',
-      proceedsAddress: new ArkAddress(SERVER_KEY, solverKey, 'tark').encode(),
-      solverKeys: [me],
-      serverKey: () => SERVER_KEY,
-      now: () => 1_000,
-      unanswered: ['row'],
-    }).reconcile
-    const pass = async () =>
-      reconcile(await store.get('row')).then(
-        (outcome) => outcome,
-        (error: unknown) => error,
-      )
+  it.each([
+    ['the limiter', () => new TaxiRateLimitedError('taxi host is rate-limited: taxi.example')],
+    ['a failed pinned lookup', () => new TaxiLookupError(new Error('getaddrinfo EAI_AGAIN taxi.example'))],
+  ])(
+    'keeps the replay token for a refusal by %s before the POST, and spends it for a failure after one',
+    async (_, refusal) => {
+      const { store, pins } = await submitted()
+      // Both refuse inside the client's own fetch, so the client wraps them exactly like this.
+      let reply: () => Response = () => {
+        throw refusal()
+      }
+      let reached = 0
+      vi.stubGlobal('fetch', async () => {
+        reached += 1
+        return reply()
+      })
+      onTestFinished(() => {
+        vi.unstubAllGlobals()
+      })
+      // ONE adapter across every pass: the replay token is its state, not the caller's.
+      const reconcile = completeTaxiReceiveCarrier({} as never, {
+        taxiUrl: 'https://taxi.example',
+        policy: { isMainnet: false, allowPrivate: true },
+        store,
+        chain: { getVtxos: async () => ({ vtxos: [] }), getVirtualTxs: async () => ({ txs: [] }) } as never,
+        pins,
+        coins: async () => [],
+        reserved: () => new Set(),
+        reserve: () => () => {},
+        wallet: {} as never,
+        identity: solver,
+        operatorUrl: 'http://arkd.invalid',
+        dustSats: 330n,
+        offerHex: () => '00',
+        proceedsAddress: new ArkAddress(SERVER_KEY, solverKey, 'tark').encode(),
+        solverKeys: [me],
+        serverKey: () => SERVER_KEY,
+        now: () => 1_000,
+        unanswered: ['row'],
+      }).reconcile
+      const pass = async () =>
+        reconcile(await store.get('row')).then(
+          (outcome) => outcome,
+          (error: unknown) => error,
+        )
 
-    expect(await pass()).toBeInstanceOf(CarrierReplayUnsentError)
-    expect(reached).toBe(1)
+      expect(await pass()).toBeInstanceOf(CarrierReplayUnsentError)
+      expect(reached).toBe(1)
 
-    reply = () =>
-      new Response(
-        new ReadableStream({
-          start: (controller) => controller.error(new Error('connection reset while reading the reply')),
-        }),
-        { status: 200 },
-      )
-    const lostReply = await pass()
-    expect(lostReply).toBeInstanceOf(Error)
-    expect(lostReply).not.toBeInstanceOf(CarrierReplayUnsentError)
-    expect(reached).toBe(2)
+      reply = () =>
+        new Response(
+          new ReadableStream({
+            start: (controller) => controller.error(new Error('connection reset while reading the reply')),
+          }),
+          { status: 200 },
+        )
+      const lostReply = await pass()
+      expect(lostReply).toBeInstanceOf(Error)
+      expect(lostReply).not.toBeInstanceOf(CarrierReplayUnsentError)
+      expect(reached).toBe(2)
 
-    // The token is spent, so this pass must reach the conflict instead of posting again.
-    expect(await pass()).toEqual({ status: 'pending' })
-    expect(reached).toBe(2)
-    expect(pins.heldFor('row')).toHaveLength(1)
-    await store.close()
-  })
+      // The token is spent, so this pass must reach the conflict instead of posting again.
+      expect(await pass()).toEqual({ status: 'pending' })
+      expect(reached).toBe(2)
+      expect(pins.heldFor('row')).toHaveLength(1)
+      await store.close()
+    },
+  )
 
   it('replays a stored fill to the Taxi its row names, never the one this solver configures', async () => {
     const { store } = await submitted()

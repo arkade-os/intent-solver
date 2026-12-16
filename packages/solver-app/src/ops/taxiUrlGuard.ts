@@ -117,7 +117,7 @@ export const createPinnedTaxiFetch =
         // All of them when Node races families: connection fallback must stay inside the vetted set,
         // and it precedes the request bytes, so a POST is still written exactly once.
         (vetted) => callback(null, options.all ? [...vetted] : vetted[0]!.address, vetted[0]!.family),
-        (error: unknown) => callback(error instanceof Error ? error : new Error(String(error)), '', 4),
+        (error: unknown) => callback(new TaxiLookupError(error), '', 4),
       )
     }
     const body = target.body === null ? undefined : Buffer.from(await target.arrayBuffer())
@@ -223,6 +223,14 @@ export class TaxiRateLimitedError extends Error {
   constructor(message: string) {
     super(message)
     this.name = 'TaxiRateLimitedError'
+  }
+}
+
+/** The pinned lookup failed, so the request never connected; a response or socket error is never this. */
+export class TaxiLookupError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause })
+    this.name = 'TaxiLookupError'
   }
 }
 

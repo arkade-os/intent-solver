@@ -7,6 +7,7 @@ import {
   guardedTaxiFetch,
   normalizeTaxiUrl,
   publicTaxiAddress,
+  TaxiLookupError,
   TaxiRateLimitedError,
 } from '@arkade-os/solver-app/ops/taxiUrlGuard.js'
 
@@ -396,6 +397,15 @@ describe('the pinned Taxi fetch', () => {
     const resolve = (async () => [{ address: '10.0.0.7', family: 4 }]) as never
     const pinnedFetch = createPinnedTaxiFetch((host) => publicTaxiAddress(host, resolve))
     await expect(pinnedFetch('https://taxi.example/v1/info')).rejects.toThrow('private address')
+  })
+
+  it('types a failed lookup as one that never connected, its message kept', async () => {
+    const pinnedFetch = createPinnedTaxiFetch(async () => {
+      throw new Error('getaddrinfo EAI_AGAIN taxi.example')
+    })
+    const sent = pinnedFetch('https://taxi.example/v1/fills', { method: 'POST', body: 'signed' })
+    await expect(sent).rejects.toBeInstanceOf(TaxiLookupError)
+    await expect(sent).rejects.toThrow('getaddrinfo EAI_AGAIN taxi.example')
   })
 
   it('rejects rather than crashing when the status is above what a Response holds', async () => {
