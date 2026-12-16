@@ -201,6 +201,12 @@ describe('the Taxi quote reader', () => {
     expect(vi.mocked(verifyReceiveQuote).mock.lastCall?.[0].trustedServerKey).toEqual(rotated)
   })
 
+  it('refuses an inventory read when the key rotates after the quote was verified under it', async () => {
+    const live = vi.fn(() => hex.decode('44'.repeat(32))).mockReturnValueOnce(serverKey)
+    await expect(reader([coin(1)], [], live).available(request())).rejects.toThrow('server key rotated')
+    expect(vi.mocked(verifyReceiveQuote).mock.lastCall?.[0].trustedServerKey).toEqual(serverKey)
+  })
+
   it('skips a proportional fare outside the verifier basis-point range, so a valid fare behind it wins', async () => {
     const proportional = (bps: number) => ({
       id: `prop${bps}`,

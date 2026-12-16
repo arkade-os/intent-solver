@@ -163,6 +163,7 @@ const verifiedQuoteFor = async (
   deps: TaxiReceiveCarrierDeps,
   request: ReceiveCarrierQuoteRequest,
   minInputExpiryFloor: { kind: 'height' | 'time'; value: bigint },
+  serverKey?: Uint8Array,
 ): Promise<{ verified: VerifiedReceiveQuote; operatorKey: string }> => {
   if (!TAPROOT_PK_SCRIPT.test(request.makerPkScript)) {
     throw new Error(`carrier payout script ${request.makerPkScript} is not a taproot output`)
@@ -186,7 +187,7 @@ const verifiedQuoteFor = async (
   const verified = await verifyReceiveQuote({
     quote,
     info,
-    trustedServerKey: deps.serverKey(),
+    trustedServerKey: serverKey ?? deps.serverKey(),
     dust: deps.trust.dustSats,
     vtxoMinAmount: deps.trust.vtxoMinAmount,
     hrp: deps.trust.hrp,
@@ -306,8 +307,8 @@ export const createTaxiReceiveCarrierReader = (deps: TaxiReceiveCarrierDeps): Ta
         (admission ? slack : 0n),
     }
   }
-  const checkedQuote = async (request: ReceiveCarrierQuoteRequest) =>
-    verifiedQuoteFor(deps, request, await anchoredFloor(request.now, request.admission))
+  const checkedQuote = async (request: ReceiveCarrierQuoteRequest, serverKey?: Uint8Array) =>
+    verifiedQuoteFor(deps, request, await anchoredFloor(request.now, request.admission), serverKey)
   const quoteFor = async (request: ReceiveCarrierQuoteRequest): Promise<ReceiveCarrierQuote> =>
     carrierQuoteFrom(await checkedQuote(request))
 
@@ -316,12 +317,14 @@ export const createTaxiReceiveCarrierReader = (deps: TaxiReceiveCarrierDeps): Ta
     verified: async (request) => (await checkedQuote(request)).verified,
 
     available: async (request) => {
-      const verified = await quoteFor(request)
+      const serverKey = deps.serverKey()
+      const verified = carrierQuoteFrom(await checkedQuote(request, serverKey))
       const floor = verified.inputExpiryFloor
       const coins = await deps.coins()
       // AFTER every await above: a pin taken during one is still a pin.
       const reserved = deps.reserved()
-      const serverKey = deps.serverKey()
+      if (hex.encode(deps.serverKey()) !== hex.encode(serverKey))
+        throw new Error('the server key rotated while the carrier quote and its inventory were read')
       const dust = Number(deps.trust.dustSats)
       const inventory = new Map<AssetLeg, bigint>([[null, 0n]])
       for (const coin of coins) {
