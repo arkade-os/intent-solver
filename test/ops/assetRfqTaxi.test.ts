@@ -57,19 +57,23 @@ const reader = (
   live: () => Uint8Array = () => serverKey,
   assetRules: unknown[] = [],
   budgets: (string | undefined)[] = [],
+  tipAt: (quoteServed: boolean) => number = () => 1_000,
+  read = { served: false },
 ) =>
   createTaxiReceiveCarrierReader({
     clientFor: (_url, budget) => {
       budgets.push(budget)
       return {
         info: async () => ({ operatorKey: OPERATOR, assetRules }) as never,
-        getReceiveQuote: async (quoteId: string) =>
-          ({
+        getReceiveQuote: async (quoteId: string) => {
+          read.served = true
+          return {
             quoteId,
             state: 'quoted',
             inputExpiryFloor: { kind: 'height', value: '1500' },
             receiverFare: { currency: 'sats', units: '100' },
-          }) as never,
+          } as never
+        },
         submitFill: vi.fn(),
       }
     },
@@ -86,7 +90,7 @@ const reader = (
     solverKeys: [hex.encode(solverKey)],
     serverKey: live,
     quoteValiditySeconds: 30,
-    tipHeight: async () => 1_000,
+    tipHeight: async () => tipAt(read.served),
   })
 
 const request = (over: Record<string, unknown> = {}) => ({
@@ -190,6 +194,14 @@ describe('the Taxi quote reader', () => {
     }
     expect(await floor(true)).toEqual({ kind: 'height', value: 1_018n })
     expect(await floor(false)).toEqual({ kind: 'height', value: 1_010n })
+  })
+
+  it('anchors the floor on the tip after the Taxi answers, so a block mined meanwhile raises it', async () => {
+    await reader([], [], () => serverKey, [], [], (served) => (served ? 1_001 : 1_000)).resolve(
+      request({ admission: false }),
+    )
+    const expectations = vi.mocked(verifyReceiveQuote).mock.lastCall?.[0].expect
+    expect(expectations?.minInputExpiryFloor).toEqual({ kind: 'height', value: 1_011n })
   })
 
   it('verifies against the wallet key of the moment, not the one captured when it was built', async () => {

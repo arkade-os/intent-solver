@@ -162,7 +162,7 @@ const receiverFareId = (
 const verifiedQuoteFor = async (
   deps: TaxiReceiveCarrierDeps,
   request: ReceiveCarrierQuoteRequest,
-  minInputExpiryFloor: { kind: 'height' | 'time'; value: bigint },
+  anchorFloor: () => Promise<{ kind: 'height' | 'time'; value: bigint }>,
   serverKey?: Uint8Array,
 ): Promise<{ verified: VerifiedReceiveQuote; operatorKey: string }> => {
   if (!TAPROOT_PK_SCRIPT.test(request.makerPkScript)) {
@@ -183,6 +183,8 @@ const verifiedQuoteFor = async (
   if (request.taxi && operatorKey !== request.taxi.operatorKey.toLowerCase()) {
     throw new Error('carrier quote operator key differs from the one the request named')
   }
+  // After the Taxi answers: a block mined during its round trip must still raise the floor.
+  const minInputExpiryFloor = await anchorFloor()
   const floor = locktimeOf(quote.inputExpiryFloor, 'inputExpiryFloor')
   const verified = await verifyReceiveQuote({
     quote,
@@ -308,7 +310,7 @@ export const createTaxiReceiveCarrierReader = (deps: TaxiReceiveCarrierDeps): Ta
     }
   }
   const checkedQuote = async (request: ReceiveCarrierQuoteRequest, serverKey?: Uint8Array) =>
-    verifiedQuoteFor(deps, request, await anchoredFloor(request.now, request.admission), serverKey)
+    verifiedQuoteFor(deps, request, () => anchoredFloor(request.now, request.admission), serverKey)
   const quoteFor = async (request: ReceiveCarrierQuoteRequest): Promise<ReceiveCarrierQuote> =>
     carrierQuoteFrom(await checkedQuote(request))
 
