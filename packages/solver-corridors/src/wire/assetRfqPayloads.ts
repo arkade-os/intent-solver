@@ -155,7 +155,7 @@ export const assetRfqPairFor = (from: AssetLeg, to: AssetLeg): string =>
 export const assetRfqQuotePayload = (
   row: AssetRfqSwapRow,
   rfqId: string,
-  carrierSats = 0n,
+  carrierSats: bigint,
 ): Record<string, unknown> => ({
   v: 1,
   type: 'rfq_quote',

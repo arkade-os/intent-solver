@@ -2297,9 +2297,11 @@ describe('the wallet funding window on a carrier quote', () => {
     if (!outcome.accepted) throw new Error(`expected a quote, got ${outcome.reason}`)
     expect(outcome.swap.carrierTerms).toMatchObject({ mode: 'purchase', expiresAt: 1_090 })
     expect(outcome.swap.validUntil).toBe(1_090)
-    const wire = assetRfqQuotePayload(outcome.swap, RFQ_ID)
+    const wire = assetRfqQuotePayload(outcome.swap, RFQ_ID, outcome.carrierSats)
     expect(() => clientAcceptsTtl(wire, 30)).not.toThrow()
     expect(walletDeadline(wire) - 1_000).toBe(60)
+    // swap 0.1.23 refuses a purchase whose top-level carrier_sats differs from the echo.
+    expect(wire.carrier_sats).toBe((wire.profile as { carrier: { physical_sats: string } }).carrier.physical_sats)
   })
 
   it('gives a recycle_receiver carrier the same window when the Taxi quote outlives it', async () => {
@@ -2309,7 +2311,7 @@ describe('the wallet funding window on a carrier quote', () => {
     )
     if (!outcome.accepted) throw new Error(`expected a quote, got ${outcome.reason}`)
     expect(outcome.swap.validUntil).toBe(1_090)
-    const wire = assetRfqQuotePayload(outcome.swap, RFQ_ID)
+    const wire = assetRfqQuotePayload(outcome.swap, RFQ_ID, outcome.carrierSats)
     expect(() => clientAcceptsTtl(wire, 30)).not.toThrow()
     // 1_180 is the receiver's own Taxi quote expiry, swap's third `min` term.
     expect(walletDeadline(wire, 1_180) - 1_000).toBe(60)
@@ -2332,7 +2334,7 @@ describe('the wallet funding window on a carrier quote', () => {
     )
     if (!outcome.accepted) throw new Error(`expected a quote, got ${outcome.reason}`)
     expect(outcome.swap.validUntil).toBe(1_090)
-    expect(walletDeadline(assetRfqQuotePayload(outcome.swap, RFQ_ID), 1_120) - 1_000).toBe(60)
+    expect(walletDeadline(assetRfqQuotePayload(outcome.swap, RFQ_ID, outcome.carrierSats), 1_120) - 1_000).toBe(60)
   })
 
   it('refuses nothing and adds no margin to a plain quote', async () => {
@@ -2341,6 +2343,6 @@ describe('the wallet funding window on a carrier quote', () => {
     if (!outcome.accepted) throw new Error('expected a quote')
     expect(outcome.swap.validUntil).toBe(1_030)
     expect(outcome.swap.carrierTerms).toBeNull()
-    expect(walletDeadline(assetRfqQuotePayload(outcome.swap, RFQ_ID)) - 1_000).toBe(30)
+    expect(walletDeadline(assetRfqQuotePayload(outcome.swap, RFQ_ID, outcome.carrierSats)) - 1_000).toBe(30)
   })
 })

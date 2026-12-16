@@ -182,7 +182,7 @@ const row = (over: Partial<AssetRfqSwapRow> = {}): AssetRfqSwapRow => ({
 
 describe('assetRfqQuotePayload', () => {
   it('resolves both amounts as canonical decimal strings', () => {
-    const quote = assetRfqQuotePayload(row(), RFQ_ID)
+    const quote = assetRfqQuotePayload(row(), RFQ_ID, 0n)
     expect(quote).toMatchObject({
       v: 1,
       type: 'rfq_quote',
@@ -202,14 +202,14 @@ describe('assetRfqQuotePayload', () => {
    * describing nothing.
    */
   it('carries no refund_locktime, because this class has no timelock at all', () => {
-    expect(assetRfqQuotePayload(row(), RFQ_ID)).not.toHaveProperty('refund_locktime')
+    expect(assetRfqQuotePayload(row(), RFQ_ID, 0n)).not.toHaveProperty('refund_locktime')
   })
 
   it('publishes the offer address and script as the compare-only derivation', () => {
     // § 6: any contract identifier the solver sends is compare-only. The client
     // derives the same covenant from the quote's own amounts plus its own two
     // profile fields, and funds only its own derivation.
-    const quote = assetRfqQuotePayload(row(), RFQ_ID) as { profile: Record<string, unknown> }
+    const quote = assetRfqQuotePayload(row(), RFQ_ID, 0n) as { profile: Record<string, unknown> }
     expect(quote.profile).toMatchObject({
       offer_address: 'ark1qoffer',
       offer_pk_script: `5120${'d'.repeat(64)}`,
@@ -217,7 +217,7 @@ describe('assetRfqQuotePayload', () => {
   })
 
   it('echoes the pair it was quoted on', () => {
-    expect(assetRfqQuotePayload(row(), RFQ_ID)).toMatchObject({ pair: `arkade:BTC->arkade:${ASSET_A}` })
+    expect(assetRfqQuotePayload(row(), RFQ_ID, 0n)).toMatchObject({ pair: `arkade:BTC->arkade:${ASSET_A}` })
   })
 
   it('echoes a carrier as decimal strings, expiring no later than the quote', () => {
@@ -233,7 +233,7 @@ describe('assetRfqQuotePayload', () => {
       taxiUrl: 'https://taxi.example',
       taxiKey: XONLY,
     }
-    const quote = assetRfqQuotePayload(row({ carrierTerms: terms }), RFQ_ID) as { profile: Record<string, unknown> }
+    const quote = assetRfqQuotePayload(row({ carrierTerms: terms }), RFQ_ID, 0n) as { profile: Record<string, unknown> }
     expect(quote.profile.carrier).toEqual({
       mode: 'recycle_receiver',
       quote_id: 'q-1',
@@ -261,14 +261,14 @@ describe('assetRfqQuotePayload', () => {
       taxiUrl: 'https://taxi.example',
       taxiKey: XONLY,
     }
-    const quote = assetRfqQuotePayload(row({ carrierTerms: terms }), RFQ_ID) as {
+    const quote = assetRfqQuotePayload(row({ carrierTerms: terms }), RFQ_ID, 0n) as {
       profile: { carrier: { expires_at: number } }
     }
     expect(quote.profile.carrier.expires_at).toBe(1_500)
   })
 
   it('carries no carrier on a legacy quote, so its profile is unchanged', () => {
-    const quote = assetRfqQuotePayload(row(), RFQ_ID) as { profile: Record<string, unknown> }
+    const quote = assetRfqQuotePayload(row(), RFQ_ID, 0n) as { profile: Record<string, unknown> }
     expect(Object.keys(quote.profile)).toEqual(['offer_address', 'offer_pk_script'])
   })
 })
