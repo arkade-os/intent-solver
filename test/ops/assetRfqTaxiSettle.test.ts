@@ -297,9 +297,13 @@ describe('the carrier fill settle', () => {
     expect(submitFill).toHaveBeenCalledOnce()
     expect(submitFill.mock.calls[0]![0]).toMatchObject({
       operationId: 'row',
+      quoteId: 'q-1',
       arkTx: graph.ark_tx,
       checkpoints: graph.checkpoints,
       taxiInputIndexes: [2],
+      covenantOutputIndex: 0,
+      assetUnits: 100n,
+      validUntil: bound.binding!.expires_at,
     })
     await store.close()
   })
