@@ -491,7 +491,7 @@ describe('createServices — the Taxi receive carrier', () => {
       'payoutFundingRegistration',
       'rail',
     ]
-    const closers = ['onchainStore', 'receiveStore', 'offerStore', 'assetRfqStore', 'adminStore', 'arkade']
+    const closers = ['onchainStore', 'receiveStore', 'offerStore', 'adminStore', 'arkade']
     const close = runInNewContext(`${compiled}; close`, {
       ...Object.fromEntries(absent.map((name) => [name, undefined])),
       ...Object.fromEntries(closers.map((name) => [name, { close: () => {} }])),
@@ -500,6 +500,7 @@ describe('createServices — the Taxi receive carrier', () => {
       clearInterval: () => {},
       log: (...args: unknown[]) => void started.push(args.join(' ')),
       assetRfqService: { stop: record('assetRfqService', held) },
+      assetRfqStore: { close: record('assetRfqStore') },
       notifier: { flush: record('notifier') },
       store: { close: record('store') },
     }) as () => Promise<void>
@@ -508,6 +509,6 @@ describe('createServices — the Taxi receive carrier', () => {
     expect(started).toEqual(['assetRfqService'])
     release()
     await closing
-    expect(started).toEqual(['assetRfqService', 'notifier', 'store'])
+    expect(started).toEqual(['assetRfqService', 'notifier', 'store', 'assetRfqStore'])
   })
 })
