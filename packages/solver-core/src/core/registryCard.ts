@@ -21,7 +21,7 @@ import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js'
 import { ASSET_ID_HEX, ASSET_ID_HEX_LENGTH, ASSETS } from './marketKey.js'
 import { isSwapNetwork } from './networks.js'
 import { defaultPricePath } from './priceFeed.js'
-import { feedCredential, type AssetMarketPricingView } from './assetMarketConfig.js'
+import { assetMarketFeedFor, feedCredential, type AssetMarketPricingView } from './assetMarketConfig.js'
 import { payoutSatsFor, type Corridor, type Fee } from './corridorPolicy.js'
 import type { Limits } from './limits.js'
 import type { SwapNetwork } from './networks.js'
@@ -102,6 +102,8 @@ export interface AssetCardMarket {
   feedUrl: string
   /** RFC 6901 pointer, ALREADY resolved: `''` reads as the whole document to a client. */
   pricePath: string
+  /** Set by `assetCardMarkets` when the open directions need different feeds. */
+  feedConflict?: boolean
   feeBps: number
   sellBaseFeeBps?: number
   buyBaseFeeBps?: number
@@ -265,6 +267,11 @@ const assetMarketEntry = (
   if (feedCredential(market.feedUrl)) {
     throw new Error(`${pair} price_feed carries a credential, which cannot be published in a solver card`)
   }
+  if (market.feedConflict) {
+    throw new Error(
+      `${pair} prices its open directions from different feeds; the card's single price_feed cannot state both`,
+    )
+  }
   if (!market.pricePath) {
     throw new Error(`${pair} price_path must be resolved before publishing; "" reads as the whole feed document`)
   }
@@ -338,25 +345,35 @@ export const assetCardMarkets = (
   // A zeroed pair is UNSET, not a bound: `config.ts` leaves both at 0n when
   // OFFER_MARKETS names nothing — "zeroes here are unread, not permissive".
   const fallback = inherited.max === 0n ? undefined : inherited
-  return markets.map((market) => ({
-    base: market.base,
-    quote: market.quote,
-    baseDecimals: market.baseDecimals,
-    quoteDecimals: market.quoteDecimals,
-    symbol: market.symbol,
-    feedUrl: market.feedUrl,
-    // `?? ''` cannot be reached by a stored market: `validateAssetMarket`
-    // refuses an empty path its feed url cannot supply one for.
-    pricePath: market.pricePath || (defaultPricePath(market.feedUrl) ?? ''),
-    feeBps: market.feeBps,
-    sellBaseFeeBps: market.sellBaseFeeBps,
-    buyBaseFeeBps: market.buyBaseFeeBps,
-    sellBaseFeeFlat: market.sellBaseFeeFlat,
-    buyBaseFeeFlat: market.buyBaseFeeFlat,
-    // Blank inherits where it can and otherwise stays blank; neither is unserved.
-    sellBase: market.sellBase ?? fallback,
-    buyBase: market.buyBase ?? fallback,
-  }))
+  return markets.map((market) => {
+    const sellBase = market.sellBase ?? fallback
+    const buyBase = market.buyBase ?? fallback
+    const openSell = sellBase !== undefined && sellBase.max > 0n
+    const openBuy = buyBase !== undefined && buyBase.max > 0n
+    const sellFeed = assetMarketFeedFor(market, 'sell_base')
+    const buyFeed = assetMarketFeedFor(market, 'buy_base')
+    const feed = openSell && !openBuy ? sellFeed : openBuy && !openSell ? buyFeed : sellFeed
+    const feedConflict =
+      openSell && openBuy && (sellFeed.feedUrl !== buyFeed.feedUrl || sellFeed.pricePath !== buyFeed.pricePath)
+    return {
+      base: market.base,
+      quote: market.quote,
+      baseDecimals: market.baseDecimals,
+      quoteDecimals: market.quoteDecimals,
+      symbol: market.symbol,
+      feedUrl: feed.feedUrl,
+      pricePath: feed.pricePath,
+      ...(feedConflict ? { feedConflict: true } : {}),
+      feeBps: market.feeBps,
+      sellBaseFeeBps: market.sellBaseFeeBps,
+      buyBaseFeeBps: market.buyBaseFeeBps,
+      sellBaseFeeFlat: market.sellBaseFeeFlat,
+      buyBaseFeeFlat: market.buyBaseFeeFlat,
+      // Blank inherits where it can and otherwise stays blank; neither is unserved.
+      sellBase,
+      buyBase,
+    }
+  })
 }
 
 /** Full legs, not the 8-char ticker slice, which two markets can share. */

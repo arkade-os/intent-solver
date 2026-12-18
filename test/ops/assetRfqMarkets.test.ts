@@ -204,6 +204,27 @@ describe('assetRfqMarketsFrom', () => {
     })
   })
 
+  it('carries optional directional feeds through without adding absent ones', () => {
+    const [market] = assetRfqMarketsFrom(
+      [
+        view({
+          sellBaseFeedUrl: 'https://feed.test/sell',
+          sellBasePricePath: '/sell',
+          buyBaseFeedUrl: 'https://feed.test/buy',
+          buyBasePricePath: '/buy',
+        }),
+      ],
+      CARRIER,
+    )
+    expect(market).toMatchObject({
+      sellBaseFeedUrl: 'https://feed.test/sell',
+      sellBasePricePath: '/sell',
+      buyBaseFeedUrl: 'https://feed.test/buy',
+      buyBasePricePath: '/buy',
+    })
+    expect('sellBaseFeedUrl' in assetRfqMarketsFrom([view()], CARRIER)[0]!).toBe(false)
+  })
+
   it('produces the pair the corridor will be registered under', () => {
     const [market] = assetRfqMarketsFrom([view()], CARRIER)
     expect(assetRfqDescriptor(market!, 'sell_base').pair).toBe(`arkade:BTC->arkade:${USDA}`)

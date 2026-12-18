@@ -138,6 +138,10 @@ export const assetRfqMarketsFrom = (
         buyBase,
         feedUrl: market.feedUrl,
         pricePath: market.pricePath,
+        ...(market.sellBaseFeedUrl === undefined ? {} : { sellBaseFeedUrl: market.sellBaseFeedUrl }),
+        ...(market.sellBasePricePath === undefined ? {} : { sellBasePricePath: market.sellBasePricePath }),
+        ...(market.buyBaseFeedUrl === undefined ? {} : { buyBaseFeedUrl: market.buyBaseFeedUrl }),
+        ...(market.buyBasePricePath === undefined ? {} : { buyBasePricePath: market.buyBasePricePath }),
         carrierSats: market.base === null || market.quote === null ? carrierSatsFor(market.carrierMode, carrier) : 0n,
       },
     ]

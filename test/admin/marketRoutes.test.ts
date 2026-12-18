@@ -89,7 +89,7 @@ const build = async (
   } = {},
 ) => {
   const adminStore = await AdminStore.open(':memory:', () => 1_000_000)
-  const fetchPrice = vi.fn(async () => {
+  const fetchPrice = vi.fn(async (_url: string, _path: string) => {
     if (opts.feedFails) throw new Error('HTTP 503 Service Unavailable')
     return priceFrom('100000')
   })
@@ -338,6 +338,37 @@ describe('the feed probe', () => {
     expect((await response.json()) as { error: string }).toMatchObject({ error: 'feed_unreadable' })
     // Otherwise the console would list a pair this solver advertises and never
     // fills, discovered days later by its absence.
+    expect(await adminStore.listMarkets()).toEqual([])
+    await adminStore.close()
+  })
+
+  it('probes each directional feed once and round-trips the overrides', async () => {
+    const { app, adminStore, fetchPrice } = await build()
+    const directional = {
+      sellBaseFeedUrl: 'https://feed.test/sell',
+      sellBasePricePath: '/sell',
+      buyBaseFeedUrl: 'https://feed.test/buy',
+      buyBasePricePath: '/buy',
+    }
+    const response = await put(app, body(directional))
+    expect(response.status).toBe(200)
+    expect(fetchPrice.mock.calls).toEqual([
+      ['https://feed.test/sell', '/sell'],
+      ['https://feed.test/buy', '/buy'],
+    ])
+    expect((await list(app)).markets[0]).toMatchObject(directional)
+    await adminStore.close()
+  })
+
+  it('refuses the write when a directional feed cannot be read', async () => {
+    const { app, adminStore, fetchPrice } = await build()
+    fetchPrice.mockImplementation(async (url: string) => {
+      if (url === 'https://feed.test/buy') throw new Error('HTTP 503')
+      return priceFrom('100000')
+    })
+    const response = await put(app, body({ buyBaseFeedUrl: 'https://feed.test/buy', buyBasePricePath: '/buy' }))
+    expect(response.status).toBe(400)
+    expect((await response.json()) as { error: string }).toMatchObject({ error: 'feed_unreadable' })
     expect(await adminStore.listMarkets()).toEqual([])
     await adminStore.close()
   })

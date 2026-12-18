@@ -652,6 +652,50 @@ describe('a bound with nothing to inherit', () => {
     expect(asset.solver_fee).toEqual({ base: { bps: 10 }, quote: { bps: 900 } })
   })
 
+  it('uses the feed of the only open direction on the card', () => {
+    const markets = assetCardMarkets(
+      [
+        view({
+          sellBase: { min: 1n, max: 10n },
+          buyBase: { min: 0n, max: 0n },
+          sellBaseFeedUrl: 'https://feed.test/sell',
+          sellBasePricePath: '/sell',
+          buyBaseFeedUrl: 'https://feed.test/buy',
+          buyBasePricePath: '/buy',
+        }),
+      ],
+      { min: 0n, max: 0n },
+    )
+    expect(markets[0]).toMatchObject({
+      feedUrl: 'https://feed.test/sell',
+      pricePath: '/sell',
+    })
+    expect(markets[0]!.feedConflict).toBeUndefined()
+    const asset = buildSolverCard(inputs({ assetMarkets: markets })).markets[1]!
+    expect(asset.price_feed).toBe('https://feed.test/sell')
+    expect(asset.price_feed_schema).toEqual({ type: 'json', price_path: '/sell' })
+  })
+
+  it('keeps a market with two different open-direction feeds out of the single-feed card', () => {
+    const markets = assetCardMarkets(
+      [
+        view({
+          sellBase: { min: 1n, max: 10n },
+          buyBase: { min: 1n, max: 10n },
+          sellBaseFeedUrl: 'https://feed.test/sell',
+          sellBasePricePath: '/sell',
+          buyBaseFeedUrl: 'https://feed.test/buy',
+          buyBasePricePath: '/buy',
+        }),
+      ],
+      { min: 0n, max: 0n },
+    )
+    expect(markets[0]!.feedConflict).toBe(true)
+    const { publishable, omitted } = publishableAssetMarkets(markets, 'mutinynet')
+    expect(publishable).toEqual([])
+    expect(omitted[0]).toMatch(/different feeds/)
+  })
+
   it('names the asset of a BTC market by its symbol, and neither leg of a two-asset market', () => {
     const markets = assetCardMarkets(
       [view({ symbol: 'DEPIX' }), view({ base: OTHER_ASSET, baseDecimals: 6, symbol: 'PAIR' })],

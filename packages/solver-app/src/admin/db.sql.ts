@@ -75,6 +75,10 @@ CREATE TABLE IF NOT EXISTS admin_market (
   quote_decimals  INTEGER NOT NULL,
   feed_url        TEXT NOT NULL,
   price_path      TEXT NOT NULL,
+  sell_base_feed_url TEXT,
+  sell_base_price_path TEXT,
+  buy_base_feed_url TEXT,
+  buy_base_price_path TEXT,
   tolerance_bps   INTEGER NOT NULL,
   fee_bps         INTEGER NOT NULL,
   sell_base_fee_flat TEXT NOT NULL DEFAULT '0',
@@ -151,6 +155,10 @@ export const MIGRATIONS: ReadonlyArray<readonly [string, ReadonlyArray<readonly 
       ['buy_base_fee_flat', "TEXT NOT NULL DEFAULT '0'"],
       ['sell_base_fee_bps', 'INTEGER'],
       ['buy_base_fee_bps', 'INTEGER'],
+      ['sell_base_feed_url', 'TEXT'],
+      ['sell_base_price_path', 'TEXT'],
+      ['buy_base_feed_url', 'TEXT'],
+      ['buy_base_price_path', 'TEXT'],
       ['symbol', 'TEXT'],
       // What a row an OLDER binary inserted means on roll-forward: offers have
       // always needed declaring, RFQ has always served any enabled one-leg row.
@@ -202,13 +210,16 @@ export const marketByKey = 'SELECT * FROM admin_market WHERE market_key = ?'
 
 export const upsertMarket =
   'INSERT INTO admin_market (market_key, base, quote, base_decimals, quote_decimals, feed_url, price_path, ' +
+  'sell_base_feed_url, sell_base_price_path, buy_base_feed_url, buy_base_price_path, ' +
   'tolerance_bps, fee_bps, sell_base_fee_flat, buy_base_fee_flat, sell_base_fee_bps, buy_base_fee_bps, ' +
   'sell_base_min, sell_base_max, buy_base_min, buy_base_max, enabled, symbol, serves_offer, serves_rfq, ' +
   'rfq_sell_base, rfq_buy_base, carrier_mode, created_at, updated_at) ' +
-  'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ' +
+  'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ' +
   'ON CONFLICT(market_key) DO UPDATE SET base = excluded.base, quote = excluded.quote, ' +
   'base_decimals = excluded.base_decimals, quote_decimals = excluded.quote_decimals, ' +
   'feed_url = excluded.feed_url, price_path = excluded.price_path, ' +
+  'sell_base_feed_url = excluded.sell_base_feed_url, sell_base_price_path = excluded.sell_base_price_path, ' +
+  'buy_base_feed_url = excluded.buy_base_feed_url, buy_base_price_path = excluded.buy_base_price_path, ' +
   'tolerance_bps = excluded.tolerance_bps, fee_bps = excluded.fee_bps, ' +
   'sell_base_fee_flat = excluded.sell_base_fee_flat, buy_base_fee_flat = excluded.buy_base_fee_flat, ' +
   'sell_base_fee_bps = excluded.sell_base_fee_bps, buy_base_fee_bps = excluded.buy_base_fee_bps, ' +

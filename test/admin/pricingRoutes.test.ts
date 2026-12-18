@@ -52,7 +52,7 @@ const everyCorridor = <T>(value: () => T) => Object.fromEntries(CORRIDOR_KEYS.ma
 
 const build = async (over: Record<string, unknown> = {}) => {
   const adminStore = await AdminStore.open(':memory:', () => 1_000_000)
-  const fetchPrice = vi.fn(async () => priceFrom('100000'))
+  const fetchPrice = vi.fn(async (_url: string, _path: string) => priceFrom('100000'))
   const services = {
     config: {
       corridorFees: everyCorridor(() => ({ bps: 0, flatSats: 0 })),
@@ -132,6 +132,50 @@ describe('POST /api/pricing/preview — asset markets', () => {
     expect((body.samples as unknown[]).length).toBeGreaterThan(2)
     // The save's probe primed the cache; the preview must add no request.
     expect(fetchPrice).not.toHaveBeenCalled()
+    await adminStore.close()
+  })
+
+  it('prices each direction against its own feed, primed by the save probe', async () => {
+    const { app, adminStore, fetchPrice } = await build()
+    fetchPrice.mockImplementation(async (url: string) => priceFrom(url.endsWith('/sell') ? '101000' : '99000'))
+    const market = marketBody({
+      sellBaseFeedUrl: 'https://feed.test/sell',
+      sellBasePricePath: '/sell',
+      buyBaseFeedUrl: 'https://feed.test/buy',
+      buyBasePricePath: '/buy',
+    })
+    expect((await save(app, market)).ok).toBe(true)
+    fetchPrice.mockClear()
+    const sell = await preview(app, {
+      target: 'market',
+      market,
+      direction: 'sell_base',
+      side: 'from',
+      amount: '100000000',
+    })
+    const buy = await preview(app, {
+      target: 'market',
+      market,
+      direction: 'buy_base',
+      side: 'from',
+      amount: '100000000',
+    })
+    expect(sell.body.feed).toMatchObject({ state: 'resolved', mantissa: '101000', scale: 0 })
+    expect(buy.body.feed).toMatchObject({ state: 'resolved', mantissa: '99000', scale: 0 })
+    expect(fetchPrice).not.toHaveBeenCalled()
+    await adminStore.close()
+  })
+
+  it('names a bad directional feed field in the preview refusal', async () => {
+    const { app, adminStore } = await build()
+    const { body } = await preview(app, {
+      target: 'market',
+      market: marketBody({ sellBasePricePath: 'sell' }),
+      direction: 'sell_base',
+      side: 'from',
+      readDraftFeed: true,
+    })
+    expect(body.invalid).toMatchObject([{ key: 'sellBasePricePath' }])
     await adminStore.close()
   })
 

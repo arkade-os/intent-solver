@@ -330,6 +330,28 @@ describe('markets in the export', () => {
     )
   })
 
+  it('writes directional feeds, redacting credentials in either URL', () => {
+    const market = brlt({
+      sellBaseFeedUrl: 'https://feed.example/sell?apikey=secret-sell-key',
+      sellBasePricePath: '/sell',
+      buyBaseFeedUrl: 'https://feed.example/buy?ids=bitcoin&vs=brl',
+      buyBasePricePath: '/buy',
+    })
+    expect(load({ ...base(), markets: [assetMarketJson(market)] }).documentMarkets[0]).toMatchObject({
+      sellBaseFeedUrl: market.sellBaseFeedUrl,
+      sellBasePricePath: '/sell',
+      buyBaseFeedUrl: market.buyBaseFeedUrl,
+      buyBasePricePath: '/buy',
+    })
+    const { document } = exportDocument(load(base()), {}, [market])
+    expect((document as { markets: unknown[] }).markets).toEqual([
+      {
+        ...assetMarketJson(market),
+        sellBaseFeedUrl: '<MARKETS_0_SELL_BASE_FEED_URL>',
+      },
+    ])
+  })
+
   it.each([
     'https://feed.example/x?apikey=secret-omit-key',
     'https://user:secret"omit-key@feed.example/x',
@@ -337,6 +359,17 @@ describe('markets in the export', () => {
     '  https://feed.example/x?apikey=secret-omit-key  ',
   ])('names a market it leaves out without quoting a credential its feed carries: %s', (feedUrl) => {
     const { consoleOnly } = exportDocument(load(base()), {}, [{ ...brlt({ pricePath: '' }), feedUrl }])
+    expect(consoleOnly[0]?.reason).toContain('<feed URL>')
+    expect(JSON.stringify(consoleOnly)).not.toContain('omit-key')
+  })
+
+  it('leaves out a market with a bad directional feed without quoting its credential', () => {
+    const { consoleOnly } = exportDocument(load(base()), {}, [
+      brlt({
+        sellBaseFeedUrl: 'https://feed.example:port/x?apikey=secret-omit-key',
+        sellBasePricePath: '/sell',
+      }),
+    ])
     expect(consoleOnly[0]?.reason).toContain('<feed URL>')
     expect(JSON.stringify(consoleOnly)).not.toContain('omit-key')
   })
@@ -349,6 +382,28 @@ describe('markets in the export', () => {
     const refusal = (() => {
       try {
         load({ ...base(), markets: [{ ...assetMarketJson(brlt()), feedUrl }] })
+      } catch (error) {
+        return String(error)
+      }
+      return 'loaded'
+    })()
+    expect(refusal).toMatch(/markets\[0\]: .*<feed URL>/)
+    expect(refusal).not.toContain('load-key')
+  })
+
+  it('refuses a document market without quoting a credential in a directional feed', () => {
+    const refusal = (() => {
+      try {
+        load({
+          ...base(),
+          markets: [
+            {
+              ...assetMarketJson(brlt()),
+              buyBaseFeedUrl: 'https://feed.example:port/price?apikey=secret-load-key',
+              buyBasePricePath: '/buy',
+            },
+          ],
+        })
       } catch (error) {
         return String(error)
       }

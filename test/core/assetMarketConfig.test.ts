@@ -11,8 +11,12 @@
  */
 import { describe, it, expect } from 'vitest'
 import {
+  assetMarketFeedFor,
+  assetMarketFrom,
+  assetMarketJson,
   assetMarketKey,
   assetMarketPolicy,
+  sharedAssetFeed,
   validateAssetMarket,
   DEFAULT_SERVING,
   type AssetMarketConfig,
@@ -192,6 +196,134 @@ describe('the feed', () => {
     expect(() =>
       validateAssetMarket(market({ feedUrl: 'https://api.binance.test/ticker?symbol=BTCUSDT', pricePath: '' })),
     ).not.toThrow()
+  })
+})
+
+describe('directional feeds', () => {
+  const shared = {
+    feedUrl: 'https://feed.test/shared',
+    pricePath: '/shared',
+  }
+
+  it('inherits the shared feed for both directions when neither override is set', () => {
+    const configured = market(shared)
+    expect(assetMarketFeedFor(configured, 'sell_base')).toEqual({
+      feedUrl: shared.feedUrl,
+      pricePath: '/shared',
+      derivedPath: false,
+    })
+    expect(assetMarketFeedFor(configured, 'buy_base')).toEqual(assetMarketFeedFor(configured, 'sell_base'))
+    expect(sharedAssetFeed(configured)).toEqual(assetMarketFeedFor(configured, 'sell_base'))
+  })
+
+  it('uses each direction override with its own URL and JSON pointer', () => {
+    const configured = market({
+      ...shared,
+      sellBaseFeedUrl: 'https://feed.test/sell',
+      sellBasePricePath: '/sell',
+      buyBaseFeedUrl: 'https://feed.test/buy',
+      buyBasePricePath: '/buy',
+    })
+    expect(assetMarketFeedFor(configured, 'sell_base')).toEqual({
+      feedUrl: 'https://feed.test/sell',
+      pricePath: '/sell',
+      derivedPath: false,
+    })
+    expect(assetMarketFeedFor(configured, 'buy_base')).toEqual({
+      feedUrl: 'https://feed.test/buy',
+      pricePath: '/buy',
+      derivedPath: false,
+    })
+  })
+
+  it('derives a path from a directional URL rather than inheriting the shared pointer', () => {
+    const sell = assetMarketFeedFor(
+      market({
+        feedUrl: 'https://feed.test/shared',
+        pricePath: '/different',
+        sellBaseFeedUrl: 'https://api.binance.test/ticker?symbol=BTCUSDT',
+      }),
+      'sell_base',
+    )
+    expect(sell).toEqual({
+      feedUrl: 'https://api.binance.test/ticker?symbol=BTCUSDT',
+      pricePath: '/price',
+      derivedPath: true,
+    })
+  })
+
+  it('lets a directional pointer override the shared pointer while keeping the shared URL', () => {
+    expect(assetMarketFeedFor(market({ ...shared, buyBasePricePath: '/buy' }), 'buy_base')).toEqual({
+      feedUrl: shared.feedUrl,
+      pricePath: '/buy',
+      derivedPath: false,
+    })
+  })
+
+  it('carries overrides through the market policy for the offer and RFQ paths', () => {
+    const { pricing } = assetMarketPolicy([
+      market({
+        ...shared,
+        sellBaseFeedUrl: 'https://feed.test/sell',
+        sellBasePricePath: '/sell',
+        buyBaseFeedUrl: 'https://feed.test/buy',
+        buyBasePricePath: '/buy',
+      }),
+    ])
+    expect(pricing[0]).toMatchObject({
+      sellBaseFeedUrl: 'https://feed.test/sell',
+      sellBasePricePath: '/sell',
+      buyBaseFeedUrl: 'https://feed.test/buy',
+    })
+  })
+
+  it('names the directional field in validation errors', () => {
+    expect(() => validateAssetMarket(market({ ...shared, sellBaseFeedUrl: 'ftp://feed.test/sell' }))).toThrow(
+      /sellBaseFeedUrl must be http or https/,
+    )
+    expect(() => validateAssetMarket(market({ ...shared, sellBasePricePath: 'sell' }))).toThrow(
+      /sellBasePricePath must be a JSON pointer/,
+    )
+    expect(() => validateAssetMarket(market({ ...shared, buyBaseFeedUrl: 'https://unknown.test/x' }))).toThrow(
+      /buyBasePricePath is required/,
+    )
+    expect(() => validateAssetMarket(market({ ...shared, buyBaseFeedUrl: 'http://127.0.0.1/price' }))).toThrow(
+      /buyBaseFeedUrl.*private, loopback or link-local/,
+    )
+  })
+
+  it('allows a stored directional feed on a private host at startup only', () => {
+    const privateFeed = market({
+      ...shared,
+      buyBaseFeedUrl: 'http://127.0.0.1:8080/price',
+      buyBasePricePath: '/price',
+    })
+    expect(() => validateAssetMarket(privateFeed)).toThrow(/private, loopback or link-local/)
+    expect(() => assetMarketPolicy([privateFeed])).not.toThrow()
+  })
+
+  it('round-trips only the overrides that are set', () => {
+    const configured = assetMarketFrom({
+      base: null,
+      quote: USDT,
+      baseDecimals: 8,
+      quoteDecimals: 6,
+      ...shared,
+      sellBaseFeedUrl: 'https://feed.test/sell',
+      sellBasePricePath: '/sell',
+      buyBaseFeedUrl: '',
+      buyBasePricePath: ' ',
+      toleranceBps: 10,
+      feeBps: 0,
+    })
+    expect(configured.sellBaseFeedUrl).toBe('https://feed.test/sell')
+    expect(configured.buyBaseFeedUrl).toBeUndefined()
+    expect(assetMarketJson(configured)).toMatchObject({
+      sellBaseFeedUrl: 'https://feed.test/sell',
+      sellBasePricePath: '/sell',
+    })
+    expect(assetMarketJson(configured)).not.toHaveProperty('buyBaseFeedUrl')
+    expect(assetMarketJson(configured)).not.toHaveProperty('buyBasePricePath')
   })
 })
 

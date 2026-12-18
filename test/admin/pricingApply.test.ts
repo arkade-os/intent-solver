@@ -417,6 +417,36 @@ describe('overrides travel in the same two passes', () => {
     expect(await adminStore.listMarkets()).toEqual([])
     await adminStore.close()
   })
+
+  it('refuses a proposed market whose buy-side feed does not answer', async () => {
+    const { adminStore, services } = await build()
+    const app = buildAdminApp({
+      services: services as never,
+      startedAt: 1,
+      mode: 'relay',
+      fetchPrice: async (url) => {
+        if (url === 'https://feed.test/buy') throw new Error('HTTP 503 Service Unavailable')
+        return priceFrom('100000')
+      },
+    })
+    const seen = await answered(
+      await apply(app, {
+        markets: [
+          body({
+            feedUrl: 'https://feed.test/shared',
+            pricePath: '/mid',
+            sellBaseFeedUrl: 'https://feed.test/sell',
+            sellBasePricePath: '/sell',
+            buyBaseFeedUrl: 'https://feed.test/buy',
+            buyBasePricePath: '/buy',
+          }),
+        ],
+      }),
+    )
+    expect(seen.unapplied[0]!.reason).toMatch(/503/)
+    expect(await adminStore.listMarkets()).toEqual([])
+    await adminStore.close()
+  })
 })
 
 describe('pass 1 never writes a row no validator would admit', () => {

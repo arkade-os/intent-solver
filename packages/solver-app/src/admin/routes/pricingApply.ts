@@ -25,7 +25,7 @@ import { createGuardedFetch } from '@arkade-os/solver-core/price/guardedFetch.js
 import { messageOf } from '@arkade-os/solver-core/util/poll.js'
 import { carrierSatsFor } from '../../ops/assetRfqMarkets.js'
 import { applyOverrides, editableKnobValues, validateOverride, LIVE_KEYS } from '../settings.js'
-import { marketFrom, marketJson, type MarketBody } from './markets.js'
+import { marketFrom, marketJson, probeMarketFeeds, type MarketBody } from './markets.js'
 import type { AdminDeps } from '../server.js'
 
 interface ApplyBody {
@@ -220,7 +220,7 @@ export const registerPricingApplyRoutes = (app: Hono, deps: AdminDeps): void => 
       }
       // The same probe `PUT /api/markets` runs: an unreadable feed refuses every offer.
       try {
-        await fetchPrice(target.feedUrl, target.pricePath)
+        await probeMarketFeeds(target, fetchPrice)
       } catch (error) {
         unapplied.push({ key, reason: `the feed did not answer with a price at that pointer: ${messageOf(error)}` })
         continue

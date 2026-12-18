@@ -34,7 +34,9 @@
 
 import type { Hono } from 'hono'
 import {
+  ASSET_MARKET_DIRECTIONS,
   assetMarketFrom,
+  assetMarketFeedFor,
   assetMarketJson,
   assetMarketKey,
   validateAssetMarket,
@@ -71,6 +73,23 @@ export const marketJson = (row: AssetMarketRow) => ({
   createdAt: row.createdAt,
   updatedAt: row.updatedAt,
 })
+
+/** Read each distinct effective feed once; a shared feed serves both directions. */
+export const probeMarketFeeds = async (
+  market: AssetMarketConfig,
+  fetchPrice: FetchPrice,
+  feeds?: FeedCache,
+): Promise<void> => {
+  const seen = new Set<string>()
+  for (const direction of ASSET_MARKET_DIRECTIONS) {
+    const feed = assetMarketFeedFor(market, direction)
+    const key = `${feed.feedUrl}\0${feed.pricePath}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    const price = await fetchPrice(feed.feedUrl, feed.pricePath)
+    feeds?.prime(feed.feedUrl, feed.pricePath, price)
+  }
+}
 
 export const registerMarketRoutes = (app: Hono, deps: AdminDeps, feeds?: FeedCache): void => {
   // Built once per registration, not per request: `createPriceFeed` validates
@@ -127,9 +146,8 @@ export const registerMarketRoutes = (app: Hono, deps: AdminDeps, feeds?: FeedCac
     // offer at run time, so storing it would be storing a pair this solver
     // advertises and never fills — discovered days later, by its absence.
     try {
-      const price = await fetchPrice(market.feedUrl, market.pricePath)
-      // Seeds the cache with a live read, so the preview is usable right after a save.
-      feeds?.prime(market.feedUrl, market.pricePath, price)
+      // Seeds the cache with live reads, so the preview is usable right after a save.
+      await probeMarketFeeds(market, fetchPrice, feeds)
     } catch (error) {
       return c.json(
         {

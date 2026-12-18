@@ -90,6 +90,8 @@ export const directions = (draft) => {
       max: `${prefix}Max`,
       flat: `${prefix}FeeFlat`,
       bps: `${prefix}FeeBps`,
+      feed: `${prefix}FeedUrl`,
+      path: `${prefix}PricePath`,
     }
   }
   return assetLeg(draft) === 'base' ? [side('buy_base'), side('sell_base')] : [side('sell_base'), side('buy_base')]
@@ -116,6 +118,31 @@ export const derivedPricePath = (feedUrl) => {
   const ids = query.get('ids')
   const currencies = query.get('vs_currencies')
   return ids && currencies ? `/${ids.split(',')[0]}/${currencies.split(',')[0]}` : null
+}
+
+export const sharedFeed = (draft) => {
+  const feedUrl = String(draft.feedUrl ?? '').trim()
+  const explicit = String(draft.pricePath ?? '').trim()
+  return {
+    feedUrl,
+    pricePath: explicit || derivedPricePath(feedUrl) || '',
+    derived: explicit === '',
+  }
+}
+
+/** What one building block actually reads for a direction; mirrors core's `assetMarketFeedFor`. */
+export const directionFeed = (draft, wire) => {
+  const prefix = wire === 'sell_base' ? 'sellBase' : 'buyBase'
+  const overrideUrl = String(draft[`${prefix}FeedUrl`] ?? '').trim()
+  const overridePath = String(draft[`${prefix}PricePath`] ?? '').trim()
+  if (overrideUrl === '' && overridePath === '') return sharedFeed(draft)
+  const feedUrl = overrideUrl || String(draft.feedUrl ?? '').trim()
+  const explicit = overridePath || (overrideUrl ? '' : String(draft.pricePath ?? '').trim())
+  return {
+    feedUrl,
+    pricePath: explicit || derivedPricePath(feedUrl) || '',
+    derived: explicit === '',
+  }
 }
 
 const twoFigures = (amount) => {

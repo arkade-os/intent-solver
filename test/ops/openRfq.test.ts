@@ -110,6 +110,26 @@ const source = () => ({
 })
 
 describe('public price previews', () => {
+  it('reads the directional feed for each asset direction', async () => {
+    const services = source()
+    services.assetRfqMarkets = [
+      {
+        ...services.assetRfqMarkets[0]!,
+        sellBaseFeedUrl: 'https://prices.example/sell',
+        sellBasePricePath: '/sell',
+        buyBaseFeedUrl: 'https://prices.example/buy',
+        buyBasePricePath: '/buy',
+      } as unknown as (typeof services.assetRfqMarkets)[number],
+    ]
+    const fetchPrice = vi.fn(async () => ({ mantissa: 5n, scale: 1 }))
+    const preview = openRfqPreview(services as unknown as Services, { fetchPrice })
+    const assetLeg = `arkade:bitcoin/asset:${asset}`
+    expect(await preview(open(`${btc}->${assetLeg}`, '100000000'))).toBeDefined()
+    expect(fetchPrice).toHaveBeenLastCalledWith('https://prices.example/buy', '/buy')
+    expect(await preview(open(`${assetLeg}->${btc}`, '1000000000000000000'))).toBeDefined()
+    expect(fetchPrice).toHaveBeenLastCalledWith('https://prices.example/sell', '/sell')
+  })
+
   it('bids in both directions of a two-asset market only with nonce RFQs enabled', async () => {
     const other = 'cd'.repeat(34)
     const services = source()

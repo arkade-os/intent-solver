@@ -281,6 +281,18 @@
           "pricePath": {
             "type": "string"
           },
+          "sellBaseFeedUrl": {
+            "type": "string"
+          },
+          "sellBasePricePath": {
+            "type": "string"
+          },
+          "buyBaseFeedUrl": {
+            "type": "string"
+          },
+          "buyBasePricePath": {
+            "type": "string"
+          },
           "toleranceBps": {
             "type": "number"
           },
