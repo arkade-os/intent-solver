@@ -18,6 +18,7 @@ import {
   assetMarketPolicy,
   sharedAssetFeed,
   validateAssetMarket,
+  withoutFeedCredentials,
   DEFAULT_SERVING,
   type AssetMarketConfig,
 } from '@arkade-os/solver-core/core/assetMarketConfig.js'
@@ -324,6 +325,13 @@ describe('directional feeds', () => {
     })
     expect(assetMarketJson(configured)).not.toHaveProperty('buyBaseFeedUrl')
     expect(assetMarketJson(configured)).not.toHaveProperty('buyBasePricePath')
+  })
+
+  it('redacts overlapping credential-bearing feed URLs longest-first', () => {
+    const shared = 'https://feed.example/p?apikey=A'
+    const directional = 'https://feed.example/p?apikey=A&token=B'
+    const message = `shared ${shared}; directional ${directional}`
+    expect(withoutFeedCredentials(message, [shared, directional])).toBe('shared <feed URL>; directional <feed URL>')
   })
 })
 

@@ -139,6 +139,13 @@ export interface SolverCard {
   sig?: string
 }
 
+export class NoPublishableMarketsError extends Error {
+  constructor() {
+    super('no corridor is enabled, so there is no honest card to publish')
+    this.name = 'NoPublishableMarketsError'
+  }
+}
+
 /**
  * The markets a card can advertise, and the two corridors each is made of.
  *
@@ -633,7 +640,7 @@ export const buildSolverCard = (inputs: SolverCardInputs): SolverCard => {
     ]
   })
   if (markets.length === 0 && assetMarkets.length === 0 && evmMarkets.length === 0) {
-    throw new Error('no corridor is enabled, so there is no honest card to publish')
+    throw new NoPublishableMarketsError()
   }
 
   return {

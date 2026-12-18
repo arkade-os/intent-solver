@@ -1920,12 +1920,13 @@ const draftInt = (value) => {
   return /^\d+$/.test(trimmed) ? Number(trimmed) : trimmed
 }
 
-/** Optional per-direction feeds are omitted when blank, so the server sees an inheritance not an error. */
+/** Blank fields travel as empty strings so this console can clear an override; older consoles omit them. */
 const directionalFeedBody = (d) =>
   Object.fromEntries(
-    ['sellBaseFeedUrl', 'sellBasePricePath', 'buyBaseFeedUrl', 'buyBasePricePath']
-      .map((key) => [key, String(d[key] ?? '').trim()])
-      .filter(([, value]) => value !== ''),
+    ['sellBaseFeedUrl', 'sellBasePricePath', 'buyBaseFeedUrl', 'buyBasePricePath'].map((key) => [
+      key,
+      String(d[key] ?? '').trim(),
+    ]),
   )
 
 /**
@@ -2159,7 +2160,7 @@ const directionReadout = (side) => {
   const state = previewDirection === side.wire && lastFeed?.key === feedKey(side.wire) ? lastFeed.feed : null
   if (state?.state === 'resolved') {
     return [
-      h('b', `1 ${nameOf(side.gives)} = ${priceText(state.mantissa, state.scale)} ${nameOf(side.receives)}`),
+      h('b', `1 ${nameOf('base')} = ${priceText(state.mantissa, state.scale)} ${nameOf('quote')}`),
       ` · read ${ago(Math.floor(state.readAt / 1000))} ago · ${reading}`,
     ]
   }

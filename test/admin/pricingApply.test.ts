@@ -285,6 +285,27 @@ describe('the audit trail of one save', () => {
     expect((await adminStore.listActions())[0]!.revision).toBeNull()
     await adminStore.close()
   })
+
+  it('keeps feed URLs and their credentials out of the ordered-save audit rows', async () => {
+    const { app, adminStore } = await build()
+    await apply(app, {
+      markets: [
+        body({
+          sellBaseFeedUrl: 'https://feed.example/sell?token=secret-sell-key',
+          sellBasePricePath: '/sell',
+          buyBaseFeedUrl: 'https://feed.example/buy?apikey=secret-buy-key',
+          buyBasePricePath: '/buy',
+        }),
+      ],
+    })
+    const rows = (await adminStore.listActions()).filter((row) => row.action === 'market-put')
+    expect(rows.length).toBeGreaterThan(0)
+    for (const row of rows) {
+      expect(row.params).not.toContain('secret')
+      expect(row.params).not.toContain('feed.example')
+    }
+    await adminStore.close()
+  })
 })
 
 describe('nothing hides in the neutral default', () => {
@@ -444,6 +465,60 @@ describe('overrides travel in the same two passes', () => {
       }),
     )
     expect(seen.unapplied[0]!.reason).toMatch(/503/)
+    expect(await adminStore.listMarkets()).toEqual([])
+    await adminStore.close()
+  })
+
+  it('preserves stored directional overrides when an older console omits them, and clears on explicit blanks', async () => {
+    const { app, adminStore } = await build()
+    const directional = {
+      sellBaseFeedUrl: 'https://feed.test/sell',
+      sellBasePricePath: '/sell',
+      buyBaseFeedUrl: 'https://feed.test/buy',
+      buyBasePricePath: '/buy',
+    }
+    await answered(await apply(app, { markets: [body(directional)] }))
+    await answered(await apply(app, { markets: [body({ feeBps: 35 })] }))
+    expect(await adminStore.getMarket(KEY)).toMatchObject({ ...directional, feeBps: 35 })
+
+    await answered(
+      await apply(app, {
+        markets: [
+          body({
+            sellBaseFeedUrl: '',
+            sellBasePricePath: '',
+            buyBaseFeedUrl: '',
+            buyBasePricePath: '',
+          }),
+        ],
+      }),
+    )
+    const cleared = await adminStore.getMarket(KEY)
+    expect(cleared).not.toHaveProperty('sellBaseFeedUrl')
+    expect(cleared).not.toHaveProperty('sellBasePricePath')
+    expect(cleared).not.toHaveProperty('buyBaseFeedUrl')
+    expect(cleared).not.toHaveProperty('buyBasePricePath')
+    await adminStore.close()
+  })
+
+  it('redacts credentials and names the direction in an unapplied probe reason', async () => {
+    const { adminStore, services } = await build()
+    const buy = 'https://feed.example/buy?apikey=secret-buy-key'
+    const app = buildAdminApp({
+      services: services as never,
+      startedAt: 1,
+      mode: 'relay',
+      fetchPrice: async (url) => {
+        if (url === buy) throw new Error(`HTTP 503 from ${url}`)
+        return priceFrom('100000')
+      },
+    })
+    const seen = await answered(
+      await apply(app, { markets: [body({ buyBaseFeedUrl: buy, buyBasePricePath: '/buy' })] }),
+    )
+    expect(seen.unapplied[0]!.reason).toContain('buy_base feed could not be read')
+    expect(seen.unapplied[0]!.reason).toContain('<feed URL>')
+    expect(seen.unapplied[0]!.reason).not.toContain('secret-buy-key')
     expect(await adminStore.listMarkets()).toEqual([])
     await adminStore.close()
   })

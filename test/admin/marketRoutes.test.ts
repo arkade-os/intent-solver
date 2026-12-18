@@ -54,6 +54,9 @@ const consoleForm = () => {
 const SERVER_DERIVED = ['marketKey', 'createdAt', 'updatedAt', 'serving', 'gaps', 'rfqDirections']
 const editable = (row: Record<string, unknown>) =>
   Object.fromEntries(Object.entries(row).filter(([key]) => !SERVER_DERIVED.includes(key)))
+const CONSOLE_DIRECTIONAL_FIELDS = ['buyBaseFeedUrl', 'buyBasePricePath', 'sellBaseFeedUrl', 'sellBasePricePath']
+const consoleKeys = (row: Record<string, unknown>) =>
+  [...new Set([...Object.keys(editable(row)), ...CONSOLE_DIRECTIONAL_FIELDS])].sort()
 
 /** Six columns, six NON-DEFAULT values. `servesRfq: false` is what makes the two directions expressible. */
 const SERVING = {
@@ -243,6 +246,28 @@ describe('PUT /api/markets', () => {
     await adminStore.close()
   })
 
+  it('keeps feed URLs and their credentials out of the audit payload', async () => {
+    const { app, adminStore } = await build()
+    await put(
+      app,
+      body({
+        sellBaseFeedUrl: 'https://feed.example/sell?token=secret-sell-key',
+        sellBasePricePath: '/sell',
+        buyBaseFeedUrl: 'https://feed.example/buy?apikey=secret-buy-key',
+        buyBasePricePath: '/buy',
+      }),
+    )
+    const [entry] = await adminStore.listActions()
+    expect(entry).toBeDefined()
+    const params = entry!.params!
+    expect(params).not.toContain('secret')
+    expect(params).not.toContain('feed.example')
+    expect(JSON.parse(params)).toMatchObject({ feeBps: 25 })
+    expect(JSON.parse(params)).not.toHaveProperty('sellBaseFeedUrl')
+    expect(JSON.parse(params)).not.toHaveProperty('buyBaseFeedUrl')
+    await adminStore.close()
+  })
+
   it('rejects a body that is not JSON', async () => {
     const { app, adminStore } = await build()
     const response = await app.fetch(
@@ -357,6 +382,94 @@ describe('the feed probe', () => {
       ['https://feed.test/buy', '/buy'],
     ])
     expect((await list(app)).markets[0]).toMatchObject(directional)
+    await adminStore.close()
+  })
+
+  it('preserves stored directional overrides when an older console omits the fields', async () => {
+    const { app, adminStore } = await build()
+    const directional = {
+      sellBaseFeedUrl: 'https://feed.test/sell',
+      sellBasePricePath: '/sell',
+      buyBaseFeedUrl: 'https://feed.test/buy',
+      buyBasePricePath: '/buy',
+    }
+    await put(app, body(directional))
+    expect((await put(app, body({ feeBps: 35 }))).status).toBe(200)
+    expect(await adminStore.getMarket(KEY)).toMatchObject({ ...directional, feeBps: 35 })
+    await adminStore.close()
+  })
+
+  it('clears stored directional overrides when the current console submits them blank', async () => {
+    const { app, adminStore } = await build()
+    const directional = {
+      sellBaseFeedUrl: 'https://feed.test/sell',
+      sellBasePricePath: '/sell',
+      buyBaseFeedUrl: 'https://feed.test/buy',
+      buyBasePricePath: '/buy',
+    }
+    await put(app, body(directional))
+    const { draftFrom, marketBody } = consoleForm()
+    const draft = draftFrom((await list(app)).markets[0]!)
+    draft.sellBaseFeedUrl = ''
+    draft.sellBasePricePath = ''
+    draft.buyBaseFeedUrl = ''
+    draft.buyBasePricePath = ''
+    expect((await put(app, marketBody(draft))).status).toBe(200)
+    const stored = await adminStore.getMarket(KEY)
+    expect(stored).not.toHaveProperty('sellBaseFeedUrl')
+    expect(stored).not.toHaveProperty('sellBasePricePath')
+    expect(stored).not.toHaveProperty('buyBaseFeedUrl')
+    expect(stored).not.toHaveProperty('buyBasePricePath')
+    await adminStore.close()
+  })
+
+  it('skips probing when the saved market is disabled', async () => {
+    const { app, adminStore, fetchPrice } = await build()
+    const response = await put(
+      app,
+      body({
+        enabled: false,
+        sellBaseFeedUrl: 'https://feed.test/sell',
+        sellBasePricePath: '/sell',
+        buyBaseFeedUrl: 'https://feed.test/buy',
+        buyBasePricePath: '/buy',
+      }),
+    )
+    expect(response.status).toBe(200)
+    expect(fetchPrice).not.toHaveBeenCalled()
+    await adminStore.close()
+  })
+
+  it('skips a closed direction while probing the open one', async () => {
+    const { app, adminStore, fetchPrice } = await build()
+    const response = await put(
+      app,
+      body({
+        servesRfq: true,
+        rfqSellBase: true,
+        rfqBuyBase: false,
+        buyBaseFeedUrl: 'https://feed.test/buy',
+        buyBasePricePath: '/buy',
+      }),
+    )
+    expect(response.status).toBe(200)
+    expect(fetchPrice.mock.calls).toEqual([['https://feed.test/price', '/price']])
+    await adminStore.close()
+  })
+
+  it('redacts credentials and names the direction when a directional probe fails', async () => {
+    const { app, adminStore, fetchPrice } = await build()
+    const buy = 'https://feed.example/buy?apikey=secret-buy-key'
+    fetchPrice.mockImplementation(async (url: string) => {
+      if (url === buy) throw new Error(`HTTP 503 from ${url}`)
+      return priceFrom('100000')
+    })
+    const response = await put(app, body({ buyBaseFeedUrl: buy, buyBasePricePath: '/buy' }))
+    expect(response.status).toBe(400)
+    const answer = (await response.json()) as { message: string }
+    expect(answer.message).toContain('buy_base feed could not be read')
+    expect(answer.message).toContain('<feed URL>')
+    expect(answer.message).not.toContain('secret-buy-key')
     await adminStore.close()
   })
 
@@ -582,7 +695,7 @@ describe('a console save round-trips what the API handed it', () => {
     const { app, adminStore } = await saved()
     const [row] = (await list(app)).markets
     const { draftFrom, marketBody } = consoleForm()
-    expect(Object.keys(marketBody(draftFrom(row!))).sort()).toEqual(Object.keys(editable(row!)).sort())
+    expect(Object.keys(marketBody(draftFrom(row!))).sort()).toEqual(consoleKeys(row!))
     await adminStore.close()
   })
 
@@ -590,7 +703,7 @@ describe('a console save round-trips what the API handed it', () => {
     const { app, adminStore } = await saved()
     const [row] = (await list(app)).markets
     const { blankMarket, marketBody } = consoleForm()
-    expect(Object.keys(marketBody(blankMarket())).sort()).toEqual(Object.keys(editable(row!)).sort())
+    expect(Object.keys(marketBody(blankMarket())).sort()).toEqual(consoleKeys(row!))
     await adminStore.close()
   })
 

@@ -35,6 +35,8 @@ export interface RelayEvent {
    * set: a sealed event must never be downgraded to a public one.
    */
   replaceable?: { kind: number; d: string }
+  /** NIP-09 deletion request for a stored addressable event; cannot be combined with the routing fields above. */
+  deletion?: { kind: number; d: string }
   /** Unix milliseconds the sender stamped. Used only for `since` filtering. */
   createdAtMs: number
   payload: unknown

@@ -98,6 +98,14 @@ describe('refusals', () => {
     await expect(createPriceFeed({ fetch })('http://feed', '/p')).rejects.toThrow(/429.*daily quota exceeded/)
   })
 
+  it('redacts a credential-bearing feed URL from HTTP failures', async () => {
+    const fetch = respond('denied', { status: 401, statusText: 'Unauthorized' })
+    const feed = 'https://feed.example/price?apikey=secret-token'
+    const failure = await createPriceFeed({ fetch })(feed, '/p').catch((error: unknown) => String(error))
+    expect(failure).toContain('price feed <feed URL>: HTTP 401')
+    expect(failure).not.toContain('secret-token')
+  })
+
   it('refuses a body that is not JSON', async () => {
     // An HTML error page from a proxy in front of the feed.
     const fetch = respond('<html>502 Bad Gateway</html>')

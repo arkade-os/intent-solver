@@ -20,6 +20,7 @@ import {
   assetMarketJson,
   assetMarketKey,
   rfqSymbolFor,
+  withoutMarketFeedUrls,
   type AssetMarketConfig,
   type CarrierMode,
 } from '@arkade-os/solver-core/core/assetMarketConfig.js'
@@ -284,17 +285,10 @@ export class AdminStore {
             return
           }
           await this.putMarket(market)
-          // Without the feed: an audit row never carries key material, and a feed URL can.
-          const {
-            feedUrl: _feed,
-            sellBaseFeedUrl: _sellFeed,
-            buyBaseFeedUrl: _buyFeed,
-            ...audited
-          } = assetMarketJson(market)
           await this.recordAction({
             action: 'market-seed',
             target: key,
-            params: JSON.stringify(audited),
+            params: JSON.stringify(withoutMarketFeedUrls(assetMarketJson(market))),
             outcome: 'ok',
             detail: 'created from the config document',
           })

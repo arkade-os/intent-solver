@@ -5,7 +5,12 @@ import { schnorr } from '@noble/curves/secp256k1.js'
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js'
 import { buildAdminApp } from '@arkade-os/solver-app/admin/server.js'
 import { cardErrors, validateCard } from '@arkade-os/solver-discovery'
-import { cardOmissions, deploymentCard, type CardSource } from '@arkade-os/solver-app/admin/routes/card.js'
+import {
+  cardOmissions,
+  deploymentCard,
+  publishableDeploymentCard,
+  type CardSource,
+} from '@arkade-os/solver-app/admin/routes/card.js'
 import { openRfqPairs } from '@arkade-os/solver-app/ops/openRfq.js'
 import {
   RFQ_ASSET_SWAP_DIRECTED,
@@ -44,7 +49,15 @@ const publisher = (
   mode: AdPublishMode,
   publish = vi.fn(async () => {}),
   buildAd = async (): Promise<SolverCard> => STUB_CARD,
-) => new AdPublisher({ mode, buildAd, publish, now: () => 1_800_000_000, heartbeatSeconds: 1800 })
+) =>
+  new AdPublisher({
+    mode,
+    buildAd,
+    publish,
+    withdraw: vi.fn(async () => {}),
+    now: () => 1_800_000_000,
+    heartbeatSeconds: 1800,
+  })
 
 /**
  * A COMPLETE service double — every member the card route actually reaches,
@@ -540,6 +553,43 @@ describe('GET /api/card', () => {
     const { body } = await getCard(makeDeps({ allDisabled: true }))
     expect(body.card).toBeNull()
     expect(body.cardError).toContain('no corridor is enabled')
+  })
+
+  it('turns the empty-card refusal into a withdrawal for the publisher, but keeps other refusals', async () => {
+    const empty = (makeDeps({ allDisabled: true }) as unknown as { services: CardSource }).services
+    await expect(publishableDeploymentCard(empty)).resolves.toBeNull()
+    const unnamed = (makeDeps({ solverName: null }) as unknown as { services: CardSource }).services
+    await expect(publishableDeploymentCard(unnamed)).rejects.toThrow(/name is not set/)
+  })
+
+  it('withdraws when credential-bearing directional feeds leave no publishable last market', async () => {
+    const configured = {
+      base: null,
+      quote: ASSET,
+      baseDecimals: 8,
+      quoteDecimals: 6,
+      feedUrl: 'https://feed.test/price?apikey=shared-secret',
+      pricePath: '/price',
+      sellBaseFeedUrl: 'https://feed.test/sell?apikey=sell-secret',
+      sellBasePricePath: '/sell',
+      buyBaseFeedUrl: 'https://feed.test/buy?apikey=buy-secret',
+      buyBasePricePath: '/buy',
+      toleranceBps: 10,
+      feeBps: 25,
+      sellBaseFeeFlat: 0n,
+      buyBaseFeeFlat: 0n,
+      sellBase: { min: 1n, max: 100n },
+      buyBase: { min: 2n, max: 200n },
+    }
+    const source = (
+      makeDeps({
+        allDisabled: true,
+        assetMarkets: [configured],
+        assetRfqMarkets: [{ ...configured, symbol: 'ASSET' }],
+      }) as unknown as { services: CardSource }
+    ).services
+    await expect(deploymentCard(source)).rejects.toThrow(/no corridor is enabled/)
+    await expect(publishableDeploymentCard(source)).resolves.toBeNull()
   })
 
   // This used to assert a refusal, on the premise that the card could carry

@@ -615,6 +615,29 @@ describe('the preview panel, run rather than grepped', () => {
     expect(text).toMatch(/1\.00000000\s*BTC/)
     expect(text).not.toContain('1.00000000 sats')
   })
+
+  it('labels a directional buy feed readout in base and quote units, not as an inverse price', async () => {
+    const panel = previewHarness(RESOLVED, {
+      quoteDecimals: '6',
+      symbol: 'USDA',
+      feedUrl: 'https://feed.test/price',
+      pricePath: '/price',
+      buyBaseFeedUrl: 'https://feed.test/buy',
+      buyBasePricePath: '/buy',
+    })
+    const view = panel.marketsView()
+    const buyInput = findAll(
+      view,
+      (node) => node.tagName === 'input' && node.attrs['aria-label'] === 'USDA → BTC price feed url',
+    )[0]!
+    const controls = findAll(view, (node) => node.childNodes.includes(buyInput))[0]!
+    const read = findAll(controls, (node) => node.tagName === 'button')[0]!
+    fire(read, 'click', {})
+    await panel.refreshPreview()
+    const text = textOf(panel.marketsView())
+    expect(text).toContain('1 BTC = 100,000 USDA')
+    expect(text).not.toContain('1 USDA = 100,000 BTC')
+  })
 })
 
 describe('asset labels in the form', () => {

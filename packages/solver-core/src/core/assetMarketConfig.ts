@@ -311,6 +311,50 @@ export const isPrivateFeedHost = (hostname: string): boolean => {
   return a === 192 && b === 168
 }
 
+// Wider than the sentry SECRET_KEY on purpose: price APIs name their key access_key, api-key or plain key.
+const FEED_SECRET = /key|token|secret|auth|pass|sign|credential|session|app_?id/i
+
+/** Whether a feed URL carries a credential: userinfo, or a query parameter named like one. */
+export const feedCredential = (feedUrl: string): boolean => {
+  const url = URL.parse(feedUrl)
+  if (url === null) return /@|[?&][^=&#]*(key|token|secret|auth|pass|sign|credential|session|app_?id)/i.test(feedUrl)
+  return (
+    url.username !== '' || url.password !== '' || [...url.searchParams.keys()].some((name) => FEED_SECRET.test(name))
+  )
+}
+
+/** A message that may quote feed URLs, with every credential-bearing URL taken out longest-first. */
+export const withoutFeedCredentials = (message: string, feedUrls: readonly (string | undefined)[]): string => {
+  const forms = [
+    ...new Set(
+      feedUrls.flatMap((raw) => {
+        if (raw === undefined) return []
+        const trimmed = raw.trim()
+        if (trimmed === '' || !feedCredential(trimmed)) return []
+        // Errors quote a feed trimmed, raw, and through JSON.stringify, which escapes quotes or backslashes.
+        return [raw, trimmed].flatMap((url) => [url, JSON.stringify(url).slice(1, -1)])
+      }),
+    ),
+  ].sort((a, b) => b.length - a.length)
+  return forms.reduce((text, form) => text.split(form).join('<feed URL>'), message)
+}
+
+/** A message that may quote `feedUrl`, with the URL taken out when it carries a credential. */
+export const withoutFeedCredential = (message: string, feedUrl: string): string =>
+  withoutFeedCredentials(message, [feedUrl])
+
+/** Remove credentials from every feed URL a market row carries. */
+export const withoutMarketFeedCredentials = (message: string, market: MarketFeedSource): string =>
+  withoutFeedCredentials(message, [market.feedUrl, market.sellBaseFeedUrl, market.buyBaseFeedUrl])
+
+/** Drop feed URL columns from a market payload before it enters durable audit history. */
+export const withoutMarketFeedUrls = <T extends MarketFeedSource>(
+  market: T,
+): Omit<T, 'feedUrl' | 'sellBaseFeedUrl' | 'buyBaseFeedUrl'> => {
+  const { feedUrl: _feedUrl, sellBaseFeedUrl: _sellBaseFeedUrl, buyBaseFeedUrl: _buyBaseFeedUrl, ...audited } = market
+  return audited
+}
+
 export interface AssetMarketValidation {
   /** Startup only: refusing a row admitted under the old rule would down the whole solver, not just it. */
   allowPrivateFeedHost?: boolean
@@ -369,12 +413,13 @@ export const validateFeed = (rawFeedUrl: string, pricePath: string, options: Ass
   const feedLabel = options.feedLabel ?? 'feedUrl'
   const pathLabel = options.pathLabel ?? 'pricePath'
   const feedUrl = rawFeedUrl.trim()
+  const safe = (message: string): string => withoutFeedCredential(message, rawFeedUrl)
   if (!feedUrl) throw new Error(`${feedLabel} is required: a configured market without one cannot be priced`)
   let parsed: URL
   try {
     parsed = new URL(feedUrl)
   } catch {
-    throw new Error(`${feedLabel} must be an absolute URL, got ${JSON.stringify(rawFeedUrl)}`)
+    throw new Error(safe(`${feedLabel} must be an absolute URL, got ${JSON.stringify(rawFeedUrl)}`))
   }
   // `createPriceFeed` calls `fetch`, which speaks these two and nothing else. A
   // `file:` feed would also read the solver's own disk through an admin port
@@ -385,25 +430,18 @@ export const validateFeed = (rawFeedUrl: string, pricePath: string, options: Ass
 
   if (!options.allowPrivateFeedHost && isPrivateFeedHost(parsed.hostname)) {
     throw new Error(
-      `${feedLabel} ${JSON.stringify(feedUrl)} names a private, loopback or link-local host; the admin port has no ` +
-        'authentication of its own and fetches this URL before the market is stored',
+      safe(
+        `${feedLabel} ${JSON.stringify(feedUrl)} names a private, loopback or link-local host; the admin port has no ` +
+          'authentication of its own and fetches this URL before the market is stored',
+      ),
     )
   }
 
   // Shape first, so a pointer missing its leading slash is named as such rather
   // than reported as an underivable feed.
-  if (options.pathLabel === undefined) {
-    validatePricePath(pricePath)
-  } else {
-    try {
-      validatePricePath(pricePath)
-    } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error)
-      throw new Error(reason.replaceAll('price_path', options.pathLabel))
-    }
-  }
+  validatePricePath(pricePath, options.pathLabel ?? 'price_path')
   if (pricePath === '' && defaultPricePath(feedUrl) === null) {
-    throw new Error(`${pathLabel} is required: it cannot be derived from ${JSON.stringify(feedUrl)}`)
+    throw new Error(safe(`${pathLabel} is required: it cannot be derived from ${JSON.stringify(feedUrl)}`))
   }
 }
 
@@ -551,34 +589,6 @@ export const assetMarketFrom = (body: AssetMarketBody): AssetMarketConfig => ({
   buyBase: bounds('buyBase', body.buyBase),
   enabled: body.enabled === undefined ? true : body.enabled === true,
 })
-
-// Wider than the sentry SECRET_KEY on purpose: price APIs name their key access_key, api-key or plain key.
-const FEED_SECRET = /key|token|secret|auth|pass|sign|credential|session|app_?id/i
-
-/** Whether a feed URL carries a credential: userinfo, or a query parameter named like one. */
-export const feedCredential = (feedUrl: string): boolean => {
-  const url = URL.parse(feedUrl)
-  if (url === null) return /@|[?&][^=&#]*(key|token|secret|auth|pass|sign|credential|session|app_?id)/i.test(feedUrl)
-  return (
-    url.username !== '' || url.password !== '' || [...url.searchParams.keys()].some((name) => FEED_SECRET.test(name))
-  )
-}
-
-/** A message that may quote `feedUrl`, with the URL taken out when it carries a credential. */
-export const withoutFeedCredential = (message: string, feedUrl: string): string => {
-  if (feedUrl.trim() === '' || !feedCredential(feedUrl.trim())) return message
-  // Errors quote a feed trimmed, and through JSON.stringify, which escapes a quote or backslash the URL holds.
-  const forms = [...new Set([feedUrl, feedUrl.trim()])]
-    .flatMap((url) => [JSON.stringify(url).slice(1, -1), url])
-    .sort((a, b) => b.length - a.length)
-  return forms.reduce((text, form) => text.split(form).join('<feed URL>'), message)
-}
-
-/** Remove credentials from every feed URL a market row carries. */
-export const withoutMarketFeedCredentials = (message: string, market: MarketFeedSource): string =>
-  [market.feedUrl, market.sellBaseFeedUrl, market.buyBaseFeedUrl]
-    .filter((feed): feed is string => typeof feed === 'string')
-    .reduce((text, feed) => withoutFeedCredential(text, feed), message)
 
 /** The inverse of {@link assetMarketFrom}. */
 export const assetMarketJson = (market: AssetMarketConfig) => ({
