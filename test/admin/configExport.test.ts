@@ -337,7 +337,7 @@ describe('markets in the export', () => {
       buyBaseFeedUrl: 'https://feed.example/buy?ids=bitcoin&vs=brl',
       buyBasePricePath: '/buy',
     })
-    expect(load({ ...base(), markets: [assetMarketJson(market)] }).documentMarkets[0]!).toMatchObject({
+    expect(load({ ...base(), markets: [assetMarketJson(market)] }).documentMarkets![0]).toMatchObject({
       sellBaseFeedUrl: market.sellBaseFeedUrl,
       sellBasePricePath: '/sell',
       buyBaseFeedUrl: market.buyBaseFeedUrl,
