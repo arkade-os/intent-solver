@@ -5,7 +5,12 @@ import { schnorr } from '@noble/curves/secp256k1.js'
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js'
 import { buildAdminApp } from '@arkade-os/solver-app/admin/server.js'
 import { cardErrors, validateCard } from '@arkade-os/solver-discovery'
-import { cardOmissions, deploymentCard, type CardSource } from '@arkade-os/solver-app/admin/routes/card.js'
+import {
+  cardOmissions,
+  deploymentCard,
+  publishableDeploymentCard,
+  type CardSource,
+} from '@arkade-os/solver-app/admin/routes/card.js'
 import { openRfqPairs } from '@arkade-os/solver-app/ops/openRfq.js'
 import {
   RFQ_ASSET_SWAP_DIRECTED,
@@ -44,7 +49,15 @@ const publisher = (
   mode: AdPublishMode,
   publish = vi.fn(async () => {}),
   buildAd = async (): Promise<SolverCard> => STUB_CARD,
-) => new AdPublisher({ mode, buildAd, publish, now: () => 1_800_000_000, heartbeatSeconds: 1800 })
+) =>
+  new AdPublisher({
+    mode,
+    buildAd,
+    publish,
+    withdraw: vi.fn(async () => {}),
+    now: () => 1_800_000_000,
+    heartbeatSeconds: 1800,
+  })
 
 /**
  * A COMPLETE service double — every member the card route actually reaches,
@@ -223,6 +236,64 @@ describe('GET /api/card', () => {
     expect(asset.min_base_amount).toBe('5000')
     expect(asset.max_base_amount).toBe('900000')
     // The signature must cover the added market, not a card built before it.
+    expect(verifyCardSig(body.card!)).toBe(true)
+  })
+
+  it('advertises directional feeds as two one-sided rows in one version-0 card', async () => {
+    const configured = {
+      base: null,
+      quote: ASSET,
+      baseDecimals: 8,
+      quoteDecimals: 6,
+      feedUrl: 'https://feed.test/price',
+      pricePath: '/price',
+      sellBaseFeedUrl: 'https://feed.test/sell',
+      sellBasePricePath: '/sell',
+      buyBaseFeedUrl: 'https://feed.test/buy',
+      buyBasePricePath: '/buy',
+      toleranceBps: 10,
+      feeBps: 25,
+      sellBaseFeeBps: 10,
+      buyBaseFeeBps: 900,
+      sellBaseFeeFlat: 330n,
+      buyBaseFeeFlat: 1_000_000n,
+      sellBase: { min: 1_000_000n, max: 500_000_000n },
+      buyBase: { min: 10_000n, max: 2_000_000n },
+    }
+    const { status, body } = await getCard(
+      makeDeps({
+        assetMarkets: [configured],
+        assetRfqMarkets: [{ ...configured, symbol: 'ASSET' }],
+      }),
+    )
+    expect(status).toBe(200)
+    expect(body.cardError).toBeNull()
+    expect(body.cardOmitted).toEqual([])
+    expect(body.card!.version).toBe(0)
+    const asset = body.card!.markets.filter((m) => quoteId(m) === `arkade:mutinynet/asset:${ASSET}`)
+    expect(asset).toHaveLength(2)
+    expect(asset[0]).toMatchObject({
+      price_feed: 'https://feed.test/sell',
+      fee_bps: 10,
+      min_base_amount: '0',
+      max_base_amount: '0',
+      min_quote_amount: '1000000',
+      max_quote_amount: '500000000',
+      solver_fee: { base: { flat: '330' } },
+    })
+    expect(asset[1]).toMatchObject({
+      price_feed: 'https://feed.test/buy',
+      fee_bps: 900,
+      fee_flat: '1000000',
+      min_base_amount: '10000',
+      max_base_amount: '2000000',
+      min_quote_amount: '0',
+      max_quote_amount: '0',
+      solver_fee: { quote: { flat: '1000000' } },
+    })
+    expect(asset.every((m) => !('price_feeds' in m))).toBe(true)
+    expect(validateCard(body.card).ok).toBe(true)
+    expect(cardErrors(body.card!, 'mutinynet')).toEqual([])
     expect(verifyCardSig(body.card!)).toBe(true)
   })
 
@@ -482,6 +553,43 @@ describe('GET /api/card', () => {
     const { body } = await getCard(makeDeps({ allDisabled: true }))
     expect(body.card).toBeNull()
     expect(body.cardError).toContain('no corridor is enabled')
+  })
+
+  it('turns the empty-card refusal into a withdrawal for the publisher, but keeps other refusals', async () => {
+    const empty = (makeDeps({ allDisabled: true }) as unknown as { services: CardSource }).services
+    await expect(publishableDeploymentCard(empty)).resolves.toBeNull()
+    const unnamed = (makeDeps({ solverName: null }) as unknown as { services: CardSource }).services
+    await expect(publishableDeploymentCard(unnamed)).rejects.toThrow(/name is not set/)
+  })
+
+  it('withdraws when credential-bearing directional feeds leave no publishable last market', async () => {
+    const configured = {
+      base: null,
+      quote: ASSET,
+      baseDecimals: 8,
+      quoteDecimals: 6,
+      feedUrl: 'https://feed.test/price?apikey=shared-secret',
+      pricePath: '/price',
+      sellBaseFeedUrl: 'https://feed.test/sell?apikey=sell-secret',
+      sellBasePricePath: '/sell',
+      buyBaseFeedUrl: 'https://feed.test/buy?apikey=buy-secret',
+      buyBasePricePath: '/buy',
+      toleranceBps: 10,
+      feeBps: 25,
+      sellBaseFeeFlat: 0n,
+      buyBaseFeeFlat: 0n,
+      sellBase: { min: 1n, max: 100n },
+      buyBase: { min: 2n, max: 200n },
+    }
+    const source = (
+      makeDeps({
+        allDisabled: true,
+        assetMarkets: [configured],
+        assetRfqMarkets: [{ ...configured, symbol: 'ASSET' }],
+      }) as unknown as { services: CardSource }
+    ).services
+    await expect(deploymentCard(source)).rejects.toThrow(/no corridor is enabled/)
+    await expect(publishableDeploymentCard(source)).resolves.toBeNull()
   })
 
   // This used to assert a refusal, on the premise that the card could carry

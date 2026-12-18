@@ -3,7 +3,7 @@ import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { lookup as dnsLookup } from 'node:dns'
 import { createGuardedFetch } from '@arkade-os/solver-core/price/guardedFetch.js'
-import { createPriceFeed } from '@arkade-os/solver-core/price/feed.js'
+import { createMarketPriceFeed, createPriceFeed } from '@arkade-os/solver-core/price/feed.js'
 
 // The server is on loopback, so "private" here is 10/8: `public.test` resolves to
 // loopback and passes, `rebind.test` resolves to 10.0.0.5 and must be refused.
@@ -70,5 +70,11 @@ describe('createGuardedFetch', () => {
     const before = hits.length
     await expect(createGuardedFetch()(`http://127.0.0.1:${port}/price`)).rejects.toThrow(/private host/)
     expect(hits.length).toBe(before)
+  })
+
+  it('guards saved public hosts while still reading a config-seeded literal private host', async () => {
+    const feed = createMarketPriceFeed({ lookup, isPrivate: (address) => address.startsWith('10.') })
+    await expect(feed(`http://rebind.test:${port}/price`, '/price')).rejects.toThrow(/private address 10\.0\.0\.5/)
+    await expect(feed(`http://127.0.0.1:${port}/price`, '/price')).resolves.toEqual({ mantissa: 6351242n, scale: 2 })
   })
 })

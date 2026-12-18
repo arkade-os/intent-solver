@@ -19,6 +19,7 @@ export type AdPublishMode = 'off' | 'manual' | 'auto'
 export const SOLVER_CARD_KIND = 38859
 export const AD_HEARTBEAT_SECONDS = 1800
 const AD_TICK_MS = 30_000
+const WITHDRAWN_DIGEST = 'withdrawn'
 
 export interface AdPublishState {
   mode: AdPublishMode
@@ -28,14 +29,15 @@ export interface AdPublishState {
 
 export interface AdPublisherOptions {
   mode: AdPublishMode
-  buildAd: () => Promise<SolverCard>
+  buildAd: () => Promise<SolverCard | null>
   publish: (card: SolverCard) => Promise<void>
+  withdraw: () => Promise<void>
   now: () => number
   heartbeatSeconds: number
 }
 
 export class AdPublisher {
-  private published: { card: SolverCard; digest: string } | null = null
+  private published: { card: SolverCard | null; digest: string } | null = null
   private lastPublishedAt: number | null = null
   private lastError: string | null = null
 
@@ -56,10 +58,15 @@ export class AdPublisher {
     if (this.opts.mode === 'manual') {
       // Clients drop a card older than two hours, so manual re-sends too — but only the card the operator
       // published, byte for byte: a rebuilt one could carry terms they have not seen.
-      if (due && this.published) await this.send(this.published.card, this.published.digest)
+      if (due && this.published?.card) await this.send(this.published.card, this.published.digest)
+      else if (due && this.published?.digest === WITHDRAWN_DIGEST) await this.withdraw()
       return
     }
     const card = await this.build()
+    if (card === null) {
+      if (this.published?.digest !== WITHDRAWN_DIGEST || due) await this.withdraw()
+      return
+    }
     const digest = hex.encode(cardDigest(card))
     if (digest === this.published?.digest && !due) return
     await this.send(card, digest)
@@ -71,11 +78,15 @@ export class AdPublisher {
       throw new Error('relay.adPublish is off: this solver is configured not to publish to Nostr')
     }
     const card = await this.build()
+    if (card === null) {
+      await this.withdraw()
+      return
+    }
     await this.send(card, hex.encode(cardDigest(card)))
   }
 
   /** A card that cannot be built (`SOLVER_NAME` unset, nothing served) is a failed publish, reported as one. */
-  private async build(): Promise<SolverCard> {
+  private async build(): Promise<SolverCard | null> {
     try {
       return await this.opts.buildAd()
     } catch (error) {
@@ -88,6 +99,18 @@ export class AdPublisher {
     try {
       await this.opts.publish(card)
       this.published = { card, digest }
+      this.lastPublishedAt = this.opts.now()
+      this.lastError = null
+    } catch (error) {
+      this.lastError = messageOf(error)
+      throw error
+    }
+  }
+
+  private async withdraw(): Promise<void> {
+    try {
+      await this.opts.withdraw()
+      this.published = { card: null, digest: WITHDRAWN_DIGEST }
       this.lastPublishedAt = this.opts.now()
       this.lastError = null
     } catch (error) {
@@ -112,7 +135,7 @@ export const startAdPublishing = (opts: {
   /** The wallet identity; the codec refuses to sign as anyone else. */
   author: string
   network: SwapNetwork
-  buildAd: () => Promise<SolverCard>
+  buildAd: () => Promise<SolverCard | null>
   onError: (error: unknown) => void
   nowMs?: () => number
 }): AdPublishing | undefined => {
@@ -133,6 +156,17 @@ export const startAdPublishing = (opts: {
         createdAtMs: at,
         payload: card,
         replaceable: { kind: SOLVER_CARD_KIND, d: opts.network },
+      })
+    },
+    withdraw: async () => {
+      if (!connection.isConnected()) throw new Error('relay is not connected; the card was not withdrawn')
+      const at = nowMs()
+      await connection.publish({
+        id: eventId(author, at),
+        author,
+        createdAtMs: at,
+        payload: {},
+        deletion: { kind: SOLVER_CARD_KIND, d: opts.network },
       })
     },
     now: () => Math.floor(nowMs() / 1000),

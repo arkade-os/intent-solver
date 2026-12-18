@@ -6,6 +6,7 @@
 import type { Hono } from 'hono'
 import { isCorridor, payoutSatsFor } from '@arkade-os/solver-core/core/corridorPolicy.js'
 import {
+  assetMarketFeedFor,
   assetMarketKey,
   validateAssetMarket,
   validateFeed,
@@ -33,7 +34,7 @@ import type { AdminDeps } from '../server.js'
 import type { AssetMarketRow } from '../db.js'
 import type { FeedCache, FeedRead } from '../feedCache.js'
 import { resolveDraftPolicy, type DraftRefusal } from '../draftPolicy.js'
-import { marketFrom, type MarketBody } from './markets.js'
+import { marketFrom, marketFromUpdate, type MarketBody } from './markets.js'
 import { carrierSatsFor, samePair } from '../../ops/assetRfqMarkets.js'
 
 const MAX_SAMPLES = 6
@@ -56,6 +57,10 @@ const FIELDS = new Set([
   'quoteDecimals',
   'feedUrl',
   'pricePath',
+  'sellBaseFeedUrl',
+  'sellBasePricePath',
+  'buyBaseFeedUrl',
+  'buyBasePricePath',
   'toleranceBps',
   'feeBps',
   'sellBaseFeeBps',
@@ -176,11 +181,13 @@ const marketPreview = async (
   const resolved = resolveDraftPolicy(deps.services.config, parsed.draft)
   if (!resolved.ok) return { invalid: resolved.invalid, samples: [] }
   let market: AssetMarketConfig
+  const draftBody = (body.market ?? {}) as MarketBody
   try {
-    market = marketFrom((body.market ?? {}) as MarketBody)
+    market = marketFrom(draftBody)
   } catch (error) {
     return { invalid: [refusalFor(error)], samples: [] }
   }
+  const direction = body.direction === 'buy_base' ? 'buy_base' : 'sell_base'
 
   // Looked up before validating: grandfathering covers a row already saved
   // under the old rule, not a brand-new draft the write would still refuse.
@@ -191,8 +198,13 @@ const marketPreview = async (
     lookup = null
   }
   const saved = lookup
+  try {
+    market = marketFromUpdate(draftBody, market, saved)
+  } catch (error) {
+    return { invalid: [refusalFor(error)], samples: [] }
+  }
   // Read before validating, so a live price shows while an unrelated field is still refused.
-  const { read, feed } = await feedFor(feeds, saved, market, body.readDraftFeed === true)
+  const { read, feed } = await feedFor(feeds, saved, market, direction, body.readDraftFeed === true)
 
   try {
     validateAssetMarket(market, { allowPrivateFeedHost: saved !== null })
@@ -208,7 +220,7 @@ const marketPreview = async (
     market,
     read.price,
     read.readAt,
-    body.direction === 'buy_base' ? 'buy_base' : 'sell_base',
+    direction,
     side,
     parsed.draft.ASSET_CARRIER_PRICING === undefined
       ? deps.services.policy.assetCarrierPricing
@@ -231,18 +243,33 @@ const feedFor = async (
   feeds: { saved: FeedCache; draft: FeedCache },
   saved: AssetMarketRow | null,
   market: AssetMarketConfig,
+  direction: 'sell_base' | 'buy_base',
   readDraft: boolean,
 ) => {
-  const savedFeed = saved !== null && saved.feedUrl === market.feedUrl && saved.pricePath === market.pricePath
+  const target = assetMarketFeedFor(market, direction)
+  const previous = saved === null ? null : assetMarketFeedFor(saved, direction)
+  const savedFeed = previous !== null && previous.feedUrl === target.feedUrl && previous.pricePath === target.pricePath
   if (!savedFeed && !readDraft) return unresolved('save this market, or read its feed, to price against it')
   if (!savedFeed) {
+    const prefix = direction === 'sell_base' ? 'sellBase' : 'buyBase'
+    const ownUrl = (direction === 'sell_base' ? market.sellBaseFeedUrl : market.buyBaseFeedUrl)?.trim() ?? ''
+    const ownPath = (direction === 'sell_base' ? market.sellBasePricePath : market.buyBasePricePath)?.trim() ?? ''
     try {
-      validateFeed(market.feedUrl, market.pricePath)
+      validateFeed(
+        target.feedUrl,
+        target.pricePath,
+        ownUrl || ownPath
+          ? {
+              ...(ownUrl ? { feedLabel: `${prefix}FeedUrl` } : {}),
+              pathLabel: `${prefix}PricePath`,
+            }
+          : undefined,
+      )
     } catch (error) {
       return unresolved(messageOf(error))
     }
   }
-  const read = await (savedFeed ? feeds.saved : feeds.draft).read(market.feedUrl, market.pricePath)
+  const read = await (savedFeed ? feeds.saved : feeds.draft).read(target.feedUrl, target.pricePath)
   if (!read) return unresolved(savedFeed ? 'the saved feed did not answer' : 'the feed did not answer')
   return { read, feed: resolvedFeed(read) }
 }

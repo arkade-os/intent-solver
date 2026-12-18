@@ -313,11 +313,41 @@ describe('admin_market gains the serving columns', () => {
     )
     const store = await AdminStore.open(driver, () => 1_000)
     const columns = new Set((await driver.all<{ name: string }>('PRAGMA table_info(admin_market)')).map((c) => c.name))
-    for (const name of ['symbol', 'serves_offer', 'serves_rfq', 'rfq_sell_base', 'rfq_buy_base', 'carrier_mode']) {
+    for (const name of [
+      'sell_base_feed_url',
+      'sell_base_price_path',
+      'buy_base_feed_url',
+      'buy_base_price_path',
+      'symbol',
+      'serves_offer',
+      'serves_rfq',
+      'rfq_sell_base',
+      'rfq_buy_base',
+      'carrier_mode',
+    ]) {
       expect(columns.has(name), name).toBe(true)
     }
     // The pre-existing row survives with its own values, not a rewritten set.
     expect((await store.listMarkets())[0]).toMatchObject({ feeBps: 25, toleranceBps: 10, enabled: true })
+  })
+
+  it('round-trips directional feeds and leaves omitted ones absent', async () => {
+    const store = await AdminStore.open(':memory:', () => 1_000)
+    await store.putMarket({
+      ...marketFixture(),
+      sellBaseFeedUrl: 'https://feed.test/sell',
+      sellBasePricePath: '/sell',
+      buyBasePricePath: '/buy',
+    })
+    expect(await store.listMarkets()).toEqual([
+      expect.objectContaining({
+        sellBaseFeedUrl: 'https://feed.test/sell',
+        sellBasePricePath: '/sell',
+        buyBasePricePath: '/buy',
+      }),
+    ])
+    expect('buyBaseFeedUrl' in (await store.listMarkets())[0]!).toBe(false)
+    await store.close()
   })
 
   it('records an audit revision when one is supplied, and null when it is not', async () => {

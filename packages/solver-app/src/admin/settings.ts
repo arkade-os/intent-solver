@@ -23,7 +23,7 @@ import {
   assetMarketJson,
   assetMarketKey,
   validateAssetMarket,
-  withoutFeedCredential,
+  withoutMarketFeedCredentials,
   type AssetMarketConfig,
 } from '@arkade-os/solver-core/core/assetMarketConfig.js'
 import { log, messageOf } from '@arkade-os/solver-core/util/poll.js'
@@ -360,7 +360,7 @@ export const exportDocument = (
     } catch (error) {
       leftOut.push({
         path: `market ${assetMarketKey(market.base, market.quote)}`,
-        reason: withoutFeedCredential(messageOf(error), market.feedUrl),
+        reason: withoutMarketFeedCredentials(messageOf(error), market),
       })
     }
   }

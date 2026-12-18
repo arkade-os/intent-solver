@@ -145,7 +145,7 @@ describe('what must agree with the quoted terms reads policy, not env', () => {
     expect(body).toContain('assetRfqMarkets: assetRfqMarketsFrom(assetMarkets,')
     expect(body).toContain('deploymentCard(source,')
     expect(body).toContain('cardOmissions(source)')
-    expect(cliSource).toContain('buildAd: () => deploymentCard(services)')
+    expect(cliSource).toContain('buildAd: () => publishableDeploymentCard(services)')
   })
 
   it('the registry pointer, signed by the key the card is', () => {

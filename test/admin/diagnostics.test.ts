@@ -368,6 +368,7 @@ describe('GET /api/diagnostics', () => {
       mode: 'auto',
       buildAd: async () => ({}) as SolverCard,
       publish: vi.fn(async () => {}),
+      withdraw: vi.fn(async () => {}),
       now: () => 1_800_000_000,
       heartbeatSeconds: 1800,
     })

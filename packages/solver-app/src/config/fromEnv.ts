@@ -267,7 +267,8 @@ export const redactDocument = (doc: unknown): unknown => {
     const named = SECRET_PATHS.has(jsonPath(at)) || evmSecret || secretName
     const inRail = at[0] === 'rails' && at[1] === 'lightning' && rails.has(String(at[2]))
     // The console shows a market's feed in clear, so only a credential in it is held back, not any query string.
-    const marketFeed = at.length === 3 && at[0] === 'markets' && key === 'feedUrl'
+    const marketFeed =
+      at.length === 3 && at[0] === 'markets' && ['feedUrl', 'sellBaseFeedUrl', 'buyBaseFeedUrl'].includes(key)
     const shaped =
       typeof node === 'string' &&
       (marketFeed ? feedCredential(node) : credentialShaped(node) || (inRail && /^[a-z][a-z0-9+.-]*:\/\//i.test(node)))

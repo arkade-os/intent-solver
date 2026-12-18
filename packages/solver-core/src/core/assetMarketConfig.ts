@@ -46,6 +46,68 @@ export interface AssetMarketBounds {
 /** Whether an RFQ quote prices the carrier in. `inherit` follows the deployment's `ASSET_CARRIER_PRICING`. */
 export type CarrierMode = 'inherit' | 'off' | 'priced'
 
+/** The two directions a market row can price. Named as `assetRfq.ts` names them. */
+export type AssetMarketDirection = 'sell_base' | 'buy_base'
+
+export const ASSET_MARKET_DIRECTIONS: readonly AssetMarketDirection[] = ['sell_base', 'buy_base']
+
+/**
+ * Where a market gets its price from, including the optional per-direction
+ * overrides. Shared fields remain the default and fallback so a pre-feature row
+ * is unchanged.
+ */
+export interface MarketFeedSource {
+  /** Shared feed URL; fetched when a direction has no URL override of its own. */
+  feedUrl: string
+  /** RFC 6901 pointer into the shared feed response. Empty means derive it. */
+  pricePath: string
+  /** Optional feed for `sell_base` (the client gives base and receives quote). */
+  sellBaseFeedUrl?: string
+  /** Pointer for `sellBaseFeedUrl`; empty derives from that URL. */
+  sellBasePricePath?: string
+  /** Optional feed for `buy_base` (the client gives quote and receives base). */
+  buyBaseFeedUrl?: string
+  /** Pointer for `buyBaseFeedUrl`; empty derives from that URL. */
+  buyBasePricePath?: string
+}
+
+export interface ResolvedMarketFeed {
+  feedUrl: string
+  pricePath: string
+  /** True when `pricePath` came from a known provider shape rather than the form. */
+  derivedPath: boolean
+}
+
+const resolvedFeed = (feedUrl: string, explicitPath: string): ResolvedMarketFeed => {
+  const trimmedUrl = feedUrl.trim()
+  const trimmedPath = explicitPath.trim()
+  const derivedPath = trimmedPath === ''
+  return {
+    feedUrl: trimmedUrl,
+    pricePath: derivedPath ? (defaultPricePath(trimmedUrl) ?? '') : trimmedPath,
+    derivedPath,
+  }
+}
+
+/** The shared feed, with its pointer already resolved when the URL names a known provider. */
+export const sharedAssetFeed = (market: Pick<MarketFeedSource, 'feedUrl' | 'pricePath'>): ResolvedMarketFeed =>
+  resolvedFeed(market.feedUrl, market.pricePath)
+
+/**
+ * The feed a market must read for one trade direction.
+ *
+ * An omitted direction feed inherits the shared URL and pointer. A directional
+ * URL with no pointer derives from THAT URL rather than inheriting the shared
+ * pointer, because the two URLs can have different response shapes. A
+ * directional pointer alone reuses the shared URL.
+ */
+export const assetMarketFeedFor = (market: MarketFeedSource, direction: AssetMarketDirection): ResolvedMarketFeed => {
+  const ownUrl = (direction === 'sell_base' ? market.sellBaseFeedUrl : market.buyBaseFeedUrl)?.trim() ?? ''
+  const ownPath = (direction === 'sell_base' ? market.sellBasePricePath : market.buyBasePricePath)?.trim() ?? ''
+  if (ownUrl === '' && ownPath === '') return sharedAssetFeed(market)
+  return resolvedFeed(ownUrl || market.feedUrl, ownPath || (ownUrl ? '' : market.pricePath))
+}
+
 /**
  * One market, as an operator states it.
  *
@@ -57,16 +119,12 @@ export type CarrierMode = 'inherit' | 'off' | 'priced'
  * `offerWithinTolerance`, so it is stated rather than inferred from the order
  * two ids happened to be typed in.
  */
-export interface AssetMarketConfig {
+export interface AssetMarketConfig extends MarketFeedSource {
   base: string | null
   quote: string | null
   /** Each leg's own precision. A price is quoted in WHOLE units; amounts are atomic. */
   baseDecimals: number
   quoteDecimals: number
-  /** Where the price comes from, fetched per offer. */
-  feedUrl: string
-  /** RFC 6901 pointer into the response. Empty means "derive it" — see {@link defaultPricePath}. */
-  pricePath: string
   /** Deviation from the feed this solver will accept. */
   toleranceBps: number
   /** The solver's margin, folded into the offer price against the maker. */
@@ -253,9 +311,135 @@ export const isPrivateFeedHost = (hostname: string): boolean => {
   return a === 192 && b === 168
 }
 
+// Wider than the sentry SECRET_KEY on purpose: price APIs name their key access_key, api-key or plain key.
+const FEED_SECRET = /key|token|secret|auth|pass|sign|credential|session|app_?id/i
+// Public feed selectors common across providers; any other query parameter is
+// treated as potentially credential-bearing until an operator proves otherwise.
+const PUBLIC_FEED_PARAM =
+  /^(?:ids?|symbols?|vs_?currenc(?:y|ies)|currenc(?:y|ies)|pairs?|markets?|base|quote|assets?|from|to|interval|limit|vs)$/i
+
+const safeDecode = (value: string): string => {
+  try {
+    return decodeURIComponent(value)
+  } catch {
+    return value
+  }
+}
+
+const looksLikeCredentialValue = (value: string): boolean => {
+  const trimmed = value.trim()
+  if (trimmed.length >= 12 && FEED_SECRET.test(trimmed)) return true
+  if (trimmed.length < 16) return false
+  // Long mixed alphanumeric segments are the usual shape of an API key in a path.
+  return /[A-Za-z]/.test(trimmed) && /\d/.test(trimmed) && /^[A-Za-z0-9._~-]+$/.test(trimmed)
+}
+
+const hiddenQueryParam = (name: string): boolean => {
+  const decoded = safeDecode(name)
+  return FEED_SECRET.test(decoded) || !PUBLIC_FEED_PARAM.test(decoded)
+}
+
+const rawQueryPairs = (feedUrl: string): Array<[string, string]> => {
+  const hash = feedUrl.indexOf('#')
+  const beforeHash = hash === -1 ? feedUrl : feedUrl.slice(0, hash)
+  const question = beforeHash.indexOf('?')
+  if (question === -1) return []
+  return beforeHash
+    .slice(question + 1)
+    .split('&')
+    .filter((pair) => pair !== '')
+    .map((pair) => {
+      const equals = pair.indexOf('=')
+      return equals === -1 ? [pair, ''] : [pair.slice(0, equals), pair.slice(equals + 1)]
+    })
+}
+
+/** Whether a feed URL carries a credential: userinfo, or a query parameter named like one. */
+export const feedCredential = (feedUrl: string): boolean => {
+  const url = URL.parse(feedUrl)
+  if (url === null) {
+    return feedUrl.includes('@') || rawQueryPairs(feedUrl).some(([name]) => hiddenQueryParam(name))
+  }
+  return (
+    url.username !== '' ||
+    url.password !== '' ||
+    [...url.searchParams.keys()].some(hiddenQueryParam) ||
+    url.pathname
+      .split('/')
+      .filter(Boolean)
+      .some((segment) => looksLikeCredentialValue(safeDecode(segment)))
+  )
+}
+
+const credentialValues = (feedUrl: string): string[] => {
+  const values: string[] = []
+  const add = (value: string): void => {
+    // A one-character "secret" is noise to redact and would corrupt every
+    // occurrence of that digit or letter in the diagnostic.
+    if (value.length < 4) return
+    values.push(value, safeDecode(value))
+  }
+  for (const [name, value] of rawQueryPairs(feedUrl)) {
+    if (hiddenQueryParam(name)) add(value)
+  }
+  const url = URL.parse(feedUrl)
+  if (url !== null) {
+    for (const [name, value] of url.searchParams) if (hiddenQueryParam(name)) add(value)
+    for (const segment of url.pathname.split('/')) {
+      const decoded = safeDecode(segment)
+      if (looksLikeCredentialValue(decoded)) add(decoded)
+    }
+    if (url.username !== '') add(url.username)
+    if (url.password !== '') add(url.password)
+  }
+  return [...new Set(values)]
+}
+
+/** A message that may quote feed URLs, with every credential-bearing URL taken out longest-first. */
+export const withoutFeedCredentials = (message: string, feedUrls: readonly (string | undefined)[]): string => {
+  const replacements = new Map<string, string>()
+  for (const raw of feedUrls) {
+    if (raw === undefined) continue
+    const trimmed = raw.trim()
+    if (trimmed === '' || !feedCredential(trimmed)) continue
+    // Errors quote a feed trimmed, raw, and through JSON.stringify, which escapes quotes or backslashes.
+    for (const form of [raw, trimmed].flatMap((url) => [url, JSON.stringify(url).slice(1, -1)])) {
+      if (form !== '') replacements.set(form, '<feed URL>')
+    }
+    for (const value of credentialValues(trimmed)) {
+      for (const form of [value, JSON.stringify(value).slice(1, -1)]) {
+        if (form !== '') replacements.set(form, '<redacted>')
+      }
+    }
+  }
+  return [...replacements.entries()]
+    .sort(([left], [right]) => right.length - left.length)
+    .reduce((text, [form, replacement]) => text.split(form).join(replacement), message)
+}
+
+/** A message that may quote `feedUrl`, with the URL taken out when it carries a credential. */
+export const withoutFeedCredential = (message: string, feedUrl: string): string =>
+  withoutFeedCredentials(message, [feedUrl])
+
+/** Remove credentials from every feed URL a market row carries. */
+export const withoutMarketFeedCredentials = (message: string, market: MarketFeedSource): string =>
+  withoutFeedCredentials(message, [market.feedUrl, market.sellBaseFeedUrl, market.buyBaseFeedUrl])
+
+/** Drop feed URL columns from a market payload before it enters durable audit history. */
+export const withoutMarketFeedUrls = <T extends MarketFeedSource>(
+  market: T,
+): Omit<T, 'feedUrl' | 'sellBaseFeedUrl' | 'buyBaseFeedUrl'> => {
+  const { feedUrl: _feedUrl, sellBaseFeedUrl: _sellBaseFeedUrl, buyBaseFeedUrl: _buyBaseFeedUrl, ...audited } = market
+  return audited
+}
+
 export interface AssetMarketValidation {
   /** Startup only: refusing a row admitted under the old rule would down the whole solver, not just it. */
   allowPrivateFeedHost?: boolean
+  /** Names the URL field in a validation error; defaults to the shared `feedUrl`. */
+  feedLabel?: string
+  /** Names the pointer field in a validation error; defaults to the shared `pricePath`. */
+  pathLabel?: string
 }
 
 /**
@@ -293,6 +477,8 @@ export const validateAssetMarket = (market: AssetMarketConfig, options: AssetMar
   checkBounds('buyBase', market.buyBase)
   checkServing(market)
   validateFeed(market.feedUrl, market.pricePath, options)
+  validateDirectionalFeed(market, 'sell_base', options)
+  validateDirectionalFeed(market, 'buy_base', options)
 
   // Last, because it is the only rule that is about the PAIR rather than a
   // field, and because `marketKeyForPair` throws with its own vocabulary — a
@@ -302,34 +488,56 @@ export const validateAssetMarket = (market: AssetMarketConfig, options: AssetMar
 
 /** The feed half of {@link validateAssetMarket}, alone: the preview reads a draft's feed before the rest is valid. */
 export const validateFeed = (rawFeedUrl: string, pricePath: string, options: AssetMarketValidation = {}): void => {
+  const feedLabel = options.feedLabel ?? 'feedUrl'
+  const pathLabel = options.pathLabel ?? 'pricePath'
   const feedUrl = rawFeedUrl.trim()
-  if (!feedUrl) throw new Error('feedUrl is required: a configured market without one cannot be priced')
+  const safe = (message: string): string => withoutFeedCredential(message, rawFeedUrl)
+  if (!feedUrl) throw new Error(`${feedLabel} is required: a configured market without one cannot be priced`)
   let parsed: URL
   try {
     parsed = new URL(feedUrl)
   } catch {
-    throw new Error(`feedUrl must be an absolute URL, got ${JSON.stringify(rawFeedUrl)}`)
+    throw new Error(safe(`${feedLabel} must be an absolute URL, got ${JSON.stringify(rawFeedUrl)}`))
   }
   // `createPriceFeed` calls `fetch`, which speaks these two and nothing else. A
   // `file:` feed would also read the solver's own disk through an admin port
   // that has no authentication of its own.
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-    throw new Error(`feedUrl must be http or https, got ${JSON.stringify(parsed.protocol)}`)
+    throw new Error(`${feedLabel} must be http or https, got ${JSON.stringify(parsed.protocol)}`)
   }
 
   if (!options.allowPrivateFeedHost && isPrivateFeedHost(parsed.hostname)) {
     throw new Error(
-      `feedUrl ${JSON.stringify(feedUrl)} names a private, loopback or link-local host; the admin port has no ` +
-        'authentication of its own and fetches this URL before the market is stored',
+      safe(
+        `${feedLabel} ${JSON.stringify(feedUrl)} names a private, loopback or link-local host; the admin port has no ` +
+          'authentication of its own and fetches this URL before the market is stored',
+      ),
     )
   }
 
   // Shape first, so a pointer missing its leading slash is named as such rather
   // than reported as an underivable feed.
-  validatePricePath(pricePath)
+  validatePricePath(pricePath, options.pathLabel ?? 'price_path')
   if (pricePath === '' && defaultPricePath(feedUrl) === null) {
-    throw new Error(`pricePath is required: it cannot be derived from ${JSON.stringify(feedUrl)}`)
+    throw new Error(safe(`${pathLabel} is required: it cannot be derived from ${JSON.stringify(feedUrl)}`))
   }
+}
+
+/** Validate one optional direction override, naming its own fields in the error. */
+const validateDirectionalFeed = (
+  market: AssetMarketConfig,
+  direction: AssetMarketDirection,
+  options: AssetMarketValidation,
+): void => {
+  const effective = assetMarketFeedFor(market, direction)
+  const shared = sharedAssetFeed(market)
+  if (effective.feedUrl === shared.feedUrl && effective.pricePath === shared.pricePath) return
+  const prefix = direction === 'sell_base' ? 'sellBase' : 'buyBase'
+  validateFeed(effective.feedUrl, effective.pricePath, {
+    ...options,
+    feedLabel: `${prefix}FeedUrl`,
+    pathLabel: `${prefix}PricePath`,
+  })
 }
 
 /**
@@ -343,6 +551,10 @@ export interface AssetMarketBody {
   quoteDecimals?: unknown
   feedUrl?: unknown
   pricePath?: unknown
+  sellBaseFeedUrl?: unknown
+  sellBasePricePath?: unknown
+  buyBaseFeedUrl?: unknown
+  buyBasePricePath?: unknown
   toleranceBps?: unknown
   feeBps?: unknown
   sellBaseFeeFlat?: unknown
@@ -376,6 +588,13 @@ const int = (label: string, value: unknown): number => {
 
 const optionalInt = (label: string, value: unknown): number | undefined =>
   value === undefined || value === null ? undefined : int(label, value)
+
+const optionalText = (label: string, value: unknown): string | undefined => {
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'string') throw new Error(`${label} must be a string`)
+  const trimmed = value.trim()
+  return trimmed === '' ? undefined : trimmed
+}
 
 // ABSENT takes the default; anything else must be a real boolean. Coerced, the string "true" —
 // the truthiest spelling a client has — reads as false and silently CLOSES a direction.
@@ -434,6 +653,10 @@ export const assetMarketFrom = (body: AssetMarketBody): AssetMarketConfig => ({
   feedUrl: typeof body.feedUrl === 'string' ? body.feedUrl.trim() : '',
   // Absent means "derive it from the feed URL"; it must not become the string "undefined" and reach a feed.
   pricePath: body.pricePath === undefined || body.pricePath === null ? '' : String(body.pricePath).trim(),
+  sellBaseFeedUrl: optionalText('sellBaseFeedUrl', body.sellBaseFeedUrl),
+  sellBasePricePath: optionalText('sellBasePricePath', body.sellBasePricePath),
+  buyBaseFeedUrl: optionalText('buyBaseFeedUrl', body.buyBaseFeedUrl),
+  buyBasePricePath: optionalText('buyBasePricePath', body.buyBasePricePath),
   toleranceBps: int('toleranceBps', body.toleranceBps),
   feeBps: int('feeBps', body.feeBps),
   sellBaseFeeFlat: atomic('sellBaseFeeFlat', body.sellBaseFeeFlat),
@@ -445,28 +668,6 @@ export const assetMarketFrom = (body: AssetMarketBody): AssetMarketConfig => ({
   enabled: body.enabled === undefined ? true : body.enabled === true,
 })
 
-// Wider than the sentry SECRET_KEY on purpose: price APIs name their key access_key, api-key or plain key.
-const FEED_SECRET = /key|token|secret|auth|pass|sign|credential|session|app_?id/i
-
-/** Whether a feed URL carries a credential: userinfo, or a query parameter named like one. */
-export const feedCredential = (feedUrl: string): boolean => {
-  const url = URL.parse(feedUrl)
-  if (url === null) return /@|[?&][^=&#]*(key|token|secret|auth|pass|sign|credential|session|app_?id)/i.test(feedUrl)
-  return (
-    url.username !== '' || url.password !== '' || [...url.searchParams.keys()].some((name) => FEED_SECRET.test(name))
-  )
-}
-
-/** A message that may quote `feedUrl`, with the URL taken out when it carries a credential. */
-export const withoutFeedCredential = (message: string, feedUrl: string): string => {
-  if (feedUrl.trim() === '' || !feedCredential(feedUrl.trim())) return message
-  // Errors quote a feed trimmed, and through JSON.stringify, which escapes a quote or backslash the URL holds.
-  const forms = [...new Set([feedUrl, feedUrl.trim()])]
-    .flatMap((url) => [JSON.stringify(url).slice(1, -1), url])
-    .sort((a, b) => b.length - a.length)
-  return forms.reduce((text, form) => text.split(form).join('<feed URL>'), message)
-}
-
 /** The inverse of {@link assetMarketFrom}. */
 export const assetMarketJson = (market: AssetMarketConfig) => ({
   base: market.base,
@@ -475,6 +676,10 @@ export const assetMarketJson = (market: AssetMarketConfig) => ({
   quoteDecimals: market.quoteDecimals,
   feedUrl: market.feedUrl,
   pricePath: market.pricePath,
+  ...(market.sellBaseFeedUrl === undefined ? {} : { sellBaseFeedUrl: market.sellBaseFeedUrl }),
+  ...(market.sellBasePricePath === undefined ? {} : { sellBasePricePath: market.sellBasePricePath }),
+  ...(market.buyBaseFeedUrl === undefined ? {} : { buyBaseFeedUrl: market.buyBaseFeedUrl }),
+  ...(market.buyBasePricePath === undefined ? {} : { buyBasePricePath: market.buyBasePricePath }),
   toleranceBps: market.toleranceBps,
   feeBps: market.feeBps,
   sellBaseFeeFlat: String(market.sellBaseFeeFlat ?? 0n),
@@ -499,13 +704,11 @@ export interface AssetMarketPair {
 }
 
 /** One market's pricing, in the shape `AssetOfferService` consumes. */
-export interface AssetMarketPricingView {
+export interface AssetMarketPricingView extends MarketFeedSource {
   readonly base: string | null
   readonly quote: string | null
   readonly baseDecimals: number
   readonly quoteDecimals: number
-  readonly feedUrl: string
-  readonly pricePath: string
   readonly toleranceBps: number
   readonly feeBps: number
   /** Resolved by `assetMarketPolicy`; consumers still fall back to `feeBps`. */
@@ -521,6 +724,8 @@ export interface AssetMarketPricingView {
   readonly rfqSellBase: boolean
   readonly rfqBuyBase: boolean
   readonly carrierMode: CarrierMode
+  /** Card-only policy flag: a served offer or RFQ path charges the delivered carrier. */
+  readonly chargesDeliveredCarrier?: boolean
 }
 
 /**
@@ -573,6 +778,10 @@ export const assetMarketPolicy = (
       quoteDecimals: market.quoteDecimals,
       feedUrl: market.feedUrl,
       pricePath: market.pricePath,
+      ...(market.sellBaseFeedUrl === undefined ? {} : { sellBaseFeedUrl: market.sellBaseFeedUrl }),
+      ...(market.sellBasePricePath === undefined ? {} : { sellBasePricePath: market.sellBasePricePath }),
+      ...(market.buyBaseFeedUrl === undefined ? {} : { buyBaseFeedUrl: market.buyBaseFeedUrl }),
+      ...(market.buyBasePricePath === undefined ? {} : { buyBasePricePath: market.buyBasePricePath }),
       toleranceBps: market.toleranceBps,
       feeBps: market.feeBps,
       sellBaseFeeBps: market.sellBaseFeeBps ?? market.feeBps,
