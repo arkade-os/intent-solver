@@ -114,6 +114,7 @@ const solverConfig = (): Config => {
     // No asset named, so the atomic-class corridors are off and the window unread.
     assetRfqTokens: [],
     assetQuoteValiditySeconds: 30,
+    assetCarrierFundingWindowSeconds: 60,
     lnReceiveAcceptUnilateralGap: false,
     maxExposedSats: 1_000_000,
     // Off, which is the default an operator who configures nothing gets.

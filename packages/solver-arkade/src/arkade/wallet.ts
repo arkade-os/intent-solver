@@ -59,6 +59,7 @@ import { virtualTxPages, vtxoPages } from './indexerPaging.js'
 import { SharedSyncIndexerProvider, TimedArkadeProvider, TimedIndexerProvider } from './latencyProviders.js'
 import { OffboardObservedArkadeProvider } from './offboardSubmission.js'
 import { createReservationLedger, type ReservationLedger } from './reservations.js'
+import { DirectFillAttempts, directFillWalletIdentity } from './directFillAttempts.js'
 
 /** What {@link claimSwapScript} spends; CovenantSwapScript satisfies it. */
 export interface ClaimableScript {
@@ -75,6 +76,8 @@ export const sqliteExecutor = (path: string): SQLExecutor & { close(): void } =>
   // WAL keeps a reader (the funding watcher) from blocking a writer (the swap
   // state machine) while a swap is mid-flight.
   db.pragma('journal_mode = WAL')
+  // The direct-fill journal lives here too, and NORMAL can lose its last commit on power loss.
+  db.pragma('synchronous = FULL')
   return {
     run: async (sql, params = []) => {
       db.prepare(sql).run(...(params as never[]))
@@ -198,6 +201,7 @@ export interface ArkadeContext {
    * agree on nothing. @see reservations.ts
    */
   reservations: ReservationLedger
+  directFills: DirectFillAttempts
   batchRegistrations?: Pick<SQLiteBatchRegistrationRepository, 'getBatchRegistrationsPage'>
   observeOffboardSubmission?<T>(send: () => Promise<T>): Promise<T>
   /** Drain wallet resources before checkpointing and releasing SQLite. */
@@ -386,6 +390,15 @@ export const createArkadeContext = async (config: ArkadeWalletConfig): Promise<A
     })
     for (const notice of notices) log(notice)
 
+    const reservations = createReservationLedger()
+    const directFills = await DirectFillAttempts.open(
+      executor,
+      reservations,
+      directFillWalletIdentity(config.operatorUrl, await identity.xOnlyPublicKey()),
+      hex.encode(ArkAddress.decode(await wallet.getAddress()).pkScript),
+      undefined,
+      () => wallet.getWalletScripts(),
+    )
     return {
       wallet,
       identity,
@@ -396,7 +409,8 @@ export const createArkadeContext = async (config: ArkadeWalletConfig): Promise<A
       vtxoMinSats,
       timelockUnit: advertisedUnit,
       hrp: config.arkadeHrp,
-      reservations: createReservationLedger(),
+      reservations,
+      directFills,
       batchRegistrations: intentRepository,
       observeOffboardSubmission: arkProvider.observeOffboardSubmission,
       close,

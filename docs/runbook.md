@@ -129,7 +129,9 @@ truth.
 funded script whose row is lost is unclaimable AND unrefundable by us (clients
 can still be refunded by anyone reconstructing the script, but do not rely on
 it). Snapshot at least every few minutes; SQLite online backup or litestream
-both work. `storage.walletDb` is wallet cache + state; back it up too, it is cheap.
+both work. `storage.walletDb` is money-critical too: beside the wallet cache and
+state it holds the direct-fill journal, the only record of which coins an
+unresolved fill still holds (see the restore rule below).
 
 WHICH files those are depends on when the deployment was first started, and the
 service picks whichever it finds — it never moves rows between them.
@@ -160,6 +162,31 @@ any one of them means the five-file layout. Moving an existing deployment onto
 the single file is deliberately not automatic — it would mean copying funded
 rows between databases at startup, and a half-finished copy is worse than the
 files it replaced.
+
+**Restore `storage.walletDb` and the swap files from one point in time.** A
+direct fill's parent row lives in a swap file and its journal row, which pins
+the fill's coins, in `storage.walletDb`. Nothing checks at boot that the two
+agree: a wallet file older than the swap file can lack the journal row of a fill
+its parent already latched, and the wallet may then spend that fill's coins on
+other work while its outcome is still unknown. litestream streams each file on
+its own, so restore every file to a time all the streams cover. Before starting
+a restored set, check that every latched parent has its journal row:
+
+```sql
+-- swap file(s): each parent latched for a direct fill
+SELECT 'rfq:' || id FROM asset_rfq_swap
+  WHERE state = 'filling' AND fill_phase = 'submitting' AND carrier_attempt IS NULL;
+SELECT 'offer:' || id FROM offer_fill WHERE state = 'filling' AND fill_phase = 'submitting';
+-- storage.walletDb: the journal's unresolved attempts
+SELECT id FROM direct_fill_attempt WHERE acknowledged = 0;
+```
+
+Every id the first two queries return must appear in the third. The swap file
+and `storage.walletDb` are separate databases, so run each block in its own
+SQLite session and compare the ids by hand. If one is missing, do not start the solver on that set; restore an earlier point that all
+the files cover. The queries see only parents still `filling`: one already parked
+`stuck` with `fill outcome unknown after restart` can have lost its journal row
+too, so they do not replace restoring from one point.
 
 ### Balance checkpoints
 
@@ -841,6 +868,36 @@ the reasons to take one.
   swaps quoted under the old key refuse to pay (the lockup takes the covenant
   refund back to the client), and a swap already paid can only be claimed by
   the OLD key — keep it until every in-flight swap is terminal.
+- **Rolling back to a build without the direct-fill journal** is drain-first
+  too. Such a build reads neither `direct_fill_attempt` nor `carrier_attempt`,
+  so it starts without their pins and can spend a coin whose fill outcome is
+  still open. Stop quoting and let in-flight fills finish: every asset RFQ
+  quoted before the stop past its `valid_until`, and no `asset_rfq_swap` row
+  `funded` or `filling` other than the ones below that never resolve. A quote
+  still inside its funding window has no attempt for the checks below to see,
+  and the build before this journal has no Taxi carrier path to settle one.
+  Then keep this build running until `GET /api/diagnostics` reports
+  `directFills.unresolved` as `0`
+  (`null`, or a `directFillsError`, is not zero), and a restart of it logs no
+  `receive carrier: re-pinned the inputs of N unresolved attempt(s)` or
+  `receive carrier: quarantined` line. Some rows never resolve on their own: an
+  `invalid` or unfinalizable journal row, a row its Taxi carrier parked or left
+  `filling` past the deadline
+  ([both here](#an-asset-rfq-row-parked-by-its-taxi-carrier)),
+  or one an operator parked after its carrier attempt was prepared. Roll back
+  over such a row only once arkd's indexer shows every input it holds spent:
+  `funding` in the journal row's `body`, `snapshot.inputs` in its
+  `carrier_attempt`.
+- **Unsetting `TAXI_URL` is drain-first** as well, because the knob also
+  enables the adapter that settles the receiver-paid (`recycle_receiver`)
+  quotes already issued. Without it, such a row that reaches `funded` is
+  refused with `not filled: receive-carrier adapter unavailable`. Setting the
+  knob again does not resume
+  it, so the payee must cancel and quote again. Stop quoting, and unset it only
+  once every such quote is more than 30 seconds past its `valid_until` and no
+  such row is `funded`. A carrier fill stays valid until up to 30 seconds after
+  its row's `valid_until`, and only a build with the knob set can replay one
+  whose first request went unanswered.
 - **Gate the emulator at the network level.** This service only ever calls
   out to `rails.arkade.emulatorUrl` — it is external Arkade-ecosystem infrastructure,
   not something this repo hosts, so there is no application-level fix here.
@@ -1049,6 +1106,104 @@ not, the row stays put.
 That one needs wallet-level idempotency to fix properly, which the port does not
 have. Until then it is an operator procedure: confirm on the backend that no
 payment exists, then treat it as `not-paid`.
+
+### Every recycle_receiver carrier quote refused as `pricing_unavailable`
+
+The **request refusals** tab (§ _Request refusals_ above) shows the reason
+`pricing_unavailable` against this detail — the client is told only the reason:
+
+```
+the Taxi's quote lifetime (quoteTtlSeconds) leaves a wallet no window to fund this carrier quote in
+```
+
+A carrier quote binds for `offers.carrierFundingWindowSeconds` plus the 30
+seconds `@arkade-os/swap` 0.1.23 keeps for the wallet, and a `recycle_receiver` is
+clamped another 30 seconds short of the Taxi quote's own expiry for the fill.
+So the Taxi's `quoteTtlSeconds` must exceed that window plus 60 seconds, plus
+latency, for the full window, and 60 seconds plus latency for any window at
+all. A Taxi policy saved before the Taxi's 180-second default may still say
+60, which leaves nothing.
+
+Fix it on the **Taxi**, in its operator console under _Quote lifetime
+(seconds)_. Lowering `ASSET_CARRIER_FUNDING_WINDOW_SECONDS` here cannot clear
+this refusal, because those 60 seconds come off the Taxi quote, not off the
+window. A Taxi that merely caps the window below the configured value still
+quotes — clients carry their own `quoteTtlFloorSeconds` — so this refusal
+means no window at all, never just a short one.
+
+### An asset RFQ row parked by its Taxi carrier
+
+An asset RFQ fill on Taxi carrier terms (`recycle_receiver`)
+spends solver coins as carrier inputs, pinned while the attempt is unresolved.
+Once the conflict deadline has passed, reconciliation moves the row from
+`filling` to `stuck` if the chain shows those inputs spent in a way neither
+outcome explains. `failure_reason` says which:
+
+- `carrier input spent by <txid>, which is neither the fill nor its conflict`
+- `carrier inputs spent by both the fill and its conflict`
+
+The deadline falls 900 to 930 seconds after the attempt's `valid_until`, which
+is never more than 30 seconds past the row's own.
+
+What holds after that:
+
+- **Nothing retries the row and nothing releases its pins.** The attempt stays
+  in `carrier_attempt`, so every boot pins its inputs again and logs
+  `receive carrier: re-pinned the inputs of N unresolved attempt(s)`. A pinned
+  input that is already spent costs nothing. An unspent one stays out of the
+  daemon's coin selection while it runs. CLI sends do not see the pins, so do
+  not send from the daemon's wallet until every unresolved attempt resolves.
+- **The console shows these rows but has no action for them.** While the row's
+  asset market still serves RFQ, the swaps list shows it, and its detail shows
+  `failure_reason` and, under _raw row_, the deposit outpoint and carrier
+  terms. Neither shows `carrier_attempt`, and no console action closes the row
+  or releases its pins: `park-swap` takes only a live row, and `resolve-stuck`
+  only a Lightning one. For the attempt, or a row on a market no longer served,
+  read the store: `asset_rfq_swap` rows with `state = 'stuck'` and a
+  `carrier_attempt` value.
+
+What to do:
+
+1. Look up the spender that `failure_reason` names on arkd's indexer, and
+   record what it is. The "both" reason names none: look up each outpoint
+   under `snapshot.inputs` in the row's `carrier_attempt` instead, and record
+   which transaction spent each.
+2. Check whether the client's deposit (`deposit_txid`:`deposit_vout`) is spent,
+   and by what.
+3. **Push nothing.** No action closes the row or releases its pins, so an
+   unspent pinned input stays locked. Report the row id with what steps 1 and
+   2 found.
+
+A row can also stay in `filling` past the deadline. If the indexer returns no
+record for a pinned input, or reports one spent or swept without naming its
+spender, the row keeps every pin, unless another input already shows a spend
+that parks it as above. Each pass checks again. The row moves only once the
+indexer returns every input and names the spender of each spent one, which for
+a swept input may never happen. Until then its unspent inputs stay out of the
+daemon's coin selection, and nothing alerts on the row.
+
+### An asset RFQ carrier attempt this build cannot read
+
+Logged at boot, once per row:
+
+```
+receive carrier: quarantined asset_rfq_swap row <id>, pinned and never replayed: carrier attempt phase '<phase>' is unknown
+```
+
+The row's `carrier_attempt` names a phase this build does not know, most
+likely one a newer build wrote before a rollback. Its `snapshot.inputs` are
+still read, so every boot pins them again, nothing replays the fill to the
+Taxi, and each sweep of a `filling` row logs `asset rfq <id> failed: carrier
+attempt phase '<phase>' is unknown` and changes nothing.
+
+1. Run the build that wrote that phase, which can read it.
+2. If none can run, do steps 1 and 2 of the procedure above before any edit
+   to the store: record whether, and by what, each outpoint under
+   `snapshot.inputs` is spent on arkd's indexer, then check the deposit.
+3. A spent input costs nothing pinned. An unspent one stays out of coin
+   selection: push nothing, and report the row id with what step 2 found.
+   Changing the row's `state` releases nothing: boot selects these rows by
+   the attempt's phase, not the row's state, and pins their inputs again.
 
 ## Verifying a deployment
 
@@ -1794,8 +1949,25 @@ internally anyway.
 ```bash
 # steps 1-5 of the LND walkthrough above (stack + lightning profile, cert/macaroon
 # extraction, fund AND SETTLE the Arkade wallet), then:
-pnpm test:e2e
+pnpm test:e2e --exclude '**/asset*.e2e.test.ts'
 ```
+
+Every `asset*.e2e.test.ts` needs an asset this stack never mints — in
+`assetRfqCarrierConflict.e2e.test.ts` the setup says so and stops — so the
+command above leaves them all out. Run those as the `asset` group of
+`.github/e2e-groups.json`, which mints `ARFQ` and brings arkade-regtest's Nostr
+relay up for the two-party RFQ.
+
+`assetRfqTaxi.e2e.test.ts` needs a funded Taxi besides, so it has a `taxi` group
+to itself. To run it, stand that group up as `.github/workflows/e2e.yml` does:
+build `arkade-taxi:regtest` from its `taxiRef`; start arkade-regtest at its
+`regtestRef` with `--env .env.taxi`, `ARKD_SESSION_DURATION=10` and profiles
+`emulator,nostr,taxi`; `pnpm build`, because both scripts below import
+`packages/solver-app/dist/config.js` and the test spawns
+`packages/solver-app/dist/cli.js`; then mint with
+`scripts/regtest-mint-asset.mjs 1000000 ARFQ`, then `scripts/regtest-settle.mjs`.
+Then run `pnpm test:e2e assetRfqTaxi`.
+`TAXI_URL` and `TAXI_ADMIN_URL` default to `http://localhost:8080` and `:8081`.
 
 `pnpm test` is `vitest run --exclude test/e2e`, so the unit suite is unaffected
 by anything here. `.github/workflows/e2e.yml` stands its own arkade-regtest stack

@@ -144,6 +144,7 @@ const buildSchema = (railNames: readonly string[]) =>
         emulatorUrl: str,
         esploraUrl: str,
         unilateralExitDelay: num,
+        taxiUrl: str,
         poolAutoMint: bool,
         contractRetentionDays: num,
         rebalanceRecovery: section({ adminUrl: str, readMacaroon: str }).describe(
@@ -168,6 +169,7 @@ const buildSchema = (railNames: readonly string[]) =>
       chargeCarrier: bool,
       carrierPricing: bool,
       quoteValiditySeconds: num,
+      carrierFundingWindowSeconds: num,
     }),
     rfq: section({
       contractVersions: rfqContractVersions,

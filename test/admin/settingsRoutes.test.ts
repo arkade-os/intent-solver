@@ -434,6 +434,7 @@ const liveHarness = async () => {
     markets: [],
     solverPubkey: 'e'.repeat(64),
     quoteValiditySeconds: 30,
+    carrierFundingWindowSeconds: 60,
     dustSats: 330n,
     fetchPrice: async () => ({ mantissa: 100_000n, scale: 0 }),
     deriveOffer: (terms) => ({

@@ -155,7 +155,7 @@ its ordering hazard, and never needs a dynamic import to sequence one.
 So the app is already describable in plain code:
 
 ```ts
-const services = await createServices(myConfigLiteral, { corridors: [mine] })
+const services = await createServices(myConfigLiteral, { corridors: [mine], directFills: 'active' })
 const app = buildApp({ corridors: services.corridors, readers: services.readers, network: 'bitcoin' })
 serve({ fetch: app.fetch, port: 8080, overrideGlobalObjects: false })
 // ...and then?
@@ -188,6 +188,23 @@ That is the daemon's own recovery pass, verbatim. What it does not carry is the
 cadences and the lockup watcher — so a swap waiting on FUNDING is noticed on the
 next sweep instead of on the event, and the four different wait profiles collapse
 into one. Those are policy; the line above is the contract.
+
+Direct fills add a second contract. `directFills: 'active'` runs one recovery
+pass inside `createServices`, before ingress opens, over the journalled fills
+that need no call to arkd. After that the host runs the full sweep on its own
+cadence, and awaits the last pass before `services.close()`:
+
+```ts
+await services.directFillRecovery?.sweep()
+```
+
+Without it, a fill whose reply was lost keeps its funding pinned. An RFQ whose
+fill arkd refused waits until its quote expires instead of retrying, and expiry
+refuses the RFQ without releasing that fill's pin: only the sweep acknowledges
+the refused attempt, so quote expiry is no substitute for it.
+Only the one long-running process passes `directFills: 'active'` or runs this
+sweep. A one-shot command that does would abandon the daemon's fill between
+journal and submission (`services.ts:507-508`).
 
 `buildWorker` (`worker.ts:88`) is exported and is the other scheduler, but it is
 not a way round this. It is Workers-shaped (`fetch`/`scheduled`/`queue`),

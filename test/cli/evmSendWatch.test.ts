@@ -4,6 +4,10 @@ import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { withEvmSendSweep } from '@arkade-os/solver-app/ops/evmSendSweep.js'
+import { createDirectFillRecovery } from '@arkade-os/solver-app/ops/directFillRecovery.js'
+import { DirectFillAttempts } from '@arkade-os/solver-arkade/arkade/directFillAttempts.js'
+import { createReservationLedger } from '@arkade-os/solver-arkade/arkade/reservations.js'
+import { sqliteExecutor } from '@arkade-os/solver-arkade/arkade/wallet.js'
 import { startCadence } from '@arkade-os/solver-app/ops/cadence.js'
 import { withBalanceCheckpoints } from '@arkade-os/solver-app/ops/balanceCheckpoints.js'
 
@@ -56,6 +60,7 @@ const watchLoopIn = (signals: EventEmitter, overrides: Record<string, unknown> =
     CORRIDORS: [],
     Date,
     AbortController,
+    AbortSignal,
     LockupWatcher: class {
       start() {}
       sync() {}
@@ -228,6 +233,36 @@ describe('the hot loop during a slow refund sweep or lifecycle pass', () => {
     expect(String(await watching)).toContain('backend gone')
   })
 
+  it('aborts the recovery sweep before draining a cadence whose stop is still pending', async () => {
+    const blocked = deferred()
+    let seen: AbortSignal | undefined
+    const sweep = vi.fn((opts?: { localOnly?: boolean; signal?: AbortSignal }) => {
+      if (!opts?.localOnly) seen = opts?.signal
+      return Promise.resolve()
+    })
+    const { services, tickHot, watch } = harness({
+      runFloatLifecycle: async () => {
+        await blocked.promise
+        return { failures: [] }
+      },
+    })
+    tickHot.mockRejectedValueOnce(new Error('backend gone'))
+    let settled = false
+    const watching = watch({ ...services, directFillRecovery: { sweep } }).then(
+      () => (settled = true),
+      (error: unknown) => ((settled = true), error),
+    )
+    await vi.advanceTimersByTimeAsync(2_000)
+    try {
+      expect(settled).toBe(false)
+      expect(seen?.aborted).toBe(true)
+    } finally {
+      blocked.resolve()
+      await watching
+    }
+    expect(String(await watching)).toContain('backend gone')
+  })
+
   it('rejects with the loop’s own error when teardown fails too', async () => {
     const { services, tickHot, watch } = harness({
       LockupWatcher: class {
@@ -267,6 +302,231 @@ describe('the hot loop during a slow refund sweep or lifecycle pass', () => {
 })
 
 describe('disabling the EVM send corridor', () => {
+  it('logs a routine journal-list failure, keeps holds, and retries without stopping other watchers', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1_800_000_000_000)
+    const db = sqliteExecutor(':memory:')
+    const pins = createReservationLedger()
+    const script = `5120${'11'.repeat(32)}`
+    const attempts = await DirectFillAttempts.open(db, pins, 'wallet', script)
+    await attempts.prepare({
+      parent: { kind: 'offer', id: 'active' },
+      deposit: { txid: '22'.repeat(32), vout: 0 },
+      funding: [{ txid: '33'.repeat(32), vout: 1, value: 5000, script, assets: [] }],
+      offerPkScript: script,
+      proceedsScript: script,
+    })
+    const list = vi.spyOn(attempts, 'list').mockRejectedValueOnce(new Error('SQLite temporarily unavailable'))
+    const signals = new EventEmitter()
+    const log = vi.fn()
+    const watcherStart = vi.fn()
+    const tickAll = vi.fn(async () => 0)
+    const services = {
+      config: { corridorEnabled: {}, contractRetentionMs: 0, poolAutoMint: false },
+      policy: { evmCorridors: [] },
+      arkade: { wallet: { getContractManager: async () => ({}) } },
+      readers: [],
+      corridors: [{ descriptor: { pair: 'other' }, tickAll, findRecoverable: async () => [] }],
+      assetRfqMarkets: [],
+      assetRfqService: { tickAll: async () => [] },
+      directFillRecovery: createDirectFillRecovery({ attempts } as never),
+    }
+    const watching = watchLoopIn(signals, {
+      Error,
+      log,
+      LockupWatcher: class {
+        start = watcherStart
+        sync() {}
+        async stop() {}
+      },
+    })(services)
+    const outcome = watching.catch((error: unknown) => error)
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      expect(log).toHaveBeenCalledWith('direct fill recovery failed:', 'SQLite temporarily unavailable')
+      expect(watcherStart).toHaveBeenCalledOnce()
+      expect(tickAll).toHaveBeenCalledOnce()
+      expect(pins.reserved().size).toBe(1)
+      await vi.advanceTimersByTimeAsync(6000)
+      expect(list.mock.calls.length).toBeGreaterThan(1)
+      expect(tickAll.mock.calls.length).toBeGreaterThan(1)
+      expect(pins.reserved().size).toBe(1)
+    } finally {
+      signals.emit('SIGTERM')
+      await vi.advanceTimersByTimeAsync(250)
+      await outcome
+      db.close()
+    }
+  })
+
+  it('repairs the journal locally before the corridors, even when that repair resolves late', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1_800_000_000_000)
+    const signals = new EventEmitter()
+    const slow = deferred()
+    const sweep = vi.fn((opts?: { localOnly?: boolean }) => (opts?.localOnly ? slow.promise : Promise.resolve()))
+    const tickAll = vi.fn(async () => 0)
+    const services = {
+      config: { corridorEnabled: {}, contractRetentionMs: 0, poolAutoMint: false, offerMarkets: [] },
+      policy: { evmCorridors: [], offerMarkets: [] },
+      arkade: { wallet: { getContractManager: async () => ({}) } },
+      readers: [],
+      corridors: [{ descriptor: { pair: 'other' }, tickAll, findRecoverable: async () => [] }],
+      assetRfqMarkets: [],
+      assetOffers: null,
+      assetRfqService: { tickAll: async () => [] },
+      directFillRecovery: { sweep },
+    }
+    const watching = watchLoopIn(signals)(services)
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      expect(sweep).toHaveBeenCalledExactlyOnceWith({ localOnly: true })
+      expect(tickAll).not.toHaveBeenCalled()
+      slow.resolve()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(tickAll).toHaveBeenCalledOnce()
+      expect(sweep).toHaveBeenCalledWith({ signal: expect.any(AbortSignal) })
+    } finally {
+      // Released before the signal: SIGTERM does not unblock the awaited repair.
+      slow.resolve()
+      signals.emit('SIGTERM')
+      await vi.advanceTimersByTimeAsync(250)
+      await watching
+    }
+  })
+
+  it('keeps sweeping corridors while a direct-fill recovery pass waits on arkd', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1_800_000_000_000)
+    const signals = new EventEmitter()
+    const stalled = deferred()
+    let stall = false
+    const sweep = vi.fn(() => (stall ? stalled.promise : Promise.resolve()))
+    const tickAll = vi.fn(async () => 0)
+    const services = {
+      config: { corridorEnabled: {}, contractRetentionMs: 0, poolAutoMint: false, offerMarkets: [] },
+      policy: { evmCorridors: [], offerMarkets: [] },
+      arkade: { wallet: { getContractManager: async () => ({}) } },
+      readers: [],
+      corridors: [{ descriptor: { pair: 'other' }, tickAll, findRecoverable: async () => [] }],
+      assetRfqMarkets: [],
+      assetOffers: null,
+      assetRfqService: { tickAll: async () => [] },
+      directFillRecovery: { sweep },
+    }
+    const watching = watchLoopIn(signals)(services)
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      expect(tickAll).toHaveBeenCalledOnce()
+      stall = true
+      await vi.advanceTimersByTimeAsync(9_000)
+      expect(sweep.mock.calls.length).toBeGreaterThan(1)
+      expect(tickAll.mock.calls.length).toBeGreaterThan(2)
+    } finally {
+      // Released before the signal: `stop` awaits the pass in flight, which the deadline bounds in
+      // production and this fake does not.
+      stalled.resolve()
+      signals.emit('SIGTERM')
+      await vi.advanceTimersByTimeAsync(250)
+      await watching
+    }
+  })
+
+  it('recovers direct fills at startup and on full sweeps with all asset markets disabled', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1_800_000_000_000)
+    const signals = new EventEmitter()
+    const sweep = vi.fn(async () => {})
+    const services = {
+      config: { corridorEnabled: {}, contractRetentionMs: 0, poolAutoMint: false, offerMarkets: [] },
+      policy: { evmCorridors: [], offerMarkets: [] },
+      arkade: { wallet: { getContractManager: async () => ({}) } },
+      readers: [],
+      corridors: [],
+      assetRfqMarkets: [],
+      assetOffers: null,
+      assetRfqService: { tickAll: async () => [] },
+      directFillRecovery: { sweep },
+    }
+    const watching = watchLoopIn(signals)(services)
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      expect(sweep.mock.calls).toEqual([[{ localOnly: true }], [{ signal: expect.any(AbortSignal) }]])
+      await vi.advanceTimersByTimeAsync(6000)
+      expect(sweep.mock.calls.length).toBeGreaterThan(2)
+    } finally {
+      signals.emit('SIGTERM')
+      await vi.advanceTimersByTimeAsync(250)
+      await watching
+    }
+  })
+
+  // Both throw after the sweep cadence has started.
+  it.each(['corridor recovery', 'the lockup watcher'])('aborts and drains the sweep when %s throws', async (step) => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1_800_000_000_000)
+    const signals = new EventEmitter()
+    const stalled = deferred()
+    const checkpoint = deferred()
+    let seen: AbortSignal | undefined
+    const sweep = vi.fn((opts?: { localOnly?: boolean; signal?: AbortSignal }) => {
+      if (opts?.localOnly) return Promise.resolve()
+      seen = opts?.signal
+      return stalled.promise
+    })
+    const failing = step === 'corridor recovery'
+    const services = {
+      config: { corridorEnabled: {}, contractRetentionMs: 0, poolAutoMint: false, offerMarkets: [] },
+      policy: { evmCorridors: [], offerMarkets: [] },
+      arkade: { wallet: { getContractManager: async () => ({}) } },
+      readers: [],
+      corridors: failing
+        ? [
+            {
+              descriptor: { pair: 'other' },
+              tickAll: async () => {
+                throw new Error('corridor store gone')
+              },
+              findRecoverable: async () => [],
+            },
+          ]
+        : [],
+      assetRfqMarkets: [],
+      assetOffers: null,
+      assetRfqService: { tickAll: async () => [] },
+      directFillRecovery: { sweep },
+    }
+    const watching = watchLoopIn(signals, {
+      Error,
+      // Parks withBalanceCheckpoints in its own drain, which runs before the outer finally's.
+      recordBalanceCheckpoint: async () => {
+        await checkpoint.promise
+        return { totalSats: '0', decreases: [] }
+      },
+      LockupWatcher: class {
+        start() {
+          if (!failing) throw new Error('watcher gone')
+        }
+        sync() {}
+        async stop() {}
+      },
+    })(services)
+    let settled = false
+    const outcome = watching.then(
+      () => ((settled = true), 'resolved'),
+      (error: unknown) => ((settled = true), String(error)),
+    )
+    await vi.advanceTimersByTimeAsync(0)
+    expect(sweep).toHaveBeenCalledTimes(2)
+    expect(seen?.aborted).toBe(true)
+    expect(settled).toBe(false)
+    checkpoint.resolve()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(settled).toBe(false)
+    stalled.resolve()
+    expect(await outcome).toContain(failing ? 'corridor store gone' : 'watcher gone')
+  })
+
   it('stops the corridor quoting without stopping the sweep that watches what it already locked', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(1_800_000_000_000)
