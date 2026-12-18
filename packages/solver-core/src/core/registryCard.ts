@@ -102,8 +102,8 @@ export interface AssetCardMarket {
   feedUrl: string
   /** RFC 6901 pointer, ALREADY resolved: `''` reads as the whole document to a client. */
   pricePath: string
-  /** Set by `assetCardMarkets` when the open directions need different feeds. */
-  feedConflict?: boolean
+  /** Complete overrides when both open directions use different feeds. */
+  directionalFeeds?: Partial<Record<'base' | 'quote', { feedUrl: string; pricePath: string }>>
   feeBps: number
   sellBaseFeeBps?: number
   buyBaseFeeBps?: number
@@ -267,13 +267,20 @@ const assetMarketEntry = (
   if (feedCredential(market.feedUrl)) {
     throw new Error(`${pair} price_feed carries a credential, which cannot be published in a solver card`)
   }
-  if (market.feedConflict) {
-    throw new Error(
-      `${pair} prices its open directions from different feeds; the card's single price_feed cannot state both`,
-    )
-  }
   if (!market.pricePath) {
     throw new Error(`${pair} price_path must be resolved before publishing; "" reads as the whole feed document`)
+  }
+  for (const [side, feed] of Object.entries(market.directionalFeeds ?? {}) as Array<
+    ['base' | 'quote', { feedUrl: string; pricePath: string }]
+  >) {
+    if (feedCredential(feed.feedUrl)) {
+      throw new Error(`${pair} price_feeds.${side} carries a credential, which cannot be published in a solver card`)
+    }
+    if (!feed.pricePath) {
+      throw new Error(
+        `${pair} price_feeds.${side} must resolve a price_path before publishing; "" reads as the whole feed document`,
+      )
+    }
   }
   // Feed is quote-DISPLAY per base-DISPLAY; the registry wants atomic per atomic.
   const priceDecimals = market.baseDecimals - market.quoteDecimals
@@ -318,6 +325,19 @@ const assetMarketEntry = (
     price_feed: market.feedUrl,
     price_feed_schema: { type: 'json', price_path: market.pricePath },
     price_decimals: priceDecimals,
+    ...(market.directionalFeeds
+      ? {
+          price_feeds: Object.fromEntries(
+            Object.entries(market.directionalFeeds).map(([side, feed]) => [
+              side,
+              {
+                price_feed: feed.feedUrl,
+                price_feed_schema: { type: 'json', price_path: feed.pricePath },
+              },
+            ]),
+          ),
+        }
+      : {}),
     min_base_amount: base.min,
     max_base_amount: base.max,
     min_quote_amount: quote.min,
@@ -353,8 +373,7 @@ export const assetCardMarkets = (
     const sellFeed = assetMarketFeedFor(market, 'sell_base')
     const buyFeed = assetMarketFeedFor(market, 'buy_base')
     const feed = openSell && !openBuy ? sellFeed : openBuy && !openSell ? buyFeed : sellFeed
-    const feedConflict =
-      openSell && openBuy && (sellFeed.feedUrl !== buyFeed.feedUrl || sellFeed.pricePath !== buyFeed.pricePath)
+    const feedsDiffer = sellFeed.feedUrl !== buyFeed.feedUrl || sellFeed.pricePath !== buyFeed.pricePath
     return {
       base: market.base,
       quote: market.quote,
@@ -363,7 +382,14 @@ export const assetCardMarkets = (
       symbol: market.symbol,
       feedUrl: feed.feedUrl,
       pricePath: feed.pricePath,
-      ...(feedConflict ? { feedConflict: true } : {}),
+      ...(openSell && openBuy && feedsDiffer
+        ? {
+            directionalFeeds: {
+              base: { feedUrl: sellFeed.feedUrl, pricePath: sellFeed.pricePath },
+              quote: { feedUrl: buyFeed.feedUrl, pricePath: buyFeed.pricePath },
+            },
+          }
+        : {}),
       feeBps: market.feeBps,
       sellBaseFeeBps: market.sellBaseFeeBps,
       buyBaseFeeBps: market.buyBaseFeeBps,

@@ -44,7 +44,10 @@ tokens remain served through their existing directed path and are reported in
 `cardOmitted`. A receive direction charging a BTC-output flat fee is also
 omitted because the card's flat fee uses the ERC20 input unit.
 The default published card keeps its existing version-0 shape, so older
-discovery readers continue to see its BTC and Arkade markets.
+discovery readers continue to see its BTC and Arkade markets. A cross-asset
+market with different feeds for its two open directions publishes them as
+`price_feeds.base` and `price_feeds.quote` overrides alongside the shared
+`price_feed` fallback; no card-version bump is required.
 
 ## Architecture
 
