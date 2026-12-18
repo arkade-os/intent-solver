@@ -385,6 +385,8 @@ export const assetCardMarkets = (
     const openBuy = buyBase !== undefined && buyBase.max > 0n
     const sellFeed = assetMarketFeedFor(market, 'sell_base')
     const buyFeed = assetMarketFeedFor(market, 'buy_base')
+    // Two-sided rows keep the shared feed; one-sided rows use that side's
+    // directional feed so the advertised price matches the published quote.
     const feed = openSell && !openBuy ? sellFeed : openBuy && !openSell ? buyFeed : sellFeed
     return {
       base: market.base,
