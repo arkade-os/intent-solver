@@ -518,6 +518,69 @@ describe('asset markets on the card', () => {
       buildSolverCard(inputs({ assetMarkets: [market(), market({ baseDecimals: 8, feeBps: 10 })] })),
     ).toThrow(/twice/)
   })
+
+  it('allows one-sided complementary rows for one pair, without changing the card shape', () => {
+    const sell = market({
+      buyBase: { min: 0n, max: 0n },
+      buyBaseFeeFlat: 0n,
+      feedUrl: 'https://feed.test/sell',
+      pricePath: '/sell',
+    })
+    const buy = market({
+      sellBase: { min: 0n, max: 0n },
+      sellBaseFeeFlat: 0n,
+      feedUrl: 'https://feed.test/buy',
+      pricePath: '/buy',
+    })
+    const assets = buildSolverCard(inputs({ assetMarkets: [sell, buy] })).markets.slice(1)
+    expect(assets).toHaveLength(2)
+    expect(assets[0]).toMatchObject({
+      price_feed: 'https://feed.test/sell',
+      max_base_amount: '0',
+      max_quote_amount: '500000000',
+    })
+    expect(assets[1]).toMatchObject({
+      price_feed: 'https://feed.test/buy',
+      max_base_amount: '2000000',
+      max_quote_amount: '0',
+    })
+    expect(assets.every((asset) => !('price_feeds' in asset))).toBe(true)
+  })
+
+  it('refuses duplicate rows in one direction and complementary rows with swapped legs', () => {
+    const sell = market({
+      quoteDecimals: 8,
+      buyBase: { min: 0n, max: 0n },
+      sellBaseFeeFlat: 0n,
+      buyBaseFeeFlat: 0n,
+    })
+    const buy = market({
+      quoteDecimals: 8,
+      sellBase: { min: 0n, max: 0n },
+      sellBaseFeeFlat: 0n,
+      buyBaseFeeFlat: 0n,
+    })
+    expect(() => buildSolverCard(inputs({ assetMarkets: [sell, sell] }))).toThrow(/twice/)
+    expect(() =>
+      buildSolverCard(
+        inputs({
+          assetMarkets: [
+            sell,
+            market({
+              base: ASSET,
+              quote: null,
+              baseDecimals: 8,
+              quoteDecimals: 8,
+              sellBase: { min: 0n, max: 0n },
+              sellBaseFeeFlat: 0n,
+              buyBaseFeeFlat: 0n,
+            }),
+          ],
+        }),
+      ),
+    ).toThrow(/twice/)
+    expect(() => buildSolverCard(inputs({ assetMarkets: [sell, buy, sell] }))).toThrow(/twice/)
+  })
 })
 
 describe('assetCardMarkets', () => {
@@ -670,45 +733,9 @@ describe('a bound with nothing to inherit', () => {
       feedUrl: 'https://feed.test/sell',
       pricePath: '/sell',
     })
-    expect(markets[0]!.directionalFeeds).toBeUndefined()
     const asset = buildSolverCard(inputs({ assetMarkets: markets })).markets[1]!
     expect(asset.price_feed).toBe('https://feed.test/sell')
     expect(asset.price_feed_schema).toEqual({ type: 'json', price_path: '/sell' })
-  })
-
-  it('emits directional price_feeds when both open directions use different feeds', () => {
-    const markets = assetCardMarkets(
-      [
-        view({
-          sellBase: { min: 1n, max: 10n },
-          buyBase: { min: 1n, max: 10n },
-          sellBaseFeedUrl: 'https://feed.test/sell',
-          sellBasePricePath: '/sell',
-          buyBaseFeedUrl: 'https://feed.test/buy',
-          buyBasePricePath: '/buy',
-        }),
-      ],
-      { min: 0n, max: 0n },
-    )
-    expect(markets[0]!.directionalFeeds).toEqual({
-      base: { feedUrl: 'https://feed.test/sell', pricePath: '/sell' },
-      quote: { feedUrl: 'https://feed.test/buy', pricePath: '/buy' },
-    })
-    const { publishable, omitted } = publishableAssetMarkets(markets, 'mutinynet')
-    expect(omitted).toEqual([])
-    expect(publishable).toHaveLength(1)
-    const asset = buildSolverCard(inputs({ assetMarkets: markets })).markets[1]!
-    expect(asset.price_feeds).toEqual({
-      base: {
-        price_feed: 'https://feed.test/sell',
-        price_feed_schema: { type: 'json', price_path: '/sell' },
-      },
-      quote: {
-        price_feed: 'https://feed.test/buy',
-        price_feed_schema: { type: 'json', price_path: '/buy' },
-      },
-    })
-    expect(buildSolverCard(inputs({ assetMarkets: markets })).version).toBe(0)
   })
 
   it('names the asset of a BTC market by its symbol, and neither leg of a two-asset market', () => {

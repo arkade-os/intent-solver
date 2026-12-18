@@ -7,7 +7,7 @@
 import { corridorEnabledFrom } from '@arkade-os/solver-core/core/corridorEnabled.js'
 import { type ReadableAssetRfqMarket } from '@arkade-os/solver-corridors/corridors/assetRfq.js'
 import type { AssetRfqMarket } from '@arkade-os/solver-corridors/asset/assetRfqOrchestrator.js'
-import { rfqSymbolFor } from '@arkade-os/solver-core/core/assetMarketConfig.js'
+import { assetMarketFeedFor, rfqSymbolFor } from '@arkade-os/solver-core/core/assetMarketConfig.js'
 import type { AssetMarketPricingView, CarrierMode } from '@arkade-os/solver-core/core/assetMarketConfig.js'
 import { assetCardMarkets, type AssetCardMarket } from '@arkade-os/solver-core/core/registryCard.js'
 import type { AssetMarket } from './assetOffers.js'
@@ -272,14 +272,49 @@ export const assetCardMarketsFromPolicy = (args: {
       (hasBtc && rfq !== undefined && carrierPriced(pricing.carrierMode, args.rfqCarrierPricedByDefault))
     const sellBase = unionBounds(servesOffers ? market.sellBase : undefined, rfq?.sellBase)
     const buyBase = unionBounds(servesOffers ? market.buyBase : undefined, rfq?.buyBase)
+    const effective = {
+      ...market,
+      ...(charges ? { chargesDeliveredCarrier: true } : {}),
+      sellBase,
+      buyBase,
+      sellBaseFeeFlat: sellBase && sellBase.max > 0n ? market.sellBaseFeeFlat : 0n,
+      buyBaseFeeFlat: buyBase && buyBase.max > 0n ? market.buyBaseFeeFlat : 0n,
+    }
+    const openSell = sellBase !== undefined && sellBase.max > 0n
+    const openBuy = buyBase !== undefined && buyBase.max > 0n
+    const sellFeed = assetMarketFeedFor(pricing, 'sell_base')
+    const buyFeed = assetMarketFeedFor(pricing, 'buy_base')
+    const feedsDiffer = sellFeed.feedUrl !== buyFeed.feedUrl || sellFeed.pricePath !== buyFeed.pricePath
+    if (!openSell || !openBuy || !feedsDiffer) {
+      const feed = openSell && !openBuy ? sellFeed : openBuy && !openSell ? buyFeed : sellFeed
+      return [{ ...effective, feedUrl: feed.feedUrl, pricePath: feed.pricePath }]
+    }
+    const sellBps = pricing.sellBaseFeeBps ?? pricing.feeBps
+    const buyBps = pricing.buyBaseFeeBps ?? pricing.feeBps
     return [
       {
-        ...market,
-        ...(charges ? { chargesDeliveredCarrier: true } : {}),
+        ...effective,
+        feeBps: sellBps,
+        sellBaseFeeBps: sellBps,
+        buyBaseFeeBps: sellBps,
+        sellBaseFeeFlat: effective.sellBaseFeeFlat,
+        buyBaseFeeFlat: 0n,
+        feedUrl: sellFeed.feedUrl,
+        pricePath: sellFeed.pricePath,
         sellBase,
+        buyBase: { min: 0n, max: 0n },
+      },
+      {
+        ...effective,
+        feeBps: buyBps,
+        sellBaseFeeBps: buyBps,
+        buyBaseFeeBps: buyBps,
+        sellBaseFeeFlat: 0n,
+        buyBaseFeeFlat: effective.buyBaseFeeFlat,
+        feedUrl: buyFeed.feedUrl,
+        pricePath: buyFeed.pricePath,
+        sellBase: { min: 0n, max: 0n },
         buyBase,
-        sellBaseFeeFlat: sellBase && sellBase.max > 0n ? market.sellBaseFeeFlat : 0n,
-        buyBaseFeeFlat: buyBase && buyBase.max > 0n ? market.buyBaseFeeFlat : 0n,
       },
     ]
   })

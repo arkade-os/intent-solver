@@ -102,8 +102,6 @@ export interface AssetCardMarket {
   feedUrl: string
   /** RFC 6901 pointer, ALREADY resolved: `''` reads as the whole document to a client. */
   pricePath: string
-  /** Complete overrides when both open directions use different feeds. */
-  directionalFeeds?: Partial<Record<'base' | 'quote', { feedUrl: string; pricePath: string }>>
   feeBps: number
   sellBaseFeeBps?: number
   buyBaseFeeBps?: number
@@ -214,6 +212,22 @@ interface SolverFeeSide {
   bps: number
 }
 
+type CardMarketDirection = 'sell' | 'buy' | 'both'
+
+interface SeenAssetMarket {
+  order: string
+  baseDecimals: number
+  quoteDecimals: number
+  symbol: string | null
+  direction: CardMarketDirection
+}
+
+const sameAssetMarketShape = (a: SeenAssetMarket, b: SeenAssetMarket): boolean =>
+  a.order === b.order &&
+  a.baseDecimals === b.baseDecimals &&
+  a.quoteDecimals === b.quoteDecimals &&
+  a.symbol === b.symbol
+
 /** Keyed by the side DEPOSITED. When the spreads differ BOTH are stated, even
  * the one equal to `fee_bps`: the registry requires `fee_bps` to equal the widest
  * spread declared, so stating only the narrower gets the card refused. */
@@ -230,7 +244,7 @@ const solverFeeField = (base: SolverFeeSide, quote: SolverFeeSide): Record<strin
 
 const assetMarketEntry = (
   market: AssetCardMarket,
-  seen: Set<string>,
+  seen: Map<string, SeenAssetMarket[]>,
   network: SwapNetwork,
 ): Record<string, unknown> => {
   if (market.base === market.quote) {
@@ -245,9 +259,6 @@ const assetMarketEntry = (
   // for an asset id sorting before `btc`. Pre-existing; reachability is
   // unaffected, because a directed RFQ goes to `discovery_pubkey`.
   const pair = `${baseAsset.ticker}/${quoteAsset.ticker}`
-  const key = legPairKey(market)
-  if (seen.has(key)) throw new Error(`${pair} is configured twice; one pair may publish only one price`)
-  seen.add(key)
 
   // Every spread the card can carry: a caller hands us an AssetCardMarket, so a
   // bad directional value would reach `Math.max` and publish a bad fee_bps.
@@ -269,18 +280,6 @@ const assetMarketEntry = (
   }
   if (!market.pricePath) {
     throw new Error(`${pair} price_path must be resolved before publishing; "" reads as the whole feed document`)
-  }
-  for (const [side, feed] of Object.entries(market.directionalFeeds ?? {}) as Array<
-    ['base' | 'quote', { feedUrl: string; pricePath: string }]
-  >) {
-    if (feedCredential(feed.feedUrl)) {
-      throw new Error(`${pair} price_feeds.${side} carries a credential, which cannot be published in a solver card`)
-    }
-    if (!feed.pricePath) {
-      throw new Error(
-        `${pair} price_feeds.${side} must resolve a price_path before publishing; "" reads as the whole feed document`,
-      )
-    }
   }
   // Feed is quote-DISPLAY per base-DISPLAY; the registry wants atomic per atomic.
   const priceDecimals = market.baseDecimals - market.quoteDecimals
@@ -310,6 +309,26 @@ const assetMarketEntry = (
     }
     throw new Error(`${pair} enables neither side, and the registry requires at least one`)
   }
+  const direction: CardMarketDirection = base.max === '0' ? 'sell' : quote.max === '0' ? 'buy' : 'both'
+  const key = legPairKey(market)
+  const prior = seen.get(key) ?? []
+  const current: SeenAssetMarket = {
+    order: `${market.base ?? 'BTC'}/${market.quote ?? 'BTC'}`,
+    baseDecimals: market.baseDecimals,
+    quoteDecimals: market.quoteDecimals,
+    symbol: symbol ?? null,
+    direction,
+  }
+  const complementary =
+    prior.length === 1 &&
+    sameAssetMarketShape(prior[0]!, current) &&
+    prior[0]!.direction !== 'both' &&
+    direction !== 'both' &&
+    prior[0]!.direction !== direction
+  if (prior.length > 0 && !complementary) {
+    throw new Error(`${pair} is configured twice; one pair may publish one shared row or complementary one-sided rows`)
+  }
+  seen.set(key, [...prior, current])
   return {
     base_asset: baseAsset,
     quote_asset: quoteAsset,
@@ -325,19 +344,6 @@ const assetMarketEntry = (
     price_feed: market.feedUrl,
     price_feed_schema: { type: 'json', price_path: market.pricePath },
     price_decimals: priceDecimals,
-    ...(market.directionalFeeds
-      ? {
-          price_feeds: Object.fromEntries(
-            Object.entries(market.directionalFeeds).map(([side, feed]) => [
-              side,
-              {
-                price_feed: feed.feedUrl,
-                price_feed_schema: { type: 'json', price_path: feed.pricePath },
-              },
-            ]),
-          ),
-        }
-      : {}),
     min_base_amount: base.min,
     max_base_amount: base.max,
     min_quote_amount: quote.min,
@@ -350,7 +356,7 @@ const assetMarketEntries = (
   markets: readonly AssetCardMarket[],
   network: SwapNetwork,
 ): Array<Record<string, unknown>> => {
-  const seen = new Set<string>()
+  const seen = new Map<string, SeenAssetMarket[]>()
   return markets.map((market) => assetMarketEntry(market, seen, network))
 }
 
@@ -373,7 +379,6 @@ export const assetCardMarkets = (
     const sellFeed = assetMarketFeedFor(market, 'sell_base')
     const buyFeed = assetMarketFeedFor(market, 'buy_base')
     const feed = openSell && !openBuy ? sellFeed : openBuy && !openSell ? buyFeed : sellFeed
-    const feedsDiffer = sellFeed.feedUrl !== buyFeed.feedUrl || sellFeed.pricePath !== buyFeed.pricePath
     return {
       base: market.base,
       quote: market.quote,
@@ -382,14 +387,6 @@ export const assetCardMarkets = (
       symbol: market.symbol,
       feedUrl: feed.feedUrl,
       pricePath: feed.pricePath,
-      ...(openSell && openBuy && feedsDiffer
-        ? {
-            directionalFeeds: {
-              base: { feedUrl: sellFeed.feedUrl, pricePath: sellFeed.pricePath },
-              quote: { feedUrl: buyFeed.feedUrl, pricePath: buyFeed.pricePath },
-            },
-          }
-        : {}),
       feeBps: market.feeBps,
       sellBaseFeeBps: market.sellBaseFeeBps,
       buyBaseFeeBps: market.buyBaseFeeBps,
@@ -416,7 +413,7 @@ export const publishableAssetMarkets = (
 ): { publishable: AssetCardMarket[]; omitted: string[] } => {
   const publishable: AssetCardMarket[] = []
   const omitted: string[] = []
-  const seen = new Set<string>()
+  const seen = new Map<string, SeenAssetMarket[]>()
   for (const market of markets) {
     try {
       assetMarketEntry(market, seen, network)
