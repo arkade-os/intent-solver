@@ -34,7 +34,7 @@ import type { AdminDeps } from '../server.js'
 import type { AssetMarketRow } from '../db.js'
 import type { FeedCache, FeedRead } from '../feedCache.js'
 import { resolveDraftPolicy, type DraftRefusal } from '../draftPolicy.js'
-import { marketFrom, type MarketBody } from './markets.js'
+import { marketFrom, marketFromUpdate, type MarketBody } from './markets.js'
 import { carrierSatsFor, samePair } from '../../ops/assetRfqMarkets.js'
 
 const MAX_SAMPLES = 6
@@ -181,8 +181,9 @@ const marketPreview = async (
   const resolved = resolveDraftPolicy(deps.services.config, parsed.draft)
   if (!resolved.ok) return { invalid: resolved.invalid, samples: [] }
   let market: AssetMarketConfig
+  const draftBody = (body.market ?? {}) as MarketBody
   try {
-    market = marketFrom((body.market ?? {}) as MarketBody)
+    market = marketFrom(draftBody)
   } catch (error) {
     return { invalid: [refusalFor(error)], samples: [] }
   }
@@ -197,6 +198,11 @@ const marketPreview = async (
     lookup = null
   }
   const saved = lookup
+  try {
+    market = marketFromUpdate(draftBody, market, saved)
+  } catch (error) {
+    return { invalid: [refusalFor(error)], samples: [] }
+  }
   // Read before validating, so a live price shows while an unrelated field is still refused.
   const { read, feed } = await feedFor(feeds, saved, market, direction, body.readDraftFeed === true)
 
@@ -252,7 +258,12 @@ const feedFor = async (
       validateFeed(
         target.feedUrl,
         target.pricePath,
-        ownUrl || ownPath ? { feedLabel: `${prefix}FeedUrl`, pathLabel: `${prefix}PricePath` } : undefined,
+        ownUrl || ownPath
+          ? {
+              ...(ownUrl ? { feedLabel: `${prefix}FeedUrl` } : {}),
+              pathLabel: `${prefix}PricePath`,
+            }
+          : undefined,
       )
     } catch (error) {
       return unresolved(messageOf(error))

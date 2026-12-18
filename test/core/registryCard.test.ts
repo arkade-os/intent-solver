@@ -738,6 +738,51 @@ describe('a bound with nothing to inherit', () => {
     expect(asset.price_feed_schema).toEqual({ type: 'json', price_path: '/sell' })
   })
 
+  it('splits two open directions with different feeds into complementary one-sided rows', () => {
+    const markets = assetCardMarkets(
+      [
+        view({
+          sellBase: { min: 1n, max: 10n },
+          buyBase: { min: 2n, max: 20n },
+          sellBaseFeeBps: 10,
+          buyBaseFeeBps: 900,
+          sellBaseFeeFlat: 330n,
+          buyBaseFeeFlat: 1_000_000n,
+          sellBaseFeedUrl: 'https://feed.test/sell',
+          sellBasePricePath: '/sell',
+          buyBaseFeedUrl: 'https://feed.test/buy',
+          buyBasePricePath: '/buy',
+        }),
+      ],
+      { min: 0n, max: 0n },
+    )
+    expect(markets).toHaveLength(2)
+    expect(markets[0]).toMatchObject({
+      feedUrl: 'https://feed.test/sell',
+      pricePath: '/sell',
+      feeBps: 10,
+      sellBaseFeeBps: 10,
+      buyBaseFeeBps: 10,
+      sellBaseFeeFlat: 330n,
+      buyBaseFeeFlat: 0n,
+      sellBase: { min: 1n, max: 10n },
+      buyBase: { min: 0n, max: 0n },
+    })
+    expect(markets[1]).toMatchObject({
+      feedUrl: 'https://feed.test/buy',
+      pricePath: '/buy',
+      feeBps: 900,
+      sellBaseFeeBps: 900,
+      buyBaseFeeBps: 900,
+      sellBaseFeeFlat: 0n,
+      buyBaseFeeFlat: 1_000_000n,
+      sellBase: { min: 0n, max: 0n },
+      buyBase: { min: 2n, max: 20n },
+    })
+    const assets = buildSolverCard(inputs({ assetMarkets: markets })).markets.slice(1)
+    expect(assets.map((asset) => asset.price_feed)).toEqual(['https://feed.test/sell', 'https://feed.test/buy'])
+  })
+
   it('names the asset of a BTC market by its symbol, and neither leg of a two-asset market', () => {
     const markets = assetCardMarkets(
       [view({ symbol: 'DEPIX' }), view({ base: OTHER_ASSET, baseDecimals: 6, symbol: 'PAIR' })],

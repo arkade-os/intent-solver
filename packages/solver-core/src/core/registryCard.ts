@@ -370,6 +370,8 @@ const assetMarketEntries = (
 /**
  * Resolves the two things the store leaves open — the price pointer and an
  * inherited bound. Shared: `cli card` and `/api/card` must print one card.
+ * Two open directions with different feeds become complementary one-sided
+ * rows, because each card row carries only one price feed.
  */
 export const assetCardMarkets = (
   markets: readonly AssetMarketPricingView[],
@@ -378,33 +380,63 @@ export const assetCardMarkets = (
   // A zeroed pair is UNSET, not a bound: `config.ts` leaves both at 0n when
   // OFFER_MARKETS names nothing — "zeroes here are unread, not permissive".
   const fallback = inherited.max === 0n ? undefined : inherited
-  return markets.map((market) => {
+  return markets.flatMap((market) => {
     const sellBase = market.sellBase ?? fallback
     const buyBase = market.buyBase ?? fallback
     const openSell = sellBase !== undefined && sellBase.max > 0n
     const openBuy = buyBase !== undefined && buyBase.max > 0n
     const sellFeed = assetMarketFeedFor(market, 'sell_base')
     const buyFeed = assetMarketFeedFor(market, 'buy_base')
-    // Two-sided rows keep the shared feed; one-sided rows use that side's
-    // directional feed so the advertised price matches the published quote.
-    const feed = openSell && !openBuy ? sellFeed : openBuy && !openSell ? buyFeed : sellFeed
-    return {
+    const card = {
       base: market.base,
       quote: market.quote,
       baseDecimals: market.baseDecimals,
       quoteDecimals: market.quoteDecimals,
       symbol: market.symbol,
-      feedUrl: feed.feedUrl,
-      pricePath: feed.pricePath,
       feeBps: market.feeBps,
       sellBaseFeeBps: market.sellBaseFeeBps,
       buyBaseFeeBps: market.buyBaseFeeBps,
       sellBaseFeeFlat: market.sellBaseFeeFlat,
       buyBaseFeeFlat: market.buyBaseFeeFlat,
+      ...(market.chargesDeliveredCarrier === true ? { chargesDeliveredCarrier: true } : {}),
       // Blank inherits where it can and otherwise stays blank; neither is unserved.
       sellBase,
       buyBase,
     }
+    // A card row carries one feed; mixed-feed directions must be split.
+    const feedsDiffer = sellFeed.feedUrl !== buyFeed.feedUrl || sellFeed.pricePath !== buyFeed.pricePath
+    if (!openSell || !openBuy || !feedsDiffer) {
+      const feed = openSell && !openBuy ? sellFeed : openBuy && !openSell ? buyFeed : sellFeed
+      return [{ ...card, feedUrl: feed.feedUrl, pricePath: feed.pricePath }]
+    }
+    const sellBps = market.sellBaseFeeBps ?? market.feeBps
+    const buyBps = market.buyBaseFeeBps ?? market.feeBps
+    return [
+      {
+        ...card,
+        feeBps: sellBps,
+        sellBaseFeeBps: sellBps,
+        buyBaseFeeBps: sellBps,
+        sellBaseFeeFlat: market.sellBaseFeeFlat,
+        buyBaseFeeFlat: 0n,
+        feedUrl: sellFeed.feedUrl,
+        pricePath: sellFeed.pricePath,
+        sellBase,
+        buyBase: { min: 0n, max: 0n },
+      },
+      {
+        ...card,
+        feeBps: buyBps,
+        sellBaseFeeBps: buyBps,
+        buyBaseFeeBps: buyBps,
+        sellBaseFeeFlat: 0n,
+        buyBaseFeeFlat: market.buyBaseFeeFlat,
+        feedUrl: buyFeed.feedUrl,
+        pricePath: buyFeed.pricePath,
+        sellBase: { min: 0n, max: 0n },
+        buyBase,
+      },
+    ]
   })
 }
 

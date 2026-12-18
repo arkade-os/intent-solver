@@ -451,11 +451,11 @@ const validateDirectionalFeed = (
   direction: AssetMarketDirection,
   options: AssetMarketValidation,
 ): void => {
+  const effective = assetMarketFeedFor(market, direction)
+  const shared = sharedAssetFeed(market)
+  if (effective.feedUrl === shared.feedUrl && effective.pricePath === shared.pricePath) return
   const prefix = direction === 'sell_base' ? 'sellBase' : 'buyBase'
-  const ownUrl = (direction === 'sell_base' ? market.sellBaseFeedUrl : market.buyBaseFeedUrl)?.trim() ?? ''
-  const ownPath = (direction === 'sell_base' ? market.sellBasePricePath : market.buyBasePricePath)?.trim() ?? ''
-  if (ownUrl === '' && ownPath === '') return
-  validateFeed(ownUrl || market.feedUrl, ownPath || (ownUrl ? '' : market.pricePath), {
+  validateFeed(effective.feedUrl, effective.pricePath, {
     ...options,
     feedLabel: `${prefix}FeedUrl`,
     pathLabel: `${prefix}PricePath`,
@@ -646,6 +646,8 @@ export interface AssetMarketPricingView extends MarketFeedSource {
   readonly rfqSellBase: boolean
   readonly rfqBuyBase: boolean
   readonly carrierMode: CarrierMode
+  /** Card-only policy flag: a served offer or RFQ path charges the delivered carrier. */
+  readonly chargesDeliveredCarrier?: boolean
 }
 
 /**

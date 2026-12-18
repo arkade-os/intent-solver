@@ -166,6 +166,40 @@ describe('POST /api/pricing/preview — asset markets', () => {
     await adminStore.close()
   })
 
+  it('previews stored directional feeds when an older client omits them', async () => {
+    const { app, adminStore, fetchPrice } = await build()
+    fetchPrice.mockImplementation(async (url: string) => priceFrom(url.endsWith('/sell') ? '101000' : '99000'))
+    const market = marketBody({
+      sellBaseFeedUrl: 'https://feed.test/sell',
+      sellBasePricePath: '/sell',
+      buyBaseFeedUrl: 'https://feed.test/buy',
+      buyBasePricePath: '/buy',
+    })
+    expect((await save(app, market)).ok).toBe(true)
+    fetchPrice.mockClear()
+
+    const sell = await preview(app, {
+      target: 'market',
+      market: marketBody(),
+      direction: 'sell_base',
+      side: 'from',
+      amount: '100000000',
+    })
+    const buy = await preview(app, {
+      target: 'market',
+      market: marketBody(),
+      direction: 'buy_base',
+      side: 'from',
+      amount: '100000000',
+    })
+    expect(sell.body.invalid).toEqual([])
+    expect(sell.body.feed).toMatchObject({ state: 'resolved', mantissa: '101000', scale: 0 })
+    expect(buy.body.invalid).toEqual([])
+    expect(buy.body.feed).toMatchObject({ state: 'resolved', mantissa: '99000', scale: 0 })
+    expect(fetchPrice).not.toHaveBeenCalled()
+    await adminStore.close()
+  })
+
   it('names a bad directional feed field in the preview refusal', async () => {
     const { app, adminStore } = await build()
     const { body } = await preview(app, {
@@ -176,6 +210,24 @@ describe('POST /api/pricing/preview — asset markets', () => {
       readDraftFeed: true,
     })
     expect(body.invalid).toMatchObject([{ key: 'sellBasePricePath' }])
+    await adminStore.close()
+  })
+
+  it('blames the shared feed field when a directional pointer inherits a bad shared URL', async () => {
+    const { app, adminStore, fetchPrice } = await build()
+    const { body } = await preview(app, {
+      target: 'market',
+      market: marketBody({ feedUrl: 'not a url', sellBasePricePath: '/sell' }),
+      direction: 'sell_base',
+      side: 'from',
+      readDraftFeed: true,
+    })
+    expect(fetchPrice).not.toHaveBeenCalled()
+    expect(body.feed).toMatchObject({
+      state: 'unresolved',
+      reason: expect.stringMatching(/^feedUrl must be an absolute URL/),
+    })
+    expect(body.invalid).toMatchObject([{ key: 'feedUrl' }])
     await adminStore.close()
   })
 

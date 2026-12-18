@@ -253,6 +253,19 @@ describe('directional feeds', () => {
     })
   })
 
+  it('validates the effective directional feed, including a path derived from its URL', () => {
+    const configured = market({
+      ...shared,
+      sellBaseFeedUrl: 'https://api.binance.test/ticker?symbol=BTCUSDT',
+    })
+    expect(() => validateAssetMarket(configured)).not.toThrow()
+    expect(assetMarketFeedFor(configured, 'sell_base')).toEqual({
+      feedUrl: 'https://api.binance.test/ticker?symbol=BTCUSDT',
+      pricePath: '/price',
+      derivedPath: true,
+    })
+  })
+
   it('lets a directional pointer override the shared pointer while keeping the shared URL', () => {
     expect(assetMarketFeedFor(market({ ...shared, buyBasePricePath: '/buy' }), 'buy_base')).toEqual({
       feedUrl: shared.feedUrl,
