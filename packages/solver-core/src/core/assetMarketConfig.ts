@@ -374,15 +374,17 @@ export const feedCredential = (feedUrl: string): boolean => {
 const credentialValues = (feedUrl: string): string[] => {
   const values: string[] = []
   const add = (value: string): void => {
-    if (value === '') return
+    // A one-character "secret" is noise to redact and would corrupt every
+    // occurrence of that digit or letter in the diagnostic.
+    if (value.length < 4) return
     values.push(value, safeDecode(value))
   }
   for (const [name, value] of rawQueryPairs(feedUrl)) {
-    if (hiddenQueryParam(name) && value.length >= 4) add(value)
+    if (hiddenQueryParam(name)) add(value)
   }
   const url = URL.parse(feedUrl)
   if (url !== null) {
-    for (const [name, value] of url.searchParams) if (hiddenQueryParam(name) && value.length >= 4) add(value)
+    for (const [name, value] of url.searchParams) if (hiddenQueryParam(name)) add(value)
     for (const segment of url.pathname.split('/')) {
       const decoded = safeDecode(segment)
       if (looksLikeCredentialValue(decoded)) add(decoded)

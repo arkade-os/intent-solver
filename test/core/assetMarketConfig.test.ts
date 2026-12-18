@@ -349,6 +349,11 @@ describe('directional feeds', () => {
     expect(withoutFeedCredentials(message, [shared, directional])).toBe('shared <feed URL>; directional <feed URL>')
   })
 
+  it('does not redact very short credential values, which would corrupt unrelated diagnostics', () => {
+    const feed = 'https://user:1@feed.example/price'
+    expect(withoutFeedCredential(`denied account 1 at ${feed}`, feed)).toBe('denied account 1 at <feed URL>')
+  })
+
   it('detects and redacts percent-encoded credential names when URL parsing fails', () => {
     const malformed = 'https://feed .example/price?%74oken=review-secret'
     expect(feedCredential(malformed)).toBe(true)
