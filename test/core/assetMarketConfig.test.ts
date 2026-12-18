@@ -16,8 +16,10 @@ import {
   assetMarketJson,
   assetMarketKey,
   assetMarketPolicy,
+  feedCredential,
   sharedAssetFeed,
   validateAssetMarket,
+  withoutFeedCredential,
   withoutFeedCredentials,
   DEFAULT_SERVING,
   type AssetMarketConfig,
@@ -345,6 +347,20 @@ describe('directional feeds', () => {
     const directional = 'https://feed.example/p?apikey=A&token=B'
     const message = `shared ${shared}; directional ${directional}`
     expect(withoutFeedCredentials(message, [shared, directional])).toBe('shared <feed URL>; directional <feed URL>')
+  })
+
+  it('detects and redacts percent-encoded credential names when URL parsing fails', () => {
+    const malformed = 'https://feed .example/price?%74oken=review-secret'
+    expect(feedCredential(malformed)).toBe(true)
+    expect(withoutFeedCredential(`rejected ${malformed}`, malformed)).toBe('rejected <feed URL>')
+    let message = ''
+    try {
+      validateAssetMarket(market({ ...shared, buyBaseFeedUrl: malformed }))
+    } catch (error) {
+      message = error instanceof Error ? error.message : String(error)
+    }
+    expect(message).toContain('<feed URL>')
+    expect(message).not.toContain('review-secret')
   })
 })
 

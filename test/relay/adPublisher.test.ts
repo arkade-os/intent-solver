@@ -173,6 +173,19 @@ describe('AdPublisher', () => {
     expect(publish).toHaveBeenCalledTimes(1)
   })
 
+  it.each(['auto', 'manual'] as const)('retries a withdrawal on the heartbeat in %s mode', async (mode) => {
+    let now = 1_800_000_000
+    const withdraw = vi.fn(async () => {})
+    const p = publisherWith(mode, { build: async () => null, withdraw, now: () => now })
+    await p.publishNow()
+    expect(withdraw).toHaveBeenCalledTimes(1)
+    await p.publishIfDue()
+    expect(withdraw).toHaveBeenCalledTimes(1)
+    now += AD_HEARTBEAT_SECONDS
+    await p.publishIfDue()
+    expect(withdraw).toHaveBeenCalledTimes(2)
+  })
+
   it('withdraws on publishNow instead of failing when there is no publishable card', async () => {
     const publish = vi.fn(async () => {})
     const withdraw = vi.fn(async () => {})

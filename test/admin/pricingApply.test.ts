@@ -433,9 +433,44 @@ describe('overrides travel in the same two passes', () => {
         throw new Error('HTTP 503 Service Unavailable')
       },
     })
-    const seen = await answered(await apply(app, { markets: [body()] }))
+    const seen = await answered(await apply(app, { markets: [body({ servesOffer: true })] }))
     expect(seen.unapplied[0]!.reason).toMatch(/503/)
     expect(await adminStore.listMarkets()).toEqual([])
+    await adminStore.close()
+  })
+
+  it('does not probe a null-bound RFQ direction during apply', async () => {
+    const { adminStore, services } = await build()
+    const calls: string[] = []
+    const app = buildAdminApp({
+      services: services as never,
+      startedAt: 1,
+      mode: 'relay',
+      fetchPrice: async (url) => {
+        calls.push(url)
+        if (url === 'https://feed.test/buy') throw new Error('HTTP 503 Service Unavailable')
+        return priceFrom('100000')
+      },
+    })
+    const seen = await answered(
+      await apply(app, {
+        markets: [
+          body({
+            servesOffer: false,
+            servesRfq: true,
+            rfqSellBase: true,
+            rfqBuyBase: true,
+            sellBase: { min: '1000', max: '1000000' },
+            buyBase: null,
+            buyBaseFeedUrl: 'https://feed.test/buy',
+            buyBasePricePath: '/buy',
+          }),
+        ],
+      }),
+    )
+    expect(seen.unapplied).toEqual([])
+    expect(calls).toEqual(['https://feed.test/price'])
+    expect(await adminStore.getMarket(KEY)).not.toBeNull()
     await adminStore.close()
   })
 
@@ -456,6 +491,7 @@ describe('overrides travel in the same two passes', () => {
           body({
             feedUrl: 'https://feed.test/shared',
             pricePath: '/mid',
+            servesOffer: true,
             sellBaseFeedUrl: 'https://feed.test/sell',
             sellBasePricePath: '/sell',
             buyBaseFeedUrl: 'https://feed.test/buy',
@@ -514,7 +550,15 @@ describe('overrides travel in the same two passes', () => {
       },
     })
     const seen = await answered(
-      await apply(app, { markets: [body({ buyBaseFeedUrl: buy, buyBasePricePath: '/buy' })] }),
+      await apply(app, {
+        markets: [
+          body({
+            buyBase: { min: '1000', max: '1000000' },
+            buyBaseFeedUrl: buy,
+            buyBasePricePath: '/buy',
+          }),
+        ],
+      }),
     )
     expect(seen.unapplied[0]!.reason).toContain('buy_base feed could not be read')
     expect(seen.unapplied[0]!.reason).toContain('<feed URL>')

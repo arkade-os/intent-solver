@@ -106,6 +106,15 @@ describe('refusals', () => {
     expect(failure).not.toContain('secret-token')
   })
 
+  it('redacts a credential value echoed outside the feed URL', async () => {
+    const fetch = respond('invalid key secret-token', { status: 401, statusText: 'Unauthorized' })
+    const feed = 'https://feed.example/price?apikey=secret-token'
+    const failure = await createPriceFeed({ fetch })(feed, '/p').catch((error: unknown) => String(error))
+    expect(failure).toContain('HTTP 401')
+    expect(failure).toContain('<redacted>')
+    expect(failure).not.toContain('secret-token')
+  })
+
   it('refuses a body that is not JSON', async () => {
     // An HTML error page from a proxy in front of the feed.
     const fetch = respond('<html>502 Bad Gateway</html>')

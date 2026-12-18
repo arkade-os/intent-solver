@@ -314,29 +314,78 @@ export const isPrivateFeedHost = (hostname: string): boolean => {
 // Wider than the sentry SECRET_KEY on purpose: price APIs name their key access_key, api-key or plain key.
 const FEED_SECRET = /key|token|secret|auth|pass|sign|credential|session|app_?id/i
 
+const safeDecode = (value: string): string => {
+  try {
+    return decodeURIComponent(value)
+  } catch {
+    return value
+  }
+}
+
+const rawQueryPairs = (feedUrl: string): Array<[string, string]> => {
+  const hash = feedUrl.indexOf('#')
+  const beforeHash = hash === -1 ? feedUrl : feedUrl.slice(0, hash)
+  const question = beforeHash.indexOf('?')
+  if (question === -1) return []
+  return beforeHash
+    .slice(question + 1)
+    .split('&')
+    .filter((pair) => pair !== '')
+    .map((pair) => {
+      const equals = pair.indexOf('=')
+      return equals === -1 ? [pair, ''] : [pair.slice(0, equals), pair.slice(equals + 1)]
+    })
+}
+
 /** Whether a feed URL carries a credential: userinfo, or a query parameter named like one. */
 export const feedCredential = (feedUrl: string): boolean => {
   const url = URL.parse(feedUrl)
-  if (url === null) return /@|[?&][^=&#]*(key|token|secret|auth|pass|sign|credential|session|app_?id)/i.test(feedUrl)
+  if (url === null) {
+    return feedUrl.includes('@') || rawQueryPairs(feedUrl).some(([name]) => FEED_SECRET.test(safeDecode(name)))
+  }
   return (
     url.username !== '' || url.password !== '' || [...url.searchParams.keys()].some((name) => FEED_SECRET.test(name))
   )
 }
 
+const credentialValues = (feedUrl: string): string[] => {
+  const values: string[] = []
+  const add = (value: string): void => {
+    if (value === '') return
+    values.push(value, safeDecode(value))
+  }
+  for (const [name, value] of rawQueryPairs(feedUrl)) {
+    if (FEED_SECRET.test(safeDecode(name))) add(value)
+  }
+  const url = URL.parse(feedUrl)
+  if (url !== null) {
+    for (const [name, value] of url.searchParams) if (FEED_SECRET.test(name)) add(value)
+    if (url.username !== '') add(url.username)
+    if (url.password !== '') add(url.password)
+  }
+  return [...new Set(values)]
+}
+
 /** A message that may quote feed URLs, with every credential-bearing URL taken out longest-first. */
 export const withoutFeedCredentials = (message: string, feedUrls: readonly (string | undefined)[]): string => {
-  const forms = [
-    ...new Set(
-      feedUrls.flatMap((raw) => {
-        if (raw === undefined) return []
-        const trimmed = raw.trim()
-        if (trimmed === '' || !feedCredential(trimmed)) return []
-        // Errors quote a feed trimmed, raw, and through JSON.stringify, which escapes quotes or backslashes.
-        return [raw, trimmed].flatMap((url) => [url, JSON.stringify(url).slice(1, -1)])
-      }),
-    ),
-  ].sort((a, b) => b.length - a.length)
-  return forms.reduce((text, form) => text.split(form).join('<feed URL>'), message)
+  const replacements = new Map<string, string>()
+  for (const raw of feedUrls) {
+    if (raw === undefined) continue
+    const trimmed = raw.trim()
+    if (trimmed === '' || !feedCredential(trimmed)) continue
+    // Errors quote a feed trimmed, raw, and through JSON.stringify, which escapes quotes or backslashes.
+    for (const form of [raw, trimmed].flatMap((url) => [url, JSON.stringify(url).slice(1, -1)])) {
+      if (form !== '') replacements.set(form, '<feed URL>')
+    }
+    for (const value of credentialValues(trimmed)) {
+      for (const form of [value, JSON.stringify(value).slice(1, -1)]) {
+        if (form !== '') replacements.set(form, '<redacted>')
+      }
+    }
+  }
+  return [...replacements.entries()]
+    .sort(([left], [right]) => right.length - left.length)
+    .reduce((text, [form, replacement]) => text.split(form).join(replacement), message)
 }
 
 /** A message that may quote `feedUrl`, with the URL taken out when it carries a credential. */

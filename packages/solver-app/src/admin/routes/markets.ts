@@ -117,7 +117,7 @@ export const probeMarketFeeds = async (
     const bounds = direction === 'sell_base' ? market.sellBase : market.buyBase
     if (bounds !== null && bounds.max === 0n) continue
     const directionOpen = direction === 'sell_base' ? market.rfqSellBase : market.rfqBuyBase
-    const openForRfq = market.servesRfq && directionOpen
+    const openForRfq = market.servesRfq && directionOpen && bounds !== null && bounds.max > 0n
     if (!market.servesOffer && !openForRfq) continue
     const feed = assetMarketFeedFor(market, direction)
     const key = `${feed.feedUrl}\0${feed.pricePath}`

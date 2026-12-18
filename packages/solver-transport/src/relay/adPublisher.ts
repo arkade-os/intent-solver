@@ -59,11 +59,12 @@ export class AdPublisher {
       // Clients drop a card older than two hours, so manual re-sends too — but only the card the operator
       // published, byte for byte: a rebuilt one could carry terms they have not seen.
       if (due && this.published?.card) await this.send(this.published.card, this.published.digest)
+      else if (due && this.published?.digest === WITHDRAWN_DIGEST) await this.withdraw()
       return
     }
     const card = await this.build()
     if (card === null) {
-      if (this.published?.digest !== WITHDRAWN_DIGEST) await this.withdraw()
+      if (this.published?.digest !== WITHDRAWN_DIGEST || due) await this.withdraw()
       return
     }
     const digest = hex.encode(cardDigest(card))

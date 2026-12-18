@@ -351,14 +351,14 @@ describe('PUT refuses what the runtime would refuse', () => {
 describe('the feed probe', () => {
   it('reads the feed before storing, using the same reader the offer path uses', async () => {
     const { app, adminStore, fetchPrice } = await build()
-    await put(app, body())
+    await put(app, body({ servesOffer: true }))
     expect(fetchPrice).toHaveBeenCalledWith('https://feed.test/price', '/price')
     await adminStore.close()
   })
 
   it('refuses a market whose feed does not answer, and stores nothing', async () => {
     const { app, adminStore } = await build({ feedFails: true })
-    const response = await put(app, body())
+    const response = await put(app, body({ servesOffer: true }))
     expect(response.status).toBe(400)
     expect((await response.json()) as { error: string }).toMatchObject({ error: 'feed_unreadable' })
     // Otherwise the console would list a pair this solver advertises and never
@@ -375,7 +375,7 @@ describe('the feed probe', () => {
       buyBaseFeedUrl: 'https://feed.test/buy',
       buyBasePricePath: '/buy',
     }
-    const response = await put(app, body(directional))
+    const response = await put(app, body({ servesOffer: true, ...directional }))
     expect(response.status).toBe(200)
     expect(fetchPrice.mock.calls).toEqual([
       ['https://feed.test/sell', '/sell'],
@@ -448,6 +448,31 @@ describe('the feed probe', () => {
         servesRfq: true,
         rfqSellBase: true,
         rfqBuyBase: false,
+        sellBase: { min: '1000', max: '1000000' },
+        buyBaseFeedUrl: 'https://feed.test/buy',
+        buyBasePricePath: '/buy',
+      }),
+    )
+    expect(response.status).toBe(200)
+    expect(fetchPrice.mock.calls).toEqual([['https://feed.test/price', '/price']])
+    await adminStore.close()
+  })
+
+  it('does not probe a null-bound RFQ direction the runtime closes', async () => {
+    const { app, adminStore, fetchPrice } = await build()
+    fetchPrice.mockImplementation(async (url: string) => {
+      if (url === 'https://feed.test/buy') throw new Error('HTTP 503')
+      return priceFrom('100000')
+    })
+    const response = await put(
+      app,
+      body({
+        servesOffer: false,
+        servesRfq: true,
+        rfqSellBase: true,
+        rfqBuyBase: true,
+        sellBase: { min: '1000', max: '1000000' },
+        buyBase: null,
         buyBaseFeedUrl: 'https://feed.test/buy',
         buyBasePricePath: '/buy',
       }),
@@ -464,7 +489,14 @@ describe('the feed probe', () => {
       if (url === buy) throw new Error(`HTTP 503 from ${url}`)
       return priceFrom('100000')
     })
-    const response = await put(app, body({ buyBaseFeedUrl: buy, buyBasePricePath: '/buy' }))
+    const response = await put(
+      app,
+      body({
+        buyBase: { min: '1000', max: '1000000' },
+        buyBaseFeedUrl: buy,
+        buyBasePricePath: '/buy',
+      }),
+    )
     expect(response.status).toBe(400)
     const answer = (await response.json()) as { message: string }
     expect(answer.message).toContain('buy_base feed could not be read')
@@ -479,7 +511,14 @@ describe('the feed probe', () => {
       if (url === 'https://feed.test/buy') throw new Error('HTTP 503')
       return priceFrom('100000')
     })
-    const response = await put(app, body({ buyBaseFeedUrl: 'https://feed.test/buy', buyBasePricePath: '/buy' }))
+    const response = await put(
+      app,
+      body({
+        buyBase: { min: '1000', max: '1000000' },
+        buyBaseFeedUrl: 'https://feed.test/buy',
+        buyBasePricePath: '/buy',
+      }),
+    )
     expect(response.status).toBe(400)
     expect((await response.json()) as { error: string }).toMatchObject({ error: 'feed_unreadable' })
     expect(await adminStore.listMarkets()).toEqual([])
@@ -497,8 +536,8 @@ describe('the feed probe', () => {
 describe('the write probe is never served from the preview cache', () => {
   it('fetches on every PUT, and the second PUT reads the feed again', async () => {
     const { app, adminStore, fetchPrice } = await build()
-    await put(app, body())
-    await put(app, body({ feeBps: 30 }))
+    await put(app, body({ servesOffer: true }))
+    await put(app, body({ servesOffer: true, feeBps: 30 }))
     expect(fetchPrice).toHaveBeenCalledTimes(2)
     await adminStore.close()
   })
