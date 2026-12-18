@@ -46,8 +46,7 @@ import {
   type AssetMarketConfig,
   type MarketFeedSource,
 } from '@arkade-os/solver-core/core/assetMarketConfig.js'
-import { createPriceFeed, type FetchPrice } from '@arkade-os/solver-core/price/feed.js'
-import { createGuardedFetch } from '@arkade-os/solver-core/price/guardedFetch.js'
+import { createMarketPriceFeed, type FetchPrice } from '@arkade-os/solver-core/price/feed.js'
 import { messageOf } from '@arkade-os/solver-core/util/poll.js'
 import type { AssetMarketRow } from '../db.js'
 import { marketCapability } from '../marketCapability.js'
@@ -133,9 +132,9 @@ export const probeMarketFeeds = async (
 }
 
 export const registerMarketRoutes = (app: Hono, deps: AdminDeps, feeds?: FeedCache): void => {
-  // Built once per registration, not per request: `createPriceFeed` validates
+  // Built once per registration, not per request: `createMarketPriceFeed` validates
   // its timeout eagerly, which is the whole point of that check.
-  const fetchPrice: FetchPrice = deps.fetchPrice ?? createPriceFeed({ fetch: createGuardedFetch() })
+  const fetchPrice: FetchPrice = deps.fetchPrice ?? createMarketPriceFeed()
 
   app.get('/api/markets', async (c) => {
     const rows = await deps.services.adminStore.listMarkets()
@@ -189,7 +188,9 @@ export const registerMarketRoutes = (app: Hono, deps: AdminDeps, feeds?: FeedCac
     const updated = marketFromUpdate(rawBody, market, stored)
     if (updated !== market) {
       try {
-        validateAssetMarket(updated)
+        // The submitted market above was validated strictly; only an override
+        // preserved from the config-seeded stored row can still be private.
+        validateAssetMarket(updated, { allowPrivateFeedHost: stored !== null })
         market = updated
       } catch (error) {
         return c.json({ error: 'rejected', message: withoutMarketFeedCredentials(messageOf(error), updated) }, 400)

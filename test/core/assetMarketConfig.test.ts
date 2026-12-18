@@ -362,6 +362,14 @@ describe('directional feeds', () => {
     expect(message).toContain('<feed URL>')
     expect(message).not.toContain('review-secret')
   })
+
+  it('treats unfamiliar query parameters and opaque path segments as credentials', () => {
+    expect(feedCredential('https://feed.example/price?opaque=secret')).toBe(true)
+    expect(feedCredential('https://feed.example/v1/secret-path-token/price')).toBe(true)
+    expect(feedCredential('https://feed.example/v1/a1b2c3d4e5f6g7h8i9j0/price')).toBe(true)
+    expect(feedCredential('https://api.binance.com/api/v3/ticker/price?symbol=BTCUSDT')).toBe(false)
+    expect(feedCredential('https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=usd')).toBe(false)
+  })
 })
 
 describe('payout bounds', () => {

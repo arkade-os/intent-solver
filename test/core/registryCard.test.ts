@@ -503,6 +503,8 @@ describe('asset markets on the card', () => {
       [{ feedUrl: '' }, /price_feed/],
       [{ feedUrl: 'https://feed.example/price?apikey=s3cret' }, /credential/],
       [{ feedUrl: 'https://feed.example/latest.json?app_id=s3cret' }, /credential/],
+      [{ feedUrl: 'https://feed.example/price?opaque=s3cret' }, /credential/],
+      [{ feedUrl: 'https://feed.example/v1/secret-path-token/price' }, /credential/],
       [{ feeBps: 10_001 }, /fee_bps/],
       [{ sellBase: { min: 0n, max: 0n }, buyBase: { min: 0n, max: 0n } }, /neither side/],
       [{ sellBase: { min: 0n, max: 5n } }, /min/],

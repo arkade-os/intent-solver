@@ -1555,6 +1555,19 @@ its own; `manual` re-sends only a card the operator published since the
 process started, so after any restart, publish again from the console
 (**Publish now**) within two hours or the solver drops out of discovery.
 
+Markets with separate directional feeds publish as complementary one-sided
+rows, because each card row carries one `price_feed`. A credential-bearing or
+otherwise unpublishable feed omits that row; if nothing remains publishable,
+the relay card is withdrawn. A withdrawal is submitted to the relay, so verify
+the relay listing separately after a market change. The full solver-registry
+file is still a separate manual copy to update or remove for older wallets.
+
+Before rolling an upgraded binary back, check that the shared `feedUrl` and
+`pricePath` still serve a usable price in both directions or pause the affected
+markets. Older binaries ignore the directional columns and will price both
+directions from the shared feed; rolling forward again will reactivate any
+overrides that survived on disk.
+
 Two gotchas:
 
 - **Submit only after solver-registry PR #12 has merged** — that PR adds

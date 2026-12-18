@@ -6,7 +6,7 @@ import { convertAmount, convertQuoteToBase, type Price } from '@arkade-os/solver
 import type { OpenRfq, OpenRfqPrice } from '@arkade-os/solver-core/core/openRfq.js'
 import { shortLegFor } from '@arkade-os/solver-core/core/rfqPairs.js'
 import type { SolverCard } from '@arkade-os/solver-core/core/registryCard.js'
-import { createPriceFeed } from '@arkade-os/solver-core/price/feed.js'
+import { createMarketPriceFeed } from '@arkade-os/solver-core/price/feed.js'
 import {
   assetRfqContractVersionsFor,
   RFQ_EVM_RECEIVE_V1,
@@ -33,7 +33,7 @@ export const openRfqPreview = (
     now?: () => number
   } = {},
 ) => {
-  const fetchPrice = options.fetchPrice ?? createPriceFeed()
+  const fetchPrice = options.fetchPrice ?? createMarketPriceFeed()
   const now = options.now ?? (() => Math.floor(Date.now() / 1000))
   return async (open: OpenRfq): Promise<OpenRfqPrice | undefined> => {
     const scope = { network: source.config.network, evmChainId: source.config.evmChain?.chainId }

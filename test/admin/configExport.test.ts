@@ -321,6 +321,8 @@ describe('markets in the export', () => {
       'https://feed.example/price?apikey=secret-feed-key',
       'https://feed.example/price?access_key=secret-feed-key',
       'https://feed.example/price?api-key=secret-feed-key',
+      'https://feed.example/price?opaque=secret-feed-key',
+      'https://feed.example/v1/secret-path-token/price',
       'https://:secret-feed-key@feed.example/price',
     ]) {
       expect(feedOf(feed)).toBe('<MARKETS_0_FEED_URL>')

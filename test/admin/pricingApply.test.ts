@@ -5,7 +5,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { buildAdminApp } from '@arkade-os/solver-app/admin/server.js'
 import { AdminStore } from '@arkade-os/solver-app/admin/db.js'
-import { assetMarketKey, assetMarketPolicy } from '@arkade-os/solver-core/core/assetMarketConfig.js'
+import { assetMarketFrom, assetMarketKey, assetMarketPolicy } from '@arkade-os/solver-core/core/assetMarketConfig.js'
 import { priceFrom } from '@arkade-os/solver-core/core/priceFeed.js'
 import { CORRIDORS, FREE } from '@arkade-os/solver-core/core/corridorPolicy.js'
 import { editableKeys } from '@arkade-os/solver-app/admin/settings.js'
@@ -60,7 +60,7 @@ const build = async (over: { assetCarrierPricing?: boolean } = {}) => {
   }
   const fetchPrice = vi.fn(async () => priceFrom('100000'))
   const app = buildAdminApp({ services: services as never, startedAt: 1, mode: 'relay', fetchPrice })
-  return { app, adminStore, policies, services }
+  return { app, adminStore, policies, services, fetchPrice }
 }
 
 const put = (app: ReturnType<typeof buildAdminApp>, payload: unknown) =>
@@ -534,6 +534,21 @@ describe('overrides travel in the same two passes', () => {
     expect(cleared).not.toHaveProperty('sellBasePricePath')
     expect(cleared).not.toHaveProperty('buyBaseFeedUrl')
     expect(cleared).not.toHaveProperty('buyBasePricePath')
+    await adminStore.close()
+  })
+
+  it('allows pausing a market while preserving a config-seeded private directional feed', async () => {
+    const { app, adminStore, fetchPrice } = await build()
+    const privateFeed = {
+      buyBaseFeedUrl: 'http://127.0.0.1:8080/buy',
+      buyBasePricePath: '/buy',
+    }
+    await adminStore.putMarket(assetMarketFrom(body({ servesOffer: true, ...privateFeed })))
+    fetchPrice.mockClear()
+    const seen = await answered(await apply(app, { markets: [body({ servesOffer: true, enabled: false })] }))
+    expect(seen.applied).toEqual([KEY])
+    expect(await adminStore.getMarket(KEY)).toMatchObject({ enabled: false, ...privateFeed })
+    expect(fetchPrice).not.toHaveBeenCalled()
     await adminStore.close()
   })
 

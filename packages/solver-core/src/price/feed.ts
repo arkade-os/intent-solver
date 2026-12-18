@@ -20,7 +20,8 @@
  */
 
 import { defaultPricePath, resolvePrice, validatePricePath, type Price } from '../core/priceFeed.js'
-import { withoutFeedCredential } from '../core/assetMarketConfig.js'
+import { isPrivateFeedHost, withoutFeedCredential } from '../core/assetMarketConfig.js'
+import { createGuardedFetch, type GuardedFetchDeps } from './guardedFetch.js'
 
 export interface PriceFeedDeps {
   /**
@@ -46,7 +47,15 @@ const MAX_BODY_BYTES = 1_048_576
 
 const redactedFeedError = (error: unknown, feedUrl: string): unknown => {
   const message = error instanceof Error ? error.message : String(error)
-  const safe = withoutFeedCredential(message, feedUrl)
+  const credentialSafe = withoutFeedCredential(message, feedUrl)
+  // Even when the credential classifier misses a path or query token, never
+  // echo the full configured URL back from an error body.
+  const forms = [...new Set([feedUrl, feedUrl.trim()].flatMap((url) => [url, JSON.stringify(url).slice(1, -1)]))]
+    .filter((form) => form !== '')
+    .sort((left, right) => right.length - left.length)
+  const safe = forms
+    .reduce((text, form) => text.split(form).join('<feed URL>'), credentialSafe)
+    .replace(/https?:\/\/[^\s"'<>()]+/gi, '<feed URL>')
   if (safe === message) return error
   const wrapped = new Error(safe)
   if (error instanceof Error) wrapped.name = error.name
@@ -138,5 +147,29 @@ export const createPriceFeed = (deps: PriceFeedDeps = {}): FetchPrice => {
     } catch (error) {
       throw redactedFeedError(error, feedUrl)
     }
+  }
+}
+
+export interface MarketPriceFeedDeps extends PriceFeedDeps, GuardedFetchDeps {}
+
+/**
+ * Market rows admitted from the config document may point at literal private
+ * hosts. Every other saved URL still gets the connection-time SSRF guard, so a
+ * row paused before its first probe cannot bypass it through preview or fills.
+ */
+export const createMarketPriceFeed = (deps: MarketPriceFeedDeps = {}): FetchPrice => {
+  const direct = createPriceFeed({ timeoutMs: deps.timeoutMs, fetch: deps.fetch })
+  const guarded = createPriceFeed({
+    timeoutMs: deps.timeoutMs,
+    fetch: deps.fetch ?? createGuardedFetch({ lookup: deps.lookup, isPrivate: deps.isPrivate }),
+  })
+  return (feedUrl, pricePath) => {
+    let privateHost = false
+    try {
+      privateHost = isPrivateFeedHost(new URL(feedUrl).hostname)
+    } catch {
+      privateHost = false
+    }
+    return (privateHost ? direct : guarded)(feedUrl, pricePath)
   }
 }

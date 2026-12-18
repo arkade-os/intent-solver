@@ -481,14 +481,7 @@ const evmMarketEntry = (market: EvmCardMarket, network: SwapNetwork): Record<str
   if (!receive && !send) throw new Error('neither EVM direction is enabled')
   if (!market.priceFeed.trim() || !(market.pricePath || defaultPricePath(market.priceFeed)))
     throw new Error('EVM price feed and resolved pointer are required')
-  const feedUrl = new URL(market.priceFeed)
-  // Card feeds must be public; arbitrary parameter names and URL paths can hide credentials
-  // that this recognized-name check cannot identify.
-  if (
-    feedUrl.username ||
-    feedUrl.password ||
-    [...feedUrl.searchParams.keys()].some((key) => /(?:key|token|secret|auth|password)/i.test(key))
-  )
+  if (feedCredential(market.priceFeed))
     throw new Error('a private price-feed credential cannot be published in a solver card')
   for (const direction of [receive, send]) {
     if (!direction) continue

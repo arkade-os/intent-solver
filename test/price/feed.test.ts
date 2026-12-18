@@ -115,6 +115,15 @@ describe('refusals', () => {
     expect(failure).not.toContain('secret-token')
   })
 
+  it('redacts the full feed URL from provider errors even for unrecognized path or query credentials', async () => {
+    const feed = 'https://feed.example/v1/secret-path-token/price?opaque=abc123'
+    const fetch = respond(`denied ${feed}`, { status: 401, statusText: 'Unauthorized' })
+    const failure = await createPriceFeed({ fetch })(feed, '/p').catch((error: unknown) => String(error))
+    expect(failure).toContain('price feed <feed URL>: HTTP 401')
+    expect(failure).not.toContain('secret-path-token')
+    expect(failure).not.toContain('opaque=abc123')
+  })
+
   it('refuses a body that is not JSON', async () => {
     // An HTML error page from a proxy in front of the feed.
     const fetch = respond('<html>502 Bad Gateway</html>')

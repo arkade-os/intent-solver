@@ -22,8 +22,7 @@ import {
   type CarrierMode,
 } from '@arkade-os/solver-core/core/assetMarketConfig.js'
 import { savePassFor, type SaveField, type SavePass } from '@arkade-os/solver-core/core/saveOrder.js'
-import { createPriceFeed, type FetchPrice } from '@arkade-os/solver-core/price/feed.js'
-import { createGuardedFetch } from '@arkade-os/solver-core/price/guardedFetch.js'
+import { createMarketPriceFeed, type FetchPrice } from '@arkade-os/solver-core/price/feed.js'
 import { messageOf } from '@arkade-os/solver-core/util/poll.js'
 import { carrierSatsFor } from '../../ops/assetRfqMarkets.js'
 import { applyOverrides, editableKnobValues, validateOverride, LIVE_KEYS } from '../settings.js'
@@ -151,7 +150,7 @@ const interimMarket = (
 }
 
 export const registerPricingApplyRoutes = (app: Hono, deps: AdminDeps): void => {
-  const fetchPrice: FetchPrice = deps.fetchPrice ?? createPriceFeed({ fetch: createGuardedFetch() })
+  const fetchPrice: FetchPrice = deps.fetchPrice ?? createMarketPriceFeed()
 
   app.post('/api/pricing/apply', async (c) => {
     let body: ApplyBody
@@ -234,7 +233,8 @@ export const registerPricingApplyRoutes = (app: Hono, deps: AdminDeps): void => 
       try {
         candidate = marketFromUpdate(rawBody, target, stored)
         if (candidate !== target) {
-          validateAssetMarket(candidate)
+          // Only an override preserved from the config-seeded row may be private.
+          validateAssetMarket(candidate, { allowPrivateFeedHost: stored !== null })
           target = candidate
         }
       } catch (error) {

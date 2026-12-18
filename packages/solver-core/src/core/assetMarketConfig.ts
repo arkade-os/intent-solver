@@ -313,6 +313,10 @@ export const isPrivateFeedHost = (hostname: string): boolean => {
 
 // Wider than the sentry SECRET_KEY on purpose: price APIs name their key access_key, api-key or plain key.
 const FEED_SECRET = /key|token|secret|auth|pass|sign|credential|session|app_?id/i
+// Public feed selectors common across providers; any other query parameter is
+// treated as potentially credential-bearing until an operator proves otherwise.
+const PUBLIC_FEED_PARAM =
+  /^(?:ids?|symbols?|vs_?currenc(?:y|ies)|currenc(?:y|ies)|pairs?|markets?|base|quote|assets?|from|to|interval|limit|vs)$/i
 
 const safeDecode = (value: string): string => {
   try {
@@ -320,6 +324,19 @@ const safeDecode = (value: string): string => {
   } catch {
     return value
   }
+}
+
+const looksLikeCredentialValue = (value: string): boolean => {
+  const trimmed = value.trim()
+  if (trimmed.length >= 12 && FEED_SECRET.test(trimmed)) return true
+  if (trimmed.length < 16) return false
+  // Long mixed alphanumeric segments are the usual shape of an API key in a path.
+  return /[A-Za-z]/.test(trimmed) && /\d/.test(trimmed) && /^[A-Za-z0-9._~-]+$/.test(trimmed)
+}
+
+const hiddenQueryParam = (name: string): boolean => {
+  const decoded = safeDecode(name)
+  return FEED_SECRET.test(decoded) || !PUBLIC_FEED_PARAM.test(decoded)
 }
 
 const rawQueryPairs = (feedUrl: string): Array<[string, string]> => {
@@ -341,10 +358,16 @@ const rawQueryPairs = (feedUrl: string): Array<[string, string]> => {
 export const feedCredential = (feedUrl: string): boolean => {
   const url = URL.parse(feedUrl)
   if (url === null) {
-    return feedUrl.includes('@') || rawQueryPairs(feedUrl).some(([name]) => FEED_SECRET.test(safeDecode(name)))
+    return feedUrl.includes('@') || rawQueryPairs(feedUrl).some(([name]) => hiddenQueryParam(name))
   }
   return (
-    url.username !== '' || url.password !== '' || [...url.searchParams.keys()].some((name) => FEED_SECRET.test(name))
+    url.username !== '' ||
+    url.password !== '' ||
+    [...url.searchParams.keys()].some(hiddenQueryParam) ||
+    url.pathname
+      .split('/')
+      .filter(Boolean)
+      .some((segment) => looksLikeCredentialValue(safeDecode(segment)))
   )
 }
 
@@ -355,11 +378,15 @@ const credentialValues = (feedUrl: string): string[] => {
     values.push(value, safeDecode(value))
   }
   for (const [name, value] of rawQueryPairs(feedUrl)) {
-    if (FEED_SECRET.test(safeDecode(name))) add(value)
+    if (hiddenQueryParam(name) && value.length >= 4) add(value)
   }
   const url = URL.parse(feedUrl)
   if (url !== null) {
-    for (const [name, value] of url.searchParams) if (FEED_SECRET.test(name)) add(value)
+    for (const [name, value] of url.searchParams) if (hiddenQueryParam(name) && value.length >= 4) add(value)
+    for (const segment of url.pathname.split('/')) {
+      const decoded = safeDecode(segment)
+      if (looksLikeCredentialValue(decoded)) add(decoded)
+    }
     if (url.username !== '') add(url.username)
     if (url.password !== '') add(url.password)
   }

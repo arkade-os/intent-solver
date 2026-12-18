@@ -16,7 +16,12 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { buildAdminApp } from '@arkade-os/solver-app/admin/server.js'
 import { AdminStore } from '@arkade-os/solver-app/admin/db.js'
-import { assetMarketKey, assetMarketPolicy, DEFAULT_SERVING } from '@arkade-os/solver-core/core/assetMarketConfig.js'
+import {
+  assetMarketFrom,
+  assetMarketKey,
+  assetMarketPolicy,
+  DEFAULT_SERVING,
+} from '@arkade-os/solver-core/core/assetMarketConfig.js'
 import { assetRfqMarketsFrom } from '@arkade-os/solver-app/ops/assetRfqMarkets.js'
 import { priceFrom } from '@arkade-os/solver-core/core/priceFeed.js'
 import * as simpleMarket from '../../packages/solver-app/src/admin/static/simpleMarket.js'
@@ -436,6 +441,20 @@ describe('the feed probe', () => {
       }),
     )
     expect(response.status).toBe(200)
+    expect(fetchPrice).not.toHaveBeenCalled()
+    await adminStore.close()
+  })
+
+  it('allows pausing a market while preserving a config-seeded private directional feed', async () => {
+    const { app, adminStore, fetchPrice } = await build()
+    const privateFeed = {
+      buyBaseFeedUrl: 'http://127.0.0.1:8080/buy',
+      buyBasePricePath: '/buy',
+    }
+    await adminStore.putMarket(assetMarketFrom(body({ servesOffer: true, ...privateFeed })))
+    const response = await put(app, body({ servesOffer: true, enabled: false }))
+    expect(response.status).toBe(200)
+    expect(await adminStore.getMarket(KEY)).toMatchObject({ enabled: false, ...privateFeed })
     expect(fetchPrice).not.toHaveBeenCalled()
     await adminStore.close()
   })
