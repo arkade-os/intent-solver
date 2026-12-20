@@ -13,18 +13,19 @@ import http from 'node:http'
 import https from 'node:https'
 import type { LookupFunction } from 'node:net'
 import { pipeline, Readable, type Transform } from 'node:stream'
-import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib'
+import * as zlib from 'node:zlib'
 import { isPrivateFeedHost } from '../core/assetMarketConfig.js'
 
 const MAX_REDIRECTS = 5
 const REDIRECTS = new Set([301, 302, 303, 307, 308])
 const NULL_BODY = new Set([204, 205, 304])
 const DECODERS = new Map<string, () => Transform>([
-  ['br', createBrotliDecompress],
-  ['deflate', createInflate],
-  ['gzip', createGunzip],
-  ['x-gzip', createGunzip],
+  ['br', zlib.createBrotliDecompress],
+  ['deflate', zlib.createInflate],
+  ['gzip', zlib.createGunzip],
+  ['x-gzip', zlib.createGunzip],
 ])
+if (typeof zlib.createZstdDecompress === 'function') DECODERS.set('zstd', zlib.createZstdDecompress)
 
 const decodedBody = (response: http.IncomingMessage): Readable => {
   const encodings = response.headers['content-encoding']?.toLowerCase().split(',') ?? []
@@ -33,6 +34,7 @@ const decodedBody = (response: http.IncomingMessage): Readable => {
     .filter((encoding) => encoding && encoding !== 'identity')
     .reverse()
     .map((encoding) => DECODERS.get(encoding))
+  // Match native fetch's raw-body fallback for an unsupported encoding chain.
   if (decoders.length === 0 || !decoders.every((decode) => decode !== undefined)) return response
   const streams = decoders.map((decode) => decode())
   // Canceling the decoded body must also close the HTTP stream.

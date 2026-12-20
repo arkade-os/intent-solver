@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { lookup as dnsLookup } from 'node:dns'
-import { brotliCompressSync, deflateSync, gzipSync } from 'node:zlib'
+import * as zlib from 'node:zlib'
 import { createGuardedFetch } from '@arkade-os/solver-core/price/guardedFetch.js'
 import { createMarketPriceFeed, createPriceFeed } from '@arkade-os/solver-core/price/feed.js'
 
@@ -15,11 +15,12 @@ const lookup = ((hostname: string, _options: unknown, callback: (...args: unknow
   callback(null, [{ address, family: 4 }])
 }) as unknown as typeof dnsLookup
 const fetchGuarded = createGuardedFetch({ lookup, isPrivate: (address) => address.startsWith('10.') })
-const ENCODERS = [
-  ['br', brotliCompressSync],
-  ['deflate', deflateSync],
-  ['gzip', gzipSync],
-] as const
+const ENCODERS: [string, (body: string) => Buffer][] = [
+  ['br', zlib.brotliCompressSync],
+  ['deflate', zlib.deflateSync],
+  ['gzip', zlib.gzipSync],
+]
+if (typeof zlib.zstdCompressSync === 'function') ENCODERS.push(['zstd', zlib.zstdCompressSync])
 
 let server: Server
 let port = 0
@@ -38,7 +39,10 @@ beforeAll(async () => {
       return response.writeHead(200, { 'content-encoding': encoding }).end(compress('{"price":"63512.42"}'))
     }
     if (path === '/large') {
-      return response.writeHead(200, { 'content-encoding': 'gzip' }).end(gzipSync(' '.repeat(1_048_577)))
+      return response.writeHead(200, { 'content-encoding': 'gzip' }).end(zlib.gzipSync(' '.repeat(1_048_577)))
+    }
+    if (path === '/unknown-encoding') {
+      return response.writeHead(200, { 'content-encoding': 'x-fixture' }).end('{"price":"63512.42"}')
     }
     response.writeHead(200, { 'content-type': 'application/json' }).end('{"price":"63512.42"}')
   })
@@ -70,6 +74,14 @@ describe('createGuardedFetch', () => {
   it('applies the price response limit to decoded bytes', async () => {
     const read = createPriceFeed({ fetch: fetchGuarded })
     await expect(read(`http://public.test:${port}/large`, '/price')).rejects.toThrow(/exceeded 1048576 bytes/)
+  })
+
+  it('preserves the native fetch fallback for an unknown content encoding', async () => {
+    const read = createPriceFeed({ fetch: fetchGuarded })
+    await expect(read(`http://public.test:${port}/unknown-encoding`, '/price')).resolves.toEqual({
+      mantissa: 6351242n,
+      scale: 2,
+    })
   })
 
   it('refuses a public-looking host that resolves to a private address, before connecting', async () => {

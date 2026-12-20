@@ -346,8 +346,11 @@ describe('assetCardMarketsFromPolicy', () => {
   })
 
   it('keeps one shared row when both open directions resolve to the same feed', () => {
+    const feedUrl = 'https://feed.test/price?venue=retail'
     const configured = view({
-      sellBaseFeedUrl: 'https://feed.test/price',
+      feedUrl,
+      feedPublic: true,
+      sellBaseFeedUrl: feedUrl,
       sellBasePricePath: '/price',
     })
     const markets = assetCardMarketsFromPolicy({
@@ -360,11 +363,13 @@ describe('assetCardMarketsFromPolicy', () => {
     })
     expect(markets).toHaveLength(1)
     expect(markets[0]).toMatchObject({
-      feedUrl: 'https://feed.test/price',
+      feedUrl,
+      feedPublic: true,
       pricePath: '/price',
       sellBase: { min: 1n, max: 10n ** 12n },
       buyBase: { min: 2n, max: 10n ** 9n },
     })
+    expect(publishableAssetMarkets(markets, 'mutinynet')).toEqual({ publishable: markets, omitted: [] })
   })
 
   it('keeps the feed of the direction serving policy leaves open', () => {

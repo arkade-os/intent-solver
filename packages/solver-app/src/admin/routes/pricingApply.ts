@@ -145,6 +145,7 @@ const interimMarket = (
     validateMarketUpdate(interim, stored)
     return interim
   } catch {
+    // Another save may have revoked the declarations since this snapshot was read.
     return { ...stored, feedPublic: undefined, sellBaseFeedPublic: undefined, buyBaseFeedPublic: undefined }
   }
 }
