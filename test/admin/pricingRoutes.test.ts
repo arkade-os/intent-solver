@@ -379,6 +379,22 @@ describe('POST /api/pricing/preview — asset markets', () => {
     await adminStore.close()
   })
 
+  it('refuses a new JSON path on a saved private feed without reading it', async () => {
+    const { app, adminStore, fetchPrice } = await build()
+    const saved = marketBody({ feedUrl: 'http://127.0.0.1:8080/price' })
+    await adminStore.putMarket(marketFrom(saved))
+    const { body } = await preview(app, {
+      target: 'market',
+      market: { ...saved, pricePath: '/other' },
+      direction: 'sell_base',
+      readDraftFeed: true,
+    })
+    expect(body.invalid).toMatchObject([{ key: 'pricePath' }])
+    expect(body.feed).toMatchObject({ state: 'unresolved' })
+    expect(fetchPrice).not.toHaveBeenCalled()
+    await adminStore.close()
+  })
+
   it('says a closed direction is closed, not silently broken', async () => {
     const { app, adminStore } = await build()
     await save(app, marketBody())

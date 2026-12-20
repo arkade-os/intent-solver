@@ -557,6 +557,26 @@ describe('overrides travel in the same two passes', () => {
     await adminStore.close()
   })
 
+  it.each([
+    { field: 'pricePath', change: { pricePath: '/other' } },
+    { field: 'buyBaseFeedUrl', change: { buyBaseFeedUrl: '', buyBasePricePath: '' } },
+  ])('refuses a new private price extraction through $field before probing', async ({ field, change }) => {
+    const { app, adminStore, fetchPrice } = await build()
+    const feeds = {
+      feedUrl: 'http://127.0.0.1:8080/price',
+      pricePath: '/price',
+      buyBaseFeedUrl: 'https://feed.test/buy',
+      buyBasePricePath: '/buy',
+    }
+    await adminStore.putMarket(assetMarketFrom(body({ servesOffer: true, ...feeds })))
+    const seen = await answered(await apply(app, { markets: [body({ servesOffer: true, ...feeds, ...change })] }))
+    expect(seen.applied).toEqual([])
+    expect(seen.unapplied).toEqual([{ key: KEY, reason: expect.stringContaining(field) }])
+    expect(await adminStore.getMarket(KEY)).toMatchObject(feeds)
+    expect(fetchPrice).not.toHaveBeenCalled()
+    await adminStore.close()
+  })
+
   it('redacts credentials and names the direction in an unapplied probe reason', async () => {
     const { adminStore, services } = await build()
     const buy = 'https://feed.example/buy?apikey=secret-buy-key'

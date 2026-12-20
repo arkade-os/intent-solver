@@ -257,6 +257,9 @@ const solverFeeField = (base: SolverFeeSide, quote: SolverFeeSide): Record<strin
   return Object.keys(entries).length === 0 ? {} : { solver_fee: entries }
 }
 
+// Published schemas require a lowercase scheme. Keep the path and query verbatim.
+const cardPriceFeedUrl = (url: string): string => url.replace(/^https?:\/\//i, (scheme) => scheme.toLowerCase())
+
 const assetMarketEntry = (
   market: AssetCardMarket,
   seen: Map<string, SeenAssetMarket[]>,
@@ -356,7 +359,7 @@ const assetMarketEntry = (
       { flat: quote.max !== '0' ? sellBaseFeeFlat : 0n, bps: sellBaseFeeBps },
       { flat: base.max !== '0' ? buyBaseFeeFlat : 0n, bps: buyBaseFeeBps },
     ),
-    price_feed: market.feedUrl,
+    price_feed: cardPriceFeedUrl(market.feedUrl),
     price_feed_schema: { type: 'json', price_path: market.pricePath },
     price_decimals: priceDecimals,
     min_base_amount: base.min,
@@ -545,7 +548,7 @@ const evmMarketEntry = (market: EvmCardMarket, network: SwapNetwork): Record<str
       { bps: send?.fee.bps ?? 0, flat: BigInt(send?.fee.flatSats ?? 0) },
       { bps: receive?.fee.bps ?? 0, flat: 0n },
     ),
-    price_feed: market.priceFeed,
+    price_feed: cardPriceFeedUrl(market.priceFeed),
     price_feed_schema: { type: 'json', price_path: market.pricePath || defaultPricePath(market.priceFeed) || '' },
     price_decimals: 8 - market.token.decimals,
     min_base_amount: base.min,

@@ -99,9 +99,7 @@ export const marketFromUpdate = (
 
 export const validateMarketUpdate = (market: AssetMarketConfig, stored: AssetMarketConfig | null): void => {
   const sameMarket = stored !== null && stored.base === market.base && stored.quote === market.quote
-  validateAssetMarket(market, {
-    storedFeedUrls: sameMarket ? [stored.feedUrl, stored.sellBaseFeedUrl, stored.buyBaseFeedUrl] : [],
-  })
+  validateAssetMarket(market, { storedMarket: sameMarket ? stored : undefined })
 }
 
 export const marketJson = (row: AssetMarketRow) => ({

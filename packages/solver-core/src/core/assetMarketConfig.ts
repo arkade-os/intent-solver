@@ -375,7 +375,7 @@ export const feedCredential = (feedUrl: string, declaredPublic = false): boolean
   if (url === null) {
     return declaredPublic || feedUrl.includes('@') || rawQueryPairs(feedUrl).some(([name]) => hiddenQueryParam(name))
   }
-  if (declaredPublic && (!/^https?:\/\//.test(feedUrl) || feedUrl.includes('#'))) return true
+  if (declaredPublic && (!/^https?:\/\//i.test(feedUrl) || feedUrl.includes('#'))) return true
   return (
     url.username !== '' ||
     url.password !== '' ||
@@ -458,8 +458,12 @@ export const withoutMarketFeedUrls = <T extends MarketFeedSource>(
 export interface AssetMarketValidation {
   /** Startup only: refusing a row admitted under the old rule would down the whole solver, not just it. */
   allowPrivateFeedHost?: boolean
-  /** Exact URLs already admitted for this market. */
-  storedFeedUrls?: readonly (string | undefined)[]
+  /** Previously admitted feeds for the same oriented market. */
+  storedMarket?: MarketFeedSource
+}
+
+type FeedValidation = Pick<AssetMarketValidation, 'allowPrivateFeedHost'> & {
+  storedFeed?: ResolvedMarketFeed
   /** Names the URL field in a validation error; defaults to the shared `feedUrl`. */
   feedLabel?: string
   /** Names the pointer field in a validation error; defaults to the shared `pricePath`. */
@@ -500,7 +504,10 @@ export const validateAssetMarket = (market: AssetMarketConfig, options: AssetMar
   checkBounds('sellBase', market.sellBase)
   checkBounds('buyBase', market.buyBase)
   checkServing(market)
-  validateFeed(market.feedUrl, market.pricePath, options)
+  validateFeed(market.feedUrl, market.pricePath, {
+    allowPrivateFeedHost: options.allowPrivateFeedHost,
+    storedFeed: options.storedMarket && sharedAssetFeed(options.storedMarket),
+  })
   validateDirectionalFeed(market, 'sell_base', options)
   validateDirectionalFeed(market, 'buy_base', options)
   for (const [url, flag] of MARKET_FEED_PUBLIC_FIELDS) {
@@ -514,7 +521,7 @@ export const validateAssetMarket = (market: AssetMarketConfig, options: AssetMar
 }
 
 /** The feed half of {@link validateAssetMarket}, alone: the preview reads a draft's feed before the rest is valid. */
-export const validateFeed = (rawFeedUrl: string, pricePath: string, options: AssetMarketValidation = {}): void => {
+export const validateFeed = (rawFeedUrl: string, pricePath: string, options: FeedValidation = {}): void => {
   const feedLabel = options.feedLabel ?? 'feedUrl'
   const pathLabel = options.pathLabel ?? 'pricePath'
   const feedUrl = rawFeedUrl.trim()
@@ -533,17 +540,18 @@ export const validateFeed = (rawFeedUrl: string, pricePath: string, options: Ass
     throw new Error(`${feedLabel} must be http or https, got ${JSON.stringify(parsed.protocol)}`)
   }
 
-  if (
-    isPrivateFeedHost(parsed.hostname) &&
-    !options.allowPrivateFeedHost &&
-    !options.storedFeedUrls?.includes(feedUrl)
-  ) {
-    throw new Error(
-      safe(
-        `${feedLabel} ${JSON.stringify(feedUrl)} names a private, loopback or link-local host; the admin port has no ` +
-          'authentication of its own and fetches this URL before the market is stored',
-      ),
-    )
+  if (isPrivateFeedHost(parsed.hostname) && !options.allowPrivateFeedHost) {
+    if (options.storedFeed?.feedUrl !== feedUrl) {
+      throw new Error(
+        safe(
+          `${feedLabel} ${JSON.stringify(feedUrl)} names a private, loopback or link-local host; the admin port has no ` +
+            'authentication of its own and fetches this URL before the market is stored',
+        ),
+      )
+    }
+    if (options.storedFeed.pricePath !== resolvedFeed(feedUrl, pricePath).pricePath) {
+      throw new Error(`${pathLabel} must match the saved price path for a private feed`)
+    }
   }
 
   // Shape first, so a pointer missing its leading slash is named as such rather
@@ -554,18 +562,17 @@ export const validateFeed = (rawFeedUrl: string, pricePath: string, options: Ass
   }
 }
 
-/** Validate one optional direction override, naming its own fields in the error. */
+/** A direction inheriting a private shared feed must also match its saved effective feed. */
 const validateDirectionalFeed = (
   market: AssetMarketConfig,
   direction: AssetMarketDirection,
   options: AssetMarketValidation,
 ): void => {
   const effective = assetMarketFeedFor(market, direction)
-  const shared = sharedAssetFeed(market)
-  if (effective.feedUrl === shared.feedUrl && effective.pricePath === shared.pricePath) return
   const prefix = direction === 'sell_base' ? 'sellBase' : 'buyBase'
   validateFeed(effective.feedUrl, effective.pricePath, {
-    ...options,
+    allowPrivateFeedHost: options.allowPrivateFeedHost,
+    storedFeed: options.storedMarket && assetMarketFeedFor(options.storedMarket, direction),
     feedLabel: `${prefix}FeedUrl`,
     pathLabel: `${prefix}PricePath`,
   })

@@ -208,8 +208,13 @@ describe('GET /api/card', () => {
 
   it.each([
     { feedUrl: 'https://api.binance.com/api/v3/ticker/price?symbol=BTCUSDT', pricePath: '', feedPublic: false },
-    { feedUrl: CUSTOM_FEED, pricePath: '/price', feedPublic: true },
-  ])('advertises a configured market with feed $feedUrl', async ({ feedUrl, pricePath, feedPublic }) => {
+    {
+      feedUrl: CUSTOM_FEED.replace('https:', 'HTTPS:'),
+      pricePath: '/price',
+      feedPublic: true,
+      cardUrl: CUSTOM_FEED,
+    },
+  ])('advertises a configured market with feed $feedUrl', async ({ feedUrl, pricePath, feedPublic, cardUrl }) => {
     // A market the deployment serves and the card omits is the whole bug.
     const { body } = await getCard(
       makeDeps({
@@ -233,7 +238,7 @@ describe('GET /api/card', () => {
     expect(body.cardError).toBeNull()
     const asset = body.card!.markets.find((m) => quoteId(m) === `arkade:mutinynet/asset:${ASSET}`)!
     expect(asset).toMatchObject({
-      price_feed: feedUrl,
+      price_feed: cardUrl ?? feedUrl,
       fee_bps: 25,
       price_decimals: 2,
       min_quote_amount: '1000000',
@@ -241,6 +246,7 @@ describe('GET /api/card', () => {
     expect(asset.price_feed_schema).toEqual({ type: 'json', price_path: '/price' })
     expect(asset.min_base_amount).toBe('5000')
     expect(asset.max_base_amount).toBe('900000')
+    expect(cardErrors(body.card!, 'mutinynet')).toEqual([])
     // The signature must cover the added market, not a card built before it.
     expect(verifyCardSig(body.card!)).toBe(true)
   })

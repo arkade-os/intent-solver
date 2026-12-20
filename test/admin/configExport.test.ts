@@ -269,7 +269,7 @@ describe('exportDocument', () => {
   })
 
   it('preserves a public ERC-20 feed declaration through loading and export', () => {
-    const feed = { priceFeed: 'https://feed.example/p?venue=retail', priceFeedPublic: true, pricePath: '/p' }
+    const feed = { priceFeed: 'HTTPS://feed.example/p?venue=retail', priceFeedPublic: true, pricePath: '/p' }
     const doc = {
       ...base(),
       rails: { ...base().rails, evm: { base: evmChain('https://rpc.example/', '7'.repeat(64)) } },

@@ -8,7 +8,6 @@ import { isCorridor, payoutSatsFor } from '@arkade-os/solver-core/core/corridorP
 import {
   assetMarketFeedFor,
   assetMarketKey,
-  validateAssetMarket,
   validateFeed,
   type AssetMarketConfig,
 } from '@arkade-os/solver-core/core/assetMarketConfig.js'
@@ -34,7 +33,7 @@ import type { AdminDeps } from '../server.js'
 import type { AssetMarketRow } from '../db.js'
 import type { FeedCache, FeedRead } from '../feedCache.js'
 import { resolveDraftPolicy, type DraftRefusal } from '../draftPolicy.js'
-import { marketFrom, marketFromUpdate, type MarketBody } from './markets.js'
+import { marketFrom, marketFromUpdate, validateMarketUpdate, type MarketBody } from './markets.js'
 import { carrierSatsFor, samePair } from '../../ops/assetRfqMarkets.js'
 
 const MAX_SAMPLES = 6
@@ -200,7 +199,7 @@ const marketPreview = async (
   } catch {
     lookup = null
   }
-  const saved = lookup
+  const saved = lookup !== null && lookup.base === market.base && lookup.quote === market.quote ? lookup : null
   try {
     market = marketFromUpdate(draftBody, market, saved)
   } catch (error) {
@@ -210,7 +209,7 @@ const marketPreview = async (
   const { read, feed } = await feedFor(feeds, saved, market, direction, body.readDraftFeed === true)
 
   try {
-    validateAssetMarket(market, { allowPrivateFeedHost: saved !== null })
+    validateMarketUpdate(market, saved)
   } catch (error) {
     return { invalid: [refusalFor(error)], samples: [], feed }
   }

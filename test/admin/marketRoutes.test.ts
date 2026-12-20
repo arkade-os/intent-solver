@@ -490,16 +490,17 @@ describe('the feed probe', () => {
     await adminStore.close()
   })
 
-  it('refuses to change a config-seeded private feed URL even when pausing', async () => {
+  it.each([
+    { field: 'buyBaseFeedUrl', change: { enabled: false, buyBaseFeedUrl: 'http://localhost:8080/other' } },
+    { field: 'buyBasePricePath', change: { buyBasePricePath: '/other' } },
+    { field: 'sellBaseFeedUrl', change: { sellBaseFeedUrl: 'http://localhost:8080/buy', sellBasePricePath: '/buy' } },
+  ])('refuses a change to $field for a saved private feed before probing', async ({ field, change }) => {
     const { app, adminStore, fetchPrice } = await build()
     const privateFeed = { buyBaseFeedUrl: 'http://localhost:8080/buy', buyBasePricePath: '/buy' }
     await adminStore.putMarket(assetMarketFrom(body({ servesOffer: true, ...privateFeed })))
-    const response = await put(
-      app,
-      body({ servesOffer: true, enabled: false, ...privateFeed, buyBaseFeedUrl: 'http://localhost:8080/other' }),
-    )
+    const response = await put(app, body({ servesOffer: true, ...privateFeed, ...change }))
     expect(response.status).toBe(400)
-    expect(await response.json()).toMatchObject({ message: expect.stringContaining('buyBaseFeedUrl') })
+    expect(await response.json()).toMatchObject({ message: expect.stringContaining(field) })
     expect(await adminStore.getMarket(KEY)).toMatchObject({ enabled: true, ...privateFeed })
     expect(fetchPrice).not.toHaveBeenCalled()
     await adminStore.close()

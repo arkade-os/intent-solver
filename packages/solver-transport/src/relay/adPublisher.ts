@@ -143,6 +143,8 @@ export const startAdPublishing = (opts: {
   if (opts.mode === 'off') return undefined
   const nowMs = opts.nowMs ?? Date.now
   const { connection, author } = opts
+  let latestCardAtMs = 0
+  let latestWithdrawalSecond = -1
   const publisher = new AdPublisher({
     mode: opts.mode,
     buildAd: opts.buildAd,
@@ -150,7 +152,9 @@ export const startAdPublishing = (opts: {
       // `publish` resolves on QUEUEING, so a disconnected publish would be
       // recorded as a success the relay never saw.
       if (!connection.isConnected()) throw new Error('relay is not connected; the card was not published')
-      const at = nowMs()
+      // NIP-09 deletions cover the same wire second, including cards restored after a withdrawal.
+      const at = Math.max(nowMs(), latestCardAtMs, (latestWithdrawalSecond + 1) * 1000)
+      latestCardAtMs = at
       await connection.publish({
         id: eventId(author, at),
         author,
@@ -161,7 +165,8 @@ export const startAdPublishing = (opts: {
     },
     withdraw: async () => {
       if (!connection.isConnected()) throw new Error('relay is not connected; the card was not withdrawn')
-      const at = nowMs()
+      const at = Math.max(nowMs(), latestCardAtMs, latestWithdrawalSecond * 1000)
+      latestWithdrawalSecond = Math.floor(at / 1000)
       await connection.publish({
         id: eventId(author, at),
         author,

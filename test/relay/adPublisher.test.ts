@@ -273,6 +273,20 @@ describe('startAdPublishing', () => {
     expect(published[0]!.replaceable).toBeUndefined()
   })
 
+  it('stamps each restored card after its withdrawal even within the same wall-clock second', async () => {
+    vi.useFakeTimers()
+    const card = await signedCard()
+    let available = true
+    const { handle, published } = start('manual', { build: async () => (available ? card : null) })
+    for (const publishCard of [true, false, true, false, true]) {
+      available = publishCard
+      await handle!.publisher.publishNow()
+    }
+    const firstSecond = Math.floor(published[0]!.createdAtMs / 1000)
+    expect(published.map((event) => Math.floor(event.createdAtMs / 1000) - firstSecond)).toEqual([0, 0, 1, 1, 2])
+    handle!.stop()
+  })
+
   it('refuses to count a publish while disconnected as published', async () => {
     const { handle, published } = start('manual', { connected: { value: false } })
     await expect(handle!.publisher.publishNow()).rejects.toThrow(/not connected/)

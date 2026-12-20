@@ -318,6 +318,13 @@ describe('directional feeds', () => {
     expect(() => assetMarketPolicy([privateFeed])).not.toThrow()
   })
 
+  it.each(['HTTP', 'HTTPS'])('accepts a declared public feed with an uppercase %s scheme', (scheme) => {
+    const feedUrl = `${scheme}://feed.test/p?venue=retail`
+    expect(() => validateAssetMarket(market({ feedUrl, feedPublic: true, pricePath: '/p' }))).not.toThrow()
+    expect(feedCredential(`${feedUrl}#fragment`, true)).toBe(true)
+    expect(feedCredential(`${feedUrl}&api_key=fixture-credential`, true)).toBe(true)
+  })
+
   it('round-trips only the overrides that are set', () => {
     const configured = assetMarketFrom({
       base: null,

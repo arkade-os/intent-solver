@@ -676,7 +676,11 @@ describe('EVM card discovery', () => {
         solverName: 'evm-solver',
         relayUrl: 'wss://relay.example',
         cardRelays: [],
-        evmMarkets: base.config.evmMarkets.map((market) => ({ ...market, priceFeed, priceFeedPublic: true })),
+        evmMarkets: base.config.evmMarkets.map((market) => ({
+          ...market,
+          priceFeed: priceFeed.replace('https:', 'HTTPS:'),
+          priceFeedPublic: true,
+        })),
       },
       bootPolicy: {
         ...base.bootPolicy,

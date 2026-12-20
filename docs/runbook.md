@@ -1553,13 +1553,13 @@ wallets read only that.
 Wallets drop a relay card more than two hours old. `auto` keeps it fresh on
 its own; `manual` re-sends only a card the operator published since the
 process started, so after any restart, publish again from the console
-(**Publish now**) within two hours or the solver drops out of discovery.
+(**Post now**) within two hours or the solver drops out of discovery.
 
 Markets with separate directional feeds publish as complementary one-sided
 rows, because each card row carries one `price_feed`. A credential-bearing or
 otherwise unpublishable feed omits that row. In `auto` mode, the solver
 withdraws the relay card when nothing remains publishable. In `manual` mode,
-click **Publish now** to rebuild the card and submit the withdrawal.
+click **Post now** to rebuild the card and submit the withdrawal.
 
 The card treats unrecognized query parameters as potential credentials. For a
 public feed that uses them, check **Custom query parameters are public** below
@@ -1584,10 +1584,11 @@ the full solver-registry card for clients that read that copy.
 A feed that relies on a DNS alias resolving to a private address now fails the
 guarded price read. Check those feeds before upgrading.
 
-Before rolling an upgraded binary back, check that the shared `feedUrl` and
-`pricePath` still serve a usable price in both directions or pause the affected
-markets. Use a config that v0.8.0 accepts by removing the directional feed fields
-and public flags. Older binaries price both directions from the shared feed.
+Before rolling back, check that the shared `feedUrl` and `pricePath` produce
+the intended trading terms for both directions with the configured fees. Pause
+any market whose shared feed cannot reproduce those terms. Use a config that
+v0.8.0 accepts by removing the directional feed fields and public flags. Older
+binaries price both directions from the shared feed.
 Rolling forward reactivates the overrides on disk. A public declaration applies
 only if its saved URL matches the current feed URL.
 
