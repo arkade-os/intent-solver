@@ -664,13 +664,21 @@ describe('EVM card discovery', () => {
   it('keeps the published card on v0 and includes EVM only in the requested inline variant', async () => {
     const base = source()
     const providerPubkey = bytesToHex(schnorr.getPublicKey(new Uint8Array(32).fill(1)))
+    const priceFeed = 'https://prices.example/btc?venue=retail'
     const services = {
       ...base,
       providerPubkey,
       assetMarkets: [],
       liveOfferMarkets: [],
       assetRfqMarkets: [],
-      config: { ...base.config, solverName: 'evm-solver', relayUrl: 'wss://relay.example', cardRelays: [] },
+      config: {
+        ...base.config,
+        solverName: 'evm-solver',
+        relayUrl: 'wss://relay.example',
+        cardRelays: [],
+        evmMarkets: base.config.evmMarkets.map((market) => ({ ...market, priceFeed })),
+        publicPriceFeedUrls: [priceFeed],
+      },
       bootPolicy: {
         ...base.bootPolicy,
         corridorEnabled: { 'arkade:BTC->lightning:BTC': true, 'lightning:BTC->arkade:BTC': true },
@@ -690,6 +698,7 @@ describe('EVM card discovery', () => {
     expect(openRfqPairs(published)).toEqual([`${btc}->bolt11:bitcoin/slip44:0`, `bolt11:bitcoin/slip44:0->${btc}`])
     expect(inline.version).toBe(1)
     expect(inline.markets).toHaveLength(2)
+    expect(inline.markets).toContainEqual(expect.objectContaining({ price_feed: priceFeed }))
     expect(cardErrors(inline, 'bitcoin')).toEqual([])
     expect(openRfqPairs(inline)).toEqual([
       `${btc}->bolt11:bitcoin/slip44:0`,
@@ -709,7 +718,7 @@ describe('EVM card discovery', () => {
     (parameter) => {
       const priceFeed = `https://prices.example/btc?${parameter}=secret`
       const market = { ...evm, priceFeed }
-      const result = publishableEvmMarkets([market], 'bitcoin')
+      const result = publishableEvmMarkets([market], 'bitcoin', [priceFeed])
       expect(result.publishable).toEqual([])
       expect(result.omitted.length).toBeGreaterThan(0)
       expect(result.omitted.every((reason) => reason.includes('private price-feed credential'))).toBe(true)

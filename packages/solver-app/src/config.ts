@@ -506,6 +506,7 @@ export interface Config {
   solverName: string | null
   /** Relays the card lists after `relayUrl`, credentials not yet stripped. */
   cardRelays: readonly string[]
+  publicPriceFeedUrls?: readonly string[]
   latencyDiagnostics: boolean
   /** Null when `EVM_RPC_URL` is unset: no chain, so no EVM corridor can run. */
   evmChain: EvmChainConfig | null

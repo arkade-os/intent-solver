@@ -354,6 +354,32 @@ describe('markets in the export', () => {
     ])
   })
 
+  it('round-trips an exact declared public feed URL and redacts a different one', () => {
+    const feedUrl = 'https://feed.example/price?venue=retail,spot&format=json'
+    const config = load({ ...base(), relay: { publicPriceFeedUrls: [feedUrl] } })
+    const market = brlt({
+      feedUrl,
+      pricePath: '/p',
+      buyBaseFeedUrl: 'https://feed.example/price?venue=other&format=json',
+      buyBasePricePath: '/p',
+    })
+    const exported = documentOf(config, {}, [market])
+    expect(exported).toMatchObject({
+      relay: { publicPriceFeedUrls: [feedUrl] },
+      markets: [{ feedUrl, buyBaseFeedUrl: '<MARKETS_0_BUY_BASE_FEED_URL>' }],
+    })
+    const { document } = exportDocument(config, {}, [brlt({ feedUrl, pricePath: '/p' })])
+    expect(load(withMnemonic(document)).documentMarkets?.[0]?.feedUrl).toBe(feedUrl)
+  })
+
+  it('refuses a credential in the public feed list without echoing its value', () => {
+    const secret = 'fixture-only-credential'
+    const loadPublic = () =>
+      load({ ...base(), relay: { publicPriceFeedUrls: [`https://feed.example/p?api_key=${secret}`] } })
+    expect(loadPublic).toThrow(/relay\.publicPriceFeedUrls\[0\]/)
+    expect(loadPublic).not.toThrow(secret)
+  })
+
   it.each([
     'https://feed.example/x?apikey=secret-omit-key',
     'https://user:secret"omit-key@feed.example/x',
@@ -380,6 +406,7 @@ describe('markets in the export', () => {
     'https://feed.example:port/price?apikey=secret-load-key',
     'https://feed.example:port/price?apikey=secret"load-key',
     'https://feed.example:port/price?apikey=secret\\load-key',
+    'https://feed .example/v1/secret-path-load-key/price',
   ])('refuses a document market without quoting a credential its feed carries: %s', (feedUrl) => {
     const refusal = (() => {
       try {
@@ -401,7 +428,7 @@ describe('markets in the export', () => {
           markets: [
             {
               ...assetMarketJson(brlt()),
-              buyBaseFeedUrl: 'https://feed.example:port/price?apikey=secret-load-key',
+              buyBaseFeedUrl: 'https://feed .example/v1/secret-path-load-key/price',
               buyBasePricePath: '/buy',
             },
           ],

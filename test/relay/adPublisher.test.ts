@@ -194,6 +194,25 @@ describe('AdPublisher', () => {
     expect(withdraw).toHaveBeenCalledTimes(1)
     expect(publish).not.toHaveBeenCalled()
   })
+
+  it.each(['auto', 'manual'] as const)('withdraws after a pending %s publication', async (mode) => {
+    let finishBuild!: (card: SolverCard) => void
+    const pending = new Promise<SolverCard>((resolve) => {
+      finishBuild = resolve
+    })
+    const build = vi.fn<() => Promise<SolverCard | null>>().mockReturnValueOnce(pending).mockResolvedValue(null)
+    const events: string[] = []
+    const p = publisherWith(mode, {
+      build,
+      publish: async () => void events.push('publish'),
+      withdraw: async () => void events.push('withdraw'),
+    })
+    const earlier = mode === 'auto' ? p.publishIfDue() : p.publishNow()
+    const later = p.publishNow()
+    finishBuild(await signedCard())
+    await Promise.all([earlier, later])
+    expect(events).toEqual(['publish', 'withdraw'])
+  })
 })
 
 describe('startAdPublishing', () => {

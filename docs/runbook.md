@@ -1557,21 +1557,37 @@ process started, so after any restart, publish again from the console
 
 Markets with separate directional feeds publish as complementary one-sided
 rows, because each card row carries one `price_feed`. A credential-bearing or
-otherwise unpublishable feed omits that row; if nothing remains publishable,
-the relay card is withdrawn. The card treats unrecognized query parameters as
-potential credentials, including on existing shared feeds. A withdrawal is
-submitted to the relay, so verify the relay listing separately after a market
-change. The full solver-registry file is still a separate manual copy to update
-or remove for older wallets.
+otherwise unpublishable feed omits that row. In `auto` mode, the solver
+withdraws the relay card when nothing remains publishable. In `manual` mode,
+click **Publish now** to rebuild the card and submit the withdrawal.
+
+The card treats unrecognized query parameters as potential credentials on
+shared and directional feeds. To keep an existing public feed with custom
+query parameters discoverable, add its exact URL to `relay.publicPriceFeedUrls`
+in the upgraded solver's config.
+
+```json
+{
+  "relay": {
+    "publicPriceFeedUrls": ["https://feed.example/price?venue=retail&format=json"]
+  }
+}
+```
+
+Each entry must be safe to share with clients. The declaration matches the full
+URL, including the query values, and the loader rejects recognized credentials.
+After a market change, verify the relay listing separately. Update or remove
+the full solver-registry card for clients that read that copy.
 
 A feed that relies on a DNS alias resolving to a private address now fails the
 guarded price read. Check those feeds before upgrading.
 
 Before rolling an upgraded binary back, check that the shared `feedUrl` and
 `pricePath` still serve a usable price in both directions or pause the affected
-markets. Older binaries ignore the directional columns and will price both
-directions from the shared feed; rolling forward again will reactivate any
-overrides that survived on disk.
+markets. Remove `relay.publicPriceFeedUrls` from a config used to start v0.8.0.
+Older binaries ignore the directional columns and will price both directions
+from the shared feed; rolling forward again will reactivate any overrides that
+survived on disk.
 
 Two gotchas:
 

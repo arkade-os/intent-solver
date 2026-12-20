@@ -379,7 +379,7 @@ export const exportDocument = (
     )
     throw new UnexportableConfig(`${cannot}: ${each.join('; ')}`)
   }
-  return { document: redactDocument(doc), consoleOnly: leftOut }
+  return { document: redactDocument(doc, config.publicPriceFeedUrls), consoleOnly: leftOut }
 }
 
 /**

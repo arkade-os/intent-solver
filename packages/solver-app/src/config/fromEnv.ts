@@ -253,7 +253,7 @@ const SECRET_EVM_FIELDS = new Set(
  * profile did to the loaded copy; a rail's own block is reachable only by key name and value shape, and every
  * URL in it counts, as an RPC URL's key can sit in its path.
  */
-export const redactDocument = (doc: unknown): unknown => {
+export const redactDocument = (doc: unknown, publicPriceFeedUrls?: readonly string[]): unknown => {
   const rails = new Set(lightningRailNames())
   const walk = (node: unknown, at: readonly (string | number)[]): unknown => {
     const key = String(at.at(-1) ?? '')
@@ -269,9 +269,20 @@ export const redactDocument = (doc: unknown): unknown => {
     // The console shows a market's feed in clear, so only a credential in it is held back, not any query string.
     const marketFeed =
       at.length === 3 && at[0] === 'markets' && ['feedUrl', 'sellBaseFeedUrl', 'buyBaseFeedUrl'].includes(key)
+    const evmFeed = at.length === 3 && at[0] === 'assets' && key === 'priceFeed'
+    const declaredFeed = at.length === 3 && at[0] === 'relay' && at[1] === 'publicPriceFeedUrls'
+    if (
+      typeof node === 'string' &&
+      (marketFeed || evmFeed || declaredFeed) &&
+      publicPriceFeedUrls?.includes(node.trim()) &&
+      !feedCredential(node.trim(), publicPriceFeedUrls)
+    )
+      return node
     const shaped =
       typeof node === 'string' &&
-      (marketFeed ? feedCredential(node) : credentialShaped(node) || (inRail && /^[a-z][a-z0-9+.-]*:\/\//i.test(node)))
+      (marketFeed || declaredFeed
+        ? feedCredential(node)
+        : credentialShaped(node) || (inRail && /^[a-z][a-z0-9+.-]*:\/\//i.test(node)))
     if ((named && node !== null) || shaped) return placeholder(at)
     if (Array.isArray(node)) return node.map((item, index) => walk(item, [...at, index]))
     if (node === null || typeof node !== 'object') return node

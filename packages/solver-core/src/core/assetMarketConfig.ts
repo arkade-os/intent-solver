@@ -334,9 +334,9 @@ const looksLikeCredentialValue = (value: string): boolean => {
   return /[A-Za-z]/.test(trimmed) && /\d/.test(trimmed) && /^[A-Za-z0-9._~-]+$/.test(trimmed)
 }
 
-const hiddenQueryParam = (name: string): boolean => {
+const hiddenQueryParam = (name: string, declaredPublic = false): boolean => {
   const decoded = safeDecode(name)
-  return FEED_SECRET.test(decoded) || !PUBLIC_FEED_PARAM.test(decoded)
+  return FEED_SECRET.test(decoded) || (!declaredPublic && !PUBLIC_FEED_PARAM.test(decoded))
 }
 
 const rawQueryPairs = (feedUrl: string): Array<[string, string]> => {
@@ -354,16 +354,17 @@ const rawQueryPairs = (feedUrl: string): Array<[string, string]> => {
     })
 }
 
-/** Whether a feed URL carries a credential: userinfo, or a query parameter named like one. */
-export const feedCredential = (feedUrl: string): boolean => {
+/** An exact public URL declaration applies only to its custom query parameters. */
+export const feedCredential = (feedUrl: string, publicPriceFeedUrls?: readonly string[]): boolean => {
   const url = URL.parse(feedUrl)
   if (url === null) {
     return feedUrl.includes('@') || rawQueryPairs(feedUrl).some(([name]) => hiddenQueryParam(name))
   }
+  const declaredPublic = !url.hash && publicPriceFeedUrls?.includes(feedUrl)
   return (
     url.username !== '' ||
     url.password !== '' ||
-    [...url.searchParams.keys()].some(hiddenQueryParam) ||
+    [...url.searchParams.keys()].some((name) => hiddenQueryParam(name, declaredPublic)) ||
     url.pathname
       .split('/')
       .filter(Boolean)
@@ -499,7 +500,7 @@ export const validateFeed = (rawFeedUrl: string, pricePath: string, options: Ass
   try {
     parsed = new URL(feedUrl)
   } catch {
-    throw new Error(safe(`${feedLabel} must be an absolute URL, got ${JSON.stringify(rawFeedUrl)}`))
+    throw new Error(`${feedLabel} must be an absolute URL, got <feed URL>`)
   }
   // `createPriceFeed` calls `fetch`, which speaks these two and nothing else. A
   // `file:` feed would also read the solver's own disk through an admin port

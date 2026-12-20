@@ -81,6 +81,7 @@ export interface SolverCardInputs {
    */
   assetMarkets?: readonly AssetCardMarket[]
   evmMarkets?: readonly EvmCardMarket[]
+  publicPriceFeedUrls?: readonly string[]
 }
 
 export interface EvmCardMarket {
@@ -253,6 +254,7 @@ const assetMarketEntry = (
   market: AssetCardMarket,
   seen: Map<string, SeenAssetMarket[]>,
   network: SwapNetwork,
+  publicPriceFeedUrls?: readonly string[],
 ): Record<string, unknown> => {
   if (market.base === market.quote) {
     throw new Error(`an asset market names ${market.base ?? 'BTC'} on both legs; the two legs must differ`)
@@ -282,8 +284,8 @@ const assetMarketEntry = (
   if (!market.feedUrl.trim()) {
     throw new Error(`${pair} carries different assets, so it must publish a price_feed`)
   }
-  if (feedCredential(market.feedUrl)) {
-    throw new Error(`${pair} price_feed carries a credential, which cannot be published in a solver card`)
+  if (feedCredential(market.feedUrl, publicPriceFeedUrls)) {
+    throw new Error(`${pair} price_feed carries a credential or uses an unrecognized query parameter`)
   }
   if (!market.pricePath) {
     throw new Error(`${pair} price_path must be resolved before publishing; "" reads as the whole feed document`)
@@ -362,9 +364,10 @@ const assetMarketEntry = (
 const assetMarketEntries = (
   markets: readonly AssetCardMarket[],
   network: SwapNetwork,
+  publicPriceFeedUrls?: readonly string[],
 ): Array<Record<string, unknown>> => {
   const seen = new Map<string, SeenAssetMarket[]>()
-  return markets.map((market) => assetMarketEntry(market, seen, network))
+  return markets.map((market) => assetMarketEntry(market, seen, network, publicPriceFeedUrls))
 }
 
 /**
@@ -451,13 +454,14 @@ const marketLegs = (market: AssetCardMarket): string => `${market.base ?? 'BTC'}
 export const publishableAssetMarkets = (
   markets: readonly AssetCardMarket[],
   network: SwapNetwork,
+  publicPriceFeedUrls?: readonly string[],
 ): { publishable: AssetCardMarket[]; omitted: string[] } => {
   const publishable: AssetCardMarket[] = []
   const omitted: string[] = []
   const seen = new Map<string, SeenAssetMarket[]>()
   for (const market of markets) {
     try {
-      assetMarketEntry(market, seen, network)
+      assetMarketEntry(market, seen, network, publicPriceFeedUrls)
       publishable.push(market)
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error)
@@ -467,7 +471,11 @@ export const publishableAssetMarkets = (
   return { publishable, omitted }
 }
 
-const evmMarketEntry = (market: EvmCardMarket, network: SwapNetwork): Record<string, unknown> => {
+const evmMarketEntry = (
+  market: EvmCardMarket,
+  network: SwapNetwork,
+  publicPriceFeedUrls?: readonly string[],
+): Record<string, unknown> => {
   if (!Number.isSafeInteger(market.chainId) || market.chainId <= 0) throw new Error('EVM chain id must be positive')
   if (!/^0x[0-9a-f]{40}$/.test(market.token.address)) throw new Error('ERC20 address must be canonical lowercase hex')
   if (!Number.isInteger(market.token.decimals) || market.token.decimals < 0 || market.token.decimals > 8) {
@@ -481,8 +489,8 @@ const evmMarketEntry = (market: EvmCardMarket, network: SwapNetwork): Record<str
   if (!receive && !send) throw new Error('neither EVM direction is enabled')
   if (!market.priceFeed.trim() || !(market.pricePath || defaultPricePath(market.priceFeed)))
     throw new Error('EVM price feed and resolved pointer are required')
-  if (feedCredential(market.priceFeed))
-    throw new Error('a private price-feed credential cannot be published in a solver card')
+  if (feedCredential(market.priceFeed, publicPriceFeedUrls))
+    throw new Error('a private price-feed credential or an unrecognized query parameter cannot be published')
   for (const direction of [receive, send]) {
     if (!direction) continue
     if (
@@ -548,6 +556,7 @@ const evmMarketEntry = (market: EvmCardMarket, network: SwapNetwork): Record<str
 export const publishableEvmMarkets = (
   markets: readonly EvmCardMarket[],
   network: SwapNetwork,
+  publicPriceFeedUrls?: readonly string[],
 ): { publishable: EvmCardMarket[]; omitted: string[] } => {
   const publishable: EvmCardMarket[] = []
   const omitted: string[] = []
@@ -561,7 +570,7 @@ export const publishableEvmMarkets = (
     }
     if (!candidate.send && !candidate.receive) continue
     try {
-      evmMarketEntry(candidate, network)
+      evmMarketEntry(candidate, network, publicPriceFeedUrls)
       publishable.push(candidate)
     } catch (error) {
       omitted.push(
@@ -636,8 +645,10 @@ export const buildSolverCard = (inputs: SolverCardInputs): SolverCard => {
       throw new Error(`${corridor} limits.minSats (${limits.minSats}) must be <= maxSats (${limits.maxSats})`)
     }
   }
-  const assetMarkets = assetMarketEntries(inputs.assetMarkets ?? [], inputs.network)
-  const evmMarkets = (inputs.evmMarkets ?? []).map((market) => evmMarketEntry(market, inputs.network))
+  const assetMarkets = assetMarketEntries(inputs.assetMarkets ?? [], inputs.network, inputs.publicPriceFeedUrls)
+  const evmMarkets = (inputs.evmMarkets ?? []).map((market) =>
+    evmMarketEntry(market, inputs.network, inputs.publicPriceFeedUrls),
+  )
   const markets = MARKETS.flatMap((market) => {
     const base = market.baseFrom === null ? undefined : inputs.corridors[market.baseFrom]
     const quote = inputs.corridors[market.quoteFrom]

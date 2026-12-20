@@ -544,6 +544,13 @@
           "items": {
             "type": "string"
           }
+        },
+        "publicPriceFeedUrls": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "uri"
+          }
         }
       },
       "additionalProperties": false

@@ -11,6 +11,7 @@ import { hex } from '@scure/base'
 import { cardDigest, type SolverCard } from '@arkade-os/solver-core/core/registryCard.js'
 import type { SwapNetwork } from '@arkade-os/solver-core/core/networks.js'
 import { messageOf } from '@arkade-os/solver-core/util/poll.js'
+import { createSerialiser } from '@arkade-os/solver-core/util/serialise.js'
 import { eventId, type RelayConnection } from './connection.js'
 
 export type AdPublishMode = 'off' | 'manual' | 'auto'
@@ -37,6 +38,7 @@ export interface AdPublisherOptions {
 }
 
 export class AdPublisher {
+  private readonly serialise = createSerialiser()
   private published: { card: SolverCard | null; digest: string } | null = null
   private lastPublishedAt: number | null = null
   private lastError: string | null = null
@@ -52,10 +54,22 @@ export class AdPublisher {
   }
 
   /** Publish if the card changed, or if the heartbeat is due. */
-  async publishIfDue(): Promise<void> {
-    if (this.opts.mode === 'off') return
+  publishIfDue(): Promise<void> {
+    return this.serialise(() => this.publish(false))
+  }
+
+  /** Publish regardless of change. Refused when `off`. */
+  publishNow(): Promise<void> {
+    return this.serialise(() => this.publish(true))
+  }
+
+  private async publish(force: boolean): Promise<void> {
+    if (this.opts.mode === 'off') {
+      if (force) throw new Error('relay.adPublish is off: this solver is configured not to publish to Nostr')
+      return
+    }
     const due = this.lastPublishedAt !== null && this.opts.now() - this.lastPublishedAt >= this.opts.heartbeatSeconds
-    if (this.opts.mode === 'manual') {
+    if (this.opts.mode === 'manual' && !force) {
       // Clients drop a card older than two hours, so manual re-sends too — but only the card the operator
       // published, byte for byte: a rebuilt one could carry terms they have not seen.
       if (due && this.published?.card) await this.send(this.published.card, this.published.digest)
@@ -64,25 +78,12 @@ export class AdPublisher {
     }
     const card = await this.build()
     if (card === null) {
-      if (this.published?.digest !== WITHDRAWN_DIGEST || due) await this.withdraw()
+      if (force || this.published?.digest !== WITHDRAWN_DIGEST || due) await this.withdraw()
       return
     }
     const digest = hex.encode(cardDigest(card))
-    if (digest === this.published?.digest && !due) return
+    if (!force && digest === this.published?.digest && !due) return
     await this.send(card, digest)
-  }
-
-  /** Publish regardless of change. Refused when `off`. */
-  async publishNow(): Promise<void> {
-    if (this.opts.mode === 'off') {
-      throw new Error('relay.adPublish is off: this solver is configured not to publish to Nostr')
-    }
-    const card = await this.build()
-    if (card === null) {
-      await this.withdraw()
-      return
-    }
-    await this.send(card, hex.encode(cardDigest(card)))
   }
 
   /** A card that cannot be built (`SOLVER_NAME` unset, nothing served) is a failed publish, reported as one. */
@@ -174,13 +175,17 @@ export const startAdPublishing = (opts: {
   })
   // One misconfiguration would otherwise log every tick; `lastError` keeps it on the console meanwhile.
   let reported: string | null = null
+  let ticking = false
   const tick = (): void => {
-    if (!connection.isConnected()) return
+    if (ticking || !connection.isConnected()) return
+    ticking = true
     publisher.publishIfDue().then(
       () => {
+        ticking = false
         reported = null
       },
       (error: unknown) => {
+        ticking = false
         if (messageOf(error) === reported) return
         reported = messageOf(error)
         opts.onError(error)

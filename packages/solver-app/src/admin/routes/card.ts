@@ -80,6 +80,7 @@ const assetMarketsOf = (source: CardSource, ignoreRfqAvailability = false) =>
       rfqCarrierPricedByDefault: source.policy.assetCarrierPricing,
     }),
     source.config.network,
+    source.config.publicPriceFeedUrls,
   )
 
 const evmContractVersionOf = (direction: 'send' | 'receive'): string =>
@@ -121,7 +122,7 @@ export const evmCardMarketsOf = (source: CardSource) => {
       )
     }
   }
-  const result = publishableEvmMarkets(markets, source.config.network)
+  const result = publishableEvmMarkets(markets, source.config.network, source.config.publicPriceFeedUrls)
   return { publishable: result.publishable, omitted: [...unavailable, ...result.omitted] }
 }
 
@@ -207,6 +208,7 @@ export const deploymentCard = async (
       relays: advertisedRelays(config.relayUrl, config.cardRelays),
       corridors: served,
       assetMarkets: assetMarketsOf(source).publishable,
+      publicPriceFeedUrls: config.publicPriceFeedUrls ?? [],
       ...(options.includeEvm ? { evmMarkets: evmCardMarketsOf(source).publishable } : {}),
     }),
     (digest) => source.arkade.identity.signMessage(digest, 'schnorr'),
