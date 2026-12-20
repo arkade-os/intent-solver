@@ -14,7 +14,6 @@
 import type { Hono } from 'hono'
 import {
   assetMarketKey,
-  validateAssetMarket,
   withoutMarketFeedCredentials,
   withoutMarketFeedUrls,
   type AssetMarketBounds,
@@ -32,6 +31,7 @@ import {
   marketFromUpdate,
   marketJson,
   probeMarketFeeds,
+  validateMarketUpdate,
   type MarketBody,
 } from './markets.js'
 import type { AdminDeps } from '../server.js'
@@ -142,7 +142,7 @@ const interimMarket = (
 ): AssetMarketConfig => {
   const interim = narrowedMarket(stored, target, carrierPriced)
   try {
-    validateAssetMarket(interim)
+    validateMarketUpdate(interim, stored)
     return interim
   } catch {
     return stored
@@ -223,22 +223,16 @@ export const registerPricingApplyRoutes = (app: Hono, deps: AdminDeps): void => 
       try {
         target = marketFrom(rawBody)
         key = assetMarketKey(target.base, target.quote)
-        validateAssetMarket(target)
       } catch (error) {
         unapplied.push({ key, reason: withoutMarketFeedCredentials(messageOf(error), rawFeeds) })
         continue
       }
       const stored = await store.getMarket(key)
-      let candidate = target
       try {
-        candidate = marketFromUpdate(rawBody, target, stored)
-        if (candidate !== target) {
-          // Only an override preserved from the config-seeded row may be private.
-          validateAssetMarket(candidate, { allowPrivateFeedHost: stored !== null })
-          target = candidate
-        }
+        target = marketFromUpdate(rawBody, target, stored)
+        validateMarketUpdate(target, stored)
       } catch (error) {
-        unapplied.push({ key, reason: withoutMarketFeedCredentials(messageOf(error), candidate) })
+        unapplied.push({ key, reason: withoutMarketFeedCredentials(messageOf(error), target) })
         continue
       }
       // Order-free key, base-denominated fields: a swapped body finds the row but has no comparable prior.

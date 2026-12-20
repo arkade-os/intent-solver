@@ -537,7 +537,7 @@ describe('overrides travel in the same two passes', () => {
     await adminStore.close()
   })
 
-  it('allows pausing a market while preserving a config-seeded private directional feed', async () => {
+  it.each(['omitted', 'resent'])('pauses a private feed with directional fields %s', async (mode) => {
     const { app, adminStore, fetchPrice } = await build()
     const privateFeed = {
       buyBaseFeedUrl: 'http://127.0.0.1:8080/buy',
@@ -545,7 +545,10 @@ describe('overrides travel in the same two passes', () => {
     }
     await adminStore.putMarket(assetMarketFrom(body({ servesOffer: true, ...privateFeed })))
     fetchPrice.mockClear()
-    const seen = await answered(await apply(app, { markets: [body({ servesOffer: true, enabled: false })] }))
+    const directional = mode === 'resent' ? { sellBaseFeedUrl: '', sellBasePricePath: '', ...privateFeed } : {}
+    const seen = await answered(
+      await apply(app, { markets: [body({ servesOffer: true, enabled: false, ...directional })] }),
+    )
     expect(seen.applied).toEqual([KEY])
     expect(await adminStore.getMarket(KEY)).toMatchObject({ enabled: false, ...privateFeed })
     expect(fetchPrice).not.toHaveBeenCalled()

@@ -445,16 +445,32 @@ describe('the feed probe', () => {
     await adminStore.close()
   })
 
-  it('allows pausing a market while preserving a config-seeded private directional feed', async () => {
+  it.each(['omitted', 'resent'])('pauses a private feed with directional fields %s', async (mode) => {
     const { app, adminStore, fetchPrice } = await build()
     const privateFeed = {
       buyBaseFeedUrl: 'http://127.0.0.1:8080/buy',
       buyBasePricePath: '/buy',
     }
     await adminStore.putMarket(assetMarketFrom(body({ servesOffer: true, ...privateFeed })))
-    const response = await put(app, body({ servesOffer: true, enabled: false }))
+    const directional = mode === 'resent' ? { sellBaseFeedUrl: '', sellBasePricePath: '', ...privateFeed } : {}
+    const response = await put(app, body({ servesOffer: true, enabled: false, ...directional }))
     expect(response.status).toBe(200)
     expect(await adminStore.getMarket(KEY)).toMatchObject({ enabled: false, ...privateFeed })
+    expect(fetchPrice).not.toHaveBeenCalled()
+    await adminStore.close()
+  })
+
+  it('refuses to change a config-seeded private feed URL even when pausing', async () => {
+    const { app, adminStore, fetchPrice } = await build()
+    const privateFeed = { buyBaseFeedUrl: 'http://localhost:8080/buy', buyBasePricePath: '/buy' }
+    await adminStore.putMarket(assetMarketFrom(body({ servesOffer: true, ...privateFeed })))
+    const response = await put(
+      app,
+      body({ servesOffer: true, enabled: false, ...privateFeed, buyBaseFeedUrl: 'http://localhost:8080/other' }),
+    )
+    expect(response.status).toBe(400)
+    expect(await response.json()).toMatchObject({ message: expect.stringContaining('buyBaseFeedUrl') })
+    expect(await adminStore.getMarket(KEY)).toMatchObject({ enabled: true, ...privateFeed })
     expect(fetchPrice).not.toHaveBeenCalled()
     await adminStore.close()
   })

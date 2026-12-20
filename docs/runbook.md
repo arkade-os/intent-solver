@@ -1558,9 +1558,14 @@ process started, so after any restart, publish again from the console
 Markets with separate directional feeds publish as complementary one-sided
 rows, because each card row carries one `price_feed`. A credential-bearing or
 otherwise unpublishable feed omits that row; if nothing remains publishable,
-the relay card is withdrawn. A withdrawal is submitted to the relay, so verify
-the relay listing separately after a market change. The full solver-registry
-file is still a separate manual copy to update or remove for older wallets.
+the relay card is withdrawn. The card treats unrecognized query parameters as
+potential credentials, including on existing shared feeds. A withdrawal is
+submitted to the relay, so verify the relay listing separately after a market
+change. The full solver-registry file is still a separate manual copy to update
+or remove for older wallets.
+
+A feed that relies on a DNS alias resolving to a private address now fails the
+guarded price read. Check those feeds before upgrading.
 
 Before rolling an upgraded binary back, check that the shared `feedUrl` and
 `pricePath` still serve a usable price in both directions or pause the affected

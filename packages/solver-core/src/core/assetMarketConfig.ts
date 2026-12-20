@@ -436,6 +436,8 @@ export const withoutMarketFeedUrls = <T extends MarketFeedSource>(
 export interface AssetMarketValidation {
   /** Startup only: refusing a row admitted under the old rule would down the whole solver, not just it. */
   allowPrivateFeedHost?: boolean
+  /** Exact URLs already admitted for this market. */
+  storedFeedUrls?: readonly (string | undefined)[]
   /** Names the URL field in a validation error; defaults to the shared `feedUrl`. */
   feedLabel?: string
   /** Names the pointer field in a validation error; defaults to the shared `pricePath`. */
@@ -506,7 +508,11 @@ export const validateFeed = (rawFeedUrl: string, pricePath: string, options: Ass
     throw new Error(`${feedLabel} must be http or https, got ${JSON.stringify(parsed.protocol)}`)
   }
 
-  if (!options.allowPrivateFeedHost && isPrivateFeedHost(parsed.hostname)) {
+  if (
+    isPrivateFeedHost(parsed.hostname) &&
+    !options.allowPrivateFeedHost &&
+    !options.storedFeedUrls?.includes(feedUrl)
+  ) {
     throw new Error(
       safe(
         `${feedLabel} ${JSON.stringify(feedUrl)} names a private, loopback or link-local host; the admin port has no ` +

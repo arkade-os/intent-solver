@@ -97,6 +97,13 @@ export const marketFromUpdate = (
   return Object.keys(preserved).length === 0 ? parsed : marketFrom({ ...body, ...preserved })
 }
 
+export const validateMarketUpdate = (market: AssetMarketConfig, stored: AssetMarketConfig | null): void => {
+  const sameMarket = stored !== null && stored.base === market.base && stored.quote === market.quote
+  validateAssetMarket(market, {
+    storedFeedUrls: sameMarket ? [stored.feedUrl, stored.sellBaseFeedUrl, stored.buyBaseFeedUrl] : [],
+  })
+}
+
 export const marketJson = (row: AssetMarketRow) => ({
   marketKey: row.marketKey,
   ...assetMarketJson(row),
@@ -172,11 +179,10 @@ export const registerMarketRoutes = (app: Hono, deps: AdminDeps, feeds?: FeedCac
     const rawBody = (body ?? {}) as MarketBody
     const rawFeeds = feedSourceOfBody(rawBody)
     let market: AssetMarketConfig
+    let key: string
     try {
       market = marketFrom(rawBody)
-      // Structure BEFORE the network, so a nonsense spread costs no request and
-      // is reported as itself rather than as a feed that would not answer.
-      validateAssetMarket(market)
+      key = assetMarketKey(market.base, market.quote)
     } catch (error) {
       // A malformed body and a refused market are one status deliberately: from
       // where the operator sits both are "the console would not take this", and
@@ -184,17 +190,12 @@ export const registerMarketRoutes = (app: Hono, deps: AdminDeps, feeds?: FeedCac
       return c.json({ error: 'rejected', message: withoutMarketFeedCredentials(messageOf(error), rawFeeds) }, 400)
     }
 
-    const stored = await deps.services.adminStore.getMarket(assetMarketKey(market.base, market.quote))
-    const updated = marketFromUpdate(rawBody, market, stored)
-    if (updated !== market) {
-      try {
-        // The submitted market above was validated strictly; only an override
-        // preserved from the config-seeded stored row can still be private.
-        validateAssetMarket(updated, { allowPrivateFeedHost: stored !== null })
-        market = updated
-      } catch (error) {
-        return c.json({ error: 'rejected', message: withoutMarketFeedCredentials(messageOf(error), updated) }, 400)
-      }
+    const stored = await deps.services.adminStore.getMarket(key)
+    try {
+      market = marketFromUpdate(rawBody, market, stored)
+      validateMarketUpdate(market, stored)
+    } catch (error) {
+      return c.json({ error: 'rejected', message: withoutMarketFeedCredentials(messageOf(error), market) }, 400)
     }
 
     // The probe. A market whose feed cannot be read is one that refuses every
