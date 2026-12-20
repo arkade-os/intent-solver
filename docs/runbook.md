@@ -1561,21 +1561,23 @@ otherwise unpublishable feed omits that row. In `auto` mode, the solver
 withdraws the relay card when nothing remains publishable. In `manual` mode,
 click **Publish now** to rebuild the card and submit the withdrawal.
 
-The card treats unrecognized query parameters as potential credentials on
-shared and directional feeds. To keep an existing public feed with custom
-query parameters discoverable, add its exact URL to `relay.publicPriceFeedUrls`
-in the upgraded solver's config.
+The card treats unrecognized query parameters as potential credentials. For a
+public feed that uses them, check **Custom query parameters are public** below
+its URL in the market editor. The declaration applies to the URL saved with the
+market. Changing it clears the checkbox.
 
 ```json
 {
-  "relay": {
-    "publicPriceFeedUrls": ["https://feed.example/price?venue=retail&format=json"]
-  }
+  "feedUrl": "https://feed.example/price?venue=retail&format=json",
+  "pricePath": "/price",
+  "feedPublic": true
 }
 ```
 
-Each entry must be safe to share with clients. The declaration matches the full
-URL, including the query values, and the loader rejects recognized credentials.
+In a config-seeded market, `feedPublic` declares the shared URL. Use
+`sellBaseFeedPublic` or `buyBaseFeedPublic` with its corresponding directional
+URL. A path-only override uses the shared URL's declaration. For an ERC-20 feed
+set `priceFeedPublic` on the asset. Recognized credentials are rejected.
 After a market change, verify the relay listing separately. Update or remove
 the full solver-registry card for clients that read that copy.
 
@@ -1584,10 +1586,10 @@ guarded price read. Check those feeds before upgrading.
 
 Before rolling an upgraded binary back, check that the shared `feedUrl` and
 `pricePath` still serve a usable price in both directions or pause the affected
-markets. Remove `relay.publicPriceFeedUrls` from a config used to start v0.8.0.
-Older binaries ignore the directional columns and will price both directions
-from the shared feed; rolling forward again will reactivate any overrides that
-survived on disk.
+markets. Use a config that v0.8.0 accepts by removing the directional feed fields
+and public flags. Older binaries price both directions from the shared feed.
+Rolling forward reactivates the overrides on disk. A public declaration applies
+only if its saved URL matches the current feed URL.
 
 Two gotchas:
 

@@ -145,7 +145,7 @@ const interimMarket = (
     validateMarketUpdate(interim, stored)
     return interim
   } catch {
-    return stored
+    return { ...stored, feedPublic: undefined, sellBaseFeedPublic: undefined, buyBaseFeedPublic: undefined }
   }
 }
 

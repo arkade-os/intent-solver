@@ -136,8 +136,7 @@
     "healthPath": ".data/relay-health",
     "openRfqMaxBidsPerMinute": 30,
     "adPublish": "manual",
-    "cardRelays": ["wss://relay.damus.io"],
-    "publicPriceFeedUrls": []
+    "cardRelays": ["wss://relay.damus.io"]
   },
   "storage": {
     "dir": ".data",

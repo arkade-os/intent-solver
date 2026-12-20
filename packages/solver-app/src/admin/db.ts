@@ -165,16 +165,23 @@ const marketFrom = (raw: MarketRaw): AssetMarketRow => ({
   baseDecimals: Number(raw.base_decimals),
   quoteDecimals: Number(raw.quote_decimals),
   feedUrl: String(raw.feed_url),
+  ...(raw.public_feed_url && raw.public_feed_url === raw.feed_url ? { feedPublic: true } : {}),
   pricePath: String(raw.price_path),
   ...(optionalTextFrom(raw.sell_base_feed_url) === undefined
     ? {}
     : { sellBaseFeedUrl: optionalTextFrom(raw.sell_base_feed_url) }),
+  ...(raw.public_sell_base_feed_url && raw.public_sell_base_feed_url === raw.sell_base_feed_url
+    ? { sellBaseFeedPublic: true }
+    : {}),
   ...(optionalTextFrom(raw.sell_base_price_path) === undefined
     ? {}
     : { sellBasePricePath: optionalTextFrom(raw.sell_base_price_path) }),
   ...(optionalTextFrom(raw.buy_base_feed_url) === undefined
     ? {}
     : { buyBaseFeedUrl: optionalTextFrom(raw.buy_base_feed_url) }),
+  ...(raw.public_buy_base_feed_url && raw.public_buy_base_feed_url === raw.buy_base_feed_url
+    ? { buyBaseFeedPublic: true }
+    : {}),
   ...(optionalTextFrom(raw.buy_base_price_path) === undefined
     ? {}
     : { buyBasePricePath: optionalTextFrom(raw.buy_base_price_path) }),
@@ -479,6 +486,10 @@ export class AdminStore {
       market.sellBasePricePath ?? null,
       market.buyBaseFeedUrl ?? null,
       market.buyBasePricePath ?? null,
+      // Older binaries edit the feed columns independently of these declarations.
+      market.feedPublic === true ? market.feedUrl : null,
+      market.sellBaseFeedPublic === true ? (market.sellBaseFeedUrl ?? null) : null,
+      market.buyBaseFeedPublic === true ? (market.buyBaseFeedUrl ?? null) : null,
       market.toleranceBps,
       market.feeBps,
       String(market.sellBaseFeeFlat ?? 0n),
@@ -500,6 +511,9 @@ export class AdminStore {
       market.carrierMode,
       at,
       at,
+      Number(market.feedPublic !== undefined),
+      Number(market.sellBaseFeedPublic !== undefined),
+      Number(market.buyBaseFeedPublic !== undefined),
     ])
     // Read back rather than returned from the argument: `created_at` is the
     // ORIGINAL insert's on an edit, and echoing `at` would report a market as

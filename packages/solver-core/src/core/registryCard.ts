@@ -21,7 +21,13 @@ import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js'
 import { ASSET_ID_HEX, ASSET_ID_HEX_LENGTH, ASSETS } from './marketKey.js'
 import { isSwapNetwork } from './networks.js'
 import { defaultPricePath } from './priceFeed.js'
-import { assetMarketFeedFor, feedCredential, type AssetMarketPricingView } from './assetMarketConfig.js'
+import {
+  assetMarketFeedFor,
+  feedCredential,
+  marketFeedIsPublic,
+  type AssetMarketDirection,
+  type AssetMarketPricingView,
+} from './assetMarketConfig.js'
 import { payoutSatsFor, type Corridor, type Fee } from './corridorPolicy.js'
 import type { Limits } from './limits.js'
 import type { SwapNetwork } from './networks.js'
@@ -81,13 +87,13 @@ export interface SolverCardInputs {
    */
   assetMarkets?: readonly AssetCardMarket[]
   evmMarkets?: readonly EvmCardMarket[]
-  publicPriceFeedUrls?: readonly string[]
 }
 
 export interface EvmCardMarket {
   chainId: number
   token: { address: string; symbol: string; decimals: number }
   priceFeed: string
+  priceFeedPublic?: boolean
   pricePath: string
   send?: { limits: Limits; fee: Fee; tokenLimits?: { minUnits: bigint; maxUnits: bigint } }
   receive?: { limits: Limits; fee: Fee; tokenLimits?: { minUnits: bigint; maxUnits: bigint } }
@@ -101,6 +107,7 @@ export interface AssetCardMarket {
   quoteDecimals: number
   symbol?: string | null
   feedUrl: string
+  feedPublic?: boolean
   /** RFC 6901 pointer, ALREADY resolved: `''` reads as the whole document to a client. */
   pricePath: string
   feeBps: number
@@ -254,7 +261,6 @@ const assetMarketEntry = (
   market: AssetCardMarket,
   seen: Map<string, SeenAssetMarket[]>,
   network: SwapNetwork,
-  publicPriceFeedUrls?: readonly string[],
 ): Record<string, unknown> => {
   if (market.base === market.quote) {
     throw new Error(`an asset market names ${market.base ?? 'BTC'} on both legs; the two legs must differ`)
@@ -284,7 +290,7 @@ const assetMarketEntry = (
   if (!market.feedUrl.trim()) {
     throw new Error(`${pair} carries different assets, so it must publish a price_feed`)
   }
-  if (feedCredential(market.feedUrl, publicPriceFeedUrls)) {
+  if (feedCredential(market.feedUrl, market.feedPublic === true)) {
     throw new Error(`${pair} price_feed carries a credential or uses an unrecognized query parameter`)
   }
   if (!market.pricePath) {
@@ -364,10 +370,9 @@ const assetMarketEntry = (
 const assetMarketEntries = (
   markets: readonly AssetCardMarket[],
   network: SwapNetwork,
-  publicPriceFeedUrls?: readonly string[],
 ): Array<Record<string, unknown>> => {
   const seen = new Map<string, SeenAssetMarket[]>()
-  return markets.map((market) => assetMarketEntry(market, seen, network, publicPriceFeedUrls))
+  return markets.map((market) => assetMarketEntry(market, seen, network))
 }
 
 /**
@@ -388,8 +393,12 @@ export const assetCardMarkets = (
     const buyBase = market.buyBase ?? fallback
     const openSell = sellBase !== undefined && sellBase.max > 0n
     const openBuy = buyBase !== undefined && buyBase.max > 0n
-    const sellFeed = assetMarketFeedFor(market, 'sell_base')
-    const buyFeed = assetMarketFeedFor(market, 'buy_base')
+    const cardFeedFor = (direction: AssetMarketDirection) => {
+      const { feedUrl, pricePath } = assetMarketFeedFor(market, direction)
+      return { feedUrl, pricePath, ...(marketFeedIsPublic(market, feedUrl) ? { feedPublic: true } : {}) }
+    }
+    const sellFeed = cardFeedFor('sell_base')
+    const buyFeed = cardFeedFor('buy_base')
     const card = {
       base: market.base,
       quote: market.quote,
@@ -410,7 +419,7 @@ export const assetCardMarkets = (
     const feedsDiffer = sellFeed.feedUrl !== buyFeed.feedUrl || sellFeed.pricePath !== buyFeed.pricePath
     if (!openSell || !openBuy || !feedsDiffer) {
       const feed = openSell && !openBuy ? sellFeed : openBuy && !openSell ? buyFeed : sellFeed
-      return [{ ...card, feedUrl: feed.feedUrl, pricePath: feed.pricePath }]
+      return [{ ...card, ...feed }]
     }
     const sellBps = market.sellBaseFeeBps ?? market.feeBps
     const buyBps = market.buyBaseFeeBps ?? market.feeBps
@@ -422,8 +431,7 @@ export const assetCardMarkets = (
         buyBaseFeeBps: sellBps,
         sellBaseFeeFlat: market.sellBaseFeeFlat,
         buyBaseFeeFlat: 0n,
-        feedUrl: sellFeed.feedUrl,
-        pricePath: sellFeed.pricePath,
+        ...sellFeed,
         sellBase,
         buyBase: { min: 0n, max: 0n },
       },
@@ -434,8 +442,7 @@ export const assetCardMarkets = (
         buyBaseFeeBps: buyBps,
         sellBaseFeeFlat: 0n,
         buyBaseFeeFlat: market.buyBaseFeeFlat,
-        feedUrl: buyFeed.feedUrl,
-        pricePath: buyFeed.pricePath,
+        ...buyFeed,
         sellBase: { min: 0n, max: 0n },
         buyBase,
       },
@@ -454,14 +461,13 @@ const marketLegs = (market: AssetCardMarket): string => `${market.base ?? 'BTC'}
 export const publishableAssetMarkets = (
   markets: readonly AssetCardMarket[],
   network: SwapNetwork,
-  publicPriceFeedUrls?: readonly string[],
 ): { publishable: AssetCardMarket[]; omitted: string[] } => {
   const publishable: AssetCardMarket[] = []
   const omitted: string[] = []
   const seen = new Map<string, SeenAssetMarket[]>()
   for (const market of markets) {
     try {
-      assetMarketEntry(market, seen, network, publicPriceFeedUrls)
+      assetMarketEntry(market, seen, network)
       publishable.push(market)
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error)
@@ -471,11 +477,7 @@ export const publishableAssetMarkets = (
   return { publishable, omitted }
 }
 
-const evmMarketEntry = (
-  market: EvmCardMarket,
-  network: SwapNetwork,
-  publicPriceFeedUrls?: readonly string[],
-): Record<string, unknown> => {
+const evmMarketEntry = (market: EvmCardMarket, network: SwapNetwork): Record<string, unknown> => {
   if (!Number.isSafeInteger(market.chainId) || market.chainId <= 0) throw new Error('EVM chain id must be positive')
   if (!/^0x[0-9a-f]{40}$/.test(market.token.address)) throw new Error('ERC20 address must be canonical lowercase hex')
   if (!Number.isInteger(market.token.decimals) || market.token.decimals < 0 || market.token.decimals > 8) {
@@ -489,7 +491,7 @@ const evmMarketEntry = (
   if (!receive && !send) throw new Error('neither EVM direction is enabled')
   if (!market.priceFeed.trim() || !(market.pricePath || defaultPricePath(market.priceFeed)))
     throw new Error('EVM price feed and resolved pointer are required')
-  if (feedCredential(market.priceFeed, publicPriceFeedUrls))
+  if (feedCredential(market.priceFeed, market.priceFeedPublic === true))
     throw new Error('a private price-feed credential or an unrecognized query parameter cannot be published')
   for (const direction of [receive, send]) {
     if (!direction) continue
@@ -556,7 +558,6 @@ const evmMarketEntry = (
 export const publishableEvmMarkets = (
   markets: readonly EvmCardMarket[],
   network: SwapNetwork,
-  publicPriceFeedUrls?: readonly string[],
 ): { publishable: EvmCardMarket[]; omitted: string[] } => {
   const publishable: EvmCardMarket[] = []
   const omitted: string[] = []
@@ -570,7 +571,7 @@ export const publishableEvmMarkets = (
     }
     if (!candidate.send && !candidate.receive) continue
     try {
-      evmMarketEntry(candidate, network, publicPriceFeedUrls)
+      evmMarketEntry(candidate, network)
       publishable.push(candidate)
     } catch (error) {
       omitted.push(
@@ -645,10 +646,8 @@ export const buildSolverCard = (inputs: SolverCardInputs): SolverCard => {
       throw new Error(`${corridor} limits.minSats (${limits.minSats}) must be <= maxSats (${limits.maxSats})`)
     }
   }
-  const assetMarkets = assetMarketEntries(inputs.assetMarkets ?? [], inputs.network, inputs.publicPriceFeedUrls)
-  const evmMarkets = (inputs.evmMarkets ?? []).map((market) =>
-    evmMarketEntry(market, inputs.network, inputs.publicPriceFeedUrls),
-  )
+  const assetMarkets = assetMarketEntries(inputs.assetMarkets ?? [], inputs.network)
+  const evmMarkets = (inputs.evmMarkets ?? []).map((market) => evmMarketEntry(market, inputs.network))
   const markets = MARKETS.flatMap((market) => {
     const base = market.baseFrom === null ? undefined : inputs.corridors[market.baseFrom]
     const quote = inputs.corridors[market.quoteFrom]

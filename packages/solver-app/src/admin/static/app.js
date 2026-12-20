@@ -1845,6 +1845,7 @@ const blankMarket = () => ({
   sellBasePricePath: '',
   buyBaseFeedUrl: '',
   buyBasePricePath: '',
+  publicFeeds: {},
   toleranceBps: '10',
   feeBps: '0',
   sellBaseFeeFlat: '0',
@@ -1884,6 +1885,11 @@ const draftFrom = (market) => ({
   sellBasePricePath: market.sellBasePricePath ?? '',
   buyBaseFeedUrl: market.buyBaseFeedUrl ?? '',
   buyBasePricePath: market.buyBasePricePath ?? '',
+  publicFeeds: {
+    feedUrl: market.feedPublic === true ? market.feedUrl : undefined,
+    sellBaseFeedUrl: market.sellBaseFeedPublic === true ? market.sellBaseFeedUrl : undefined,
+    buyBaseFeedUrl: market.buyBaseFeedPublic === true ? market.buyBaseFeedUrl : undefined,
+  },
   toleranceBps: String(market.toleranceBps),
   feeBps: String(market.feeBps),
   sellBaseFeeFlat: toHuman(String(market.sellBaseFeeFlat), market.baseDecimals),
@@ -1929,6 +1935,11 @@ const directionalFeedBody = (d) =>
     ]),
   )
 
+const draftFeedIsPublic = (d, key) => {
+  const url = String(d[key] ?? '').trim()
+  return url !== '' && d.publicFeeds?.[key] === url
+}
+
 /**
  * Decimals and bps go as JSON NUMBERS because they are small and the server
  * demands integers; the amount bounds go as STRINGS because they are atomic
@@ -1948,6 +1959,9 @@ const marketBody = (d) => {
     feedUrl: d.feedUrl,
     pricePath: d.pricePath,
     ...directionalFeedBody(d),
+    feedPublic: draftFeedIsPublic(d, 'feedUrl'),
+    sellBaseFeedPublic: draftFeedIsPublic(d, 'sellBaseFeedUrl'),
+    buyBaseFeedPublic: draftFeedIsPublic(d, 'buyBaseFeedUrl'),
     toleranceBps: draftInt(d.toleranceBps),
     feeBps: draftInt(d.feeBps),
     sellBaseFeeFlat: atomic('sellBaseFeeFlat', 'base') || '0',
@@ -2009,6 +2023,32 @@ const field = (key, attrs, read = (text) => text) =>
     ...attrs,
     oninput: (e) => (typed(key, read(e.target.value)), schedulePreview()),
   })
+
+const feedUrlField = (key, attrs) => [
+  field(key, attrs, (text) => {
+    const url = text.trim()
+    if (url !== marketDraft[key]) marketDraft.publicFeeds = { ...marketDraft.publicFeeds, [key]: undefined }
+    return url
+  }),
+  h(
+    'label.check',
+    {
+      hidden: !String(marketDraft[key] ?? '').includes('?') && !draftFeedIsPublic(marketDraft, key),
+      title: 'Declare the full URL safe to share with clients in the solver card',
+    },
+    h('input', {
+      type: 'checkbox',
+      'aria-label': `${attrs['aria-label']} custom query parameters are public`,
+      checked: draftFeedIsPublic(marketDraft, key),
+      oninput: (e) => {
+        const url = e.target.checked ? String(marketDraft[key] ?? '').trim() : undefined
+        marketDraft.publicFeeds = { ...marketDraft.publicFeeds, [key]: url }
+        schedulePreview()
+      },
+    }),
+    ' Custom query parameters are public',
+  ),
+]
 
 /** One grid row. `hidden` rather than absent, so `morph` matches the rows after it to the same nodes. */
 const row = (label, explain, controls, hidden = false) => [
@@ -2776,16 +2816,12 @@ const marketForm = (save = saveMarket, close = () => ((marketDraft = null), rend
         `Where the price comes from: a URL answering JSON with the price of one ${nameOf('base')} in ` +
           `${nameOf('quote')}. It is read when you leave the box, and again when you apply.`,
         [
-          field(
-            'feedUrl',
-            {
-              'aria-label': 'price feed url',
-              placeholder: 'https://…',
-              onchange: () => readFeed(previewDirection),
-              onpaste: () => setTimeout(() => readFeed(previewDirection)),
-            },
-            (text) => text.trim(),
-          ),
+          feedUrlField('feedUrl', {
+            'aria-label': 'price feed url',
+            placeholder: 'https://…',
+            onchange: () => readFeed(previewDirection),
+            onpaste: () => setTimeout(() => readFeed(previewDirection)),
+          }),
           h('span.note', feedReadout()),
         ],
       ),
@@ -2823,16 +2859,12 @@ const marketForm = (save = saveMarket, close = () => ((marketDraft = null), rend
             `${arrow(side)} feed URL`,
             'Optional. Leave this and the JSON path blank to use the shared feed. A URL alone derives its JSON path from that URL.',
             [
-              field(
-                side.feed,
-                {
-                  'aria-label': `${arrow(side)} price feed url`,
-                  placeholder: 'inherit shared URL',
-                  onchange: () => readFeed(side.wire),
-                  onpaste: () => setTimeout(() => readFeed(side.wire)),
-                },
-                (text) => text.trim(),
-              ),
+              feedUrlField(side.feed, {
+                'aria-label': `${arrow(side)} price feed url`,
+                placeholder: 'inherit shared URL',
+                onchange: () => readFeed(side.wire),
+                onpaste: () => setTimeout(() => readFeed(side.wire)),
+              }),
               h('span.note', directionReadout(side)),
             ],
           ),

@@ -508,7 +508,8 @@ describe('overrides travel in the same two passes', () => {
   it('preserves stored directional overrides when an older console omits them, and clears on explicit blanks', async () => {
     const { app, adminStore } = await build()
     const directional = {
-      sellBaseFeedUrl: 'https://feed.test/sell',
+      sellBaseFeedUrl: 'https://feed.test/sell?venue=retail',
+      sellBaseFeedPublic: true,
       sellBasePricePath: '/sell',
       buyBaseFeedUrl: 'https://feed.test/buy',
       buyBasePricePath: '/buy',
@@ -531,6 +532,7 @@ describe('overrides travel in the same two passes', () => {
     )
     const cleared = await adminStore.getMarket(KEY)
     expect(cleared).not.toHaveProperty('sellBaseFeedUrl')
+    expect(cleared).not.toHaveProperty('sellBaseFeedPublic')
     expect(cleared).not.toHaveProperty('sellBasePricePath')
     expect(cleared).not.toHaveProperty('buyBaseFeedUrl')
     expect(cleared).not.toHaveProperty('buyBasePricePath')

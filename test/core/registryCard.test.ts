@@ -801,6 +801,20 @@ describe('a bound with nothing to inherit', () => {
     expect(pair!.quote_asset).toMatchObject({ name: 'Arkade asset 9c9c9c9c', ticker: '9c9c9c9c' })
   })
 
+  it('uses the shared declaration for two JSON paths on a single URL', () => {
+    const feedUrl = 'https://feed.test/price?venue=retail'
+    const markets = assetCardMarkets(
+      [view({ feedUrl, feedPublic: true, sellBasePricePath: '/sell', buyBasePricePath: '/buy' })],
+      { min: 1n, max: 10n },
+    )
+    const assets = buildSolverCard(inputs({ assetMarkets: markets })).markets.slice(1)
+    expect(assets.map((asset) => asset.price_feed)).toEqual([feedUrl, feedUrl])
+    expect(assets.map((asset) => asset.price_feed_schema)).toEqual([
+      { type: 'json', price_path: '/sell' },
+      { type: 'json', price_path: '/buy' },
+    ])
+  })
+
   it('does not inherit a zeroed deployment-wide pair', () => {
     const [resolved] = assetCardMarkets([view()], { min: 0n, max: 0n })
     expect(resolved!.sellBase).toBeUndefined()

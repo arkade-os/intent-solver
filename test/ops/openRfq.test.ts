@@ -676,8 +676,7 @@ describe('EVM card discovery', () => {
         solverName: 'evm-solver',
         relayUrl: 'wss://relay.example',
         cardRelays: [],
-        evmMarkets: base.config.evmMarkets.map((market) => ({ ...market, priceFeed })),
-        publicPriceFeedUrls: [priceFeed],
+        evmMarkets: base.config.evmMarkets.map((market) => ({ ...market, priceFeed, priceFeedPublic: true })),
       },
       bootPolicy: {
         ...base.bootPolicy,
@@ -717,8 +716,8 @@ describe('EVM card discovery', () => {
     'omits EVM card markets whose feed URL contains a %s credential',
     (parameter) => {
       const priceFeed = `https://prices.example/btc?${parameter}=secret`
-      const market = { ...evm, priceFeed }
-      const result = publishableEvmMarkets([market], 'bitcoin', [priceFeed])
+      const market = { ...evm, priceFeed, priceFeedPublic: true }
+      const result = publishableEvmMarkets([market], 'bitcoin')
       expect(result.publishable).toEqual([])
       expect(result.omitted.length).toBeGreaterThan(0)
       expect(result.omitted.every((reason) => reason.includes('private price-feed credential'))).toBe(true)

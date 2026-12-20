@@ -267,6 +267,20 @@ describe('exportDocument', () => {
       assets: { 'TOKEN@base': { kind: 'erc20', address, decimals: 6, priceFeed: '<ASSETS_TOKEN_BASE_PRICE_FEED>' } },
     })
   })
+
+  it('preserves a public ERC-20 feed declaration through loading and export', () => {
+    const feed = { priceFeed: 'https://feed.example/p?venue=retail', priceFeedPublic: true, pricePath: '/p' }
+    const doc = {
+      ...base(),
+      rails: { ...base().rails, evm: { base: evmChain('https://rpc.example/', '7'.repeat(64)) } },
+      assets: {
+        'USDC@base': { kind: 'erc20', chain: 'base', address: `0x${'3'.repeat(40)}`, decimals: 6, ...feed },
+      },
+    }
+    const config = load(doc)
+    expect(config.evmMarkets[0]).toMatchObject(feed)
+    expect(documentOf(config, {})).toMatchObject({ assets: { 'USDC@base': feed } })
+  })
 })
 
 const ASSET = `${'ab'.repeat(32)}0000`
@@ -356,27 +370,30 @@ describe('markets in the export', () => {
 
   it('round-trips an exact declared public feed URL and redacts a different one', () => {
     const feedUrl = 'https://feed.example/price?venue=retail,spot&format=json'
-    const config = load({ ...base(), relay: { publicPriceFeedUrls: [feedUrl] } })
+    const config = load(base())
     const market = brlt({
       feedUrl,
+      feedPublic: true,
       pricePath: '/p',
       buyBaseFeedUrl: 'https://feed.example/price?venue=other&format=json',
       buyBasePricePath: '/p',
     })
     const exported = documentOf(config, {}, [market])
     expect(exported).toMatchObject({
-      relay: { publicPriceFeedUrls: [feedUrl] },
-      markets: [{ feedUrl, buyBaseFeedUrl: '<MARKETS_0_BUY_BASE_FEED_URL>' }],
+      markets: [{ feedUrl, feedPublic: true, buyBaseFeedUrl: '<MARKETS_0_BUY_BASE_FEED_URL>' }],
     })
-    const { document } = exportDocument(config, {}, [brlt({ feedUrl, pricePath: '/p' })])
-    expect(load(withMnemonic(document)).documentMarkets?.[0]?.feedUrl).toBe(feedUrl)
+    const { document } = exportDocument(config, {}, [brlt({ feedUrl, feedPublic: true, pricePath: '/p' })])
+    expect(load(withMnemonic(document)).documentMarkets?.[0]).toMatchObject({ feedUrl, feedPublic: true })
   })
 
-  it('refuses a credential in the public feed list without echoing its value', () => {
+  it('refuses to declare a credential-bearing feed public without echoing its value', () => {
     const secret = 'fixture-only-credential'
     const loadPublic = () =>
-      load({ ...base(), relay: { publicPriceFeedUrls: [`https://feed.example/p?api_key=${secret}`] } })
-    expect(loadPublic).toThrow(/relay\.publicPriceFeedUrls\[0\]/)
+      load({
+        ...base(),
+        markets: [assetMarketJson(brlt({ feedUrl: `https://feed.example/p?api_key=${secret}`, feedPublic: true }))],
+      })
+    expect(loadPublic).toThrow(/markets\[0\]: feedPublic/)
     expect(loadPublic).not.toThrow(secret)
   })
 

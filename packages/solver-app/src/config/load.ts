@@ -197,7 +197,6 @@ export const loadConfig = (opts: LoadOptions = {}): Config => {
       lightningRailBlock: railBlock,
       configDocument: raw,
       documentMarkets,
-      ...(doc.relay?.publicPriceFeedUrls?.length ? { publicPriceFeedUrls: doc.relay.publicPriceFeedUrls } : {}),
     }
   } catch (error) {
     throw new Error(renameKnobs(messageOf(error), pathOf, knobs))

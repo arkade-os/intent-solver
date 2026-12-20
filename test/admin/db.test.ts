@@ -318,6 +318,9 @@ describe('admin_market gains the serving columns', () => {
       'sell_base_price_path',
       'buy_base_feed_url',
       'buy_base_price_path',
+      'public_feed_url',
+      'public_sell_base_feed_url',
+      'public_buy_base_feed_url',
       'symbol',
       'serves_offer',
       'serves_rfq',
@@ -347,6 +350,25 @@ describe('admin_market gains the serving columns', () => {
       }),
     ])
     expect('buyBaseFeedUrl' in (await store.listMarkets())[0]!).toBe(false)
+    await store.close()
+  })
+
+  it('binds a declaration to the exact URL across legacy writes and explicit revocation', async () => {
+    const driver = betterSqliteDriver(':memory:')
+    const store = await AdminStore.open(driver, () => 1_000)
+    const market = { ...marketFixture(), feedUrl: 'https://feed.test/p?venue=retail' }
+    const approved = await store.putMarket({ ...market, feedPublic: true })
+    expect(approved.feedPublic).toBe(true)
+
+    await store.putMarket({ ...market, feedPublic: false })
+    expect(await store.putMarket(market)).not.toHaveProperty('feedPublic')
+
+    await store.putMarket({ ...market, feedPublic: true })
+    await driver.run('UPDATE admin_market SET feed_url = ? WHERE market_key = ?', [
+      'https://feed.test/p?venue=wholesale',
+      approved.marketKey,
+    ])
+    expect(await store.getMarket(approved.marketKey)).not.toHaveProperty('feedPublic')
     await store.close()
   })
 

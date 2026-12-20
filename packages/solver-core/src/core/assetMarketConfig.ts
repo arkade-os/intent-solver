@@ -59,17 +59,32 @@ export const ASSET_MARKET_DIRECTIONS: readonly AssetMarketDirection[] = ['sell_b
 export interface MarketFeedSource {
   /** Shared feed URL; fetched when a direction has no URL override of its own. */
   feedUrl: string
+  feedPublic?: boolean
   /** RFC 6901 pointer into the shared feed response. Empty means derive it. */
   pricePath: string
   /** Optional feed for `sell_base` (the client gives base and receives quote). */
   sellBaseFeedUrl?: string
+  sellBaseFeedPublic?: boolean
   /** Pointer for `sellBaseFeedUrl`; empty derives from that URL. */
   sellBasePricePath?: string
   /** Optional feed for `buy_base` (the client gives quote and receives base). */
   buyBaseFeedUrl?: string
+  buyBaseFeedPublic?: boolean
   /** Pointer for `buyBaseFeedUrl`; empty derives from that URL. */
   buyBasePricePath?: string
 }
+
+export const MARKET_FEED_PUBLIC_FIELDS = [
+  ['feedUrl', 'feedPublic'],
+  ['sellBaseFeedUrl', 'sellBaseFeedPublic'],
+  ['buyBaseFeedUrl', 'buyBaseFeedPublic'],
+] as const
+
+export const marketFeedIsPublic = (market: Partial<MarketFeedSource>, feedUrl: string): boolean =>
+  MARKET_FEED_PUBLIC_FIELDS.some(([key, flag]) => {
+    const url = market[key]
+    return market[flag] === true && typeof url === 'string' && url.trim() === feedUrl
+  })
 
 export interface ResolvedMarketFeed {
   feedUrl: string
@@ -354,13 +369,13 @@ const rawQueryPairs = (feedUrl: string): Array<[string, string]> => {
     })
 }
 
-/** An exact public URL declaration applies only to its custom query parameters. */
-export const feedCredential = (feedUrl: string, publicPriceFeedUrls?: readonly string[]): boolean => {
+/** A public declaration permits custom query names for this URL. */
+export const feedCredential = (feedUrl: string, declaredPublic = false): boolean => {
   const url = URL.parse(feedUrl)
   if (url === null) {
-    return feedUrl.includes('@') || rawQueryPairs(feedUrl).some(([name]) => hiddenQueryParam(name))
+    return declaredPublic || feedUrl.includes('@') || rawQueryPairs(feedUrl).some(([name]) => hiddenQueryParam(name))
   }
-  const declaredPublic = !url.hash && publicPriceFeedUrls?.includes(feedUrl)
+  if (declaredPublic && (!/^https?:\/\//.test(feedUrl) || feedUrl.includes('#'))) return true
   return (
     url.username !== '' ||
     url.password !== '' ||
@@ -370,6 +385,12 @@ export const feedCredential = (feedUrl: string, publicPriceFeedUrls?: readonly s
       .filter(Boolean)
       .some((segment) => looksLikeCredentialValue(safeDecode(segment)))
   )
+}
+
+export const validatePublicFeed = (feedUrl: string | undefined, field: string): void => {
+  if (!feedUrl || feedCredential(feedUrl, true)) {
+    throw new Error(`${field} requires an HTTP(S) feed URL without credentials or a fragment`)
+  }
 }
 
 const credentialValues = (feedUrl: string): string[] => {
@@ -482,6 +503,9 @@ export const validateAssetMarket = (market: AssetMarketConfig, options: AssetMar
   validateFeed(market.feedUrl, market.pricePath, options)
   validateDirectionalFeed(market, 'sell_base', options)
   validateDirectionalFeed(market, 'buy_base', options)
+  for (const [url, flag] of MARKET_FEED_PUBLIC_FIELDS) {
+    if (market[flag] === true) validatePublicFeed(market[url], flag)
+  }
 
   // Last, because it is the only rule that is about the PAIR rather than a
   // field, and because `marketKeyForPair` throws with its own vocabulary — a
@@ -557,10 +581,13 @@ export interface AssetMarketBody {
   baseDecimals?: unknown
   quoteDecimals?: unknown
   feedUrl?: unknown
+  feedPublic?: unknown
   pricePath?: unknown
   sellBaseFeedUrl?: unknown
+  sellBaseFeedPublic?: unknown
   sellBasePricePath?: unknown
   buyBaseFeedUrl?: unknown
+  buyBaseFeedPublic?: unknown
   buyBasePricePath?: unknown
   toleranceBps?: unknown
   feeBps?: unknown
@@ -611,6 +638,9 @@ const bool = (label: string, value: unknown, fallback: boolean): boolean => {
   return value
 }
 
+const optionalBool = (label: string, value: unknown): boolean | undefined =>
+  value === undefined ? undefined : bool(label, value, false)
+
 const atomic = (label: string, value: unknown): bigint => {
   if (value === undefined || value === null) return 0n
   if (typeof value !== 'string' || !/^[0-9]+$/.test(value)) {
@@ -658,11 +688,14 @@ export const assetMarketFrom = (body: AssetMarketBody): AssetMarketConfig => ({
   baseDecimals: int('baseDecimals', body.baseDecimals),
   quoteDecimals: int('quoteDecimals', body.quoteDecimals),
   feedUrl: typeof body.feedUrl === 'string' ? body.feedUrl.trim() : '',
+  feedPublic: optionalBool('feedPublic', body.feedPublic),
   // Absent means "derive it from the feed URL"; it must not become the string "undefined" and reach a feed.
   pricePath: body.pricePath === undefined || body.pricePath === null ? '' : String(body.pricePath).trim(),
   sellBaseFeedUrl: optionalText('sellBaseFeedUrl', body.sellBaseFeedUrl),
+  sellBaseFeedPublic: optionalBool('sellBaseFeedPublic', body.sellBaseFeedPublic),
   sellBasePricePath: optionalText('sellBasePricePath', body.sellBasePricePath),
   buyBaseFeedUrl: optionalText('buyBaseFeedUrl', body.buyBaseFeedUrl),
+  buyBaseFeedPublic: optionalBool('buyBaseFeedPublic', body.buyBaseFeedPublic),
   buyBasePricePath: optionalText('buyBasePricePath', body.buyBasePricePath),
   toleranceBps: int('toleranceBps', body.toleranceBps),
   feeBps: int('feeBps', body.feeBps),
@@ -682,10 +715,13 @@ export const assetMarketJson = (market: AssetMarketConfig) => ({
   baseDecimals: market.baseDecimals,
   quoteDecimals: market.quoteDecimals,
   feedUrl: market.feedUrl,
+  ...(market.feedPublic === true ? { feedPublic: true } : {}),
   pricePath: market.pricePath,
   ...(market.sellBaseFeedUrl === undefined ? {} : { sellBaseFeedUrl: market.sellBaseFeedUrl }),
+  ...(market.sellBaseFeedPublic === true ? { sellBaseFeedPublic: true } : {}),
   ...(market.sellBasePricePath === undefined ? {} : { sellBasePricePath: market.sellBasePricePath }),
   ...(market.buyBaseFeedUrl === undefined ? {} : { buyBaseFeedUrl: market.buyBaseFeedUrl }),
+  ...(market.buyBaseFeedPublic === true ? { buyBaseFeedPublic: true } : {}),
   ...(market.buyBasePricePath === undefined ? {} : { buyBasePricePath: market.buyBasePricePath }),
   toleranceBps: market.toleranceBps,
   feeBps: market.feeBps,
@@ -784,10 +820,13 @@ export const assetMarketPolicy = (
       baseDecimals: market.baseDecimals,
       quoteDecimals: market.quoteDecimals,
       feedUrl: market.feedUrl,
+      ...(market.feedPublic === true ? { feedPublic: true } : {}),
       pricePath: market.pricePath,
       ...(market.sellBaseFeedUrl === undefined ? {} : { sellBaseFeedUrl: market.sellBaseFeedUrl }),
+      ...(market.sellBaseFeedPublic === true ? { sellBaseFeedPublic: true } : {}),
       ...(market.sellBasePricePath === undefined ? {} : { sellBasePricePath: market.sellBasePricePath }),
       ...(market.buyBaseFeedUrl === undefined ? {} : { buyBaseFeedUrl: market.buyBaseFeedUrl }),
+      ...(market.buyBaseFeedPublic === true ? { buyBaseFeedPublic: true } : {}),
       ...(market.buyBasePricePath === undefined ? {} : { buyBasePricePath: market.buyBasePricePath }),
       toleranceBps: market.toleranceBps,
       feeBps: market.feeBps,

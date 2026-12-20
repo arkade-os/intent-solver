@@ -5,7 +5,6 @@
  * once the document is flattened, by the same readers the environment used.
  */
 import { z } from 'zod'
-import { feedCredential } from '@arkade-os/solver-core/core/assetMarketConfig.js'
 import { OFFER_CONTRACT_VERSIONS } from '@arkade-os/solver-core/core/offerContract.js'
 import { RFQ_CONTRACT_VERSION_ID } from '@arkade-os/solver-core/core/rfqContract.js'
 
@@ -22,12 +21,6 @@ const str = z.string()
 const num = z.number()
 const bool = z.boolean()
 const strings = z.array(z.string())
-const publicPriceFeedUrl = str
-  .trim()
-  .url()
-  .refine((url) => /^https?:\/\//.test(url) && !url.includes('#') && !feedCredential(url, [url]), {
-    message: 'must be an HTTP(S) URL without credentials or a fragment',
-  })
 const offerContractVersion = z.enum(OFFER_CONTRACT_VERSIONS, {
   errorMap: () => ({ message: `must be one of ${OFFER_CONTRACT_VERSIONS.join(', ')}` }),
 })
@@ -94,6 +87,7 @@ const asset = z.discriminatedUnion('kind', [
       address: str,
       decimals: num,
       priceFeed: str.optional(),
+      priceFeedPublic: bool.optional(),
       pricePath: str.optional(),
     })
     .strict(),
@@ -109,10 +103,13 @@ const market = section({
   baseDecimals: num,
   quoteDecimals: num,
   feedUrl: str,
+  feedPublic: bool,
   pricePath: str,
   sellBaseFeedUrl: str,
+  sellBaseFeedPublic: bool,
   sellBasePricePath: str,
   buyBaseFeedUrl: str,
+  buyBaseFeedPublic: bool,
   buyBasePricePath: str,
   toleranceBps: num,
   feeBps: num,
@@ -190,7 +187,6 @@ const buildSchema = (railNames: readonly string[]) =>
       openRfqMaxBidsPerMinute: num,
       adPublish: str,
       cardRelays: strings,
-      publicPriceFeedUrls: z.array(publicPriceFeedUrl),
     }),
     storage: section({ dir: str, swapDb: str, walletDb: str }),
     http: section({ host: str, port: num }),

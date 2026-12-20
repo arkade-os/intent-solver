@@ -212,6 +212,7 @@ export const documentToKnobs = (doc: SolverDocument): Flattened => {
       }
       evmTokens.push(`${symbol}:${asset.address}:${asset.decimals}`)
       set(`EVM_${symbol}_PRICE_FEED`, jsonPath(['assets', label, 'priceFeed']), asset.priceFeed)
+      set(`EVM_${symbol}_PRICE_FEED_PUBLIC`, jsonPath(['assets', label, 'priceFeedPublic']), asset.priceFeedPublic)
       set(`EVM_${symbol}_PRICE_PATH`, jsonPath(['assets', label, 'pricePath']), asset.pricePath)
     } else {
       arkadeTokens.push(`${symbol}:${asset.assetId}`)

@@ -59,9 +59,17 @@ const consoleForm = () => {
 const SERVER_DERIVED = ['marketKey', 'createdAt', 'updatedAt', 'serving', 'gaps', 'rfqDirections']
 const editable = (row: Record<string, unknown>) =>
   Object.fromEntries(Object.entries(row).filter(([key]) => !SERVER_DERIVED.includes(key)))
-const CONSOLE_DIRECTIONAL_FIELDS = ['buyBaseFeedUrl', 'buyBasePricePath', 'sellBaseFeedUrl', 'sellBasePricePath']
+const CONSOLE_FEED_FIELDS = [
+  'feedPublic',
+  'buyBaseFeedUrl',
+  'buyBaseFeedPublic',
+  'buyBasePricePath',
+  'sellBaseFeedUrl',
+  'sellBaseFeedPublic',
+  'sellBasePricePath',
+]
 const consoleKeys = (row: Record<string, unknown>) =>
-  [...new Set([...Object.keys(editable(row)), ...CONSOLE_DIRECTIONAL_FIELDS])].sort()
+  [...new Set([...Object.keys(editable(row)), ...CONSOLE_FEED_FIELDS])].sort()
 
 /** Six columns, six NON-DEFAULT values. `servesRfq: false` is what makes the two directions expressible. */
 const SERVING = {
@@ -401,6 +409,28 @@ describe('the feed probe', () => {
     await put(app, body(directional))
     expect((await put(app, body({ feeBps: 35 }))).status).toBe(200)
     expect(await adminStore.getMarket(KEY)).toMatchObject({ ...directional, feeBps: 35 })
+    await adminStore.close()
+  })
+
+  it('keeps a public declaration for an unchanged URL and clears it when the URL changes', async () => {
+    const { app, adminStore } = await build()
+    const feedUrl = 'https://feed.test/price?venue=retail'
+    const replacement = 'https://feed.test/price?venue=wholesale'
+    expect((await put(app, body({ feedUrl, feedPublic: true }))).status).toBe(200)
+    expect((await put(app, body({ feedUrl, feeBps: 35 }))).status).toBe(200)
+    const saved = (await list(app)).markets[0]!
+    expect(saved).toMatchObject({ feedUrl, feedPublic: true, feeBps: 35 })
+
+    const { draftFrom, marketBody } = consoleForm()
+    const draft = draftFrom(saved)
+    expect(marketBody(draft).feedPublic).toBe(true)
+    draft.feedUrl = replacement
+    expect(marketBody(draft).feedPublic).toBe(false)
+
+    expect((await put(app, body({ feedUrl: replacement }))).status).toBe(200)
+    const updated = await adminStore.getMarket(KEY)
+    expect(updated?.feedUrl).toBe(replacement)
+    expect(updated).not.toHaveProperty('feedPublic')
     await adminStore.close()
   })
 

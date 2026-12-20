@@ -853,6 +853,21 @@ describe('the JSON path row', () => {
   })
 })
 
+it('clears the public declaration when the operator replaces or retypes the feed URL', () => {
+  const feedUrl = 'https://feed.test/price?venue=retail'
+  const panel = previewHarness(RESOLVED, { feedUrl })
+  const flagLabel = 'price feed url custom query parameters are public'
+  fire(labelled(panel.marketsView(), flagLabel), 'input', { checked: true })
+  expect(panel.marketBody(panel.draft()).feedPublic).toBe(true)
+  expect(labelled(panel.marketsView(), flagLabel).attrs).toHaveProperty('checked')
+
+  fire(labelled(panel.marketsView(), 'price feed url'), 'input', { value: 'https://feed.test/price?venue=wholesale' })
+  expect(panel.marketBody(panel.draft()).feedPublic).toBe(false)
+  fire(labelled(panel.marketsView(), 'price feed url'), 'input', { value: feedUrl })
+  expect(labelled(panel.marketsView(), flagLabel).attrs).not.toHaveProperty('checked')
+  expect(panel.marketBody(panel.draft()).feedPublic).toBe(false)
+})
+
 describe('the markets view mounts what it builds', () => {
   it('renders the form and the preview panel side by side, not the panel alone', () => {
     const panel = previewHarness(RESOLVED)

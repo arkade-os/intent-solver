@@ -78,7 +78,6 @@ const makeDeps = (
     relayUrl?: string | null
     solverName?: string | null
     cardRelays?: string[]
-    publicPriceFeedUrls?: string[]
     nostrAdPublish?: AdPublishMode
     adPublisher?: AdPublisher
     assetMarkets?: unknown[]
@@ -115,7 +114,6 @@ const makeDeps = (
         relayUrl: over.relayUrl === undefined ? 'wss://relay.example' : over.relayUrl,
         solverName: over.solverName === undefined ? 'test-solver' : over.solverName,
         cardRelays: over.cardRelays ?? [],
-        publicPriceFeedUrls: over.publicPriceFeedUrls,
         lockupTimeoutSeconds: 600,
         limits: { minSats: 1_000, maxSats: 50_000 },
         network: 'mutinynet',
@@ -209,13 +207,12 @@ describe('GET /api/card', () => {
   })
 
   it.each([
-    { feedUrl: 'https://api.binance.com/api/v3/ticker/price?symbol=BTCUSDT', pricePath: '', publicPriceFeedUrls: [] },
-    { feedUrl: CUSTOM_FEED, pricePath: '/price', publicPriceFeedUrls: [CUSTOM_FEED] },
-  ])('advertises a configured market with feed $feedUrl', async ({ feedUrl, pricePath, publicPriceFeedUrls }) => {
+    { feedUrl: 'https://api.binance.com/api/v3/ticker/price?symbol=BTCUSDT', pricePath: '', feedPublic: false },
+    { feedUrl: CUSTOM_FEED, pricePath: '/price', feedPublic: true },
+  ])('advertises a configured market with feed $feedUrl', async ({ feedUrl, pricePath, feedPublic }) => {
     // A market the deployment serves and the card omits is the whole bug.
     const { body } = await getCard(
       makeDeps({
-        publicPriceFeedUrls,
         offerMarkets: [{ a: null, b: ASSET }],
         assetMarkets: [
           {
@@ -224,6 +221,7 @@ describe('GET /api/card', () => {
             baseDecimals: 8,
             quoteDecimals: 6,
             feedUrl,
+            feedPublic,
             pricePath,
             toleranceBps: 10,
             feeBps: 25,
@@ -255,7 +253,8 @@ describe('GET /api/card', () => {
       quoteDecimals: 6,
       feedUrl: 'https://feed.test/price',
       pricePath: '/price',
-      sellBaseFeedUrl: 'https://feed.test/sell',
+      sellBaseFeedUrl: 'https://feed.test/sell?venue=retail',
+      sellBaseFeedPublic: true,
       sellBasePricePath: '/sell',
       buyBaseFeedUrl: 'https://feed.test/buy',
       buyBasePricePath: '/buy',
@@ -281,7 +280,7 @@ describe('GET /api/card', () => {
     const asset = body.card!.markets.filter((m) => quoteId(m) === `arkade:mutinynet/asset:${ASSET}`)
     expect(asset).toHaveLength(2)
     expect(asset[0]).toMatchObject({
-      price_feed: 'https://feed.test/sell',
+      price_feed: 'https://feed.test/sell?venue=retail',
       fee_bps: 10,
       min_base_amount: '0',
       max_base_amount: '0',
