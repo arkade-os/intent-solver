@@ -106,6 +106,7 @@ const directed = async () => {
   // What submitViaEmulator hands the emulator: every input and checkpoint the taker signs.
   const arkTx = await solver.sign(built.arkTx, [0, 1])
   const checkpoints = await Promise.all(built.checkpoints.map((checkpoint) => solver.sign(checkpoint, [0])))
+  // The server receives a serialized PSBT, so the emulator signature must survive the round trip.
   const finalArk = await server.sign(parse(encode(await emulator.sign(arkTx, [0]))), [0, 1])
   const pending = async (stored: Transaction[]) => ({
     arkTxid: arkTx.id,
