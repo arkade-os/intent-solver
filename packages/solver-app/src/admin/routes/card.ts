@@ -2,6 +2,7 @@
 import type { Hono } from 'hono'
 import {
   buildSolverCard,
+  NoPublishableMarketsError,
   publishableAssetMarkets,
   signSolverCard,
   publishableEvmMarkets,
@@ -210,6 +211,20 @@ export const deploymentCard = async (
     }),
     (digest) => source.arkade.identity.signMessage(digest, 'schnorr'),
   )
+}
+
+/** The publisher's view: a deployment with nothing left to advertise withdraws its relay card instead of failing. */
+export const publishableDeploymentCard = async (
+  source: CardSource,
+  name = source.config.solverName ?? undefined,
+  options: { includeEvm?: boolean } = {},
+): Promise<SolverCard | null> => {
+  try {
+    return await deploymentCard(source, name, options)
+  } catch (error) {
+    if (error instanceof NoPublishableMarketsError) return null
+    throw error
+  }
 }
 
 export const registerCardRoutes = (app: Hono, deps: AdminDeps): void => {

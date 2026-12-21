@@ -17,6 +17,7 @@
  * other leg's units differ per token.
  */
 
+import { validatePublicFeed } from './assetMarketConfig.js'
 import { corridorEnabledFrom } from './corridorEnabled.js'
 import { evmCorridorFor, type EvmCorridor } from './corridorPolicy.js'
 import type { Fee } from './corridorPolicy.js'
@@ -201,6 +202,7 @@ export interface EvmMarket {
   token: EvmToken
   /** The feed URL, fetched at quote time. */
   priceFeed: string
+  priceFeedPublic?: boolean
   /**
    * RFC 6901 pointer to the price in the response.
    *
@@ -246,5 +248,7 @@ export const evmMarkets = (
       // Not the feed itself: its URL can carry an API key, and this message reaches logs and Sentry.
       throw new Error(stem + '_PRICE_PATH is required: no default is known for this feed')
     }
-    return { token, priceFeed, pricePath }
+    const priceFeedPublic = read(stem + '_PRICE_FEED_PUBLIC') === 'true'
+    if (priceFeedPublic) validatePublicFeed(priceFeed, stem + '_PRICE_FEED_PUBLIC')
+    return { token, priceFeed, pricePath, ...(priceFeedPublic ? { priceFeedPublic: true } : {}) }
   })

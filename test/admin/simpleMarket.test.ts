@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { assetMarketKey } from '@arkade-os/solver-core/core/assetMarketConfig.js'
+import { assetMarketFeedFor, assetMarketKey } from '@arkade-os/solver-core/core/assetMarketConfig.js'
 import { defaultPricePath } from '@arkade-os/solver-core/core/priceFeed.js'
 import {
   carrierCharged,
   carrierModeFor,
   configSymbol,
   derivedPricePath,
+  directionFeed,
   directions,
   issuerDecimals,
   limitDefaults,
@@ -147,6 +148,24 @@ describe('agreement with the server', () => {
     expect(pairKey('BTC', USDA)).toBe(assetMarketKey(null, USDA))
     expect(pairKey(USDB, '')).toBe(assetMarketKey(USDB, null))
     expect(pairKey(USDB, 'btc')).toBe(pairKey('BTC', USDB))
+  })
+
+  it.each([
+    {},
+    {
+      sellBaseFeedUrl: 'https://feed.test/sell',
+      sellBasePricePath: '/sell',
+      buyBaseFeedUrl: 'https://feed.test/buy',
+      buyBasePricePath: '/buy',
+    },
+    { sellBaseFeedUrl: 'https://api.binance.test/ticker?symbol=BTCUSDT' },
+    { buyBasePricePath: '/buy' },
+  ])('resolves directional feeds as assetMarketFeedFor does: %j', (overrides) => {
+    const draft = { feedUrl: 'https://feed.test/shared', pricePath: '/shared', ...overrides }
+    for (const wire of ['sell_base', 'buy_base'] as const) {
+      const { derivedPath, ...feed } = assetMarketFeedFor(draft, wire)
+      expect(directionFeed(draft, wire), wire).toEqual({ ...feed, derived: derivedPath })
+    }
   })
 })
 

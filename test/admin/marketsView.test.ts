@@ -615,6 +615,29 @@ describe('the preview panel, run rather than grepped', () => {
     expect(text).toMatch(/1\.00000000\s*BTC/)
     expect(text).not.toContain('1.00000000 sats')
   })
+
+  it('labels a directional buy feed readout in base and quote units, not as an inverse price', async () => {
+    const panel = previewHarness(RESOLVED, {
+      quoteDecimals: '6',
+      symbol: 'USDA',
+      feedUrl: 'https://feed.test/price',
+      pricePath: '/price',
+      buyBaseFeedUrl: 'https://feed.test/buy',
+      buyBasePricePath: '/buy',
+    })
+    const view = panel.marketsView()
+    const buyInput = findAll(
+      view,
+      (node) => node.tagName === 'input' && node.attrs['aria-label'] === 'USDA → BTC price feed url',
+    )[0]!
+    const controls = findAll(view, (node) => node.childNodes.includes(buyInput))[0]!
+    const read = findAll(controls, (node) => node.tagName === 'button')[0]!
+    fire(read, 'click', {})
+    await panel.refreshPreview()
+    const text = textOf(panel.marketsView())
+    expect(text).toContain('1 BTC = 100,000 USDA')
+    expect(text).not.toContain('1 USDA = 100,000 BTC')
+  })
 })
 
 describe('asset labels in the form', () => {
@@ -828,6 +851,21 @@ describe('the JSON path row', () => {
     fire(link[0]!, 'click', {})
     expect(pathHidden(panel.marketsView())).toBe(false)
   })
+})
+
+it('clears the public declaration when the operator replaces or retypes the feed URL', () => {
+  const feedUrl = 'https://feed.test/price?venue=retail'
+  const panel = previewHarness(RESOLVED, { feedUrl })
+  const flagLabel = 'price feed url custom query parameters are public'
+  fire(labelled(panel.marketsView(), flagLabel), 'input', { checked: true })
+  expect(panel.marketBody(panel.draft()).feedPublic).toBe(true)
+  expect(labelled(panel.marketsView(), flagLabel).attrs).toHaveProperty('checked')
+
+  fire(labelled(panel.marketsView(), 'price feed url'), 'input', { value: 'https://feed.test/price?venue=wholesale' })
+  expect(panel.marketBody(panel.draft()).feedPublic).toBe(false)
+  fire(labelled(panel.marketsView(), 'price feed url'), 'input', { value: feedUrl })
+  expect(labelled(panel.marketsView(), flagLabel).attrs).not.toHaveProperty('checked')
+  expect(panel.marketBody(panel.draft()).feedPublic).toBe(false)
 })
 
 describe('the markets view mounts what it builds', () => {

@@ -25,6 +25,7 @@ import {
   rfqSymbolFor,
   type AssetMarketPricingView,
 } from '@arkade-os/solver-core/core/assetMarketConfig.js'
+import { publishableAssetMarkets } from '@arkade-os/solver-core/core/registryCard.js'
 
 const USDA = '1a'.repeat(34)
 const OTHER = '2b'.repeat(34)
@@ -204,6 +205,27 @@ describe('assetRfqMarketsFrom', () => {
     })
   })
 
+  it('carries optional directional feeds through without adding absent ones', () => {
+    const [market] = assetRfqMarketsFrom(
+      [
+        view({
+          sellBaseFeedUrl: 'https://feed.test/sell',
+          sellBasePricePath: '/sell',
+          buyBaseFeedUrl: 'https://feed.test/buy',
+          buyBasePricePath: '/buy',
+        }),
+      ],
+      CARRIER,
+    )
+    expect(market).toMatchObject({
+      sellBaseFeedUrl: 'https://feed.test/sell',
+      sellBasePricePath: '/sell',
+      buyBaseFeedUrl: 'https://feed.test/buy',
+      buyBasePricePath: '/buy',
+    })
+    expect('sellBaseFeedUrl' in assetRfqMarketsFrom([view()], CARRIER)[0]!).toBe(false)
+  })
+
   it('produces the pair the corridor will be registered under', () => {
     const [market] = assetRfqMarketsFrom([view()], CARRIER)
     expect(assetRfqDescriptor(market!, 'sell_base').pair).toBe(`arkade:BTC->arkade:${USDA}`)
@@ -282,6 +304,100 @@ describe('ungatedAssetSymbols', () => {
 })
 
 describe('assetCardMarketsFromPolicy', () => {
+  it('splits two open directions with different feeds into complementary one-sided rows', () => {
+    const configured = view({
+      sellBaseFeeBps: 10,
+      buyBaseFeeBps: 900,
+      sellBaseFeedUrl: 'https://feed.test/sell',
+      sellBasePricePath: '/sell',
+      buyBaseFeedUrl: 'https://feed.test/buy',
+      buyBasePricePath: '/buy',
+    })
+    const markets = assetCardMarketsFromPolicy({
+      pricing: [configured],
+      offerMarkets: [],
+      offerBounds: { min: 0n, max: 0n },
+      rfqMarkets: assetRfqMarketsFrom([configured], CARRIER),
+      chargesDeliveredCarrier: undefined,
+      rfqCarrierPricedByDefault: false,
+    })
+    expect(markets).toHaveLength(2)
+    expect(markets[0]).toMatchObject({
+      feedUrl: 'https://feed.test/sell',
+      pricePath: '/sell',
+      feeBps: 10,
+      sellBase: { min: 1n, max: 10n ** 12n },
+      buyBase: { min: 0n, max: 0n },
+      sellBaseFeeFlat: 330n,
+      buyBaseFeeFlat: 0n,
+    })
+    expect(markets[1]).toMatchObject({
+      feedUrl: 'https://feed.test/buy',
+      pricePath: '/buy',
+      feeBps: 900,
+      sellBase: { min: 0n, max: 0n },
+      buyBase: { min: 2n, max: 10n ** 9n },
+      sellBaseFeeFlat: 0n,
+      buyBaseFeeFlat: 1_000_000n,
+    })
+    const { publishable, omitted } = publishableAssetMarkets(markets, 'mutinynet')
+    expect(omitted).toEqual([])
+    expect(publishable).toHaveLength(2)
+  })
+
+  it('keeps one shared row when both open directions resolve to the same feed', () => {
+    const feedUrl = 'https://feed.test/price?venue=retail'
+    const configured = view({
+      feedUrl,
+      feedPublic: true,
+      sellBaseFeedUrl: feedUrl,
+      sellBasePricePath: '/price',
+    })
+    const markets = assetCardMarketsFromPolicy({
+      pricing: [configured],
+      offerMarkets: [],
+      offerBounds: { min: 0n, max: 0n },
+      rfqMarkets: assetRfqMarketsFrom([configured], CARRIER),
+      chargesDeliveredCarrier: undefined,
+      rfqCarrierPricedByDefault: false,
+    })
+    expect(markets).toHaveLength(1)
+    expect(markets[0]).toMatchObject({
+      feedUrl,
+      feedPublic: true,
+      pricePath: '/price',
+      sellBase: { min: 1n, max: 10n ** 12n },
+      buyBase: { min: 2n, max: 10n ** 9n },
+    })
+    expect(publishableAssetMarkets(markets, 'mutinynet')).toEqual({ publishable: markets, omitted: [] })
+  })
+
+  it('keeps the feed of the direction serving policy leaves open', () => {
+    const configured = view({
+      rfqSellBase: false,
+      sellBaseFeedUrl: 'https://feed.test/sell',
+      sellBasePricePath: '/sell',
+      buyBaseFeedUrl: 'https://feed.test/buy',
+      buyBasePricePath: '/buy',
+    })
+    const [market] = assetCardMarketsFromPolicy({
+      pricing: [configured],
+      offerMarkets: [],
+      offerBounds: { min: 0n, max: 0n },
+      rfqMarkets: assetRfqMarketsFrom([configured], CARRIER),
+      chargesDeliveredCarrier: undefined,
+      rfqCarrierPricedByDefault: false,
+    })
+    expect(market).toMatchObject({
+      feedUrl: 'https://feed.test/buy',
+      pricePath: '/buy',
+      sellBase: { min: 0n, max: 0n },
+      buyBase: { min: 2n, max: 10n ** 9n },
+      sellBaseFeeFlat: 0n,
+      buyBaseFeeFlat: 1_000_000n,
+    })
+  })
+
   it('drops a disabled RFQ direction and its flat fee from the card projection', () => {
     const rfq = assetRfqMarketsFrom([view({ rfqSellBase: false })], CARRIER)
     const [card] = assetCardMarketsFromPolicy({
