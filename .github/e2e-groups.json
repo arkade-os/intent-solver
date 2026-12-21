@@ -18,10 +18,10 @@
   },
   {
     "name": "taxi",
-    "why": "Runs the solver against a funded Taxi built from ArkLabsHQ/arkade-taxi main on arkd v0.9.27, whose signer co-signs asset-swap-directed-nonce-v2 fills itself, so the Taxi runs without an emulator and the other lanes keep their arkd; the emulator stays up only because the solver still requires one for its legacy contracts. A receiver-paid v2 fill, its lost reply and the receiver recycle, on a zero-fee stack so the conservation predicates are exact.",
+    "why": "Checks a lost fill reply and receiver recycle on the fee-free Taxi profile. The solver still needs the emulator for legacy contracts.",
     "profiles": "emulator,nostr,taxi",
     "files": ["assetRfqTaxi.e2e.test.ts"],
-    "regtestRef": "206768d2ca85068d460f6ae8316c8d5d2cf9e8bf",
+    "regtestRef": "fd11c562820adb385a7faef3c0de1c0bf8c59db2",
     "taxiRef": "e9d7be237b6eddb2c4c3fbd0a9ed5ddf654b0602",
     "mintAsset": true,
     "lnd": false,

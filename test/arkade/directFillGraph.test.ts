@@ -32,13 +32,21 @@ import { attachEmulatorPackets } from '@arkade-os/solver-arkade/arkade/wallet.js
 const solver = SingleKey.fromHex('11'.repeat(32))
 const server = SingleKey.fromHex('22'.repeat(32))
 const foreign = SingleKey.fromHex('33'.repeat(32))
-const solverKey = await solver.xOnlyPublicKey()
-const serverKey = await server.xOnlyPublicKey()
-const foreignKey = await foreign.xOnlyPublicKey()
+const emulator = SingleKey.fromHex('44'.repeat(32))
+const [solverKey, serverKey, foreignKey, emulatorKey] = await Promise.all([
+  solver.xOnlyPublicKey(),
+  server.xOnlyPublicKey(),
+  foreign.xOnlyPublicKey(),
+  emulator.xOnlyPublicKey(),
+])
 const unroll = CSVMultisigTapscript.encode({ pubkeys: [serverKey], timelock: { type: 'blocks', value: 10n } })
 const ownTree = new VtxoScript([MultisigTapscript.encode({ pubkeys: [solverKey, serverKey] }).script])
 const foreignTree = new VtxoScript([MultisigTapscript.encode({ pubkeys: [foreignKey, serverKey] }).script])
+// Untweaked stand-in for the directed fulfill leaf.
+const directedTree = new VtxoScript([MultisigTapscript.encode({ pubkeys: [solverKey, serverKey, emulatorKey] }).script])
 const proceeds = hex.encode(ownTree.pkScript)
+const encode = (tx: Transaction) => base64.encode(tx.toPSBT())
+const parse = (psbt: string) => Transaction.fromPSBT(base64.decode(psbt))
 const coin = (seed: number, tree = ownTree) => ({
   txid: seed.toString(16).padStart(64, '0'),
   vout: 0,
@@ -47,8 +55,6 @@ const coin = (seed: number, tree = ownTree) => ({
   tapTree: tree.encode(),
   forfeitTapLeafScript: tree.leaves[0]!,
 })
-const encode = (tx: Transaction) => base64.encode(tx.toPSBT())
-const parse = (psbt: string) => Transaction.fromPSBT(base64.decode(psbt))
 const assertCosigned = (psbt: string, ...owners: Uint8Array[]) =>
   verifyTapscriptSignatures(
     parse(psbt),
@@ -61,13 +67,27 @@ const deps = (): DirectFillGraphDeps => ({
   signer: solver,
   ark: { submitTx: vi.fn(), finalizeTx: vi.fn(), getPendingTxs: vi.fn().mockResolvedValue([]) },
 })
-const fixture = async (depositTree = foreignTree) => {
+const buildGraph = (depositTree = foreignTree) => {
   const inputs = [coin(1, depositTree), coin(2)]
   const built = buildOffchainTx(
     inputs.map((input) => ({ ...input, tapLeafScript: input.forfeitTapLeafScript })),
     [{ script: ownTree.pkScript, amount: 10_000n }],
     unroll,
   )
+  return { inputs, built }
+}
+const serverAccepted = async (arkTx: string, checkpoints: readonly string[]) => {
+  const finalArk = await server.sign(parse(arkTx), [0, 1])
+  return {
+    arkTxid: finalArk.id,
+    finalArkTx: encode(finalArk),
+    signedCheckpointTxs: await Promise.all(
+      checkpoints.map(async (psbt) => encode(await server.sign(parse(psbt), [0]))),
+    ),
+  }
+}
+const fixture = async (depositTree = foreignTree) => {
+  const { inputs, built } = buildGraph(depositTree)
   let signed = await solver.sign(built.arkTx, [1])
   signed = await foreign.sign(signed, [0])
   const graph = { arkTx: encode(signed), checkpoints: built.checkpoints.map(encode) }
@@ -81,21 +101,12 @@ const fixture = async (depositTree = foreignTree) => {
   const response = { arkTxid: signed.id, finalArkTx: encode(final), signedCheckpointTxs: checkpoints.map(encode) }
   return { graph, inputs, response, built }
 }
-const emulator = SingleKey.fromHex('44'.repeat(32))
-const emulatorKey = await emulator.xOnlyPublicKey()
-// The directed `fulfill` leaf, with an untweaked stand-in for EMULATOR_KEY:fulfill.
-const directedTree = new VtxoScript([MultisigTapscript.encode({ pubkeys: [solverKey, serverKey, emulatorKey] }).script])
 const directed = async () => {
-  const inputs = [coin(1, directedTree), coin(2)]
-  const built = buildOffchainTx(
-    inputs.map((input) => ({ ...input, tapLeafScript: input.forfeitTapLeafScript })),
-    [{ script: ownTree.pkScript, amount: 10_000n }],
-    unroll,
-  )
+  const { inputs, built } = buildGraph(directedTree)
   // What submitViaEmulator hands the emulator: every input and checkpoint the taker signs.
   const arkTx = await solver.sign(built.arkTx, [0, 1])
   const checkpoints = await Promise.all(built.checkpoints.map((checkpoint) => solver.sign(checkpoint, [0])))
-  const finalArk = await server.sign(await emulator.sign(arkTx, [0]), [0, 1])
+  const finalArk = await server.sign(parse(encode(await emulator.sign(arkTx, [0]))), [0, 1])
   const pending = async (stored: Transaction[]) => ({
     arkTxid: arkTx.id,
     finalArkTx: encode(finalArk),
@@ -159,29 +170,26 @@ describe('direct fill committed graph recovery', () => {
       ])
       return { arkTx: encode(built.arkTx), checkpoints: built.checkpoints.map(encode) }
     }
-    const graph = build(
+    const valid = build(
       new Map([
         [1, funding[0]!.assets!],
         [0, deposit.assets],
       ]),
     )
-    expect(Extension.fromTx(parse(graph.arkTx)).getAssetPacket()!.groups[0]!.assetId!.toString()).toBe(assetA)
-    expect(() => validateDirectFillFundingAssets(graph, funding)).not.toThrow()
-    expect(() => validateDirectFillFundingAssets(graph, funding.toReversed())).not.toThrow()
+    expect(Extension.fromTx(parse(valid.arkTx)).getAssetPacket()!.groups[0]!.assetId!.toString()).toBe(assetA)
+    expect(() => validateDirectFillFundingAssets(valid, funding)).not.toThrow()
+    expect(() => validateDirectFillFundingAssets(valid, funding.toReversed())).not.toThrow()
     expect(() =>
       validateDirectFillFundingAssets(
-        graph,
+        valid,
         funding.map((input) => ({ ...input, assets: [] })),
       ),
     ).toThrow('funding assets')
-    const missing = build(
+    const altered = [
       new Map([
         [1, [{ assetId: assetA, amount: 9n }]],
         [0, deposit.assets],
       ]),
-    )
-    expect(() => validateDirectFillFundingAssets(missing, funding)).toThrow('funding assets')
-    const changed = build(
       new Map([
         [
           1,
@@ -192,15 +200,13 @@ describe('direct fill committed graph recovery', () => {
         ],
         [0, deposit.assets],
       ]),
-    )
-    expect(() => validateDirectFillFundingAssets(changed, funding)).toThrow('funding assets')
-    const misindexed = build(
       new Map([
         [2, funding[0]!.assets!],
         [0, deposit.assets],
       ]),
-    )
-    expect(() => validateDirectFillFundingAssets(misindexed, funding)).toThrow('funding assets')
+    ]
+    for (const declared of altered)
+      expect(() => validateDirectFillFundingAssets(build(declared), funding)).toThrow('funding assets')
   })
   it('requires every deposit and funding checkpoint exactly once in order', async () => {
     const { graph, inputs } = await fixture()
@@ -214,26 +220,17 @@ describe('direct fill committed graph recovery', () => {
 
   it('rejects unchanged txids with changed witness UTXO or tap metadata', async () => {
     const { graph, response } = await fixture()
+    const replace = (psbt: string) => ({ ...response, signedCheckpointTxs: [psbt, response.signedCheckpointTxs[1]!] })
     const altered = parse(response.signedCheckpointTxs[0]!)
     const input = altered.getInput(0)
     const unsigned = parse(graph.checkpoints[0]!)
     unsigned.updateInput(0, { witnessUtxo: { ...input.witnessUtxo!, amount: 1n } })
     expect(unsigned.id).toBe(altered.id)
-    expect(() =>
-      assertDirectFillResponse(graph, {
-        ...response,
-        signedCheckpointTxs: [encode(unsigned), response.signedCheckpointTxs[1]!],
-      }),
-    ).toThrow('witness UTXO')
+    expect(() => assertDirectFillResponse(graph, replace(encode(unsigned)))).toThrow('witness UTXO')
     const strippedLeaf = parse(graph.checkpoints[0]!)
     strippedLeaf.updateInput(0, { tapLeafScript: undefined })
     expect(strippedLeaf.id).toBe(altered.id)
-    expect(() =>
-      assertDirectFillResponse(graph, {
-        ...response,
-        signedCheckpointTxs: [encode(strippedLeaf), response.signedCheckpointTxs[1]!],
-      }),
-    ).toThrow('tapLeafScript changed')
+    expect(() => assertDirectFillResponse(graph, replace(encode(strippedLeaf)))).toThrow('tapLeafScript changed')
     expect(() =>
       assertDirectFillResponse(graph, { signedArkTx: graph.arkTx, signedCheckpointTxs: graph.checkpoints }),
     ).not.toThrow()
@@ -398,8 +395,6 @@ describe('direct fill committed graph recovery', () => {
     const graph = await buildDirectFillConflict(context, inputs, proceeds)
     const built = validateDirectFillConflict(graph, inputs, proceeds)
     expect(built.arkTx.getOutput(0)).toMatchObject({ amount: 10_000n, script: ownTree.pkScript })
-    // Against the fixture's own amounts: the builder and the validator share `conflictPacket`, so
-    // they agree on whatever it computes, correct or not.
     expect(
       Extension.fromTx(built.arkTx)
         .getAssetPacket()!
@@ -448,11 +443,7 @@ describe('direct fill committed graph recovery', () => {
     const inputs = [coin(2), coin(3)]
     const context = deps()
     const graph = await buildDirectFillConflict({ ...context, serverUnrollScript: unroll }, inputs, proceeds)
-    const finalArk = await server.sign(parse(graph.arkTx), [0, 1])
-    const checkpoints = await Promise.all(
-      graph.checkpoints.map(async (psbt) => encode(await server.sign(parse(psbt), [0]))),
-    )
-    const accepted = { arkTxid: finalArk.id, finalArkTx: encode(finalArk), signedCheckpointTxs: checkpoints }
+    const accepted = await serverAccepted(graph.arkTx, graph.checkpoints)
     vi.mocked(context.ark.submitTx).mockImplementation(async () => {
       vi.mocked(context.ark.getPendingTxs).mockResolvedValue([accepted])
       throw new Error('lost accepted reply')

@@ -299,12 +299,8 @@ describe('the hot loop during a slow refund sweep or lifecycle pass', () => {
       await watching
     }
   })
-})
 
-describe('disabling the EVM send corridor', () => {
   it('logs a routine journal-list failure, keeps holds, and retries without stopping other watchers', async () => {
-    vi.useFakeTimers()
-    vi.setSystemTime(1_800_000_000_000)
     const db = sqliteExecutor(':memory:')
     const pins = createReservationLedger()
     const script = `5120${'11'.repeat(32)}`
@@ -317,21 +313,9 @@ describe('disabling the EVM send corridor', () => {
       proceedsScript: script,
     })
     const list = vi.spyOn(attempts, 'list').mockRejectedValueOnce(new Error('SQLite temporarily unavailable'))
-    const signals = new EventEmitter()
     const log = vi.fn()
     const watcherStart = vi.fn()
-    const tickAll = vi.fn(async () => 0)
-    const services = {
-      config: { corridorEnabled: {}, contractRetentionMs: 0, poolAutoMint: false },
-      policy: { evmCorridors: [] },
-      arkade: { wallet: { getContractManager: async () => ({}) } },
-      readers: [],
-      corridors: [{ descriptor: { pair: 'other' }, tickAll, findRecoverable: async () => [] }],
-      assetRfqMarkets: [],
-      assetRfqService: { tickAll: async () => [] },
-      directFillRecovery: createDirectFillRecovery({ attempts } as never),
-    }
-    const watching = watchLoopIn(signals, {
+    const { signals, services, tickAll, watch } = harness({
       Error,
       log,
       LockupWatcher: class {
@@ -339,7 +323,8 @@ describe('disabling the EVM send corridor', () => {
         sync() {}
         async stop() {}
       },
-    })(services)
+    })
+    const watching = watch({ ...services, directFillRecovery: createDirectFillRecovery({ attempts } as never) })
     const outcome = watching.catch((error: unknown) => error)
     try {
       await vi.advanceTimersByTimeAsync(0)
@@ -360,24 +345,10 @@ describe('disabling the EVM send corridor', () => {
   })
 
   it('repairs the journal locally before the corridors, even when that repair resolves late', async () => {
-    vi.useFakeTimers()
-    vi.setSystemTime(1_800_000_000_000)
-    const signals = new EventEmitter()
     const slow = deferred()
     const sweep = vi.fn((opts?: { localOnly?: boolean }) => (opts?.localOnly ? slow.promise : Promise.resolve()))
-    const tickAll = vi.fn(async () => 0)
-    const services = {
-      config: { corridorEnabled: {}, contractRetentionMs: 0, poolAutoMint: false, offerMarkets: [] },
-      policy: { evmCorridors: [], offerMarkets: [] },
-      arkade: { wallet: { getContractManager: async () => ({}) } },
-      readers: [],
-      corridors: [{ descriptor: { pair: 'other' }, tickAll, findRecoverable: async () => [] }],
-      assetRfqMarkets: [],
-      assetOffers: null,
-      assetRfqService: { tickAll: async () => [] },
-      directFillRecovery: { sweep },
-    }
-    const watching = watchLoopIn(signals)(services)
+    const { signals, services, tickAll, watch } = harness()
+    const watching = watch({ ...services, directFillRecovery: { sweep } })
     try {
       await vi.advanceTimersByTimeAsync(0)
       expect(sweep).toHaveBeenCalledExactlyOnceWith({ localOnly: true })
@@ -396,25 +367,11 @@ describe('disabling the EVM send corridor', () => {
   })
 
   it('keeps sweeping corridors while a direct-fill recovery pass waits on arkd', async () => {
-    vi.useFakeTimers()
-    vi.setSystemTime(1_800_000_000_000)
-    const signals = new EventEmitter()
     const stalled = deferred()
     let stall = false
     const sweep = vi.fn(() => (stall ? stalled.promise : Promise.resolve()))
-    const tickAll = vi.fn(async () => 0)
-    const services = {
-      config: { corridorEnabled: {}, contractRetentionMs: 0, poolAutoMint: false, offerMarkets: [] },
-      policy: { evmCorridors: [], offerMarkets: [] },
-      arkade: { wallet: { getContractManager: async () => ({}) } },
-      readers: [],
-      corridors: [{ descriptor: { pair: 'other' }, tickAll, findRecoverable: async () => [] }],
-      assetRfqMarkets: [],
-      assetOffers: null,
-      assetRfqService: { tickAll: async () => [] },
-      directFillRecovery: { sweep },
-    }
-    const watching = watchLoopIn(signals)(services)
+    const { signals, services, tickAll, watch } = harness()
+    const watching = watch({ ...services, directFillRecovery: { sweep } })
     try {
       await vi.advanceTimersByTimeAsync(0)
       expect(tickAll).toHaveBeenCalledOnce()
@@ -433,22 +390,9 @@ describe('disabling the EVM send corridor', () => {
   })
 
   it('recovers direct fills at startup and on full sweeps with all asset markets disabled', async () => {
-    vi.useFakeTimers()
-    vi.setSystemTime(1_800_000_000_000)
-    const signals = new EventEmitter()
     const sweep = vi.fn(async () => {})
-    const services = {
-      config: { corridorEnabled: {}, contractRetentionMs: 0, poolAutoMint: false, offerMarkets: [] },
-      policy: { evmCorridors: [], offerMarkets: [] },
-      arkade: { wallet: { getContractManager: async () => ({}) } },
-      readers: [],
-      corridors: [],
-      assetRfqMarkets: [],
-      assetOffers: null,
-      assetRfqService: { tickAll: async () => [] },
-      directFillRecovery: { sweep },
-    }
-    const watching = watchLoopIn(signals)(services)
+    const { signals, services, watch } = harness()
+    const watching = watch({ ...services, corridors: [], assetOffers: null, directFillRecovery: { sweep } })
     try {
       await vi.advanceTimersByTimeAsync(0)
       expect(sweep.mock.calls).toEqual([[{ localOnly: true }], [{ signal: expect.any(AbortSignal) }]])
@@ -463,9 +407,6 @@ describe('disabling the EVM send corridor', () => {
 
   // Both throw after the sweep cadence has started.
   it.each(['corridor recovery', 'the lockup watcher'])('aborts and drains the sweep when %s throws', async (step) => {
-    vi.useFakeTimers()
-    vi.setSystemTime(1_800_000_000_000)
-    const signals = new EventEmitter()
     const stalled = deferred()
     const checkpoint = deferred()
     let seen: AbortSignal | undefined
@@ -475,28 +416,7 @@ describe('disabling the EVM send corridor', () => {
       return stalled.promise
     })
     const failing = step === 'corridor recovery'
-    const services = {
-      config: { corridorEnabled: {}, contractRetentionMs: 0, poolAutoMint: false, offerMarkets: [] },
-      policy: { evmCorridors: [], offerMarkets: [] },
-      arkade: { wallet: { getContractManager: async () => ({}) } },
-      readers: [],
-      corridors: failing
-        ? [
-            {
-              descriptor: { pair: 'other' },
-              tickAll: async () => {
-                throw new Error('corridor store gone')
-              },
-              findRecoverable: async () => [],
-            },
-          ]
-        : [],
-      assetRfqMarkets: [],
-      assetOffers: null,
-      assetRfqService: { tickAll: async () => [] },
-      directFillRecovery: { sweep },
-    }
-    const watching = watchLoopIn(signals, {
+    const { services, watch, tickAll } = harness({
       Error,
       // Parks withBalanceCheckpoints in its own drain, which runs before the outer finally's.
       recordBalanceCheckpoint: async () => {
@@ -510,7 +430,9 @@ describe('disabling the EVM send corridor', () => {
         sync() {}
         async stop() {}
       },
-    })(services)
+    })
+    if (failing) tickAll.mockRejectedValue(new Error('corridor store gone'))
+    const watching = watch({ ...services, corridors: failing ? services.corridors : [], directFillRecovery: { sweep } })
     let settled = false
     const outcome = watching.then(
       () => ((settled = true), 'resolved'),
@@ -526,7 +448,9 @@ describe('disabling the EVM send corridor', () => {
     stalled.resolve()
     expect(await outcome).toContain(failing ? 'corridor store gone' : 'watcher gone')
   })
+})
 
+describe('disabling the EVM send corridor', () => {
   it('stops the corridor quoting without stopping the sweep that watches what it already locked', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(1_800_000_000_000)

@@ -10,9 +10,15 @@ import { generateMnemonic } from '@scure/bip39'
 import { wordlist } from '@scure/bip39/wordlists/english.js'
 import { ArkAddress, asset, RestIndexerProvider, Transaction } from '@arkade-os/sdk'
 import { TaxiClient } from '@arkade-taxi/client'
-import { decodeOffer, offerVtxoScript, requestArkadeSwap } from '@arkade-os/swap/protocol'
+import {
+  assertArkadeFundable,
+  decodeOffer,
+  offerVtxoScript,
+  requestArkadeSwap,
+  type RfqTransport,
+} from '@arkade-os/swap/protocol'
 import { RFQ_ASSET_SWAP_DIRECTED, RFQ_ASSET_SWAP_DIRECTED_NONCE_V2 } from '@arkade-os/solver-core/core/rfqContract.js'
-import { receiverPaidTransport } from './support/receiverPaidTransport.js'
+import { CARRIER_FILL_MARGIN_SECONDS } from '@arkade-os/solver-corridors/asset/assetRfqOrchestrator.js'
 import { nostrRfqTransport } from '@arkade-os/swap/nostr'
 import { attesting } from '@arkade-os/swap/advanced'
 import { base64, hex } from '@scure/base'
@@ -45,87 +51,9 @@ let solverPublicKey = ''
 let buyerBefore: { sats: number; assets: bigint }
 let solverBefore: { sats: number; assets: bigint }
 let taxiBefore: { sats: bigint; assets: string[] }
-let originalTaxiRules: Record<string, unknown>[] | undefined
-let originalTaxiQuoteTtl: number | undefined
-
-/** Must exceed `ASSET_CARRIER_FUNDING_WINDOW_SECONDS` + 60 plus latency; a policy saved at the old 60 leaves no window. */
-const TAXI_QUOTE_TTL_SECONDS = 180
 let forwardedTaxiUrl = ''
 const fillBodies: string[] = []
-let acceptedFills = 0
 let droppedFillReplies = 0
-
-type TaxiFareWire = {
-  id: string
-  currency: 'sats' | 'sameAsset' | 'token'
-  assetId?: { txid: string; groupIndex: number }
-  pricing: Record<string, unknown>
-}
-
-type TaxiRuleWire = {
-  assetId: null | '*' | { txid: string; groupIndex: number }
-  enabled: boolean
-  claim: 'recycle' | 'purchase' | 'either'
-  maxTopupSats: string | null
-  fares: TaxiFareWire[]
-  unclaimedMode?: string
-}
-
-const adminUrl = () => process.env.TAXI_ADMIN_URL || 'http://localhost:8081'
-
-const patchTaxiRules = async (rules: Record<string, unknown>[], quoteTtlSeconds?: number): Promise<void> => {
-  const response = await fetch(`${adminUrl()}/admin/api/policy`, {
-    method: 'PATCH',
-    headers: { 'content-type': 'application/json', 'x-taxi-operator': 'intent-solver-e2e' },
-    body: JSON.stringify({ assetRules: rules, ...(quoteTtlSeconds === undefined ? {} : { quoteTtlSeconds }) }),
-    signal: AbortSignal.timeout(5_000),
-  })
-  if (!response.ok) throw new Error(`Taxi policy update returned HTTP ${response.status}: ${await response.text()}`)
-}
-
-const policyRulesForPatch = (rules: TaxiRuleWire[]): Record<string, unknown>[] =>
-  rules.map((rule) => ({
-    assetId: rule.assetId,
-    enabled: rule.enabled,
-    claim: rule.claim,
-    maxTopupSats: rule.maxTopupSats,
-    fares: rule.fares.map(({ id, currency, assetId: fareAssetId, pricing }) => ({
-      id,
-      currency: { kind: currency, ...(currency === 'token' ? { assetId: fareAssetId } : {}) },
-      pricing,
-    })),
-  }))
-
-const ensureTaxiAssetTerms = async (id: string, deadline: AbortSignal): Promise<void> => {
-  const response = await fetch(`${adminUrl()}/admin/api/policy`, { signal: deadline })
-  if (!response.ok) throw new Error(`Taxi policy read returned HTTP ${response.status}`)
-  const policy = (await response.json()) as { assetRules: TaxiRuleWire[]; quoteTtlSeconds?: number }
-  originalTaxiRules = policyRulesForPatch(policy.assetRules)
-  originalTaxiQuoteTtl = policy.quoteTtlSeconds
-  const wire = assetWire(id)
-  const assetRuleId = { txid: hex.encode(wire.txid), groupIndex: wire.groupIndex }
-  const preserved = policy.assetRules.filter(
-    (rule) =>
-      typeof rule.assetId !== 'object' ||
-      rule.assetId === null ||
-      rule.assetId.txid !== assetRuleId.txid ||
-      rule.assetId.groupIndex !== assetRuleId.groupIndex,
-  )
-  deadline.throwIfAborted()
-  await patchTaxiRules(
-    [
-      ...policyRulesForPatch(preserved),
-      {
-        assetId: assetRuleId,
-        enabled: true,
-        claim: 'recycle',
-        maxTopupSats: null,
-        fares: [{ id: 'sats', currency: { kind: 'sats' }, pricing: { kind: 'flat', units: '0' } }],
-      },
-    ],
-    TAXI_QUOTE_TTL_SECONDS,
-  )
-}
 
 const assetWire = (id: string) => {
   const parsed = asset.AssetId.fromString(id)
@@ -152,7 +80,6 @@ const feedServer = async (): Promise<string> => {
       })
       const upstreamBody = await upstream.text()
       if (fill && upstream.ok) {
-        acceptedFills++
         droppedFillReplies++
         response.destroy()
         return
@@ -208,66 +135,12 @@ const boundGraph = async (rfqId: string): Promise<{ ark_tx: string; checkpoints:
 }
 
 /** Who signed the deposit (input 0) of the graph the solver bound and posted, on the Ark tx and its checkpoint. */
-const depositSigners = async (rfqId: string): Promise<{ ark: string[]; checkpoint: string[] }> => {
-  const graph = await boundGraph(rfqId)
+const depositSigners = (graph: Awaited<ReturnType<typeof boundGraph>>) => {
   const keys = (psbt: string, index: number) =>
     (Transaction.fromPSBT(base64.decode(psbt)).getInput(index).tapScriptSig ?? []).map(([data]) =>
       hex.encode(data.pubKey),
     )
   return { ark: keys(graph.ark_tx, 0), checkpoint: keys(graph.checkpoints[0]!, 0) }
-}
-
-const readCarrierEvidence = async (rfqId: string): Promise<unknown> => {
-  const db = betterSqliteDriver(join(workdir, 'solver-swaps.sqlite'))
-  try {
-    const row = await db.get<{ carrier_attempt: string; deposit_txid: string; deposit_vout: number }>(
-      'SELECT carrier_attempt, deposit_txid, deposit_vout FROM asset_rfq_swap WHERE rfq_id = ?',
-      [rfqId],
-    )
-    if (!row?.carrier_attempt) return null
-    const graph = JSON.parse(row.carrier_attempt).binding?.graph as
-      { ark_tx: string; checkpoints: string[] } | undefined
-    if (!graph) return null
-    const summarize = (psbt: string) => {
-      const tx = Transaction.fromPSBT(base64.decode(psbt))
-      return {
-        id: tx.id,
-        inputs: Array.from({ length: tx.inputsLength }, (_, index) => {
-          const input = tx.getInput(index)
-          return {
-            script: input.witnessUtxo?.script && hex.encode(input.witnessUtxo.script),
-            value: input.witnessUtxo?.amount.toString(),
-          }
-        }),
-      }
-    }
-    const expected = [graph.ark_tx, ...graph.checkpoints].map(summarize)
-    const indexer = arkade.ctx.wallet.indexerProvider
-    const { vtxos } = await indexer.getVtxos({ outpoints: [{ txid: row.deposit_txid, vout: row.deposit_vout }] })
-    const { txs } = await indexer.getVirtualTxs(expected.map(({ id }) => id))
-    return {
-      expected,
-      observed: txs.map(summarize),
-      deposit: vtxos.map(({ txid, vout, spentBy, arkTxId, settledBy }) => ({
-        txid,
-        vout,
-        spentBy,
-        arkTxId,
-        settledBy,
-      })),
-    }
-  } finally {
-    await db.close()
-  }
-}
-
-const spendableSatInventory = async (wallet: ArkadeContext['wallet']) => {
-  const coins = await wallet.getSpendableVtxos({ withRecoverable: false, genericallySpendableOnly: true })
-  return {
-    total: coins.reduce((sum, coin) => sum + BigInt(coin.value), 0n),
-    withoutAssets: coins.filter((coin) => !coin.assets?.length).reduce((sum, coin) => sum + BigInt(coin.value), 0n),
-    carryingAssets: coins.filter((coin) => coin.assets?.length).reduce((sum, coin) => sum + BigInt(coin.value), 0n),
-  }
 }
 
 const taxiInventory = async (): Promise<{ sats: bigint; assets: string[] }> => {
@@ -325,17 +198,15 @@ const waitForDaemon = async (): Promise<void> => {
 }
 
 beforeAll(async () => {
-  // vitest abandons a timed-out hook without stopping it: setup gives up first, leaving the PATCH its own 5s.
   const deadline = AbortSignal.timeout(SETUP_TIMEOUT_MS - 10_000)
   arkade = await openArkadeBefore(deadline)
   taxiUrl = process.env.TAXI_URL || taxiUrl
   relayUrl = process.env.E2E_NOSTR_RELAY_URL ?? relayUrl
   solverAdminPort = process.env.SOLVER_E2E_ADMIN_PORT ?? solverAdminPort
   const held = (await arkade.ctx.wallet.getBalance()).availableAssets?.find((entry) => BigInt(entry.amount) > 0n)
-  if (!held) throw new Error('asset RFQ Taxi E2E requires the asset group to mint ARFQ first')
+  if (!held) throw new Error('the Taxi fixture needs a funded wallet with ARFQ')
   assetId = held.assetId
   taxi = new TaxiClient({ baseUrl: taxiUrl })
-  await ensureTaxiAssetTerms(assetId, deadline)
   workdir = mkdtempSync(join(tmpdir(), 'solver-taxi-rfq-'))
   const solverMnemonic = generateMnemonic(wordlist, 128)
   solver = await party(solverMnemonic)
@@ -491,8 +362,6 @@ afterAll(async () => {
       return false
     }
   }
-  const rules = originalTaxiRules
-  if (rules) await attempt(() => patchTaxiRules(rules, originalTaxiQuoteTtl))
   const daemonStopped = await attempt(stopDaemon)
   const partiesClosed = await Promise.all([buyer, solver].map((party) => attempt(() => party?.close())))
   await attempt(() => arkade?.close())
@@ -542,18 +411,21 @@ describe('running solver to Taxi on regtest', () => {
       expect(verified.descriptor.serviceFareSats).toBe(0n)
       const rfqId = randomBytes(32).toString('hex')
       const transport = nostrRfqTransport({ relays: [relayUrl], solverPubkey: solverPublicKey })
-      let carrier: ReturnType<typeof receiverPaidTransport>
+      const carrier = {
+        mode: 'recycle_receiver',
+        quote_id: verified.descriptor.quoteId,
+        taxi_url: forwardedTaxiUrl,
+        taxi_key: info.operatorKey,
+      }
+      const directed: RfqTransport = {
+        status: (id) => transport.status(id),
+        close: () => transport.close(),
+        requestQuote: (request) =>
+          transport.requestQuote({ ...request, profile: { ...(request.profile as Record<string, unknown>), carrier } }),
+      }
       let swap: Awaited<ReturnType<typeof requestArkadeSwap>>
       try {
-        carrier = receiverPaidTransport(
-          transport,
-          verified.descriptor,
-          { url: forwardedTaxiUrl, operatorKey: info.operatorKey },
-          asset.AssetId.fromString(assetId),
-          process.env.ARKADE_OPERATOR_URL!,
-        )
-        // The wrapper builds a new transport, so the responder the directed taker check needs is attested here.
-        swap = await requestArkadeSwap(buyer.wallet, attesting(carrier.transport, solverPublicKey), {
+        swap = await requestArkadeSwap(buyer.wallet, attesting(directed, solverPublicKey), {
           rfqId,
           amount: 10_000,
           wantAsset: asset.AssetId.fromString(assetId),
@@ -562,7 +434,18 @@ describe('running solver to Taxi on regtest', () => {
       } finally {
         await transport.close()
       }
-      expect(carrier.assertQuote(swap.quote).mode).toBe('recycle_receiver')
+      expect(swap.quote.carrier_sats).toBeUndefined()
+      expect(swap.quote.profile?.carrier).toEqual({
+        ...carrier,
+        physical_sats: String(arkade.ctx.dustSats),
+        loan_sats: String(arkade.ctx.dustSats),
+        receipt_sats: '0',
+        service_fare_sats: '0',
+        priced_sats: '0',
+        expires_at: swap.quote.valid_until,
+      })
+      expect(swap.quote.valid_until).toBeLessThanOrEqual(verified.descriptor.expiresAt - CARRIER_FILL_MARGIN_SECONDS)
+      assertArkadeFundable({ quote: swap.quote, now: Math.floor(Date.now() / 1000) })
       expect(swap.quote.contract_version).toBe(RFQ_ASSET_SWAP_DIRECTED_NONCE_V2)
       const { swapPkScript: recordedScript, ...freshTerms } = decodeOffer(hex.decode(swap.offerHex))
       // The v2 nonce variant, taker included, and not the plain directed covenant the same terms compile to.
@@ -613,11 +496,10 @@ describe('running solver to Taxi on regtest', () => {
           }
         }
         throw new Error(
-          `${error instanceof Error ? error.message : String(error)}; rfq: ${JSON.stringify({ rfqId, fundingTxid, state: rfqState ?? null, fillAttempts: fillBodies.length, acceptedFills, droppedFillReplies })}; solver: ${daemonLog}`,
+          `${error instanceof Error ? error.message : String(error)}; rfq: ${JSON.stringify({ rfqId, fundingTxid, state: rfqState ?? null, fillAttempts: fillBodies.length, droppedFillReplies })}; solver: ${daemonLog}`,
           { cause: error },
         )
       })
-      const status = await taxi.status(claim.transferId)
       const transfer = await taxi.verifyIncomingClaim(
         claim,
         {
@@ -666,81 +548,37 @@ describe('running solver to Taxi on regtest', () => {
         ArkAddress.decode(buyerAddress).pkScript,
       )
       expect(claimedTxid).toMatch(/^[0-9a-f]{64}$/)
-      let lastLedger: Record<string, unknown> = { state: 'not-observed' }
-      let settledBalances: Record<string, unknown>
-      const observeLedger = async () => {
-        const balance = await buyer.wallet.getBalance()
-        const buyerAssets = await assetUnits(buyer.wallet)
-        const buyerSatInventory = await spendableSatInventory(buyer.wallet)
-        const solverBalance = await solver.wallet.getBalance()
-        const solverAssets = await assetUnits(solver.wallet)
-        const currentTaxi = await taxiInventory()
-        const checks = {
-          buyerAssets: buyerAssets === BigInt(swap.quote.to_amount),
-          solverAssets: solverAssets === solverBefore.assets - BigInt(swap.quote.to_amount),
-          buyerSpendableSats: buyerSatInventory.total === BigInt(buyerBefore.sats - Number(swap.fundAmount)),
-          buyerDustReserveSats: buyerSatInventory.total - BigInt(balance.available) === arkade.ctx.dustSats,
-          buyerAvailableSats: balance.available === Number(buyerSatInventory.total - arkade.ctx.dustSats),
-          solverSats: solverBalance.available === solverBefore.sats + Number(swap.quote.from_amount),
-          taxiSats: currentTaxi.sats === taxiBefore.sats,
-          taxiAssets: currentTaxi.assets.join(',') === taxiBefore.assets.join(','),
-        }
-        return {
-          checks,
-          expected: {
-            buyerAssets: String(swap.quote.to_amount),
-            solverAssets: String(solverBefore.assets - BigInt(swap.quote.to_amount)),
-            buyerSpendableSats: buyerBefore.sats - Number(swap.fundAmount),
-            buyerDustReserveSats: String(arkade.ctx.dustSats),
-            buyerAvailableSats: buyerBefore.sats - Number(swap.fundAmount) - Number(arkade.ctx.dustSats),
-            solverSats: solverBefore.sats + Number(swap.quote.from_amount),
-            taxi: { sats: String(taxiBefore.sats), assets: taxiBefore.assets },
-          },
-          observed: {
-            buyerAssets: String(buyerAssets),
-            solverAssets: String(solverAssets),
-            buyerSpendableSats: String(buyerSatInventory.total),
-            buyerBareSats: String(buyerSatInventory.withoutAssets),
-            buyerAssetBearingSats: String(buyerSatInventory.carryingAssets),
-            buyerDustReserveSats: String(buyerSatInventory.total - BigInt(balance.available)),
-            buyerAvailableSats: balance.available,
-            solverSats: solverBalance.available,
-            taxi: { sats: String(currentTaxi.sats), assets: currentTaxi.assets },
-          },
-        }
-      }
-      try {
-        settledBalances = await poll(
+      const expectedSats = BigInt(buyerBefore.sats) - BigInt(swap.fundAmount)
+      await expect
+        .poll(
           async () => {
-            lastLedger = await observeLedger()
-            const checks = lastLedger.checks as Record<string, boolean>
-            return Object.values(checks).every(Boolean) ? lastLedger : null
+            const balance = await buyer.wallet.getBalance()
+            const coins = await buyer.wallet.getSpendableVtxos({
+              withRecoverable: false,
+              genericallySpendableOnly: true,
+            })
+            const spendable = coins.reduce((sum, coin) => sum + BigInt(coin.value), 0n)
+            return {
+              buyerAssets: await assetUnits(buyer.wallet),
+              solverAssets: await assetUnits(solver.wallet),
+              buyerSpendableSats: spendable,
+              buyerDustReserveSats: spendable - BigInt(balance.available),
+              buyerAvailableSats: balance.available,
+              solverSats: (await solver.wallet.getBalance()).available,
+              taxi: await taxiInventory(),
+            }
           },
-          {
-            attempts: 30,
-            intervalMs: 1_000,
-            whenExhausted: 'ledger did not settle in 30s',
-          },
+          { timeout: 30_000, interval: 1_000 },
         )
-      } catch (error) {
-        lastLedger = await observeLedger().catch((cause) => ({ error: String(cause) }))
-        const taxiState = await taxi.status(claim.transferId).catch((cause) => ({ error: String(cause) }))
-        const finalClaims = await taxi
-          .listClaims({ receiverAddresses: [buyerAddress] })
-          .catch((cause) => ({ error: String(cause) }))
-        const statusTransport = nostrRfqTransport({ relays: [relayUrl], solverPubkey: solverPublicKey })
-        let rfqStatus: unknown
-        try {
-          rfqStatus = await statusTransport.status(rfqId)
-        } catch (cause) {
-          rfqStatus = { error: String(cause) }
-        } finally {
-          await statusTransport.close()
-        }
-        throw new Error(
-          `${String(error)}; ledger=${JSON.stringify(lastLedger)}; taxiStatus=${JSON.stringify(taxiState)}; claims=${JSON.stringify(finalClaims)}; rfqStatus=${JSON.stringify(rfqStatus)}`,
-        )
-      }
+        .toEqual({
+          buyerAssets: buyerBefore.assets + BigInt(swap.quote.to_amount),
+          solverAssets: solverBefore.assets - BigInt(swap.quote.to_amount),
+          buyerSpendableSats: expectedSats,
+          buyerDustReserveSats: arkade.ctx.dustSats,
+          buyerAvailableSats: Number(expectedSats - arkade.ctx.dustSats),
+          solverSats: solverBefore.sats + Number(swap.quote.from_amount),
+          taxi: taxiBefore,
+        })
       const finalTaxiStatus = await poll(
         async () => {
           const status = await taxi.status(claim.transferId)
@@ -751,16 +589,6 @@ describe('running solver to Taxi on regtest', () => {
       expect(finalTaxiStatus).toMatchObject({ state: 'recycled', spentTxid: claimedTxid })
       const remainingClaims = (await taxi.listClaims({ receiverAddresses: [buyerAddress] })).claims
       expect(remainingClaims.some((entry) => entry.transferId === claim.transferId)).toBe(false)
-      expect(settledBalances.checks).toEqual({
-        buyerAssets: true,
-        solverAssets: true,
-        buyerSpendableSats: true,
-        buyerDustReserveSats: true,
-        buyerAvailableSats: true,
-        solverSats: true,
-        taxiSats: true,
-        taxiAssets: true,
-      })
       const statusTransport = nostrRfqTransport({ relays: [relayUrl], solverPubkey: solverPublicKey })
       let lastRfqStatus: unknown
       try {
@@ -779,14 +607,13 @@ describe('running solver to Taxi on regtest', () => {
         expect(status?.profile['fill_txid']).toBe(boundArkTxid)
         expect(new Set(fillBodies).size).toBe(1)
         expect(fillBodies.length).toBeLessThanOrEqual(2)
-        expect(acceptedFills).toBe(fillBodies.length)
         expect(droppedFillReplies).toBe(fillBodies.length)
         for (const body of fillBodies) {
           const { arkTx, checkpoints } = JSON.parse(body) as { arkTx: string; checkpoints: string[] }
           expect({ arkTx, checkpoints }).toEqual({ arkTx: bound.ark_tx, checkpoints: bound.checkpoints })
         }
         // The Taxi gates the deposit but cannot sign as its taker: the posted graph carried this solver's signature.
-        expect(await depositSigners(rfqId)).toEqual({ ark: [solverPublicKey], checkpoint: [solverPublicKey] })
+        expect(depositSigners(bound)).toEqual({ ark: [solverPublicKey], checkpoint: [solverPublicKey] })
         console.log(
           'COMPILED_RFQ_PROOF',
           JSON.stringify({
@@ -805,9 +632,8 @@ describe('running solver to Taxi on regtest', () => {
         )
       } catch (error) {
         const state = await readRfqState(rfqId).catch((cause: unknown) => ({ error: String(cause) }))
-        const evidence = await readCarrierEvidence(rfqId).catch((cause: unknown) => ({ error: String(cause) }))
         throw new Error(
-          `${String(error)}; rfqState=${JSON.stringify(state)}; rfqStatus=${JSON.stringify(lastRfqStatus)}; evidence=${JSON.stringify(evidence)}; solver=${daemonLog}`,
+          `${String(error)}; rfqState=${JSON.stringify(state)}; rfqStatus=${JSON.stringify(lastRfqStatus)}; solver=${daemonLog}`,
           { cause: error },
         )
       } finally {

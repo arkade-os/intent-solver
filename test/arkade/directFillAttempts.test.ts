@@ -22,22 +22,35 @@ import { createReservationLedger } from '@arkade-os/solver-arkade/arkade/reserva
 import {
   createDirectFillRecovery,
   directFillRecoveryFor,
+  type DirectFillParentStore,
   type DirectFillRecoveryDeps,
 } from '@arkade-os/solver-app/ops/directFillRecovery.js'
 import type { DirectFillRevert } from '@arkade-os/solver-corridors/db/offerFills.js'
 import { TickErrorTracker } from '@arkade-os/solver-app/ops/tickErrors.js'
-import { DirectFillUnfinalizableError, type DirectFillChain } from '@arkade-os/solver-arkade/arkade/directFillGraph.js'
+import {
+  DirectFillUnfinalizableError,
+  type DirectFillChain,
+  type DirectFillGraphDeps,
+} from '@arkade-os/solver-arkade/arkade/directFillGraph.js'
 
 const solver = SingleKey.fromHex('11'.repeat(32))
 const server = SingleKey.fromHex('22'.repeat(32))
-const solverKey = await solver.xOnlyPublicKey()
-const serverKey = await server.xOnlyPublicKey()
+const emulator = SingleKey.fromHex('44'.repeat(32))
+const [solverKey, serverKey] = await Promise.all([solver.xOnlyPublicKey(), server.xOnlyPublicKey()])
 const tree = new VtxoScript([MultisigTapscript.encode({ pubkeys: [solverKey, serverKey] }).script])
+const directedTree = new VtxoScript([
+  MultisigTapscript.encode({ pubkeys: [solverKey, serverKey, await emulator.xOnlyPublicKey()] }).script,
+])
 const unroll = CSVMultisigTapscript.encode({ pubkeys: [serverKey], timelock: { type: 'blocks', value: 10n } })
 const script = hex.encode(tree.pkScript)
 const deposit = { txid: '01'.repeat(32), vout: 0 }
 const funding = [{ txid: '02'.repeat(32), vout: 0, value: 5_000, script, assets: [] }]
 const fundingPin = new Set([`${funding[0]!.txid}:0`])
+const fundingCoins = funding.map((coin) => ({
+  ...coin,
+  forfeitTapLeafScript: tree.leaves[0]!,
+  tapTree: tree.encode(),
+}))
 const input = {
   parent: { kind: 'offer' as const, id: 'row' },
   deposit,
@@ -45,6 +58,8 @@ const input = {
   offerPkScript: script,
   proceedsScript: script,
 }
+const encode = (tx: Transaction) => base64.encode(tx.toPSBT())
+const decode = (psbt: string) => Transaction.fromPSBT(base64.decode(psbt))
 const fixture = buildOffchainTx(
   [deposit, ...funding].map((point) => ({
     ...point,
@@ -55,26 +70,30 @@ const fixture = buildOffchainTx(
   [{ script: tree.pkScript, amount: 10_000n }],
   unroll,
 )
-const encode = (tx: Transaction) => base64.encode(tx.toPSBT())
 // Signed, as the fill path journals what the SDK hands the emulator.
 const graph = {
   arkTx: encode(await solver.sign(fixture.arkTx, [0, 1])),
   checkpoints: await Promise.all(fixture.checkpoints.map(async (tx) => encode(await solver.sign(tx, [0])))),
 }
+
 const directories: string[] = []
 const executors: ReturnType<typeof sqliteExecutor>[] = []
-const database = () => {
+const sqlite = (path = ':memory:') => {
+  const db = sqliteExecutor(path)
+  executors.push(db)
+  return db
+}
+const fileDatabase = () => {
   const dir = mkdtempSync(join(tmpdir(), 'direct-fill-journal-'))
   directories.push(dir)
   const path = join(dir, 'wallet.sqlite')
-  const db = sqliteExecutor(path)
-  executors.push(db)
-  return { db, path }
+  return { db: sqlite(path), path }
 }
 afterEach(() => {
   for (const db of executors.splice(0)) db.close()
   for (const dir of directories.splice(0)) rmSync(dir, { recursive: true })
 })
+
 const submitting = async (store: DirectFillAttempts): Promise<DirectFillAttempt> => {
   const prepared = await store.prepare(input)
   const sent: DirectFillAttempt = { ...prepared, phase: 'submitting', graph }
@@ -90,29 +109,68 @@ const latchless: DirectFillRecoveryDeps['parent'] = () => ({
   revertDirectFill: async (): Promise<DirectFillRevert> => 'unneeded',
 })
 
-const recoveryFor = (
-  attempts: DirectFillAttempts,
-  parent: DirectFillRecoveryDeps['parent'] = latchless,
-  onError?: DirectFillRecoveryDeps['onError'],
-) =>
+const parentStore = (
+  revert: DirectFillRevert = 'reverted',
+  overrides: Partial<DirectFillParentStore> = {},
+): DirectFillParentStore => ({
+  recoverDirectFill: vi.fn(async () => true),
+  cancelDirectFill: vi.fn(async () => true),
+  revertDirectFill: vi.fn(async () => revert),
+  ...overrides,
+})
+
+const arkStub = (over: Partial<DirectFillGraphDeps['ark']> = {}): DirectFillGraphDeps['ark'] => ({
+  getPendingTxs: vi.fn(async () => []),
+  submitTx: vi.fn(),
+  finalizeTx: vi.fn(),
+  ...over,
+})
+
+type RecoveryOpts = {
+  parent?: DirectFillRecoveryDeps['parent']
+  chain?: DirectFillChain
+  ark?: DirectFillGraphDeps['ark']
+  graph?: Partial<DirectFillGraphDeps>
+  coins?: DirectFillRecoveryDeps['coins']
+  now?: () => number
+  onError?: DirectFillRecoveryDeps['onError']
+  arkTimeoutMs?: number
+  conflictAfterSeconds?: number
+  backoff?: DirectFillRecoveryDeps['backoff']
+}
+
+const recoveryFor = (attempts: DirectFillAttempts, opts: RecoveryOpts = {}) =>
   createDirectFillRecovery({
     attempts,
-    parent,
-    onError,
-    chain: { getVtxos: vi.fn(), getVirtualTxs: vi.fn() },
+    parent: opts.parent ?? latchless,
+    chain: opts.chain ?? { getVtxos: vi.fn(), getVirtualTxs: vi.fn() },
+    coins: opts.coins ?? (async () => []),
+    serverUnrollScript: unroll,
+    now: opts.now,
+    onError: opts.onError,
+    arkTimeoutMs: opts.arkTimeoutMs,
+    conflictAfterSeconds: opts.conflictAfterSeconds,
+    backoff: opts.backoff,
     graph: {
-      ark: { getPendingTxs: vi.fn(), submitTx: vi.fn(), finalizeTx: vi.fn() },
+      ark: opts.ark ?? arkStub(),
       signer: solver,
       serverKey,
       solverKeys: [hex.encode(solverKey)],
+      ...opts.graph,
     },
-    coins: async () => [],
-    serverUnrollScript: unroll,
   })
-const emulator = SingleKey.fromHex('44'.repeat(32))
-const directedTree = new VtxoScript([
-  MultisigTapscript.encode({ pubkeys: [solverKey, serverKey, await emulator.xOnlyPublicKey()] }).script,
-])
+
+const serverAccepted = async (arkTx: string, checkpoints: readonly string[]) => {
+  const finalArk = await server.sign(decode(arkTx), [0, 1])
+  return {
+    arkTxid: finalArk.id,
+    finalArkTx: encode(finalArk),
+    signedCheckpointTxs: await Promise.all(
+      checkpoints.map(async (psbt) => encode(await server.sign(decode(psbt), [0]))),
+    ),
+  }
+}
+
 // Journals a directed fill and returns what arkd <= v0.9.21 keeps of it: its own signature on rebuilt checkpoints.
 const pendingDirected = async (store: DirectFillAttempts) => {
   const built = buildOffchainTx(
@@ -128,23 +186,24 @@ const pendingDirected = async (store: DirectFillAttempts) => {
   const prepared = await store.prepare({ ...input, offerPkScript: hex.encode(directedTree.pkScript) })
   await store.change(prepared, { ...prepared, phase: 'submitting', graph: { arkTx: encode(arkTx), checkpoints } })
   store.finishInvocation(prepared.key)
-  return {
-    arkTxid: arkTx.id,
-    finalArkTx: encode(await server.sign(await emulator.sign(arkTx, [0]), [0, 1])),
-    signedCheckpointTxs: await Promise.all(built.checkpoints.map(async (tx) => encode(await server.sign(tx, [0])))),
-  }
+  return serverAccepted(encode(await emulator.sign(arkTx, [0])), built.checkpoints.map(encode))
 }
+
 const arkHolding = (pending: Awaited<ReturnType<typeof pendingDirected>>) => ({
   getPendingTxs: vi.fn(async () => [pending]),
   submitTx: vi.fn(async (raw: string, checkpoints: string[]) => {
-    const tx = await server.sign(Transaction.fromPSBT(base64.decode(raw)), [0])
-    const signed = checkpoints.map(async (psbt) =>
-      encode(await server.sign(Transaction.fromPSBT(base64.decode(psbt)), [0])),
-    )
-    return { arkTxid: tx.id, finalArkTx: encode(tx), signedCheckpointTxs: await Promise.all(signed) }
+    const tx = await server.sign(decode(raw), [0])
+    return {
+      arkTxid: tx.id,
+      finalArkTx: encode(tx),
+      signedCheckpointTxs: await Promise.all(
+        checkpoints.map(async (psbt) => encode(await server.sign(decode(psbt), [0]))),
+      ),
+    }
   }),
   finalizeTx: vi.fn(async () => {}),
 })
+
 const unspentRecovery = (
   attempts: DirectFillAttempts,
   ark: ReturnType<typeof arkHolding>,
@@ -152,27 +211,67 @@ const unspentRecovery = (
   onError: (key: string, error: unknown) => void,
   arkTimeoutMs?: number,
 ) =>
-  createDirectFillRecovery({
-    attempts,
-    parent: () => null,
+  recoveryFor(attempts, {
+    ark: ark as never,
     chain: {
       getVtxos: async ({ outpoints }) => ({
         vtxos: outpoints.map((point) => ({ ...point, expiresAt: new Date(2_100 * 1000) })),
       }),
       getVirtualTxs: async () => ({ txs: [] }),
     },
-    graph: { ark, signer: solver, serverKey, solverKeys: [hex.encode(solverKey)] },
-    coins: async () =>
-      funding.map((coin) => ({ ...coin, forfeitTapLeafScript: tree.leaves[0]!, tapTree: tree.encode() })),
-    serverUnrollScript: unroll,
+    coins: async () => fundingCoins,
     now,
     onError,
     arkTimeoutMs,
   })
 
+const loseReplyAfterGet = (db: SQLExecutor, match: (sql: string) => boolean, error: Error): SQLExecutor => {
+  let armed = true
+  return {
+    ...db,
+    get: async <T>(sql: string, params?: unknown[]): Promise<T | undefined> => {
+      const result = await db.get<T>(sql, params)
+      if (armed && match(sql)) {
+        armed = false
+        throw error
+      }
+      return result
+    },
+  }
+}
+
+const loseReplyAfterRun = (db: SQLExecutor, match: (sql: string) => boolean, error: Error): SQLExecutor => ({
+  ...db,
+  run: async (sql, params) => {
+    await db.run(sql, params)
+    if (match(sql)) throw error
+  },
+})
+
+const suspendedRead = (db: SQLExecutor) => {
+  let reached!: () => void
+  let resume!: () => void
+  const atRow = new Promise<void>((resolve) => (reached = resolve))
+  const held = new Promise<void>((resolve) => (resume = resolve))
+  let holdNext = false
+  const faulty: SQLExecutor = {
+    ...db,
+    get: async <T>(sql: string, params?: unknown[]): Promise<T | undefined> => {
+      const result = await db.get<T>(sql, params)
+      if (holdNext && sql.startsWith('SELECT')) {
+        holdNext = false
+        reached()
+        await held
+      }
+      return result
+    },
+  }
+  return { faulty, hold: () => (holdNext = true), atRow, resume }
+}
+
 describe('durable direct-fill attempts', () => {
   it('releases only its pin after a committed acknowledgement becomes readable again', async () => {
-    const { db } = database()
+    const db = sqlite()
     let failAck = false
     let readsToFail = 0
     const faulty: SQLExecutor = {
@@ -204,8 +303,9 @@ describe('durable direct-fill attempts', () => {
     expect(await store.list()).toEqual([])
     expect(pins.reserved().size).toBe(0)
   })
+
   it('keeps a pin whose row claims acknowledgement in its column but not in its body', async () => {
-    const { db } = database()
+    const db = sqlite()
     const pins = createReservationLedger()
     const store = await DirectFillAttempts.open(db, pins, 'wallet', script)
     const sent = await submitting(store)
@@ -214,30 +314,27 @@ describe('durable direct-fill attempts', () => {
     expect(pins.reserved()).toEqual(new Set([`${funding[0]!.txid}:0`]))
     expect(store.invalid().get(sent.key)).toMatch(/invalid direct fill journal row/)
   })
+
   it('restores exact selected holds from a reopened SQLite file and leaves unrelated inputs usable', async () => {
-    const { db, path } = database()
+    const { db, path } = fileDatabase()
     const store = await DirectFillAttempts.open(db, createReservationLedger(), 'wallet', script)
     await submitting(store)
-    const reopened = sqliteExecutor(path)
-    executors.push(reopened)
     const pins = createReservationLedger()
-    await DirectFillAttempts.open(reopened, pins, 'wallet', script)
+    await DirectFillAttempts.open(sqlite(path), pins, 'wallet', script)
     expect(pins.reserved()).toEqual(new Set([`${funding[0]!.txid}:0`]))
     expect(pins.reserved().has('unrelated:0')).toBe(false)
   })
 
   it('finds its rows again when the operator respells the same arkd endpoint', async () => {
-    const { db, path } = database()
+    const { db, path } = fileDatabase()
     const identity = (url: string) => directFillWalletIdentity(url, solverKey)
     const store = await DirectFillAttempts.open(db, createReservationLedger(), identity('http://ARKD.test:80/'), script)
     await submitting(store)
-    const reopened = sqliteExecutor(path)
-    executors.push(reopened)
     const pins = createReservationLedger()
-    await DirectFillAttempts.open(reopened, pins, identity('http://arkd.test'), script)
+    await DirectFillAttempts.open(sqlite(path), pins, identity('http://arkd.test'), script)
     expect(pins.reserved()).toEqual(new Set([`${funding[0]!.txid}:0`]))
     const other = await DirectFillAttempts.open(
-      reopened,
+      db,
       createReservationLedger(),
       identity('http://arkd.test/other'),
       script,
@@ -248,7 +345,7 @@ describe('durable direct-fill attempts', () => {
   })
 
   it('excludes an alternate parent and the same parent from reusing an unresolved deposit', async () => {
-    const { db } = database()
+    const db = sqlite()
     const store = await DirectFillAttempts.open(db, createReservationLedger(), 'wallet', script)
     await submitting(store)
     await expect(store.prepare({ ...input, parent: { kind: 'rfq', id: 'other' } })).rejects.toThrow('UNIQUE')
@@ -257,7 +354,7 @@ describe('durable direct-fill attempts', () => {
   })
 
   it('lets a parent retry once its attempt provably sent nothing, pinning only the new funding', async () => {
-    const { db } = database()
+    const db = sqlite()
     const pins = createReservationLedger()
     const store = await DirectFillAttempts.open(db, pins, 'wallet', script)
     const prepared = await store.prepare(input)
@@ -273,29 +370,8 @@ describe('durable direct-fill attempts', () => {
   })
 
   it('keeps the replacement pin a retry installed while a listing was reading the row it replaced', async () => {
-    const { db } = database()
-    let reached: (() => void) | undefined
-    let resume: (() => void) | undefined
-    const atRow = new Promise<void>((signal) => {
-      reached = signal
-    })
-    const held = new Promise<void>((signal) => {
-      resume = signal
-    })
-    let holdNext = false
-    // Reads the row FIRST, then waits: a listing suspended before its read would see the replacement.
-    const faulty: SQLExecutor = {
-      ...db,
-      get: async <T>(sql: string, params?: unknown[]): Promise<T | undefined> => {
-        const result = await db.get<T>(sql, params)
-        if (holdNext && sql.startsWith('SELECT')) {
-          holdNext = false
-          reached!()
-          await held
-        }
-        return result
-      },
-    }
+    const db = sqlite()
+    const { faulty, hold, atRow, resume } = suspendedRead(db)
     const pins = createReservationLedger()
     const store = await DirectFillAttempts.open(faulty, pins, 'wallet', script)
     const prepared = await store.prepare(input)
@@ -304,12 +380,12 @@ describe('durable direct-fill attempts', () => {
     const closer = await DirectFillAttempts.open(db, createReservationLedger(), 'wallet', script)
     expect(await closer.change(prepared, abandoned)).toBe(true)
     expect(await closer.acknowledge(abandoned)).toBe(true)
-    holdNext = true
+    hold()
     const listing = store.list()
     await atRow
     const other = [{ ...funding[0]!, txid: '03'.repeat(32) }]
     const retried = await store.prepare({ ...input, funding: other })
-    resume!()
+    resume()
     expect(await listing).toEqual([retried])
     expect(pins.reserved()).toEqual(new Set([`${other[0]!.txid}:0`]))
     const closed: DirectFillAttempt = { ...retried, phase: 'abandoned' }
@@ -319,48 +395,27 @@ describe('durable direct-fill attempts', () => {
   })
 
   it('keeps the replacement pin a retry installed while an acknowledgement was reading the row it replaced', async () => {
-    const { db } = database()
-    let reached: (() => void) | undefined
-    let resume: (() => void) | undefined
-    const atRow = new Promise<void>((signal) => {
-      reached = signal
-    })
-    const held = new Promise<void>((signal) => {
-      resume = signal
-    })
-    let holdNext = false
-    // Reads the row FIRST, then waits: the acknowledgement's own CAS read-back must still see its write.
-    const faulty: SQLExecutor = {
-      ...db,
-      get: async <T>(sql: string, params?: unknown[]): Promise<T | undefined> => {
-        const result = await db.get<T>(sql, params)
-        if (holdNext && sql.startsWith('SELECT')) {
-          holdNext = false
-          reached!()
-          await held
-        }
-        return result
-      },
-    }
+    const db = sqlite()
+    const { faulty, hold, atRow, resume } = suspendedRead(db)
     const pins = createReservationLedger()
     const store = await DirectFillAttempts.open(faulty, pins, 'wallet', script)
     const prepared = await store.prepare(input)
     store.finishInvocation(prepared.key)
     const abandoned: DirectFillAttempt = { ...prepared, phase: 'abandoned' }
     expect(await store.change(prepared, abandoned)).toBe(true)
-    holdNext = true
+    hold()
     const acknowledged = store.acknowledge(abandoned)
     await atRow
     const other = [{ ...funding[0]!, txid: '03'.repeat(32) }]
     const retried = await store.prepare({ ...input, funding: other })
-    resume!()
+    resume()
     expect(await acknowledged).toBe(true)
     expect(retried.phase).toBe('prepared')
     expect(pins.reserved()).toEqual(new Set([`${other[0]!.txid}:0`]))
   })
 
   it('records a submission arkd refused as rejected, keeping its graph, and frees the parent to retry', async () => {
-    const { db } = database()
+    const db = sqlite()
     const pins = createReservationLedger()
     const store = await DirectFillAttempts.open(db, pins, 'wallet', script)
     const sent = await submitting(store)
@@ -377,7 +432,7 @@ describe('durable direct-fill attempts', () => {
   })
 
   it('never reuses a parent whose attempt settled', async () => {
-    const { db } = database()
+    const db = sqlite()
     const store = await DirectFillAttempts.open(db, createReservationLedger(), 'wallet', script)
     const sent = await submitting(store)
     const settled: DirectFillAttempt = { ...sent, phase: 'settled', outcomeTxid: fixture.arkTx.id }
@@ -388,19 +443,8 @@ describe('durable direct-fill attempts', () => {
   })
 
   it('retains a critical CAS that committed before its acknowledgement was lost', async () => {
-    const { db } = database()
-    let loseReply = true
-    const faulty: SQLExecutor = {
-      ...db,
-      get: async <T>(sql: string, params?: unknown[]): Promise<T | undefined> => {
-        const result = await db.get<T>(sql, params)
-        if (loseReply && sql.startsWith('UPDATE')) {
-          loseReply = false
-          throw new Error('database reply lost')
-        }
-        return result
-      },
-    }
+    const db = sqlite()
+    const faulty = loseReplyAfterGet(db, (sql) => sql.startsWith('UPDATE'), new Error('database reply lost'))
     const store = await DirectFillAttempts.open(faulty, createReservationLedger(), 'wallet', script)
     const prepared = await store.prepare(input)
     await expect(store.change(prepared, { ...prepared, phase: 'submitting', graph })).rejects.toThrow('reply lost')
@@ -411,7 +455,7 @@ describe('durable direct-fill attempts', () => {
   })
 
   it('leaves a prepared attempt to recovery, which keeps a counted sibling hold when it abandons it', async () => {
-    const { db } = database()
+    const db = sqlite()
     const store = await DirectFillAttempts.open(db, createReservationLedger(), 'wallet', script)
     await store.prepare(input)
     const pins = createReservationLedger()
@@ -428,17 +472,13 @@ describe('durable direct-fill attempts', () => {
   })
 
   it('hands the parent back the attempt it left prepared, before closing the row', async () => {
-    const { db } = database()
+    const db = sqlite()
     const store = await DirectFillAttempts.open(db, createReservationLedger(), 'wallet', script)
     await store.prepare(input)
     const pins = createReservationLedger()
     const restarted = await DirectFillAttempts.open(db, pins, 'wallet', script)
-    const parent = {
-      recoverDirectFill: vi.fn(),
-      cancelDirectFill: vi.fn(),
-      revertDirectFill: vi.fn(async (): Promise<DirectFillRevert> => 'reverted'),
-    }
-    await recoveryFor(restarted, () => parent).sweep()
+    const parent = parentStore()
+    await recoveryFor(restarted, { parent: () => parent }).sweep()
     expect(parent.revertDirectFill).toHaveBeenCalledWith({
       id: input.parent.id,
       depositTxid: deposit.txid,
@@ -450,18 +490,14 @@ describe('durable direct-fill attempts', () => {
   })
 
   it('keeps the proof, the pins and the error when the parent has not taken its latch back', async () => {
-    const { db } = database()
+    const db = sqlite()
     const store = await DirectFillAttempts.open(db, createReservationLedger(), 'wallet', script)
     await store.prepare(input)
     const pins = createReservationLedger()
     const restarted = await DirectFillAttempts.open(db, pins, 'wallet', script)
-    const parent = {
-      recoverDirectFill: vi.fn(),
-      cancelDirectFill: vi.fn(),
-      revertDirectFill: vi.fn(async (): Promise<DirectFillRevert> => 'blocked'),
-    }
+    const parent = parentStore('blocked')
     const onError = vi.fn()
-    const recovery = recoveryFor(restarted, () => parent, onError)
+    const recovery = recoveryFor(restarted, { parent: () => parent, onError })
     await recovery.sweep()
     expect(pins.reserved()).toEqual(new Set([`${funding[0]!.txid}:0`]))
     const key = `${input.parent.kind}:${input.parent.id}`
@@ -474,17 +510,13 @@ describe('durable direct-fill attempts', () => {
   })
 
   it('never hands back a latch a newer attempt holds, nor one its own invocation still owns', async () => {
-    const { db } = database()
+    const db = sqlite()
     const store = await DirectFillAttempts.open(db, createReservationLedger(), 'wallet', script)
     const sent = await submitting(store)
     const closed: DirectFillAttempt = { ...sent, phase: 'rejected' }
     expect(await store.change(sent, closed)).toBe(true)
-    const parent = {
-      recoverDirectFill: vi.fn(),
-      cancelDirectFill: vi.fn(),
-      revertDirectFill: vi.fn(async (): Promise<DirectFillRevert> => 'reverted'),
-    }
-    const recovery = recoveryFor(store, () => parent)
+    const parent = parentStore()
+    const recovery = recoveryFor(store, { parent: () => parent })
     // The sweep acts on a list read taken before its awaits, so its row may already be replaced.
     await store.acknowledge(closed)
     const retried = await store.prepare(input)
@@ -511,26 +543,16 @@ describe('durable direct-fill attempts', () => {
   it.each(['wallet identity', 'graph', 'outcome', 'deposit script', 'proceeds script'])(
     'fails closed on corrupted %s before admitting work',
     async (field) => {
-      const { db } = database()
+      const db = sqlite()
       const store = await DirectFillAttempts.open(db, createReservationLedger(), 'wallet', script)
       const sent = await submitting(store)
-      if (field === 'graph') {
-        await db.run('UPDATE direct_fill_attempt SET body = ?', [
-          JSON.stringify({ ...sent, graph: { ...graph, checkpoints: [] } }),
-        ])
-      } else if (field === 'proceeds script') {
-        await db.run('UPDATE direct_fill_attempt SET body = ?', [
-          JSON.stringify({ ...sent, proceedsScript: '5120' + 'ff'.repeat(32) }),
-        ])
-      } else if (field === 'deposit script') {
-        await db.run('UPDATE direct_fill_attempt SET body = ?', [
-          JSON.stringify({ ...sent, offerPkScript: '5120' + 'ff'.repeat(32) }),
-        ])
-      } else if (field === 'outcome') {
-        await db.run('UPDATE direct_fill_attempt SET body = ?', [
-          JSON.stringify({ ...sent, phase: 'settled', outcomeTxid: 'ff'.repeat(32) }),
-        ])
+      const corrupt: Record<string, unknown> = {
+        graph: { ...sent, graph: { ...graph, checkpoints: [] } },
+        'proceeds script': { ...sent, proceedsScript: '5120' + 'ff'.repeat(32) },
+        'deposit script': { ...sent, offerPkScript: '5120' + 'ff'.repeat(32) },
+        outcome: { ...sent, phase: 'settled', outcomeTxid: 'ff'.repeat(32) },
       }
+      if (corrupt[field]) await db.run('UPDATE direct_fill_attempt SET body = ?', [JSON.stringify(corrupt[field])])
       const pins = createReservationLedger()
       const reopened = await DirectFillAttempts.open(
         db,
@@ -546,7 +568,7 @@ describe('durable direct-fill attempts', () => {
   )
 
   it('admits a proceeds script the wallet took while open, across a reopen, and no script it never held', async () => {
-    const { db } = database()
+    const db = sqlite()
     const rotated = '5120' + 'ee'.repeat(32)
     const held = [script]
     const walletScripts = vi.fn(async () => held)
@@ -564,7 +586,6 @@ describe('durable direct-fill attempts', () => {
     held.push(rotated)
     const prepared = await store.prepare({ ...input, proceedsScript: rotated })
     store.finishInvocation(prepared.key)
-
     const reopened = await DirectFillAttempts.open(
       db,
       createReservationLedger(),
@@ -578,7 +599,7 @@ describe('durable direct-fill attempts', () => {
   })
 
   it('names an unreadable wallet in the refusal it causes, and admits the row once a read succeeds', async () => {
-    const { db } = database()
+    const db = sqlite()
     const rotated = '5120' + 'ee'.repeat(32)
     const store = await DirectFillAttempts.open(
       db,
@@ -590,7 +611,6 @@ describe('durable direct-fill attempts', () => {
     )
     const prepared = await store.prepare({ ...input, proceedsScript: rotated })
     store.finishInvocation(prepared.key)
-
     const walletScripts = vi
       .fn<() => Promise<readonly string[]>>()
       .mockRejectedValueOnce(new Error('wallet offline'))
@@ -611,7 +631,7 @@ describe('durable direct-fill attempts', () => {
   })
 
   it('drops a refusal once its row is read, closed and acknowledged before the next listing', async () => {
-    const { db } = database()
+    const db = sqlite()
     const rotated = '5120' + 'ee'.repeat(32)
     const store = await DirectFillAttempts.open(
       db,
@@ -630,7 +650,6 @@ describe('durable direct-fill attempts', () => {
       .mockResolvedValue([rotated])
     const reopened = await DirectFillAttempts.open(db, pins, 'wallet', script, undefined, walletScripts)
     expect(reopened.invalid().size).toBe(1)
-
     const abandoned: DirectFillAttempt = { ...(await reopened.read(prepared.key))!, phase: 'abandoned' }
     expect(await reopened.change(prepared, abandoned)).toBe(true)
     expect(await reopened.acknowledge(abandoned)).toBe(true)
@@ -641,7 +660,7 @@ describe('durable direct-fill attempts', () => {
   })
 
   it('refuses to open over a row that cannot even name the inputs it holds', async () => {
-    const { db } = database()
+    const db = sqlite()
     const store = await DirectFillAttempts.open(db, createReservationLedger(), 'wallet', script)
     await submitting(store)
     await db.run('UPDATE direct_fill_attempt SET body = ?', ['{"funding":[]}'])
@@ -659,7 +678,7 @@ describe('durable direct-fill attempts', () => {
       },
     ],
   ])('sweeps the healthy attempts beside a row the validation refuses, and %s', async (_, report) => {
-    const { db } = database()
+    const db = sqlite()
     const store = await DirectFillAttempts.open(db, createReservationLedger(), 'wallet', script)
     await store.prepare(input)
     await db.run('UPDATE direct_fill_attempt SET wallet_identity = ?', ['stale'])
@@ -669,17 +688,17 @@ describe('durable direct-fill attempts', () => {
     await reopened.prepare({ ...second, deposit: { ...deposit, vout: 7 } })
     reopened.finishInvocation('rfq:healthy')
     const onError = vi.fn(report)
-    await recoveryFor(reopened, undefined, onError).sweep()
+    await recoveryFor(reopened, { onError }).sweep()
     expect((await reopened.read('rfq:healthy'))?.phase).toBe('abandoned')
     expect(onError).toHaveBeenCalledWith('offer:row', new Error(`invalid direct fill journal row offer:row`))
-    expect((await recoveryFor(reopened, undefined, onError).diagnostics()).invalid).toEqual([
+    expect((await recoveryFor(reopened, { onError }).diagnostics()).invalid).toEqual([
       { id: 'offer:row', error: 'invalid direct fill journal row offer:row' },
     ])
     expect(pins.reserved().size).toBe(1)
   })
 
   it('does not acknowledge or release an unresolved attempt', async () => {
-    const { db } = database()
+    const db = sqlite()
     const pins = createReservationLedger()
     const store = await DirectFillAttempts.open(db, pins, 'wallet', script)
     const sent = await submitting(store)
@@ -688,13 +707,13 @@ describe('durable direct-fill attempts', () => {
   })
 
   it('leaves an active submitting invocation alone, then recovers its exact finalized graph after it finishes', async () => {
-    const { db } = database()
+    const db = sqlite()
     const pins = createReservationLedger()
     const store = await DirectFillAttempts.open(db, pins, 'wallet', script)
     const prepared = await store.prepare(input)
     const sent: DirectFillAttempt = { ...prepared, phase: 'submitting', graph }
     await store.change(prepared, sent)
-    const chain = {
+    const chain: DirectFillChain = {
       getVtxos: vi.fn(async ({ outpoints }: { outpoints: Array<{ txid: string; vout: number }> }) => ({
         vtxos: outpoints.map((point) => {
           const index = [deposit, ...funding].findIndex((coin) => coin.txid === point.txid && coin.vout === point.vout)
@@ -705,18 +724,10 @@ describe('durable direct-fill attempts', () => {
       })),
       getVirtualTxs: vi.fn(async () => ({ txs: [graph.arkTx, ...graph.checkpoints] })),
     }
-    const ark = { getPendingTxs: vi.fn(), submitTx: vi.fn(), finalizeTx: vi.fn() }
-    const parent = { recoverDirectFill: vi.fn(async () => true), cancelDirectFill: vi.fn(), revertDirectFill: vi.fn() }
+    const ark = arkStub()
+    const parent = parentStore()
     const coins = vi.fn(async () => [])
-    const recovery = createDirectFillRecovery({
-      attempts: store,
-      chain,
-      graph: { ark, signer: solver, serverKey, solverKeys: [hex.encode(solverKey)] },
-      parent: () => parent,
-      coins,
-      serverUnrollScript: unroll,
-      conflictAfterSeconds: 0,
-    })
+    const recovery = recoveryFor(store, { chain, ark, parent: () => parent, coins, conflictAfterSeconds: 0 })
     await recovery.sweep()
     expect(pins.reserved()).toEqual(fundingPin)
     for (const call of [...Object.values(chain), ...Object.values(ark), ...Object.values(parent), coins]) {
@@ -736,7 +747,7 @@ describe('durable direct-fill attempts', () => {
   })
 
   it('keeps rejected-fill inputs pinned across restart until its exact conflict is positively finalized', async () => {
-    const { db } = database()
+    const db = sqlite()
     const pins = createReservationLedger()
     const store = await DirectFillAttempts.open(db, pins, 'wallet', script, () => 1000)
     await submitting(store)
@@ -744,71 +755,40 @@ describe('durable direct-fill attempts', () => {
     let conflictId = ''
     let finalArk = ''
     let finalCheckpoints: string[] = []
-    const ark = {
+    const ark = arkStub({
       getPendingTxs: vi.fn(async () => []),
       submitTx: vi.fn(async (raw: string, checkpoints: string[]) => {
-        const tx = await server.sign(Transaction.fromPSBT(base64.decode(raw)), [0])
+        const tx = await server.sign(decode(raw), [0])
         conflictId = tx.id
-        finalArk = base64.encode(tx.toPSBT())
+        finalArk = encode(tx)
         return {
           arkTxid: tx.id,
           finalArkTx: finalArk,
           signedCheckpointTxs: await Promise.all(
-            checkpoints.map(async (psbt) =>
-              base64.encode((await server.sign(Transaction.fromPSBT(base64.decode(psbt)), [0])).toPSBT()),
-            ),
+            checkpoints.map(async (psbt) => encode(await server.sign(decode(psbt), [0]))),
           ),
         }
       }),
       finalizeTx: vi.fn(async (_txid: string, checkpoints: string[]) => {
         finalCheckpoints = checkpoints
       }),
-    }
+    })
     const chain: DirectFillChain = {
       getVtxos: async ({ outpoints }) => ({
-        vtxos: outpoints.flatMap(
-          (
-            point,
-          ): Array<{
-            txid: string
-            vout: number
-            spentBy?: string
-            arkTxId?: string
-            script?: string
-            value?: number
-          }> => {
-            if (!finalized) return [point]
-            if (point.txid === deposit.txid) return [point]
-            if (point.txid === funding[0]!.txid)
-              return [
-                {
-                  ...point,
-                  spentBy: Transaction.fromPSBT(base64.decode(finalCheckpoints[0]!)).id,
-                  arkTxId: conflictId,
-                },
-              ]
-            if (point.txid === conflictId && point.vout === 0) return [{ ...point, script, value: 5000 }]
-            return []
-          },
-        ),
+        vtxos: outpoints.flatMap((point) => {
+          if (!finalized) return [point]
+          if (point.txid === deposit.txid) return [point]
+          if (point.txid === funding[0]!.txid)
+            return [{ ...point, spentBy: decode(finalCheckpoints[0]!).id, arkTxId: conflictId }]
+          if (point.txid === conflictId && point.vout === 0) return [{ ...point, script, value: 5000 }]
+          return []
+        }),
       }),
       getVirtualTxs: async () => ({ txs: finalized ? [finalArk, ...finalCheckpoints] : [] }),
     }
-    const parent = {
-      recoverDirectFill: vi.fn(async () => true),
-      cancelDirectFill: vi.fn(async () => true),
-      revertDirectFill: vi.fn(async (): Promise<DirectFillRevert> => 'reverted'),
-    }
-    const deps = {
-      chain,
-      parent: () => parent,
-      graph: { ark, signer: solver, serverKey, solverKeys: [hex.encode(solverKey)] },
-      coins: async () =>
-        funding.map((coin) => ({ ...coin, forfeitTapLeafScript: tree.leaves[0]!, tapTree: tree.encode() })),
-      serverUnrollScript: unroll,
-      now: () => 2000,
-    }
-    await createDirectFillRecovery({ ...deps, attempts: store }).sweep()
+    const parent = parentStore()
+    const opts = { chain, parent: () => parent, ark, coins: async () => fundingCoins, now: () => 2000 }
+    await recoveryFor(store, opts).sweep()
     expect(ark.submitTx).toHaveBeenCalledOnce()
     expect(ark.finalizeTx).toHaveBeenCalledOnce()
     expect(parent.cancelDirectFill).not.toHaveBeenCalled()
@@ -818,7 +798,7 @@ describe('durable direct-fill attempts', () => {
     const restarted = await DirectFillAttempts.open(db, restartedPins, 'wallet', script)
     expect(restartedPins.reserved().size).toBe(1)
     finalized = true
-    await createDirectFillRecovery({ ...deps, attempts: restarted }).sweep()
+    await recoveryFor(restarted, opts).sweep()
     expect(parent.cancelDirectFill).toHaveBeenCalledWith(
       { id: 'row', depositTxid: deposit.txid, depositVout: 0, offerPkScript: script },
       conflictId,
@@ -827,43 +807,37 @@ describe('durable direct-fill attempts', () => {
     expect(restartedPins.reserved().size).toBe(0)
     expect(ark.submitTx).toHaveBeenCalledOnce()
   })
+
   it('recovers an INSERT committed before its reply was lost without waiting for restart', async () => {
-    const { db } = database()
-    const faulty: SQLExecutor = {
-      ...db,
-      run: async (sql, params) => {
-        await db.run(sql, params)
-        if (sql.startsWith('INSERT INTO direct_fill_attempt')) throw new Error('insert reply lost')
-      },
-    }
+    const db = sqlite()
+    const faulty = loseReplyAfterRun(
+      db,
+      (sql) => sql.startsWith('INSERT INTO direct_fill_attempt'),
+      new Error('insert reply lost'),
+    )
     const pins = createReservationLedger()
     const sibling = pins.reserve(funding)
     const store = await DirectFillAttempts.open(faulty, pins, 'wallet', script)
     await expect(store.prepare(input)).rejects.toThrow('insert reply lost')
     sibling()
     expect(pins.reserved().size).toBe(1)
-    const recovery = recoveryFor(store)
-    await recovery.sweep()
+    await recoveryFor(store).sweep()
     expect(await store.list()).toEqual([])
     expect(pins.reserved().size).toBe(0)
     expect((await store.read('offer:row'))?.phase).toBe('abandoned')
   })
 
   it('backs a failing attempt off between sweeps instead of asking arkd on every pass', async () => {
-    const { db } = database()
+    const db = sqlite()
     const store = await DirectFillAttempts.open(db, createReservationLedger(), 'wallet', script)
     await submitting(store)
     let clock = 0
     const tracker = new TickErrorTracker(() => clock)
     const missing = new Error('Missing signatures from: 44444444...')
-    const ark = { getPendingTxs: vi.fn().mockRejectedValue(missing), submitTx: vi.fn(), finalizeTx: vi.fn() }
-    const recovery = createDirectFillRecovery({
-      attempts: store,
-      parent: () => null,
+    const ark = arkStub({ getPendingTxs: vi.fn().mockRejectedValue(missing) })
+    const recovery = recoveryFor(store, {
+      ark,
       chain: { getVtxos: async ({ outpoints }) => ({ vtxos: outpoints }), getVirtualTxs: vi.fn() },
-      graph: { ark, signer: solver, serverKey, solverKeys: [hex.encode(solverKey)] },
-      coins: async () => [],
-      serverUnrollScript: unroll,
       onError: (key, error) => tracker.record(key, error),
       backoff: tracker,
     })
@@ -877,22 +851,16 @@ describe('durable direct-fill attempts', () => {
   })
 
   it('runs a full sweep asked for during a local-only pass rather than handing back that pass', async () => {
-    const { db } = database()
+    const db = sqlite()
     const store = await DirectFillAttempts.open(db, createReservationLedger(), 'wallet', script)
     await submitting(store)
     let fail!: (error: Error) => void
-    const ark = {
+    const ark = arkStub({
       getPendingTxs: vi.fn(() => new Promise<never>((_, reject) => (fail = reject))),
-      submitTx: vi.fn(),
-      finalizeTx: vi.fn(),
-    }
-    const recovery = createDirectFillRecovery({
-      attempts: store,
-      parent: () => null,
+    })
+    const recovery = recoveryFor(store, {
+      ark,
       chain: { getVtxos: async ({ outpoints }) => ({ vtxos: outpoints }), getVirtualTxs: vi.fn() },
-      graph: { ark, signer: solver, serverKey, solverKeys: [hex.encode(solverKey)] },
-      coins: async () => [],
-      serverUnrollScript: unroll,
       onError: () => {},
     })
     const local = recovery.sweep({ localOnly: true })
@@ -908,7 +876,7 @@ describe('durable direct-fill attempts', () => {
   })
 
   it('pins a committed row it could not read back as soon as the journal reads it again', async () => {
-    const { db } = database()
+    const db = sqlite()
     let failReads = 0
     const faulty: SQLExecutor = {
       ...db,
@@ -935,22 +903,20 @@ describe('durable direct-fill attempts', () => {
   })
 
   it('builds no conflict for an accepted fill whose inputs the indexer already shows spent', async () => {
-    const { db } = database()
+    const db = sqlite()
     const pins = createReservationLedger()
     const store = await DirectFillAttempts.open(db, pins, 'wallet', script, () => 1_000)
     const ark = arkHolding(await pendingDirected(store))
     const sent = (await store.list())[0]!
-    const id = (psbt: string) => Transaction.fromPSBT(base64.decode(psbt)).id
     // What arkd's accepted projection writes before finalization: input markers, no indexed outputs.
     const marked = [sent.deposit, ...sent.funding].map((point, index) => ({
       ...point,
-      spentBy: id(sent.graph!.checkpoints[index]!),
-      arkTxId: id(sent.graph!.arkTx),
+      spentBy: decode(sent.graph!.checkpoints[index]!).id,
+      arkTxId: decode(sent.graph!.arkTx).id,
     }))
     const onError = vi.fn()
-    const recovery = createDirectFillRecovery({
-      attempts: store,
-      parent: () => null,
+    const recovery = recoveryFor(store, {
+      ark,
       chain: {
         getVtxos: async ({ outpoints }) => ({
           vtxos: outpoints.flatMap((point) =>
@@ -959,10 +925,7 @@ describe('durable direct-fill attempts', () => {
         }),
         getVirtualTxs: async () => ({ txs: [] }),
       },
-      graph: { ark, signer: solver, serverKey, solverKeys: [hex.encode(solverKey)] },
-      coins: async () =>
-        funding.map((coin) => ({ ...coin, forfeitTapLeafScript: tree.leaves[0]!, tapTree: tree.encode() })),
-      serverUnrollScript: unroll,
+      coins: async () => fundingCoins,
       now: () => 2_000,
       onError,
     })
@@ -979,13 +942,13 @@ describe('durable direct-fill attempts', () => {
   ]
   for (const fact of unspendable) {
     it(`builds no conflict for funding the indexer reports ${Object.keys(fact)[0]}, then proves the original`, async () => {
-      const { db } = database()
+      const db = sqlite()
       const pins = createReservationLedger()
       const store = await DirectFillAttempts.open(db, pins, 'wallet', script, () => 1_000)
       await submitting(store)
       let finalized = false
-      const chain = {
-        getVtxos: async ({ outpoints }: { outpoints: Array<{ txid: string; vout: number }> }) => ({
+      const chain: DirectFillChain = {
+        getVtxos: async ({ outpoints }) => ({
           vtxos: outpoints.map((point) => {
             const index = [deposit, ...funding].findIndex(
               (coin) => coin.txid === point.txid && coin.vout === point.vout,
@@ -997,27 +960,19 @@ describe('durable direct-fill attempts', () => {
         }),
         getVirtualTxs: async () => ({ txs: finalized ? [graph.arkTx, ...graph.checkpoints] : [] }),
       }
-      const ark = { getPendingTxs: vi.fn(async () => []), submitTx: vi.fn(), finalizeTx: vi.fn() }
-      const parent = {
-        recoverDirectFill: vi.fn(async () => true),
-        cancelDirectFill: vi.fn(),
-        revertDirectFill: vi.fn(),
-      }
-      const recovery = createDirectFillRecovery({
-        attempts: store,
+      const ark = arkStub()
+      const parent = parentStore()
+      const recovery = recoveryFor(store, {
         chain,
-        graph: { ark, signer: solver, serverKey, solverKeys: [hex.encode(solverKey)] },
+        ark,
         parent: () => parent,
-        coins: async () =>
-          funding.map((coin) => ({ ...coin, forfeitTapLeafScript: tree.leaves[0]!, tapTree: tree.encode() })),
-        serverUnrollScript: unroll,
+        coins: async () => fundingCoins,
         now: () => 2_000,
       })
       await recovery.sweep()
       expect(pins.reserved()).toEqual(fundingPin)
       expect(ark.submitTx).not.toHaveBeenCalled()
       expect((await store.list())[0]?.phase).toBe('submitting')
-
       finalized = true
       await recovery.sweep()
       expect(parent.recoverDirectFill).toHaveBeenCalledWith(
@@ -1030,32 +985,19 @@ describe('durable direct-fill attempts', () => {
   }
 
   it('starts no second finalization while the first POST is still outstanding', async () => {
-    const { db } = database()
+    const db = sqlite()
     const pins = createReservationLedger()
     const store = await DirectFillAttempts.open(db, pins, 'wallet', script)
     const sent = await submitting(store)
-    const ark = {
-      getPendingTxs: vi.fn(async () => [
-        {
-          arkTxid: fixture.arkTx.id,
-          // Signed over the row's OWN graph: a fresh solver signature conflicts on merge.
-          finalArkTx: encode(await server.sign(Transaction.fromPSBT(base64.decode(graph.arkTx)), [0, 1])),
-          signedCheckpointTxs: await Promise.all(
-            graph.checkpoints.map(async (psbt) =>
-              encode(await server.sign(Transaction.fromPSBT(base64.decode(psbt)), [0])),
-            ),
-          ),
-        },
-      ]),
-      submitTx: vi.fn(),
+    const ark = arkStub({
+      getPendingTxs: vi.fn(async () => [await serverAccepted(graph.arkTx, graph.checkpoints)]),
       finalizeTx: vi.fn(() => new Promise<void>(() => {})),
-    }
+    })
     const onError = vi.fn()
     const recovery = unspentRecovery(store, ark as never, () => 1_100, onError, 20)
     await recovery.sweep()
     expect(ark.finalizeTx).toHaveBeenCalledOnce()
     expect(onError).toHaveBeenLastCalledWith('offer:row', new Error('arkd finalizeTx did not answer within 20ms'))
-
     await recovery.sweep()
     expect(pins.reserved()).toEqual(fundingPin)
     expect(ark.finalizeTx).toHaveBeenCalledOnce()
@@ -1064,7 +1006,7 @@ describe('durable direct-fill attempts', () => {
   })
 
   it('falls back to its conflict when a pending fill the emulator alone can finalize outlives the bound, its inputs still unspent', async () => {
-    const { db } = database()
+    const db = sqlite()
     const pins = createReservationLedger()
     const store = await DirectFillAttempts.open(db, pins, 'wallet', script, () => 1_000)
     const ark = arkHolding(await pendingDirected(store))
@@ -1089,13 +1031,12 @@ describe('durable direct-fill attempts', () => {
   })
 
   it('checks and cancels a fill under the signer arkd rotated to after recovery was built', async () => {
-    const { db } = database()
+    const db = sqlite()
     const store = await DirectFillAttempts.open(db, createReservationLedger(), 'wallet', script, () => 1_000)
     const ark = arkHolding(await pendingDirected(store))
     const retired = await SingleKey.fromHex('33'.repeat(32)).xOnlyPublicKey()
     const retiredUnroll = CSVMultisigTapscript.encode({ pubkeys: [retired], timelock: { type: 'blocks', value: 10n } })
     let operator = { key: retired, unroll: retiredUnroll }
-    const coins = funding.map((coin) => ({ ...coin, forfeitTapLeafScript: tree.leaves[0]!, tapTree: tree.encode() }))
     const wallet = {
       arkProvider: ark,
       indexerProvider: {
@@ -1104,7 +1045,7 @@ describe('durable direct-fill attempts', () => {
         }),
         getVirtualTxs: async () => ({ txs: [] }),
       },
-      getSpendableVtxos: async () => coins,
+      getSpendableVtxos: async () => fundingCoins,
       get arkServerPublicKey() {
         return operator.key
       },
@@ -1125,7 +1066,7 @@ describe('durable direct-fill attempts', () => {
     const [cancelling] = await store.list()
     expect(cancelling?.phase).toBe('cancelling')
     const live = buildOffchainTx(
-      coins.map((coin) => ({ ...coin, tapLeafScript: coin.forfeitTapLeafScript })),
+      fundingCoins.map((coin) => ({ ...coin, tapLeafScript: coin.forfeitTapLeafScript })),
       [{ script: tree.pkScript, amount: 5_000n }],
       unroll,
     )
@@ -1133,12 +1074,12 @@ describe('durable direct-fill attempts', () => {
   })
 
   it('starts no second conflict submission while the first POST is still outstanding', async () => {
-    const { db } = database()
+    const db = sqlite()
     const pins = createReservationLedger()
     const store = await DirectFillAttempts.open(db, pins, 'wallet', script, () => 1_000)
     const ark = arkHolding(await pendingDirected(store))
     const answer = ark.submitTx.getMockImplementation()!
-    let reply: (() => void) | undefined
+    let reply!: () => void
     ark.submitTx.mockImplementation(
       (raw, checkpoints) =>
         new Promise((resolve, reject) => {
@@ -1151,49 +1092,35 @@ describe('durable direct-fill attempts', () => {
     expect(ark.submitTx).toHaveBeenCalledOnce()
     const sent = (await store.list())[0]!
     expect(sent.phase).toBe('cancelling')
-
     await recovery.sweep()
     expect(pins.reserved()).toEqual(fundingPin)
     expect(ark.submitTx).toHaveBeenCalledOnce()
     expect(onError).toHaveBeenLastCalledWith('offer:row', new Error('arkd submitTx is still outstanding'))
     expect((await store.list())[0]).toEqual(sent)
-
-    reply!()
+    reply()
     await new Promise((settled) => setTimeout(settled, 0))
     await recovery.sweep()
     expect(ark.submitTx).toHaveBeenCalledTimes(2)
   })
 
   it('finalizes an original that reached arkd after its conflict was recorded, instead of resubmitting the conflict', async () => {
-    const { db } = database()
+    const db = sqlite()
     const pins = createReservationLedger()
     const store = await DirectFillAttempts.open(db, pins, 'wallet', script, () => 1_000)
     await submitting(store)
     let pending: Awaited<ReturnType<typeof pendingDirected>>[] = []
-    const ark = {
+    const ark = arkStub({
       getPendingTxs: vi.fn(async () => pending),
       submitTx: vi.fn(async () => {
         throw new Error('VTXO_ALREADY_SPENT')
       }),
-      finalizeTx: vi.fn(async () => {}),
-    }
+    })
     const onError = vi.fn()
     const recovery = unspentRecovery(store, ark as never, () => 2_000, onError)
     await recovery.sweep()
     expect(ark.submitTx).toHaveBeenCalledOnce()
     expect((await store.list())[0]?.phase).toBe('cancelling')
-
-    pending = [
-      {
-        arkTxid: fixture.arkTx.id,
-        finalArkTx: encode(await server.sign(Transaction.fromPSBT(base64.decode(graph.arkTx)), [0, 1])),
-        signedCheckpointTxs: await Promise.all(
-          graph.checkpoints.map(async (psbt) =>
-            encode(await server.sign(Transaction.fromPSBT(base64.decode(psbt)), [0])),
-          ),
-        ),
-      },
-    ]
+    pending = [await serverAccepted(graph.arkTx, graph.checkpoints)]
     await recovery.sweep()
     expect(ark.finalizeTx).toHaveBeenCalledOnce()
     expect(ark.finalizeTx).toHaveBeenCalledWith(fixture.arkTx.id, expect.any(Array))
@@ -1202,13 +1129,12 @@ describe('durable direct-fill attempts', () => {
   })
 
   it('drops a cached signing error once its attempt is no longer unresolved', async () => {
-    const { db } = database()
+    const db = sqlite()
     const store = await DirectFillAttempts.open(db, createReservationLedger(), 'wallet', script, () => 1_000)
     const ark = arkHolding(await pendingDirected(store))
     const recovery = unspentRecovery(store, ark, () => 1_100, vi.fn())
     await recovery.sweep()
     expect((await recovery.diagnostics()).attempts[0]?.error).toMatch(/Missing signatures/)
-
     const sent = (await store.list())[0]!
     const rejected = { ...sent, phase: 'rejected' as const }
     expect(await store.change(sent, rejected)).toBe(true)
@@ -1216,12 +1142,11 @@ describe('durable direct-fill attempts', () => {
     await recovery.sweep()
     const retried = await store.prepare(input)
     store.finishInvocation(retried.key)
-
     expect((await recovery.diagnostics()).attempts[0]).toMatchObject({ id: 'offer:row', error: null })
   })
 
   it('keeps a failed pending lookup fatal, even past the conflict bound', async () => {
-    const { db } = database()
+    const db = sqlite()
     const store = await DirectFillAttempts.open(db, createReservationLedger(), 'wallet', script, () => 1_000)
     const ark = arkHolding(await pendingDirected(store))
     ark.getPendingTxs.mockRejectedValue(new Error('arkd unavailable'))
@@ -1233,19 +1158,15 @@ describe('durable direct-fill attempts', () => {
   })
 
   it('gives up a pending lookup arkd never answers, so the next sweep still runs', async () => {
-    const { db } = database()
+    const db = sqlite()
     const pins = createReservationLedger()
     const store = await DirectFillAttempts.open(db, pins, 'wallet', script, () => 1_000)
     const ark = arkHolding(await pendingDirected(store))
     ark.getPendingTxs.mockImplementation(() => new Promise<never>(() => {}))
     const onError = vi.fn()
-    const recovery = createDirectFillRecovery({
-      attempts: store,
-      parent: () => null,
+    const recovery = recoveryFor(store, {
+      ark,
       chain: { getVtxos: async ({ outpoints }) => ({ vtxos: outpoints }), getVirtualTxs: async () => ({ txs: [] }) },
-      graph: { ark, signer: solver, serverKey, solverKeys: [hex.encode(solverKey)] },
-      coins: async () => [],
-      serverUnrollScript: unroll,
       now: () => 1_100,
       onError,
       arkTimeoutMs: 20,
@@ -1259,7 +1180,7 @@ describe('durable direct-fill attempts', () => {
   })
 
   it('gives up an indexer read that never answers, so the sweep reaches the next row', async () => {
-    const { db } = database()
+    const db = sqlite()
     const pins = createReservationLedger()
     const store = await DirectFillAttempts.open(db, pins, 'wallet', script)
     await submitting(store)
@@ -1274,18 +1195,8 @@ describe('durable direct-fill attempts', () => {
     store.finishInvocation(later.key)
     expect(pins.reserved().size).toBe(2)
     const onError = vi.fn()
-    const recovery = createDirectFillRecovery({
-      attempts: store,
-      parent: latchless,
+    const recovery = recoveryFor(store, {
       chain: { getVtxos: () => new Promise<never>(() => {}), getVirtualTxs: async () => ({ txs: [] }) },
-      graph: {
-        ark: { getPendingTxs: vi.fn(), submitTx: vi.fn(), finalizeTx: vi.fn() },
-        signer: solver,
-        serverKey,
-        solverKeys: [hex.encode(solverKey)],
-      },
-      coins: async () => [],
-      serverUnrollScript: unroll,
       onError,
       arkTimeoutMs: 20,
     })
@@ -1298,18 +1209,15 @@ describe('durable direct-fill attempts', () => {
   })
 
   it('gives up a wallet coin read that never answers, leaving the attempt pinned', async () => {
-    const { db } = database()
+    const db = sqlite()
     const pins = createReservationLedger()
     const store = await DirectFillAttempts.open(db, pins, 'wallet', script, () => 1_000)
     const ark = arkHolding(await pendingDirected(store))
     const onError = vi.fn()
-    const recovery = createDirectFillRecovery({
-      attempts: store,
-      parent: () => null,
+    const recovery = recoveryFor(store, {
+      ark,
       chain: { getVtxos: async ({ outpoints }) => ({ vtxos: outpoints }), getVirtualTxs: async () => ({ txs: [] }) },
-      graph: { ark, signer: solver, serverKey, solverKeys: [hex.encode(solverKey)] },
       coins: () => new Promise<never>(() => {}),
-      serverUnrollScript: unroll,
       now: () => 2_000,
       onError,
       arkTimeoutMs: 20,
@@ -1322,7 +1230,7 @@ describe('durable direct-fill attempts', () => {
   })
 
   it('repairs what needs no network at boot, leaving a submitting row for the cadence', async () => {
-    const { db } = database()
+    const db = sqlite()
     const pins = createReservationLedger()
     const store = await DirectFillAttempts.open(db, pins, 'wallet', script)
     await submitting(store)
@@ -1333,26 +1241,12 @@ describe('durable direct-fill attempts', () => {
       funding: [{ ...funding[0]!, txid: '03'.repeat(32) }],
     })
     store.finishInvocation(stale.key)
-    const chain = {
+    const chain: DirectFillChain = {
       getVtxos: vi.fn(() => Promise.reject(new Error('no network at boot'))),
-      getVirtualTxs: vi.fn(),
+      getVirtualTxs: vi.fn(async () => ({ txs: [] })),
     }
     const onError = vi.fn()
-    const recovery = createDirectFillRecovery({
-      attempts: store,
-      parent: latchless,
-      chain,
-      graph: {
-        ark: { getPendingTxs: vi.fn(), submitTx: vi.fn(), finalizeTx: vi.fn() },
-        signer: solver,
-        serverKey,
-        solverKeys: [hex.encode(solverKey)],
-      },
-      coins: async () => [],
-      serverUnrollScript: unroll,
-      onError,
-    })
-    await recovery.sweep({ localOnly: true })
+    await recoveryFor(store, { chain, onError }).sweep({ localOnly: true })
     expect(pins.reserved()).toEqual(fundingPin)
     expect(chain.getVtxos).not.toHaveBeenCalled()
     expect(onError).not.toHaveBeenCalled()
@@ -1361,7 +1255,7 @@ describe('durable direct-fill attempts', () => {
   })
 
   it('starts no further attempt once shutdown is signalled, and keeps the rest pinned', async () => {
-    const { db } = database()
+    const db = sqlite()
     const pins = createReservationLedger()
     const store = await DirectFillAttempts.open(db, pins, 'wallet', script)
     const first = await store.prepare({ ...input, funding: [{ ...funding[0]!, txid: '03'.repeat(32) }] })
@@ -1373,22 +1267,20 @@ describe('durable direct-fill attempts', () => {
     })
     store.finishInvocation(second.key)
     const stopping = new AbortController()
-    const parent = {
-      recoverDirectFill: vi.fn(),
-      cancelDirectFill: vi.fn(),
-      revertDirectFill: vi.fn(async (): Promise<DirectFillRevert> => {
+    const parent = parentStore('reverted', {
+      revertDirectFill: vi.fn(async () => {
         stopping.abort()
-        return 'reverted'
+        return 'reverted' as const
       }),
-    }
-    await recoveryFor(store, () => parent).sweep({ signal: stopping.signal })
+    })
+    await recoveryFor(store, { parent: () => parent }).sweep({ signal: stopping.signal })
     expect(pins.reserved()).toEqual(fundingPin)
     expect(parent.revertDirectFill).toHaveBeenCalledOnce()
     expect((await store.list()).map((attempt) => attempt.key)).toEqual(['rfq:second'])
   })
 
   it('does not clean up a prepared attempt while its builder is active', async () => {
-    const { db } = database()
+    const db = sqlite()
     const pins = createReservationLedger()
     const store = await DirectFillAttempts.open(db, pins, 'wallet', script)
     await store.prepare(input)
@@ -1398,32 +1290,17 @@ describe('durable direct-fill attempts', () => {
   })
 
   it('replays the durable outcome after a parent write failure, then acknowledges before releasing', async () => {
-    const { db } = database()
+    const db = sqlite()
     const pins = createReservationLedger()
     const store = await DirectFillAttempts.open(db, pins, 'wallet', script)
     const sent = await submitting(store)
     const proof: DirectFillAttempt = { ...sent, phase: 'settled', outcomeTxid: fixture.arkTx.id }
     await store.change(sent, proof)
-    const parent = {
+    const parent = parentStore('reverted', {
       recoverDirectFill: vi.fn().mockRejectedValueOnce(new Error('parent write lost')).mockResolvedValue(true),
-      cancelDirectFill: vi.fn(),
-      revertDirectFill: vi.fn(),
-    }
-    const onError = vi.fn()
-    const recovery = createDirectFillRecovery({
-      attempts: store,
-      parent: () => parent,
-      chain: { getVtxos: vi.fn(), getVirtualTxs: vi.fn() },
-      graph: {
-        ark: { getPendingTxs: vi.fn(), submitTx: vi.fn(), finalizeTx: vi.fn() },
-        signer: solver,
-        serverKey,
-        solverKeys: [hex.encode(solverKey)],
-      },
-      coins: async () => [],
-      serverUnrollScript: unroll,
-      onError,
     })
+    const onError = vi.fn()
+    const recovery = recoveryFor(store, { parent: () => parent, onError })
     await recovery.sweep()
     expect(pins.reserved().size).toBe(1)
     expect(onError).toHaveBeenCalledWith('offer:row', new Error('parent write lost'))

@@ -242,20 +242,18 @@ jobs:
           ARKD_SIGNER_IMAGE: ghcr.io/arkade-os/arkd-signer:v0.9.27@sha256:d6d1e008a0f51ed510b8924fb6175e93c83d1c0c96d9943f4656e7eb95aac185
         run: |
           set -eu
-          sed -i -E "s/DATABASE_ENABLED: (['\"])true(['\"])/DATABASE_ENABLED: \1false\2/" docker/compose.base.yml
-          grep -qE "DATABASE_ENABLED: ['\"]false['\"]" docker/compose.base.yml
-          if [ "$SECONDS_TYPED" = "true" ] && [ "$GROUP_NAME" != "taxi" ]; then
+          if [ "$GROUP_NAME" = "taxi" ]; then
+            export MEMPOOL_DATABASE_ENABLED=false ARKD_SESSION_DURATION=10
+            exec node regtest.mjs start --env .env.taxi --profile "$E2E_PROFILES"
+          fi
+          sed -i "s/DATABASE_ENABLED: 'true'/DATABASE_ENABLED: 'false'/" docker/compose.base.yml
+          grep -q "DATABASE_ENABLED: 'false'" docker/compose.base.yml
+          if [ "$SECONDS_TYPED" = "true" ]; then
             export ARKD_VTXO_TREE_EXPIRY=6144 ARKD_UNILATERAL_EXIT_DELAY=512 \
                    ARKD_PUBLIC_UNILATERAL_EXIT_DELAY=512 ARKD_BOARDING_EXIT_DELAY=2048 \
                    ARKD_CHECKPOINT_EXIT_DELAY=1536
           fi
-          # .env.taxi: arkd v0.9.27 (its signer co-signs v2 fills), the Taxi's expiry headroom, and no fees.
-          regtest_env=()
-          if [ "$GROUP_NAME" = "taxi" ]; then
-            export ARKD_SESSION_DURATION=10
-            regtest_env=(--env .env.taxi)
-          fi
-          node regtest.mjs start "${regtest_env[@]}" --profile "$E2E_PROFILES"
+          node regtest.mjs start --profile "$E2E_PROFILES"
 
       # Nothing here zeroes arkd's intent fees outside the taxi lane, and nothing may: what
       # `vtxoLifecycle` asserts is the ABSENCE of INTENT_INSUFFICIENT_FEE from a
@@ -336,7 +334,7 @@ jobs:
       # Mine first: until the fund's commitment confirms, the boarding view still
       # offers the input it spent, a settle sweeps that and hangs. Automine is 600s.
       #
-      # Only the asset group runs this. An asset coin in the wallet changes what
+      # The asset and Taxi groups run this. An asset coin changes what
       # every later sats-only selection can spend, so the sats corridors get a
       # float that has never held one.
       - name: Mint an asset for the asset corridors

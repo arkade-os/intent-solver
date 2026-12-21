@@ -1,7 +1,7 @@
 /**
  * The directed carrier fill: the offer it rebuilds from, the taker's pre-signature on the deposit
- * arkd gates, and the bytes it posts. The Taxi's server path is replayed offline through the
- * 2.0.0 client's own seal, sign and prepare; its app admission and arkd are not.
+ * arkd gates, and the bytes it posts. The Taxi server path is replayed offline through the client's
+ * own seal, sign and prepare; its app admission and arkd are not.
  */
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { schnorr } from '@noble/curves/secp256k1.js'
@@ -36,11 +36,14 @@ import { createReservationLedger } from '@arkade-os/solver-arkade/arkade/reserva
 import {
   CARRIER_CANCEL_ARK_TIMEOUT_MS,
   createCarrierConflictCanceller,
+  type CarrierConflictDeps,
 } from '@arkade-os/solver-app/ops/assetRfqTaxiCancel.js'
 import {
   CarrierReplayUnsentError,
   createTaxiReceiveCarrierObserver,
+  type CarrierChainReader,
   type CarrierSpentVtxo,
+  type TaxiCarrierProofDeps,
 } from '@arkade-os/solver-app/ops/assetRfqTaxiProof.js'
 import {
   carrierFillSigner,
@@ -52,6 +55,7 @@ import {
   CARRIER_RECONCILE_CHAIN_TIMEOUT_MS,
   completeTaxiReceiveCarrier,
   taxiReceiveCarrierObserverFor,
+  type TaxiCarrierFillComposition,
 } from '@arkade-os/solver-app/ops/assetRfqTaxiAdapter.js'
 import { TaxiConnectError, TaxiLookupError, TaxiRateLimitedError } from '@arkade-os/solver-app/ops/taxiUrlGuard.js'
 import type { CarrierAttempt } from '@arkade-os/solver-corridors/db/carrierAttempt.js'
@@ -64,13 +68,16 @@ const solverKey = schnorr.getPublicKey(seed(0x53))
 const taxiKey = schnorr.getPublicKey(seed(0x54))
 const GATE_SCRIPT = new Uint8Array([0x51])
 const gateKey = arkade.computeArkadeScriptPublicKey(SERVER_KEY, GATE_SCRIPT)
-const CHECKPOINT = CSVMultisigTapscript.encode({
+const UNROLL = CSVMultisigTapscript.encode({
   timelock: { type: 'blocks', value: 10n },
   pubkeys: [SERVER_KEY],
-}).script
+})
+const CHECKPOINT = UNROLL.script
 const payTo = (n: number) => hex.decode(`5120${hex.encode(schnorr.getPublicKey(seed(n)))}`)
 const ASSET = `${'12'.repeat(32)}0000`
 const me = hex.encode(solverKey)
+const DEPOSIT_TXID = '71'.repeat(32)
+const FUNDING_TXID = '72'.repeat(32)
 
 const spendEdge = (leaf: Uint8Array, n: number) => {
   const source = new VtxoScript([leaf])
@@ -94,7 +101,6 @@ const spendEdge = (leaf: Uint8Array, n: number) => {
 }
 
 /** offer-fill/1: the v2 deposit arkd gates, [taker, OP⊕fulfill], the solver's funding and the Taxi's carrier. */
-/** `paid` pays the maker its dust and asset, and the solver its proceeds, as a real fill does. */
 const directedFill = (depositKeys = [solverKey, gateKey], paid = false): JointGraph => {
   const edges = [
     spendEdge(MultisigTapscript.encode({ pubkeys: depositKeys }).script, 0x71),
@@ -129,9 +135,139 @@ const directedFill = (depositKeys = [solverKey, gateKey], paid = false): JointGr
 }
 
 const keysOn = (psbt: string, index: number) =>
-  (Transaction.fromPSBT(base64.decode(psbt)).getInput(index).tapScriptSig ?? [])
-    .map(([data]) => hex.encode(data.pubKey))
-    .sort()
+  (txOf(psbt).getInput(index).tapScriptSig ?? []).map(([data]) => hex.encode(data.pubKey)).sort()
+
+const txOf = (psbt: string) => Transaction.fromPSBT(base64.decode(psbt))
+
+type BoundGraph = { ark_tx: string; checkpoints: string[] }
+const boundGraph = async (store: AssetRfqSwapStore) =>
+  (await store.readCarrierAttempt('row'))!.binding!.graph as BoundGraph
+
+const emptyChain: CarrierChainReader = {
+  getVtxos: async () => ({ vtxos: [] }),
+  getVirtualTxs: async () => ({ txs: [] }),
+}
+
+const observerFor = (store: AssetRfqSwapStore, over: Partial<TaxiCarrierProofDeps> = {}) =>
+  createTaxiReceiveCarrierObserver({
+    store,
+    chain: emptyChain,
+    pins: createCarrierPinLedger(),
+    cancel: async () => ({ status: 'pending' as const }),
+    ...over,
+  }).reconcile
+
+const defaultArk = {
+  submitTx: async (arkTx: string, checkpoints: string[]) =>
+    ({ arkTxid: txOf(arkTx).id, signedCheckpointTxs: checkpoints }) as never,
+  finalizeTx: async () => {},
+  getPendingTxs: async () => [],
+}
+
+const cancellerFor = (store: AssetRfqSwapStore, over: Partial<CarrierConflictDeps> = {}) =>
+  createCarrierConflictCanceller({
+    store,
+    chain: emptyChain,
+    pins: createCarrierPinLedger(),
+    ark: () => defaultArk,
+    serverUnrollScript: () => UNROLL,
+    signer: solver,
+    coins: async () => [],
+    solverKeys: [me],
+    serverKey: () => SERVER_KEY,
+    now: () => 100_000,
+    ...over,
+  })
+
+const recordingArk = (conflicts: string[]) => ({
+  ...defaultArk,
+  submitTx: async (arkTx: string, checkpoints: string[]) => {
+    const tx = txOf(arkTx)
+    conflicts.push(tx.id)
+    return { arkTxid: tx.id, signedCheckpointTxs: checkpoints } as never
+  },
+})
+
+const carrierFor = (store: AssetRfqSwapStore, over: Partial<TaxiCarrierFillComposition> = {}) =>
+  completeTaxiReceiveCarrier({} as never, {
+    taxiUrl: 'https://taxi.example',
+    policy: { isMainnet: false, allowPrivate: true },
+    store,
+    chain: emptyChain as never,
+    pins: createCarrierPinLedger(),
+    coins: async () => [],
+    reserved: () => new Set(),
+    reserve: () => () => {},
+    wallet: {} as never,
+    identity: solver,
+    operatorUrl: 'http://arkd.invalid',
+    dustSats: 330n,
+    offerHex: () => '00',
+    proceedsAddress: new ArkAddress(SERVER_KEY, solverKey, 'tark').encode(),
+    solverKeys: [me],
+    serverKey: () => SERVER_KEY,
+    now: () => 1_000,
+    ...over,
+  }).reconcile
+
+const captureFetch = (respond: () => Response | Promise<Response>) => {
+  const posted: string[] = []
+  vi.stubGlobal('fetch', async (input: string | URL | Request) => {
+    posted.push(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url)
+    return respond()
+  })
+  onTestFinished(() => {
+    vi.unstubAllGlobals()
+  })
+  return posted
+}
+
+const settlementChain = (
+  finalTx: Transaction,
+  checkpoint: Transaction,
+  makerVout: number | null | (() => number | null) = 0,
+): CarrierChainReader => ({
+  getVtxos: async ({ outpoints }) => {
+    const vout = typeof makerVout === 'function' ? makerVout() : makerVout
+    return {
+      vtxos: outpoints.flatMap((point) =>
+        point.txid === DEPOSIT_TXID
+          ? [{ ...point, spentBy: checkpoint.id }]
+          : vout === null || (point.txid === finalTx.id && point.vout === vout)
+            ? [point]
+            : [],
+      ),
+    }
+  },
+  getVirtualTxs: async () => ({ txs: [base64.encode(checkpoint.toPSBT()), base64.encode(finalTx.toPSBT())] }),
+})
+
+const CARRIER_TERMS = {
+  mode: 'recycle_receiver' as const,
+  quoteId: 'q-1',
+  physicalSats: 330n,
+  loanSats: 330n,
+  receiptSats: 0n,
+  serviceFareSats: 0n,
+  pricedSats: 0n,
+  expiresAt: 1_600,
+  taxiUrl: 'https://taxi.example',
+  taxiKey: 'cc'.repeat(32),
+}
+
+const serializedCarrierTerms = (taxiUrl: string) =>
+  JSON.stringify({
+    mode: 'recycle_receiver',
+    quote_id: 'q-1',
+    physical_sats: '330',
+    loan_sats: '330',
+    receipt_sats: '0',
+    service_fare_sats: '0',
+    priced_sats: '0',
+    expires_at: 1_600,
+    taxi_url: taxiUrl,
+    taxi_key: 'cc'.repeat(32),
+  })
 
 describe('the offer a Taxi fill rebuilds from', () => {
   const derivation = {
@@ -208,18 +344,6 @@ describe('the carrier fill settle', () => {
     const store = await AssetRfqSwapStore.open(':memory:', () => 1_000)
     // The native handle must go even when an assertion below never reaches its own close.
     onTestFinished(() => store.close())
-    const carrierTerms = {
-      mode: 'recycle_receiver' as const,
-      quoteId: 'q-1',
-      physicalSats: 330n,
-      loanSats: 330n,
-      receiptSats: 0n,
-      serviceFareSats: 0n,
-      pricedSats: 0n,
-      expiresAt: 1_600,
-      taxiUrl: 'https://taxi.example',
-      taxiKey: 'cc'.repeat(32),
-    }
     await store.insertQuote({
       id: 'row',
       rfqId: 'row',
@@ -234,14 +358,14 @@ describe('the carrier fill settle', () => {
       offerAddress: 'ark1qoffer',
       solverPubkey: me,
       validUntil: 1_500,
-      carrierTerms,
+      carrierTerms: CARRIER_TERMS,
       contractVersion,
     })
-    await store.transition('row', 'quoted', 'funded', { deposit_txid: '71'.repeat(32), deposit_vout: 0 })
+    await store.transition('row', 'quoted', 'funded', { deposit_txid: DEPOSIT_TXID, deposit_vout: 0 })
     await store.transition('row', 'funded', 'filling')
     const funding = new VtxoScript([MultisigTapscript.encode({ pubkeys: [solverKey, SERVER_KEY] }).script])
     const coin = {
-      txid: '72'.repeat(32),
+      txid: FUNDING_TXID,
       vout: 0,
       value: 5_000,
       expiresAtHeight: 2_000,
@@ -291,7 +415,7 @@ describe('the carrier fill settle', () => {
     expect(outcome).toEqual({ status: 'submitted' })
     expect(unanswered.size).toBe(0)
     const bound = (await store.readCarrierAttempt('row'))!
-    const graph = bound.binding!.graph as { ark_tx: string; checkpoints: string[] }
+    const graph = bound.binding!.graph as BoundGraph
     expect(bound.phase).toBe('submitting')
     expect(atPost).toEqual([bound])
     expect(keysOn(graph.ark_tx, 0)).toEqual([me])
@@ -306,7 +430,6 @@ describe('the carrier fill settle', () => {
       assetUnits: 100n,
       validUntil: bound.binding!.expires_at,
     })
-    await store.close()
   })
 
   it('refuses a row quoted on another contract before it pins or posts anything', async () => {
@@ -316,7 +439,6 @@ describe('the carrier fill settle', () => {
     expect(pins.heldFor('row')).toHaveLength(0)
     expect(await store.readCarrierAttempt('row')).toBeNull()
     expect((await store.get('row')).state).toBe('refused')
-    await store.close()
   })
 
   it('never latches a fill past the deadline the Taxi now grants, even when the covenant still verifies', async () => {
@@ -329,7 +451,6 @@ describe('the carrier fill settle', () => {
     expect((await store.readCarrierAttempt('row'))?.phase).toBe('not_submitted')
     expect(pins.heldFor('row')).toHaveLength(0)
     expect(wallet.reserved()).toEqual(new Set())
-    await store.close()
   })
 
   it('replays the stored bytes once when the fill is not yet seen, and leaves the rest to the conflict', async () => {
@@ -339,37 +460,23 @@ describe('the carrier fill settle', () => {
     const resubmit = vi.fn(async (row: AssetRfqSwapRow, attempt: CarrierAttempt) => {
       await submitFill(storedFillRequest(row, attempt))
     })
-    const reconcile = createTaxiReceiveCarrierObserver({
-      store,
-      chain: { getVtxos: async () => ({ vtxos: [] }), getVirtualTxs: async () => ({ txs: [] }) },
-      pins: createCarrierPinLedger(),
-      cancel,
-      resubmit,
-      unanswered,
-    }).reconcile
+    const reconcile = observerFor(store, { cancel, resubmit, unanswered })
     const row = await store.get('row')
     expect(await reconcile(row)).toEqual({ status: 'pending' })
     expect(await reconcile(row)).toEqual({ status: 'pending' })
     expect(resubmit).toHaveBeenCalledOnce()
     expect(cancel).toHaveBeenCalledOnce()
     expect(submitFill.mock.calls[1]![0]).toEqual(submitFill.mock.calls[0]![0])
-    await store.close()
   })
 
   it('posts nothing when it reconciles with no replay, and keeps the pin for the conflict', async () => {
     const { store, submitFill, pins } = await submitted()
     const cancel = vi.fn(async () => ({ status: 'pending' as const }))
-    const reconcile = createTaxiReceiveCarrierObserver({
-      store,
-      chain: { getVtxos: async () => ({ vtxos: [] }), getVirtualTxs: async () => ({ txs: [] }) },
-      pins,
-      cancel,
-    }).reconcile
+    const reconcile = observerFor(store, { pins, cancel })
     expect(await reconcile(await store.get('row'))).toEqual({ status: 'pending' })
     expect(cancel).toHaveBeenCalledOnce()
     expect(submitFill).toHaveBeenCalledOnce()
     expect(pins.heldFor('row')).toHaveLength(1)
-    await store.close()
   })
 
   it('re-pins an unresolved attempt at boot, from what the store holds', async () => {
@@ -389,7 +496,6 @@ describe('the carrier fill settle', () => {
     expect(reserve).toHaveBeenCalledWith(quarantinedInputs)
     expect(pins.heldFor('row')).toHaveLength(1)
     expect(pins.heldFor('unreadable')).toHaveLength(1)
-    await store.close()
   })
 
   it('pins nothing at all when a quarantined row does not name its inputs either', async () => {
@@ -407,7 +513,6 @@ describe('the carrier fill settle', () => {
     ).rejects.toThrow('unreadable')
     expect(reserve).not.toHaveBeenCalled()
     expect(pins.heldFor('row')).toHaveLength(0)
-    await store.close()
   })
 
   // Both spellings are live: the vendored client's own Taxi answers the first, a later one the second.
@@ -423,7 +528,6 @@ describe('the carrier fill settle', () => {
       expect((await store.readCarrierAttempt('row'))?.phase).toBe('submitting')
       expect(pins.heldFor('row')).toHaveLength(1)
       expect((await store.get('row')).state).toBe('filling')
-      await store.close()
     },
   )
 
@@ -441,20 +545,17 @@ describe('the carrier fill settle', () => {
 
     const replayed: unknown[] = []
     const cancel = vi.fn(async () => ({ status: 'pending' as const }))
-    const reconcile = createTaxiReceiveCarrierObserver({
-      store,
-      chain: { getVtxos: async () => ({ vtxos: [] }), getVirtualTxs: async () => ({ txs: [] }) },
+    const reconcile = observerFor(store, {
       pins,
       cancel,
       resubmit: async (row, attempt) => void replayed.push(storedFillRequest(row, attempt)),
       unanswered,
-    }).reconcile
+    })
     const row = await store.get('row')
     expect(await reconcile(row)).toEqual({ status: 'pending' })
     expect(await reconcile(row)).toEqual({ status: 'pending' })
     expect(replayed).toEqual([storedFillRequest(row, (await store.readCarrierAttempt('row'))!)])
     expect(cancel).toHaveBeenCalledOnce()
-    await store.close()
   })
 
   it('still reports the rebuild failure when the cleanup read fails too, and keeps the pin', async () => {
@@ -496,7 +597,6 @@ describe('the carrier fill settle', () => {
     expect(unanswered.size).toBe(0)
     expect(pins.heldFor('row')).toHaveLength(1)
     await expect(store.readCarrierAttempt('row')).rejects.toThrow('read failed')
-    await store.close()
   })
 
   it('keeps the row refusable when its refusal event does not land, and finishes it next pass', async () => {
@@ -513,42 +613,23 @@ describe('the carrier fill settle', () => {
     expect((await store.get('row')).state).toBe('filling')
     expect(pins.heldFor('row')).toHaveLength(1)
 
-    const reconcile = createTaxiReceiveCarrierObserver({
-      store,
-      chain: { getVtxos: async () => ({ vtxos: [] }), getVirtualTxs: async () => ({ txs: [] }) },
-      pins,
-      cancel: async () => ({ status: 'pending' as const }),
-    }).reconcile
+    const reconcile = observerFor(store, { pins })
     expect(await reconcile(await store.get('row'))).toEqual({ status: 'pending' })
     expect((await store.readCarrierAttempt('row'))?.phase).toBe('not_submitted')
     expect((await store.get('row')).state).toBe('refused')
     expect((await store.history('row')).at(-1)).toMatchObject({ from: 'filling', to: 'refused' })
     expect(pins.heldFor('row')).toHaveLength(0)
-    await store.close()
   })
 
   it('releases its pin when the refusal commits without its event, and still propagates that error', async () => {
     const { store, pins, coin } = await submitted()
-    const cancel = createCarrierConflictCanceller({
-      store,
+    const cancel = cancellerFor(store, {
+      pins,
       chain: {
         getVtxos: async ({ outpoints }) => ({ vtxos: outpoints.map((point) => ({ ...point })) }),
         getVirtualTxs: async () => ({ txs: [] }),
       },
-      pins,
-      ark: () => ({
-        submitTx: async (arkTx: string, checkpoints: string[]) =>
-          ({ arkTxid: Transaction.fromPSBT(base64.decode(arkTx)).id, signedCheckpointTxs: checkpoints }) as never,
-        finalizeTx: async () => {},
-        getPendingTxs: async () => [],
-      }),
-      serverUnrollScript: () =>
-        CSVMultisigTapscript.encode({ timelock: { type: 'blocks', value: 10n }, pubkeys: [SERVER_KEY] }),
-      signer: solver,
       coins: async () => [coin],
-      solverKeys: [me],
-      serverKey: () => SERVER_KEY,
-      now: () => 100_000,
     })
     expect(await cancel(await store.get('row'), (await store.readCarrierAttempt('row'))!)).toEqual({
       status: 'pending',
@@ -569,7 +650,6 @@ describe('the carrier fill settle', () => {
     expect((await store.history('row')).at(-1)).toMatchObject({ to: 'filling' })
     expect(pins.heldFor('row')).toHaveLength(0)
     vi.restoreAllMocks()
-    await store.close()
   })
 
   it('does not post a fill whose deadline passed while its durable writes were in flight', async () => {
@@ -586,26 +666,17 @@ describe('the carrier fill settle', () => {
     expect(String(outcome)).toContain('expired')
     expect(submitFill).not.toHaveBeenCalled()
     expect(unanswered.size).toBe(0)
-    // Latched but provably never sent, so it resolves as unsent here rather than waiting out the
-    // conflict bound: both POST sites refuse an expired request.
+    // Latched but provably never sent, so it resolves as unsent here rather than waiting out the conflict bound.
     expect((await store.readCarrierAttempt('row'))?.phase).toBe('not_submitted')
     expect((await store.get('row')).state).toBe('refused')
     expect((await store.history('row')).at(-1)).toMatchObject({ from: 'filling', to: 'refused' })
     expect(pins.heldFor('row')).toHaveLength(0)
     const cancel = vi.fn(async () => ({ status: 'pending' as const }))
     const resubmit = vi.fn(async () => {})
-    const reconcile = createTaxiReceiveCarrierObserver({
-      store,
-      chain: { getVtxos: async () => ({ vtxos: [] }), getVirtualTxs: async () => ({ txs: [] }) },
-      pins,
-      cancel,
-      resubmit,
-      unanswered,
-    }).reconcile
+    const reconcile = observerFor(store, { pins, cancel, resubmit, unanswered })
     expect(await reconcile(await store.get('row'))).toEqual({ status: 'pending' })
     expect(resubmit).not.toHaveBeenCalled()
     expect(cancel).not.toHaveBeenCalled()
-    await store.close()
   })
 
   it('keeps an expired fill latched and pinned when its unsent resolution cannot commit', async () => {
@@ -624,79 +695,39 @@ describe('the carrier fill settle', () => {
     expect((await store.readCarrierAttempt('row'))?.phase).toBe('submitting')
     expect(pins.heldFor('row')).toHaveLength(1)
     expect(unanswered.size).toBe(0)
-    await store.close()
   })
 
-  it('settles only once the maker output is indexed, not when arkd merely holds the graph', async () => {
+  it('settles only once the maker output is indexed, through the full carrier or a Taxi-less boot', async () => {
     const { store, pins } = await submitted()
-    const graph = (await store.readCarrierAttempt('row'))!.binding!.graph as { ark_tx: string; checkpoints: string[] }
-    const finalTx = Transaction.fromPSBT(base64.decode(graph.ark_tx))
-    const checkpoint = Transaction.fromPSBT(base64.decode(graph.checkpoints[0]!))
+    const graph = await boundGraph(store)
+    const finalTx = txOf(graph.ark_tx)
+    const checkpoint = txOf(graph.checkpoints[0]!)
     let delivered = false
-    const chain = {
-      getVtxos: async ({ outpoints }: { outpoints: { txid: string; vout: number }[] }) => ({
-        vtxos: outpoints.flatMap((point) =>
-          point.txid === '71'.repeat(32)
-            ? [{ ...point, spentBy: checkpoint.id }]
-            : point.txid === finalTx.id && point.vout === (delivered ? 0 : 1)
-              ? [point]
-              : [],
-        ),
-      }),
-      getVirtualTxs: async () => ({ txs: [base64.encode(checkpoint.toPSBT()), base64.encode(finalTx.toPSBT())] }),
-    }
+    const chain = settlementChain(finalTx, checkpoint, () => (delivered ? 0 : 1))
     const cancel = vi.fn(async () => ({ status: 'pending' as const }))
-    const reconcile = createTaxiReceiveCarrierObserver({ store, chain, pins, cancel }).reconcile
+    const reconcile = observerFor(store, { chain, pins, cancel })
     expect(await reconcile(await store.get('row'))).toEqual({ status: 'pending' })
     expect(cancel).toHaveBeenCalledOnce()
     expect((await store.readCarrierAttempt('row'))?.phase).toBe('submitting')
     expect(pins.heldFor('row')).toHaveLength(1)
-    delivered = true
-    expect(await reconcile(await store.get('row'))).toEqual({ status: 'settled', txid: finalTx.id })
-    expect(pins.heldFor('row')).toHaveLength(0)
-    await store.close()
-  })
 
-  it('proves the same fill through the reconcile-only carrier a Taxi-less boot builds', async () => {
-    const { store, pins } = await submitted()
-    const graph = (await store.readCarrierAttempt('row'))!.binding!.graph as { ark_tx: string; checkpoints: string[] }
-    const finalTx = Transaction.fromPSBT(base64.decode(graph.ark_tx))
-    const checkpoint = Transaction.fromPSBT(base64.decode(graph.checkpoints[0]!))
-    const ctx = {
-      wallet: {
-        arkServerPublicKey: SERVER_KEY,
-        indexerProvider: {
-          getVtxos: async ({ outpoints }: { outpoints: { txid: string; vout: number }[] }) => ({
-            vtxos: outpoints.flatMap((point) =>
-              point.txid === '71'.repeat(32)
-                ? [{ ...point, spentBy: checkpoint.id }]
-                : point.txid === finalTx.id && point.vout === 0
-                  ? [point]
-                  : [],
-            ),
-          }),
-          getVirtualTxs: async () => ({ txs: [base64.encode(checkpoint.toPSBT()), base64.encode(finalTx.toPSBT())] }),
-        },
-      },
-      identity: solver,
-    }
-    const { reconcile } = await taxiReceiveCarrierObserverFor({ ctx: ctx as never, store, pins })
-    expect(await reconcile(await store.get('row'))).toEqual({ status: 'settled', txid: finalTx.id })
+    const ctx = { wallet: { arkServerPublicKey: SERVER_KEY, indexerProvider: chain }, identity: solver }
+    const reconcileOnly = (await taxiReceiveCarrierObserverFor({ ctx: ctx as never, store, pins })).reconcile
+    delivered = true
+    expect(await reconcileOnly(await store.get('row'))).toEqual({ status: 'settled', txid: finalTx.id })
     expect(pins.heldFor('row')).toHaveLength(0)
-    await store.close()
   })
 
   it('spends a pinned coin through the same checkpoint the fill does, so only arkTxId separates them', () => {
     const funding = new VtxoScript([MultisigTapscript.encode({ pubkeys: [solverKey, SERVER_KEY] }).script])
     const pinned = {
-      txid: '72'.repeat(32),
+      txid: FUNDING_TXID,
       vout: 0,
       value: 5_000,
       tapLeafScript: funding.leaves[0]!,
       tapTree: funding.encode(),
     }
-    const unroll = CSVMultisigTapscript.encode({ timelock: { type: 'blocks', value: 10n }, pubkeys: [SERVER_KEY] })
-    const spendTo = (script: Uint8Array, amount: bigint) => buildOffchainTx([pinned], [{ script, amount }], unroll)
+    const spendTo = (script: Uint8Array, amount: bigint) => buildOffchainTx([pinned], [{ script, amount }], UNROLL)
     const asFill = spendTo(payTo(0xa1), 4_000n)
     const asConflict = spendTo(payTo(0xc3), 5_000n)
     // The premise `evidenceOf` rests on: a shared spentBy is undecidable, so it must not mean "spent".
@@ -704,49 +735,26 @@ describe('the carrier fill settle', () => {
     expect(asConflict.arkTx.id).not.toBe(asFill.arkTx.id)
   })
 
-  it('builds no conflict for a pinned input the indexer calls spent without naming a spender', async () => {
+  it('never invents a conflict from a spent flag, and parks on a foreign spender even beside an unindexed sibling', async () => {
     const { store, pins, coin } = await submitted()
     const conflicts: string[] = []
-    const canceller = (over: Record<string, unknown>) =>
-      createCarrierConflictCanceller({
-        store,
-        chain: {
-          getVtxos: async ({ outpoints }) => ({ vtxos: outpoints.map((point) => ({ ...point, ...over })) }),
-          getVirtualTxs: async () => ({ txs: [] }),
-        },
-        pins,
-        ark: () => ({
-          submitTx: async (arkTx: string, checkpoints: string[]) => {
-            const tx = Transaction.fromPSBT(base64.decode(arkTx))
-            conflicts.push(tx.id)
-            return { arkTxid: tx.id, signedCheckpointTxs: checkpoints } as never
-          },
-          finalizeTx: async () => {},
-          getPendingTxs: async () => [],
-        }),
-        serverUnrollScript: () =>
-          CSVMultisigTapscript.encode({ timelock: { type: 'blocks', value: 10n }, pubkeys: [SERVER_KEY] }),
-        signer: solver,
-        coins: async () => [coin],
-        solverKeys: [me],
-        serverKey: () => SERVER_KEY,
-        now: () => 100_000,
-      })
+    const canceller = (chain: CarrierChainReader, ark: CarrierConflictDeps['ark'] = () => recordingArk(conflicts)) =>
+      cancellerFor(store, { pins, chain, ark, coins: async () => [coin] })
     const attempt = (await store.readCarrierAttempt('row'))!
     for (const over of [{ isSpent: true }, { isSwept: true }]) {
-      expect(await canceller(over)(await store.get('row'), attempt)).toEqual({ status: 'pending' })
+      const cancel = canceller({
+        getVtxos: async ({ outpoints }) => ({ vtxos: outpoints.map((point) => ({ ...point, ...over })) }),
+        getVirtualTxs: async () => ({ txs: [] }),
+      })
+      expect(await cancel(await store.get('row'), attempt)).toEqual({ status: 'pending' })
       expect(conflicts).toEqual([])
       expect((await store.readCarrierAttempt('row'))?.phase).toBe('submitting')
       expect(pins.heldFor('row')).toHaveLength(1)
     }
-    await store.close()
-  })
 
-  it('parks on a foreign spender even when a sibling input is unindexed or unattributed', async () => {
-    const { store, pins } = await submitted()
     const stored = (await store.readCarrierAttempt('row'))!
     const [held, quiet] = [
-      { txid: '72'.repeat(32), vout: 0 },
+      { txid: FUNDING_TXID, vout: 0 },
       { txid: '73'.repeat(32), vout: 0 },
     ]
     const foreign = 'ee'.repeat(32)
@@ -755,9 +763,8 @@ describe('the carrier fill settle', () => {
       [quiet, held],
     ]) {
       for (const over of [null, { isSpent: true }, { isSwept: true }]) {
-        const cancel = createCarrierConflictCanceller({
-          store,
-          chain: {
+        const cancel = canceller(
+          {
             getVtxos: async ({ outpoints }) => ({
               vtxos: outpoints.flatMap((point): CarrierSpentVtxo[] =>
                 point.txid !== quiet.txid ? [{ ...point, spentBy: foreign }] : over ? [{ ...point, ...over }] : [],
@@ -765,18 +772,10 @@ describe('the carrier fill settle', () => {
             }),
             getVirtualTxs: async () => ({ txs: [] }),
           },
-          pins,
-          ark: () => {
+          () => {
             throw new Error('a stuck attempt sends nothing')
           },
-          serverUnrollScript: () =>
-            CSVMultisigTapscript.encode({ timelock: { type: 'blocks', value: 10n }, pubkeys: [SERVER_KEY] }),
-          signer: solver,
-          coins: async () => [],
-          solverKeys: [me],
-          serverKey: () => SERVER_KEY,
-          now: () => 100_000,
-        })
+        )
         const attempt = { ...stored, snapshot: { ...stored.snapshot, inputs } }
         expect(await cancel(await store.get('row'), attempt)).toEqual({
           status: 'stuck',
@@ -785,36 +784,20 @@ describe('the carrier fill settle', () => {
         expect(pins.heldFor('row')).toHaveLength(1)
       }
     }
-    await store.close()
   })
 
   it('rolls the refusal back with the event row that failed beside it, keeping the pin', async () => {
     const { store, pins, coin } = await submitted()
     const conflicts: string[] = []
-    const cancel = createCarrierConflictCanceller({
-      store,
+    const cancel = cancellerFor(store, {
+      pins,
       // Every queried outpoint is present and unspent, so the conflict is built and then seen finalized.
       chain: {
         getVtxos: async ({ outpoints }) => ({ vtxos: outpoints.map((point) => ({ ...point })) }),
         getVirtualTxs: async () => ({ txs: [] }),
       },
-      pins,
-      ark: () => ({
-        submitTx: async (arkTx: string, checkpoints: string[]) => {
-          const tx = Transaction.fromPSBT(base64.decode(arkTx))
-          conflicts.push(tx.id)
-          return { arkTxid: tx.id, signedCheckpointTxs: checkpoints } as never
-        },
-        finalizeTx: async () => {},
-        getPendingTxs: async () => [],
-      }),
-      serverUnrollScript: () =>
-        CSVMultisigTapscript.encode({ timelock: { type: 'blocks', value: 10n }, pubkeys: [SERVER_KEY] }),
-      signer: solver,
+      ark: () => recordingArk(conflicts),
       coins: async () => [coin],
-      solverKeys: [me],
-      serverKey: () => SERVER_KEY,
-      now: () => 100_000,
     })
     const submittingAttempt = (await store.readCarrierAttempt('row'))!
     expect(await cancel(await store.get('row'), submittingAttempt)).toEqual({ status: 'pending' })
@@ -836,7 +819,6 @@ describe('the carrier fill settle', () => {
     expect((await store.readCarrierAttempt('row'))?.phase).toBe('cancelled')
     expect((await store.history('row')).at(-1)).toMatchObject({ from: 'filling', to: 'refused' })
     expect(pins.heldFor('row')).toHaveLength(0)
-    await store.close()
   })
 
   /** Prepare fails after the pin is taken, and the cleanup read fails too, so the pin is left behind. */
@@ -853,7 +835,6 @@ describe('the carrier fill settle', () => {
     expect(String(outcome)).toContain('store read failed')
     expect((await store.get('row')).state).toBe('refused')
     expect(pins.heldFor('row')).toHaveLength(0)
-    await store.close()
   })
 
   it('keeps the pin when that refusal cannot commit, and releases it on the next sweep', async () => {
@@ -867,83 +848,13 @@ describe('the carrier fill settle', () => {
     expect(pins.heldFor('row')).toHaveLength(1)
 
     vi.restoreAllMocks()
-    const reconcile = createTaxiReceiveCarrierObserver({
-      store,
-      chain: { getVtxos: async () => ({ vtxos: [] }), getVirtualTxs: async () => ({ txs: [] }) },
-      pins,
-      cancel: async () => ({ status: 'pending' }),
-    }).reconcile
+    const reconcile = observerFor(store, { pins })
     expect(await reconcile(await store.get('row'))).toEqual({ status: 'pending' })
     expect((await store.get('row')).state).toBe('refused')
     expect(pins.heldFor('row')).toHaveLength(0)
-    await store.close()
   })
 
-  it('bounds each arkd call the conflict makes, keeping the stored bytes and the pin on a timeout', async () => {
-    const { store, pins, coin } = await submitted()
-    const stalls = { submitTx: false, finalizeTx: false, getPendingTxs: false }
-    let duplicate = false
-    const stalled = <T>(at: keyof typeof stalls, answer: () => T): Promise<T> =>
-      stalls[at] ? new Promise<T>(() => {}) : Promise.resolve(answer())
-    // One per call: a canceller refuses a second POST while its first is outstanding, which these
-    // stalls never answer, and the bounding asserted here is per call rather than per canceller.
-    const canceller = () =>
-      createCarrierConflictCanceller({
-        store,
-        // Only the pinned coin is indexed, so the conflict output never proves finalize.
-        chain: {
-          getVtxos: async ({ outpoints }) => ({
-            vtxos: outpoints.filter((point) => point.txid === coin.txid).map((point) => ({ ...point })),
-          }),
-          getVirtualTxs: async () => ({ txs: [] }),
-        },
-        pins,
-        ark: () => ({
-          submitTx: (arkTx: string, checkpoints: string[]) =>
-            stalled('submitTx', () => {
-              const tx = Transaction.fromPSBT(base64.decode(arkTx))
-              if (duplicate) throw new Error(`duplicated offchain tx ${tx.id}`)
-              return { arkTxid: tx.id, signedCheckpointTxs: checkpoints } as never
-            }),
-          finalizeTx: () => stalled('finalizeTx', () => undefined),
-          getPendingTxs: () => stalled('getPendingTxs', () => [] as never),
-        }),
-        serverUnrollScript: () =>
-          CSVMultisigTapscript.encode({ timelock: { type: 'blocks', value: 10n }, pubkeys: [SERVER_KEY] }),
-        signer: solver,
-        coins: async () => [coin],
-        solverKeys: [me],
-        serverKey: () => SERVER_KEY,
-        now: () => 100_000,
-      })
-    vi.useFakeTimers()
-    onTestFinished(() => {
-      vi.useRealTimers()
-    })
-    const timesOut = async (at: keyof typeof stalls, attempt: CarrierAttempt) => {
-      stalls[at] = true
-      // Asserted before the clock moves, so the rejection is never momentarily unhandled.
-      const drive = expect(canceller()(await store.get('row'), attempt)).rejects.toThrow('did not answer within')
-      await vi.advanceTimersByTimeAsync(CARRIER_CANCEL_ARK_TIMEOUT_MS)
-      await drive
-      stalls[at] = false
-    }
-
-    await timesOut('submitTx', (await store.readCarrierAttempt('row'))!)
-    const cancelling = (await store.readCarrierAttempt('row'))!
-    expect(cancelling.phase).toBe('cancelling')
-    expect(cancelling.binding!.conflict).toBeDefined()
-    expect(pins.heldFor('row')).toHaveLength(1)
-
-    await timesOut('finalizeTx', cancelling)
-    duplicate = true
-    await timesOut('getPendingTxs', cancelling)
-    expect((await store.readCarrierAttempt('row'))!.binding!.conflict).toEqual(cancelling.binding!.conflict)
-    expect(pins.heldFor('row')).toHaveLength(1)
-    await store.close()
-  })
-
-  it('starts no second conflict POST while the first is still outstanding, and resends once it settles', async () => {
+  it('bounds each arkd call, starts no second conflict POST while one is outstanding, and resends once it settles', async () => {
     const { store, pins, coin } = await submitted()
     const calls = { submitTx: 0, finalizeTx: 0, getPendingTxs: 0 }
     const replies: (() => void)[] = []
@@ -966,19 +877,18 @@ describe('the carrier fill settle', () => {
         else settle(resolve, reject)
       })
     }
-    const cancel = createCarrierConflictCanceller({
-      store,
+    const cancel = cancellerFor(store, {
+      pins,
       chain: {
         getVtxos: async ({ outpoints }) => ({
           vtxos: outpoints.filter((point) => indexed || point.txid === coin.txid).map((point) => ({ ...point })),
         }),
         getVirtualTxs: async () => ({ txs: [] }),
       },
-      pins,
       ark: () => ({
         submitTx: (arkTx: string, checkpoints: string[]) =>
           answered('submitTx', () => {
-            const tx = Transaction.fromPSBT(base64.decode(arkTx))
+            const tx = txOf(arkTx)
             if (duplicate) throw new Error(`duplicated offchain tx ${tx.id}`)
             return { arkTxid: tx.id, signedCheckpointTxs: checkpoints } as never
           }),
@@ -988,13 +898,7 @@ describe('the carrier fill settle', () => {
           }),
         getPendingTxs: () => answered('getPendingTxs', () => [] as never),
       }),
-      serverUnrollScript: () =>
-        CSVMultisigTapscript.encode({ timelock: { type: 'blocks', value: 10n }, pubkeys: [SERVER_KEY] }),
-      signer: solver,
       coins: async () => [coin],
-      solverKeys: [me],
-      serverKey: () => SERVER_KEY,
-      now: () => 100_000,
     })
     vi.useFakeTimers()
     onTestFinished(() => {
@@ -1015,6 +919,7 @@ describe('the carrier fill settle', () => {
     await timesOut('submitTx', (await store.readCarrierAttempt('row'))!)
     const cancelling = (await store.readCarrierAttempt('row'))!
     expect(cancelling.phase).toBe('cancelling')
+    expect(cancelling.binding!.conflict).toBeDefined()
     expect(calls.submitTx).toBe(1)
 
     const blocked = async (at: keyof typeof calls) => {
@@ -1032,6 +937,8 @@ describe('the carrier fill settle', () => {
 
     await timesOut('finalizeTx', cancelling)
     expect(calls.finalizeTx).toBe(2)
+    expect((await store.readCarrierAttempt('row'))!.binding!.conflict).toEqual(cancelling.binding!.conflict)
+    expect(pins.heldFor('row')).toHaveLength(1)
     await blocked('finalizeTx')
     // The parked write fails, so the guard is proven to clear on rejection as well as on an answer.
     finalizeFails = true
@@ -1045,6 +952,8 @@ describe('the carrier fill settle', () => {
     duplicate = true
     await timesOut('getPendingTxs', cancelling)
     expect(calls.getPendingTxs).toBe(1)
+    expect((await store.readCarrierAttempt('row'))!.binding!.conflict).toEqual(cancelling.binding!.conflict)
+    expect(pins.heldFor('row')).toHaveLength(1)
     await expect(cancel(await store.get('row'), cancelling)).rejects.toThrow('holds no pending copy')
     expect(calls.getPendingTxs).toBe(2)
 
@@ -1055,7 +964,6 @@ describe('the carrier fill settle', () => {
     expect(await cancel(await store.get('row'), cancelling)).toEqual({ status: 'pending' })
     expect((await store.readCarrierAttempt('row'))!.phase).toBe('cancelled')
     expect(pins.heldFor('row')).toHaveLength(0)
-    await store.close()
   })
 
   it.each(['getVtxos', 'getVirtualTxs'] as const)(
@@ -1063,10 +971,9 @@ describe('the carrier fill settle', () => {
     async (stalled) => {
       const { store, pins, unanswered } = await submitted()
       unanswered.add('row')
-      const graph = (await store.readCarrierAttempt('row'))!.binding!.graph as { checkpoints: string[] }
+      const graph = await boundGraph(store)
       // Spent by the bound deposit checkpoint, so the proof goes on to read the graph back.
-      const spentBy =
-        stalled === 'getVirtualTxs' ? Transaction.fromPSBT(base64.decode(graph.checkpoints[0]!)).id : undefined
+      const spentBy = stalled === 'getVirtualTxs' ? txOf(graph.checkpoints[0]!).id : undefined
       let stall = true
       const reads: string[] = []
       const answer = <T>(method: typeof stalled, value: T): Promise<T> => {
@@ -1079,35 +986,9 @@ describe('the carrier fill settle', () => {
           answer('getVtxos', { vtxos: opts.outpoints.map((at) => ({ ...at, spentBy })) }),
         getVirtualTxs: () => answer('getVirtualTxs', { txs: [] }),
       }
-      const posted: string[] = []
-      vi.stubGlobal('fetch', async (input: string | URL | Request) => {
-        posted.push(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url)
-        return new Response('{}', { status: 200 })
-      })
-      onTestFinished(() => {
-        vi.unstubAllGlobals()
-      })
+      const posted = captureFetch(() => new Response('{}', { status: 200 }))
       const ctx = { wallet: { arkServerPublicKey: SERVER_KEY, indexerProvider: chain }, identity: solver }
-      const full = completeTaxiReceiveCarrier({} as never, {
-        taxiUrl: 'https://taxi.example',
-        policy: { isMainnet: false, allowPrivate: true },
-        store,
-        chain: chain as never,
-        pins,
-        coins: async () => [],
-        reserved: () => new Set(),
-        reserve: () => () => {},
-        wallet: {} as never,
-        identity: solver,
-        operatorUrl: 'http://arkd.invalid',
-        dustSats: 330n,
-        offerHex: () => '00',
-        proceedsAddress: new ArkAddress(SERVER_KEY, solverKey, 'tark').encode(),
-        solverKeys: [me],
-        serverKey: () => SERVER_KEY,
-        now: () => 1_000,
-        unanswered,
-      }).reconcile
+      const full = carrierFor(store, { chain: chain as never, pins, unanswered })
       const observerOnly = (await taxiReceiveCarrierObserverFor({ ctx: ctx as never, store, pins })).reconcile
 
       vi.useFakeTimers()
@@ -1129,7 +1010,6 @@ describe('the carrier fill settle', () => {
       // The adapter holds the replay token in its OWN set, so only a later pass can show it survived.
       await full(await store.get('row')).catch(() => undefined)
       expect(posted).toHaveLength(1)
-      await store.close()
     },
   )
 
@@ -1145,43 +1025,13 @@ describe('the carrier fill settle', () => {
       let reply: () => Response = () => {
         throw refusal()
       }
-      let reached = 0
-      vi.stubGlobal('fetch', async () => {
-        reached += 1
-        return reply()
-      })
-      onTestFinished(() => {
-        vi.unstubAllGlobals()
-      })
+      const posted = captureFetch(() => reply())
       // ONE adapter across every pass: the replay token is its state, not the caller's.
-      const reconcile = completeTaxiReceiveCarrier({} as never, {
-        taxiUrl: 'https://taxi.example',
-        policy: { isMainnet: false, allowPrivate: true },
-        store,
-        chain: { getVtxos: async () => ({ vtxos: [] }), getVirtualTxs: async () => ({ txs: [] }) } as never,
-        pins,
-        coins: async () => [],
-        reserved: () => new Set(),
-        reserve: () => () => {},
-        wallet: {} as never,
-        identity: solver,
-        operatorUrl: 'http://arkd.invalid',
-        dustSats: 330n,
-        offerHex: () => '00',
-        proceedsAddress: new ArkAddress(SERVER_KEY, solverKey, 'tark').encode(),
-        solverKeys: [me],
-        serverKey: () => SERVER_KEY,
-        now: () => 1_000,
-        unanswered: ['row'],
-      }).reconcile
-      const pass = async () =>
-        reconcile(await store.get('row')).then(
-          (outcome) => outcome,
-          (error: unknown) => error,
-        )
+      const reconcile = carrierFor(store, { pins, unanswered: ['row'] })
+      const pass = async () => reconcile(await store.get('row')).catch((error: unknown) => error)
 
       expect(await pass()).toBeInstanceOf(CarrierReplayUnsentError)
-      expect(reached).toBe(1)
+      expect(posted).toHaveLength(1)
 
       reply = () =>
         new Response(
@@ -1193,103 +1043,52 @@ describe('the carrier fill settle', () => {
       const lostReply = await pass()
       expect(lostReply).toBeInstanceOf(Error)
       expect(lostReply).not.toBeInstanceOf(CarrierReplayUnsentError)
-      expect(reached).toBe(2)
+      expect(posted).toHaveLength(2)
 
       // The token is spent, so this pass must reach the conflict instead of posting again.
       expect(await pass()).toEqual({ status: 'pending' })
-      expect(reached).toBe(2)
+      expect(posted).toHaveLength(2)
       expect(pins.heldFor('row')).toHaveLength(1)
-      await store.close()
     },
   )
 
   it('replays a stored fill to the Taxi its row names, never the one this solver configures', async () => {
     const { store } = await submitted()
-    const posted: string[] = []
-    vi.stubGlobal('fetch', async (input: string | URL | Request) => {
-      posted.push(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url)
-      return new Response('{}', { status: 500 })
-    })
+    const posted = captureFetch(() => new Response('{}', { status: 500 }))
     const replayVia = async (taxiUrl: string) =>
-      completeTaxiReceiveCarrier({} as never, {
-        taxiUrl,
-        policy: { isMainnet: false, allowPrivate: true },
-        store,
-        chain: { getVtxos: async () => ({ vtxos: [] }), getVirtualTxs: async () => ({ txs: [] }) } as never,
-        pins: createCarrierPinLedger(),
-        coins: async () => [],
-        reserved: () => new Set(),
-        reserve: () => () => {},
-        wallet: {} as never,
-        identity: solver,
-        operatorUrl: 'http://arkd.invalid',
-        dustSats: 330n,
-        offerHex: () => '00',
-        proceedsAddress: new ArkAddress(SERVER_KEY, solverKey, 'tark').encode(),
-        solverKeys: [me],
-        serverKey: () => SERVER_KEY,
-        now: () => 1_000,
-        unanswered: ['row'],
-      })
-        .reconcile(await store.get('row'))
-        .catch((error: unknown) => error)
-    try {
-      for (const configured of ['https://taxi-b.example', 'https://taxi.example']) {
-        const failed = await replayVia(configured)
-        expect(failed).toBeInstanceOf(TaxiError)
-        expect(String(failed)).toContain('POST /v1/fills failed with HTTP 500')
-      }
-      expect(posted).toHaveLength(2)
-      expect(posted.filter((url) => url.startsWith('https://taxi.example/'))).toHaveLength(2)
-      // The attempt was bound to the Taxi the row named then, so a row naming another is not replayed.
-      await (store as unknown as { driver: { run: (text: string, params: unknown[]) => Promise<unknown> } }).driver.run(
-        'UPDATE asset_rfq_swap SET carrier_terms = ? WHERE id = ?',
-        [
-          JSON.stringify({
-            mode: 'recycle_receiver',
-            quote_id: 'q-1',
-            physical_sats: '330',
-            loan_sats: '330',
-            receipt_sats: '0',
-            service_fare_sats: '0',
-            priced_sats: '0',
-            expires_at: 1_600,
-            taxi_url: 'https://taxi-c.example',
-            taxi_key: 'cc'.repeat(32),
-          }),
-          'row',
-        ],
-      )
-      const refused = await replayVia('https://taxi.example')
-      expect(refused).toBeInstanceOf(CarrierReplayUnsentError)
-      expect(String(refused)).toContain('is bound to https://taxi.example, not https://taxi-c.example')
-      expect(posted).toHaveLength(2)
-    } finally {
-      vi.unstubAllGlobals()
-      await store.close()
+      carrierFor(store, { taxiUrl, unanswered: ['row'] })(await store.get('row')).catch((error: unknown) => error)
+    for (const configured of ['https://taxi-b.example', 'https://taxi.example']) {
+      const failed = await replayVia(configured)
+      expect(failed).toBeInstanceOf(TaxiError)
+      expect(String(failed)).toContain('POST /v1/fills failed with HTTP 500')
     }
+    expect(posted).toHaveLength(2)
+    expect(posted.filter((url) => url.startsWith('https://taxi.example/'))).toHaveLength(2)
+    // The attempt was bound to the Taxi the row named then, so a row naming another is not replayed.
+    await (store as unknown as { driver: { run: (text: string, params: unknown[]) => Promise<unknown> } }).driver.run(
+      'UPDATE asset_rfq_swap SET carrier_terms = ? WHERE id = ?',
+      [serializedCarrierTerms('https://taxi-c.example'), 'row'],
+    )
+    const refused = await replayVia('https://taxi.example')
+    expect(refused).toBeInstanceOf(CarrierReplayUnsentError)
+    expect(String(refused)).toContain('is bound to https://taxi.example, not https://taxi-c.example')
+    expect(posted).toHaveLength(2)
   })
 
   it('forgets the replay token of a settled row, also when it reads the attempt already settled', async () => {
     const { store, pins } = await submitted()
-    const graph = (await store.readCarrierAttempt('row'))!.binding!.graph as { ark_tx: string; checkpoints: string[] }
-    const finalTx = Transaction.fromPSBT(base64.decode(graph.ark_tx))
-    const checkpoint = Transaction.fromPSBT(base64.decode(graph.checkpoints[0]!))
+    const graph = await boundGraph(store)
+    const finalTx = txOf(graph.ark_tx)
+    const checkpoint = txOf(graph.checkpoints[0]!)
     const unanswered = new Set(['row'])
-    const getVtxos = vi.fn(async ({ outpoints }: { outpoints: { txid: string; vout: number }[] }) => ({
-      vtxos: outpoints.map((point) => (point.txid === '71'.repeat(32) ? { ...point, spentBy: checkpoint.id } : point)),
-    }))
-    const reconcile = createTaxiReceiveCarrierObserver({
-      store,
-      chain: {
-        getVtxos,
-        getVirtualTxs: async () => ({ txs: [base64.encode(checkpoint.toPSBT()), base64.encode(finalTx.toPSBT())] }),
-      },
+    const base = settlementChain(finalTx, checkpoint, null)
+    const getVtxos = vi.fn(base.getVtxos)
+    const reconcile = observerFor(store, {
+      chain: { getVtxos, getVirtualTxs: base.getVirtualTxs },
       pins,
-      cancel: async () => ({ status: 'pending' as const }),
       resubmit: async () => {},
       unanswered,
-    }).reconcile
+    })
     expect(await reconcile(await store.get('row'))).toEqual({ status: 'settled', txid: finalTx.id })
     expect(unanswered.size).toBe(0)
 
@@ -1298,14 +1097,13 @@ describe('the carrier fill settle', () => {
     expect(await reconcile(await store.get('row'))).toEqual({ status: 'settled', txid: finalTx.id })
     expect(unanswered.size).toBe(0)
     expect(getVtxos).toHaveBeenCalledTimes(reads)
-    await store.close()
   })
 
   it('raises the same read error again once a read in between has succeeded', async () => {
     const { store, pins } = await submitted()
     let down = true
-    const reconcile = createTaxiReceiveCarrierObserver({
-      store,
+    const reconcile = observerFor(store, {
+      pins,
       chain: {
         getVtxos: async () => {
           if (down) throw new Error('indexer unavailable')
@@ -1313,9 +1111,7 @@ describe('the carrier fill settle', () => {
         },
         getVirtualTxs: async () => ({ txs: [] }),
       },
-      pins,
-      cancel: async () => ({ status: 'pending' as const }),
-    }).reconcile
+    })
     const row = await store.get('row')
     await expect(reconcile(row)).rejects.toThrow('indexer unavailable')
     expect(await reconcile(row)).toEqual({ status: 'pending' })
@@ -1323,16 +1119,13 @@ describe('the carrier fill settle', () => {
     expect(await reconcile(row)).toEqual({ status: 'pending' })
     down = true
     await expect(reconcile(row)).rejects.toThrow('indexer unavailable')
-    await store.close()
   })
 
   it('keeps the replay available when the replay provably sent nothing', async () => {
     const { store, pins } = await submitted()
     const unanswered = new Set(['row'])
-    const chain = { getVtxos: async () => ({ vtxos: [] }), getVirtualTxs: async () => ({ txs: [] }) }
     const cancel = vi.fn(async () => ({ status: 'pending' as const }))
-    const observer = (resubmit: () => Promise<void>) =>
-      createTaxiReceiveCarrierObserver({ store, chain, pins, cancel, resubmit, unanswered }).reconcile
+    const observer = (resubmit: () => Promise<void>) => observerFor(store, { pins, cancel, resubmit, unanswered })
     const row = await store.get('row')
     await expect(
       observer(async () => {
@@ -1347,32 +1140,27 @@ describe('the carrier fill settle', () => {
     ).rejects.toThrow('may have landed')
     expect(unanswered.size).toBe(0)
     expect(cancel).not.toHaveBeenCalled()
-    await store.close()
   })
 
   it('raises a contradiction even after a transient read error was raised for the row', async () => {
     const { store } = await submitted()
-    const graph = (await store.readCarrierAttempt('row'))!.binding!.graph as { checkpoints: string[] }
-    const forged = Transaction.fromPSBT(base64.decode(graph.checkpoints[0]!))
+    const graph = await boundGraph(store)
+    const forged = txOf(graph.checkpoints[0]!)
     forged.updateInput(0, { witnessUtxo: { ...forged.getInput(0).witnessUtxo!, amount: 1n } }, true)
     let down = true
-    const reconcile = createTaxiReceiveCarrierObserver({
-      store,
+    const reconcile = observerFor(store, {
       chain: {
         getVtxos: async () => {
           if (down) throw new Error('indexer unavailable')
-          return { vtxos: [{ txid: '71'.repeat(32), vout: 0, spentBy: forged.id }] }
+          return { vtxos: [{ txid: DEPOSIT_TXID, vout: 0, spentBy: forged.id }] }
         },
         getVirtualTxs: async () => ({ txs: [base64.encode(forged.toPSBT())] }),
       },
-      pins: createCarrierPinLedger(),
-      cancel: async () => ({ status: 'pending' as const }),
-    }).reconcile
+    })
     const row = await store.get('row')
     await expect(reconcile(row)).rejects.toThrow('indexer unavailable')
     down = false
     await expect(reconcile(row)).rejects.toThrow('input 0 prevout value')
     expect(await reconcile(row)).toEqual({ status: 'pending' })
-    await store.close()
   })
 })

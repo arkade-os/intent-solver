@@ -2006,7 +2006,8 @@ build `arkade-taxi:regtest` from its `taxiRef`; start arkade-regtest at its
 `packages/solver-app/dist/config.js` and the test spawns
 `packages/solver-app/dist/cli.js`; then mint with
 `scripts/regtest-mint-asset.mjs 1000000 ARFQ`, then `scripts/regtest-settle.mjs`.
-Then run `pnpm test:e2e assetRfqTaxi`.
+Then run `pnpm test:e2e assetRfqTaxi`. Use a fresh regtest profile. Its free
+wildcard fare allows receiver recycling. The test leaves existing Taxi policies untouched.
 `TAXI_URL` and `TAXI_ADMIN_URL` default to `http://localhost:8080` and `:8081`.
 
 `pnpm test` is `vitest run --exclude test/e2e`, so the unit suite is unaffected
@@ -2020,7 +2021,7 @@ just brought a stack up.
 
 **One job per GROUP**, listed in `.github/e2e-groups.json`. A group is the set of
 corridors that can share one stack configuration, and the splits are forced by
-that stack rather than chosen for speed: only the `asset` group mints an asset,
+that stack rather than chosen for speed: the `asset` and `taxi` groups mint assets,
 because an asset coin changes what every later sats-only selection can spend.
 The Lightning and onchain legs use the `lightning` profile to fund `lnd-peer` and open its channel.
 `test/ci/e2eGroups.test.ts` — inside the unit suite, which IS a merge gate —
