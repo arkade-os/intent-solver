@@ -539,6 +539,47 @@ describe('overrides travel in the same two passes', () => {
     await adminStore.close()
   })
 
+  it('replaces a shared feed with two directional feeds through Apply', async () => {
+    const { app, adminStore, fetchPrice } = await build()
+    await put(app, body({ servesOffer: true }))
+    fetchPrice.mockClear()
+    const feeds = {
+      feedUrl: '',
+      sellBaseFeedUrl: 'https://feed.test/sell',
+      sellBasePricePath: '/sell',
+      buyBaseFeedUrl: 'https://feed.test/buy',
+      buyBasePricePath: '/buy',
+    }
+    const seen = await answered(await apply(app, { markets: [body({ servesOffer: true, ...feeds })] }))
+    expect(seen.applied).toEqual([KEY])
+    expect(seen.unapplied).toEqual([])
+    expect(await adminStore.getMarket(KEY)).toMatchObject(feeds)
+    expect(fetchPrice.mock.calls).toEqual([
+      ['https://feed.test/sell', '/sell'],
+      ['https://feed.test/buy', '/buy'],
+    ])
+    await adminStore.close()
+  })
+
+  it('applies a one-way RFQ market with a feed for the open direction alone', async () => {
+    const { app, adminStore, fetchPrice } = await build()
+    const sellBaseFeedUrl = 'https://feed.test/sell'
+    const market = body({
+      feedUrl: '',
+      sellBaseFeedUrl,
+      sellBasePricePath: '/sell',
+      sellBase: { min: '1000000', max: '630000000' },
+      buyBase: { min: '1000', max: '100000000' },
+      rfqBuyBase: false,
+    })
+    const seen = await answered(await apply(app, { markets: [market] }))
+    expect(seen.applied).toEqual([KEY])
+    expect(seen.unapplied).toEqual([])
+    expect(await adminStore.getMarket(KEY)).toMatchObject({ feedUrl: '', sellBaseFeedUrl, rfqBuyBase: false })
+    expect(fetchPrice.mock.calls).toEqual([[sellBaseFeedUrl, '/sell']])
+    await adminStore.close()
+  })
+
   it.each(['omitted', 'resent'])('pauses a private feed with directional fields %s', async (mode) => {
     const { app, adminStore, fetchPrice } = await build()
     const privateFeed = {

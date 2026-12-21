@@ -1716,10 +1716,15 @@ otherwise unpublishable feed omits that row. In `auto` mode, the solver
 withdraws the relay card when nothing remains publishable. In `manual` mode,
 click **Post now** to rebuild the card and submit the withdrawal.
 
-The card treats unrecognized query parameters as potential credentials. For a
-public feed that uses them, check **Custom query parameters are public** below
-its URL in the market editor. The declaration applies to the URL saved with the
-market. Changing it clears the checkbox.
+The market editor shows minimum and maximum payouts in the asset the client
+receives for each direction. **Show directional feeds** reveals that direction's
+URL and JSON path. Leave the shared feed blank when each served direction has
+its own URL. A directional JSON path without its own URL uses the shared URL.
+
+Public selectors such as `symbol` and numeric `price`, `bid`, or `ask` values
+are publishable by default. The card treats other unrecognized query parameters
+as potential credentials. To declare an exact URL with those parameters public,
+set its public flag in the JSON configuration.
 
 ```json
 {
@@ -1742,11 +1747,11 @@ the full solver-registry card for clients that read that copy.
 A feed that relies on a DNS alias resolving to a private address now fails the
 guarded price read. Check those feeds before upgrading.
 
-Before rolling back, check that the shared `feedUrl` and `pricePath` produce
-the intended trading terms for both directions with the configured fees. Pause
+Before rolling back, set a valid shared `feedUrl` and `pricePath` on every
+market. Older binaries need them even for paused markets. Check that the shared
+feed and configured fees produce the intended terms for both directions. Pause
 any market whose shared feed cannot reproduce those terms. Use a config that
-v0.8.0 accepts by removing the directional feed fields and public flags. Older
-binaries price both directions from the shared feed.
+v0.8.0 accepts by removing the directional feed fields and public flags.
 Rolling forward reactivates the overrides on disk. A public declaration applies
 only if its saved URL matches the current feed URL.
 

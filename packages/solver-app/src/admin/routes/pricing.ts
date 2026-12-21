@@ -8,6 +8,7 @@ import { isCorridor, payoutSatsFor } from '@arkade-os/solver-core/core/corridorP
 import {
   assetMarketFeedFor,
   assetMarketKey,
+  pricesAssetMarketDirection,
   validateFeed,
   type AssetMarketConfig,
 } from '@arkade-os/solver-core/core/assetMarketConfig.js'
@@ -249,6 +250,13 @@ const feedFor = async (
   readDraft: boolean,
 ) => {
   const target = assetMarketFeedFor(market, direction)
+  if (target.feedUrl === '') {
+    return unresolved(
+      pricesAssetMarketDirection(market, direction)
+        ? 'set a price feed for this direction'
+        : 'this direction is closed',
+    )
+  }
   const previous = saved === null ? null : assetMarketFeedFor(saved, direction)
   const savedFeed = previous !== null && previous.feedUrl === target.feedUrl && previous.pricePath === target.pricePath
   if (!savedFeed && !readDraft) return unresolved('save this market, or read its feed, to price against it')

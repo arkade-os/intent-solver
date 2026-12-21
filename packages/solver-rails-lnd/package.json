@@ -1,6 +1,6 @@
 {
   "name": "@arkade-os/solver-rails-lnd",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "Part of the Arkade intent-solver: rails-lnd primitives.",
   "license": "MIT",
   "repository": {

@@ -59,15 +59,7 @@ const consoleForm = () => {
 const SERVER_DERIVED = ['marketKey', 'createdAt', 'updatedAt', 'serving', 'gaps', 'rfqDirections']
 const editable = (row: Record<string, unknown>) =>
   Object.fromEntries(Object.entries(row).filter(([key]) => !SERVER_DERIVED.includes(key)))
-const CONSOLE_FEED_FIELDS = [
-  'feedPublic',
-  'buyBaseFeedUrl',
-  'buyBaseFeedPublic',
-  'buyBasePricePath',
-  'sellBaseFeedUrl',
-  'sellBaseFeedPublic',
-  'sellBasePricePath',
-]
+const CONSOLE_FEED_FIELDS = ['buyBaseFeedUrl', 'buyBasePricePath', 'sellBaseFeedUrl', 'sellBasePricePath']
 const consoleKeys = (row: Record<string, unknown>) =>
   [...new Set([...Object.keys(editable(row)), ...CONSOLE_FEED_FIELDS])].sort()
 
@@ -398,6 +390,24 @@ describe('the feed probe', () => {
     await adminStore.close()
   })
 
+  it('requires a feed only for the open side of a one-way market', async () => {
+    const { app, adminStore, fetchPrice } = await build()
+    const market = body({
+      ...SERVING,
+      feedUrl: '',
+      sellBaseFeedUrl: 'https://feed.test/sell',
+      sellBasePricePath: '/sell',
+      buyBase: { min: '0', max: '0' },
+    })
+    expect((await put(app, market)).ok).toBe(true)
+    expect(fetchPrice.mock.calls).toEqual([['https://feed.test/sell', '/sell']])
+    const reopened = await put(app, { ...market, buyBase: { min: '1000', max: '1000000' } })
+    expect(reopened.status).toBe(400)
+    expect(await reopened.json()).toMatchObject({ message: expect.stringContaining('buyBaseFeedUrl') })
+    expect(await adminStore.getMarket(KEY)).toMatchObject({ feedUrl: '', buyBase: { min: 0n, max: 0n } })
+    await adminStore.close()
+  })
+
   it('preserves stored directional overrides when an older console omits the fields', async () => {
     const { app, adminStore } = await build()
     const directional = {
@@ -417,17 +427,15 @@ describe('the feed probe', () => {
     const feedUrl = 'https://feed.test/price?venue=retail'
     const replacement = 'https://feed.test/price?venue=wholesale'
     expect((await put(app, body({ feedUrl, feedPublic: true }))).status).toBe(200)
-    expect((await put(app, body({ feedUrl, feeBps: 35 }))).status).toBe(200)
-    const saved = (await list(app)).markets[0]!
-    expect(saved).toMatchObject({ feedUrl, feedPublic: true, feeBps: 35 })
-
     const { draftFrom, marketBody } = consoleForm()
-    const draft = draftFrom(saved)
-    expect(marketBody(draft).feedPublic).toBe(true)
-    draft.feedUrl = replacement
-    expect(marketBody(draft).feedPublic).toBe(false)
+    const draft = draftFrom((await list(app)).markets[0]!)
+    draft.feeBps = '35'
+    expect(marketBody(draft)).not.toHaveProperty('feedPublic')
+    expect((await put(app, marketBody(draft))).status).toBe(200)
+    expect(await adminStore.getMarket(KEY)).toMatchObject({ feedUrl, feedPublic: true, feeBps: 35 })
 
-    expect((await put(app, body({ feedUrl: replacement }))).status).toBe(200)
+    draft.feedUrl = replacement
+    expect((await put(app, marketBody(draft))).status).toBe(200)
     const updated = await adminStore.getMarket(KEY)
     expect(updated?.feedUrl).toBe(replacement)
     expect(updated).not.toHaveProperty('feedPublic')

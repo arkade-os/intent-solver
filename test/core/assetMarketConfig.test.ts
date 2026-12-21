@@ -382,6 +382,14 @@ describe('directional feeds', () => {
     expect(feedCredential('https://api.binance.com/api/v3/ticker/price?symbol=BTCUSDT')).toBe(false)
     expect(feedCredential('https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=usd')).toBe(false)
   })
+
+  it('accepts a numeric price selector while checking other query parameters for credentials', () => {
+    const feed = 'https://feed.example/p?price=99000.00'
+    expect(feedCredential(feed)).toBe(false)
+    expect(feedCredential('https://feed.example/p?price=fixture-credential')).toBe(true)
+    expect(feedCredential(`${feed}&api_key=fixture-credential`)).toBe(true)
+    expect(feedCredential(`${feed}#fixture-fragment`)).toBe(true)
+  })
 })
 
 describe('payout bounds', () => {

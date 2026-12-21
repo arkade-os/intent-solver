@@ -166,6 +166,44 @@ describe('POST /api/pricing/preview — asset markets', () => {
     await adminStore.close()
   })
 
+  it('previews and saves two directional feeds without a shared URL', async () => {
+    const { app, adminStore, fetchPrice } = await build()
+    fetchPrice.mockImplementation(async (url: string) => priceFrom(url.endsWith('/sell') ? '99000' : '101000'))
+    const market = marketBody({
+      feedUrl: '',
+      sellBaseFeedUrl: 'https://feed.test/sell',
+      sellBasePricePath: '/sell',
+      buyBaseFeedUrl: 'https://feed.test/buy',
+      buyBasePricePath: '/buy',
+    })
+    const draft = await preview(app, { target: 'market', market, direction: 'sell_base', readDraftFeed: true })
+    expect(draft.body.invalid).toEqual([])
+    expect(draft.body.feed).toMatchObject({ state: 'resolved', mantissa: '99000' })
+
+    expect((await save(app, market)).ok).toBe(true)
+    const saved = await preview(app, { target: 'market', market, direction: 'buy_base' })
+    expect(saved.body.invalid).toEqual([])
+    expect(saved.body.feed).toMatchObject({ state: 'resolved', mantissa: '101000' })
+    await adminStore.close()
+  })
+
+  it('reports a closed direction without trying to read an empty feed', async () => {
+    const { app, adminStore, fetchPrice } = await build()
+    const market = marketBody({
+      feedUrl: '',
+      sellBaseFeedUrl: 'https://feed.test/sell',
+      sellBasePricePath: '/sell',
+      rfqBuyBase: false,
+    })
+    expect((await save(app, market)).ok).toBe(true)
+    fetchPrice.mockClear()
+    const { body } = await preview(app, { target: 'market', market, direction: 'buy_base', readDraftFeed: true })
+    expect(body.invalid).toEqual([])
+    expect(body.feed).toEqual({ state: 'unresolved', reason: 'this direction is closed' })
+    expect(fetchPrice).not.toHaveBeenCalled()
+    await adminStore.close()
+  })
+
   it('previews stored directional feeds when an older client omits them', async () => {
     const { app, adminStore, fetchPrice } = await build()
     fetchPrice.mockImplementation(async (url: string) => priceFrom(url.endsWith('/sell') ? '101000' : '99000'))
