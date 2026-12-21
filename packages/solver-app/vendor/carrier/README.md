@@ -10,7 +10,7 @@ own SDK and signs it through the solver's identity, so a second copy would hand 
 
 | Archive                                   | Source                                                           | sha256                                                             | sha512 (lockfile `integrity`)                                                                     |
 | ----------------------------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------- |
-| `arkade-taxi-client-0.0.0-f9c78cbf.tgz`   | ArkLabsHQ/arkade-taxi `f9c78cbfcde46c09bee0e63d3c79fdaf75d40f30` | `1483fbd79f77c9268ec084094f1dcb05015e8079454994f23d74a6e0aed5d61c` | `sha512-mHQea+3jZG3cxoKQtaQ+Nii92yfNZsi10OiUJrB2/R2B/erEqnBBsFlBdeJnRW/Dpcw3BeO93I+NK652ZK8qFQ==` |
+| `arkade-taxi-client-0.0.0-def9ce44.tgz`   | ArkLabsHQ/arkade-taxi `def9ce4487b5e30d6a4c524e0b43eeb0a979a352` | `c9bc27fab69d0a00053310a063b51adf0c9583b96dbaea6ae52f69cafc91b762` | `sha512-EwJxV5j5Jn5K03tscaV6clMRjMdG3Xh+BnhqkAgo8nyM+QerES10RI46k1OS1BW405qdQFA/TezPFiInHq14Jw==` |
 | `arkade-taxi-covenant-0.0.0-1476025c.tgz` | ArkLabsHQ/arkade-taxi `1476025ce9ef907d156da494159548ef86fe11f5` | `852a4a0366421c48d0d463ea2e2ecceccc83d6216dc3b7da2d0c7721b768fc30` | `sha512-JrJJRjSMVz/9Iji6IJU/TmxWu/xW4nnQm3igovnMGWsGzFn7q/JuA7Bfk7H7QgqYuSjwrowXg8/bv3QmjYsgJw==` |
 | `arkade-taxi-protocol-0.0.0-1476025c.tgz` | ArkLabsHQ/arkade-taxi `1476025ce9ef907d156da494159548ef86fe11f5` | `66fb4b5c0e56a76471740d03a1de9029150663321c9293d9720a6ad0506eb341` | `sha512-xVUK6x0LHyYnU3ftmCwR2adIyMvMUmOzi8db4vY/GVdunenooYIo1Rdf5+tsmoxHMNW3wT6/a8rLK0QLFurQEw==` |
 
@@ -34,7 +34,7 @@ set -euo pipefail
 mkdir out
 for p in client covenant protocol; do
   ref=1476025ce9ef907d156da494159548ef86fe11f5
-  if [ "$p" = client ]; then ref=f9c78cbfcde46c09bee0e63d3c79fdaf75d40f30; fi
+  if [ "$p" = client ]; then ref=def9ce4487b5e30d6a4c524e0b43eeb0a979a352; fi
   git archive --format=tar "$ref" |
   docker run --rm -i -e p="$p" -v "$PWD/out:/out" node:24.22.2-bookworm bash -euo pipefail -c '
     mkdir /src && cd /src && tar -x && corepack enable

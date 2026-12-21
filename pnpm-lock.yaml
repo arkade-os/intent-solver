@@ -5,7 +5,7 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
-  '@arkade-taxi/client': file:packages/solver-app/vendor/carrier/arkade-taxi-client-0.0.0-f9c78cbf.tgz
+  '@arkade-taxi/client': file:packages/solver-app/vendor/carrier/arkade-taxi-client-0.0.0-def9ce44.tgz
   '@arkade-taxi/covenant': file:packages/solver-app/vendor/carrier/arkade-taxi-covenant-0.0.0-1476025c.tgz
   '@arkade-taxi/protocol': file:packages/solver-app/vendor/carrier/arkade-taxi-protocol-0.0.0-1476025c.tgz
 
@@ -50,8 +50,8 @@ importers:
         specifier: workspace:*
         version: link:packages/solver-transport
       '@arkade-taxi/client':
-        specifier: file:packages/solver-app/vendor/carrier/arkade-taxi-client-0.0.0-f9c78cbf.tgz
-        version: file:packages/solver-app/vendor/carrier/arkade-taxi-client-0.0.0-f9c78cbf.tgz
+        specifier: file:packages/solver-app/vendor/carrier/arkade-taxi-client-0.0.0-def9ce44.tgz
+        version: file:packages/solver-app/vendor/carrier/arkade-taxi-client-0.0.0-def9ce44.tgz
       '@hono/node-server':
         specifier: ^2.1.0
         version: 2.1.0(hono@4.13.0)
@@ -165,8 +165,8 @@ importers:
         specifier: 0.1.23
         version: 0.1.23(typescript@5.9.3)
       '@arkade-taxi/client':
-        specifier: file:vendor/carrier/arkade-taxi-client-0.0.0-f9c78cbf.tgz
-        version: file:packages/solver-app/vendor/carrier/arkade-taxi-client-0.0.0-f9c78cbf.tgz
+        specifier: file:vendor/carrier/arkade-taxi-client-0.0.0-def9ce44.tgz
+        version: file:packages/solver-app/vendor/carrier/arkade-taxi-client-0.0.0-def9ce44.tgz
       '@hono/node-server':
         specifier: ^2.1.0
         version: 2.1.0(hono@4.13.0)
@@ -460,8 +460,8 @@ packages:
     resolution: {integrity: sha512-kkeP0neXUacHl6eoqFz4ezAJisXA2xlTvqQi8G7sabPirq2mtQxSo7bRq+rQNHSI3ckX+kH3KVHEQw4LM19EhA==}
     engines: {node: '>=22.13.0'}
 
-  '@arkade-taxi/client@file:packages/solver-app/vendor/carrier/arkade-taxi-client-0.0.0-f9c78cbf.tgz':
-    resolution: {integrity: sha512-mHQea+3jZG3cxoKQtaQ+Nii92yfNZsi10OiUJrB2/R2B/erEqnBBsFlBdeJnRW/Dpcw3BeO93I+NK652ZK8qFQ==, tarball: file:packages/solver-app/vendor/carrier/arkade-taxi-client-0.0.0-f9c78cbf.tgz}
+  '@arkade-taxi/client@file:packages/solver-app/vendor/carrier/arkade-taxi-client-0.0.0-def9ce44.tgz':
+    resolution: {integrity: sha512-EwJxV5j5Jn5K03tscaV6clMRjMdG3Xh+BnhqkAgo8nyM+QerES10RI46k1OS1BW405qdQFA/TezPFiInHq14Jw==, tarball: file:packages/solver-app/vendor/carrier/arkade-taxi-client-0.0.0-def9ce44.tgz}
     version: 0.0.0
 
   '@arkade-taxi/covenant@file:packages/solver-app/vendor/carrier/arkade-taxi-covenant-0.0.0-1476025c.tgz':
@@ -1797,7 +1797,7 @@ snapshots:
       - typescript
       - utf-8-validate
 
-  '@arkade-taxi/client@file:packages/solver-app/vendor/carrier/arkade-taxi-client-0.0.0-f9c78cbf.tgz':
+  '@arkade-taxi/client@file:packages/solver-app/vendor/carrier/arkade-taxi-client-0.0.0-def9ce44.tgz':
     dependencies:
       '@arkade-os/sdk': 0.5.21
       '@arkade-taxi/covenant': file:packages/solver-app/vendor/carrier/arkade-taxi-covenant-0.0.0-1476025c.tgz
