@@ -110,6 +110,26 @@ const source = () => ({
 })
 
 describe('public price previews', () => {
+  it('reads the directional feed for each asset direction', async () => {
+    const services = source()
+    services.assetRfqMarkets = [
+      {
+        ...services.assetRfqMarkets[0]!,
+        sellBaseFeedUrl: 'https://prices.example/sell',
+        sellBasePricePath: '/sell',
+        buyBaseFeedUrl: 'https://prices.example/buy',
+        buyBasePricePath: '/buy',
+      } as unknown as (typeof services.assetRfqMarkets)[number],
+    ]
+    const fetchPrice = vi.fn(async () => ({ mantissa: 5n, scale: 1 }))
+    const preview = openRfqPreview(services as unknown as Services, { fetchPrice })
+    const assetLeg = `arkade:bitcoin/asset:${asset}`
+    expect(await preview(open(`${btc}->${assetLeg}`, '100000000'))).toBeDefined()
+    expect(fetchPrice).toHaveBeenLastCalledWith('https://prices.example/buy', '/buy')
+    expect(await preview(open(`${assetLeg}->${btc}`, '1000000000000000000'))).toBeDefined()
+    expect(fetchPrice).toHaveBeenLastCalledWith('https://prices.example/sell', '/sell')
+  })
+
   it('bids in both directions of a two-asset market only with nonce RFQs enabled', async () => {
     const other = 'cd'.repeat(34)
     const services = source()
@@ -644,13 +664,24 @@ describe('EVM card discovery', () => {
   it('keeps the published card on v0 and includes EVM only in the requested inline variant', async () => {
     const base = source()
     const providerPubkey = bytesToHex(schnorr.getPublicKey(new Uint8Array(32).fill(1)))
+    const priceFeed = 'https://prices.example/btc?venue=retail'
     const services = {
       ...base,
       providerPubkey,
       assetMarkets: [],
       liveOfferMarkets: [],
       assetRfqMarkets: [],
-      config: { ...base.config, solverName: 'evm-solver', relayUrl: 'wss://relay.example', cardRelays: [] },
+      config: {
+        ...base.config,
+        solverName: 'evm-solver',
+        relayUrl: 'wss://relay.example',
+        cardRelays: [],
+        evmMarkets: base.config.evmMarkets.map((market) => ({
+          ...market,
+          priceFeed: priceFeed.replace('https:', 'HTTPS:'),
+          priceFeedPublic: true,
+        })),
+      },
       bootPolicy: {
         ...base.bootPolicy,
         corridorEnabled: { 'arkade:BTC->lightning:BTC': true, 'lightning:BTC->arkade:BTC': true },
@@ -670,6 +701,7 @@ describe('EVM card discovery', () => {
     expect(openRfqPairs(published)).toEqual([`${btc}->bolt11:bitcoin/slip44:0`, `bolt11:bitcoin/slip44:0->${btc}`])
     expect(inline.version).toBe(1)
     expect(inline.markets).toHaveLength(2)
+    expect(inline.markets).toContainEqual(expect.objectContaining({ price_feed: priceFeed }))
     expect(cardErrors(inline, 'bitcoin')).toEqual([])
     expect(openRfqPairs(inline)).toEqual([
       `${btc}->bolt11:bitcoin/slip44:0`,
@@ -688,7 +720,7 @@ describe('EVM card discovery', () => {
     'omits EVM card markets whose feed URL contains a %s credential',
     (parameter) => {
       const priceFeed = `https://prices.example/btc?${parameter}=secret`
-      const market = { ...evm, priceFeed }
+      const market = { ...evm, priceFeed, priceFeedPublic: true }
       const result = publishableEvmMarkets([market], 'bitcoin')
       expect(result.publishable).toEqual([])
       expect(result.omitted.length).toBeGreaterThan(0)

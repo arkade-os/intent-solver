@@ -174,11 +174,11 @@ export const resolvePrice = (body: unknown, pointer: string): Price => {
  *
  * An empty pointer is allowed and means "derive it" - see {@link defaultPricePath}.
  */
-export const validatePricePath = (pointer: string): void => {
+export const validatePricePath = (pointer: string, label = 'price_path'): void => {
   if (pointer === '') return
-  if (!pointer.startsWith('/')) throw new Error('price_path must be a JSON pointer starting with "/"')
+  if (!pointer.startsWith('/')) throw new Error(`${label} must be a JSON pointer starting with "/"`)
   if (pointer.replaceAll('~0', '').replaceAll('~1', '').includes('~')) {
-    throw new Error('price_path: "~" must be escaped as "~0" or "~1"')
+    throw new Error(`${label}: "~" must be escaped as "~0" or "~1"`)
   }
 }
 

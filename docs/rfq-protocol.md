@@ -1875,9 +1875,10 @@ than a missing feature.
 the enabled RFQ directions when the nonce contract version is available and
 `relay.url` identifies the relay that receives directed requests.
 Open RFQs use those directions for indicative bids. A client selects a solver
-and negotiates the binding quote via directed RFQ. A client that knows the
-solver's key, a relay and the pair can also send a directed RFQ when the
-market's feed cannot be represented in the card schema.
+and negotiates the binding quote via directed RFQ. When both open directions
+use different feeds, the card carries two complementary one-sided market rows
+for the same pair, one per direction and feed, using the existing `price_feed`
+field. The card version stays at 0 (or 1 when a market uses an EVM corridor).
 
 ## 8. Lifecycle
 

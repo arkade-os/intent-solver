@@ -267,6 +267,20 @@ describe('exportDocument', () => {
       assets: { 'TOKEN@base': { kind: 'erc20', address, decimals: 6, priceFeed: '<ASSETS_TOKEN_BASE_PRICE_FEED>' } },
     })
   })
+
+  it('preserves a public ERC-20 feed declaration through loading and export', () => {
+    const feed = { priceFeed: 'HTTPS://feed.example/p?venue=retail', priceFeedPublic: true, pricePath: '/p' }
+    const doc = {
+      ...base(),
+      rails: { ...base().rails, evm: { base: evmChain('https://rpc.example/', '7'.repeat(64)) } },
+      assets: {
+        'USDC@base': { kind: 'erc20', chain: 'base', address: `0x${'3'.repeat(40)}`, decimals: 6, ...feed },
+      },
+    }
+    const config = load(doc)
+    expect(config.evmMarkets[0]).toMatchObject(feed)
+    expect(documentOf(config, {})).toMatchObject({ assets: { 'USDC@base': feed } })
+  })
 })
 
 const ASSET = `${'ab'.repeat(32)}0000`
@@ -321,6 +335,8 @@ describe('markets in the export', () => {
       'https://feed.example/price?apikey=secret-feed-key',
       'https://feed.example/price?access_key=secret-feed-key',
       'https://feed.example/price?api-key=secret-feed-key',
+      'https://feed.example/price?opaque=secret-feed-key',
+      'https://feed.example/v1/secret-path-token/price',
       'https://:secret-feed-key@feed.example/price',
     ]) {
       expect(feedOf(feed)).toBe('<MARKETS_0_FEED_URL>')
@@ -328,6 +344,57 @@ describe('markets in the export', () => {
     expect(feedOf('https://feed.example/price?ids=bitcoin&vs=brl')).toBe(
       'https://feed.example/price?ids=bitcoin&vs=brl',
     )
+  })
+
+  it('writes directional feeds, redacting credentials in either URL', () => {
+    const market = brlt({
+      sellBaseFeedUrl: 'https://feed.example/sell?apikey=secret-sell-key',
+      sellBasePricePath: '/sell',
+      buyBaseFeedUrl: 'https://feed.example/buy?ids=bitcoin&vs=brl',
+      buyBasePricePath: '/buy',
+    })
+    expect(load({ ...base(), markets: [assetMarketJson(market)] }).documentMarkets![0]).toMatchObject({
+      sellBaseFeedUrl: market.sellBaseFeedUrl,
+      sellBasePricePath: '/sell',
+      buyBaseFeedUrl: market.buyBaseFeedUrl,
+      buyBasePricePath: '/buy',
+    })
+    const { document } = exportDocument(load(base()), {}, [market])
+    expect((document as { markets: unknown[] }).markets).toEqual([
+      {
+        ...assetMarketJson(market),
+        sellBaseFeedUrl: '<MARKETS_0_SELL_BASE_FEED_URL>',
+      },
+    ])
+  })
+
+  it('round-trips an exact declared public feed URL and redacts a different one', () => {
+    const feedUrl = 'https://feed.example/price?venue=retail,spot&format=json'
+    const config = load(base())
+    const market = brlt({
+      feedUrl,
+      feedPublic: true,
+      pricePath: '/p',
+      buyBaseFeedUrl: 'https://feed.example/price?venue=other&format=json',
+      buyBasePricePath: '/p',
+    })
+    const exported = documentOf(config, {}, [market])
+    expect(exported).toMatchObject({
+      markets: [{ feedUrl, feedPublic: true, buyBaseFeedUrl: '<MARKETS_0_BUY_BASE_FEED_URL>' }],
+    })
+    const { document } = exportDocument(config, {}, [brlt({ feedUrl, feedPublic: true, pricePath: '/p' })])
+    expect(load(withMnemonic(document)).documentMarkets?.[0]).toMatchObject({ feedUrl, feedPublic: true })
+  })
+
+  it('refuses to declare a credential-bearing feed public without echoing its value', () => {
+    const secret = 'fixture-only-credential'
+    const loadPublic = () =>
+      load({
+        ...base(),
+        markets: [assetMarketJson(brlt({ feedUrl: `https://feed.example/p?api_key=${secret}`, feedPublic: true }))],
+      })
+    expect(loadPublic).toThrow(/markets\[0\]: feedPublic/)
+    expect(loadPublic).not.toThrow(secret)
   })
 
   it.each([
@@ -341,14 +408,48 @@ describe('markets in the export', () => {
     expect(JSON.stringify(consoleOnly)).not.toContain('omit-key')
   })
 
+  it('leaves out a market with a bad directional feed without quoting its credential', () => {
+    const { consoleOnly } = exportDocument(load(base()), {}, [
+      brlt({
+        sellBaseFeedUrl: 'https://feed.example:port/x?apikey=secret-omit-key',
+        sellBasePricePath: '/sell',
+      }),
+    ])
+    expect(consoleOnly[0]?.reason).toContain('<feed URL>')
+    expect(JSON.stringify(consoleOnly)).not.toContain('omit-key')
+  })
+
   it.each([
     'https://feed.example:port/price?apikey=secret-load-key',
     'https://feed.example:port/price?apikey=secret"load-key',
     'https://feed.example:port/price?apikey=secret\\load-key',
+    'https://feed .example/v1/secret-path-load-key/price',
   ])('refuses a document market without quoting a credential its feed carries: %s', (feedUrl) => {
     const refusal = (() => {
       try {
         load({ ...base(), markets: [{ ...assetMarketJson(brlt()), feedUrl }] })
+      } catch (error) {
+        return String(error)
+      }
+      return 'loaded'
+    })()
+    expect(refusal).toMatch(/markets\[0\]: .*<feed URL>/)
+    expect(refusal).not.toContain('load-key')
+  })
+
+  it('refuses a document market without quoting a credential in a directional feed', () => {
+    const refusal = (() => {
+      try {
+        load({
+          ...base(),
+          markets: [
+            {
+              ...assetMarketJson(brlt()),
+              buyBaseFeedUrl: 'https://feed .example/v1/secret-path-load-key/price',
+              buyBasePricePath: '/buy',
+            },
+          ],
+        })
       } catch (error) {
         return String(error)
       }

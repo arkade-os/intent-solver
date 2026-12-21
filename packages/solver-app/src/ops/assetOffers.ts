@@ -33,6 +33,7 @@ import {
   type OfferFillPolicy,
   type OfferFillRefusal,
 } from '@arkade-os/solver-core/core/assetOffer.js'
+import { assetMarketFeedFor } from '@arkade-os/solver-core/core/assetMarketConfig.js'
 import {
   offerDirectionOn,
   offerWithinTolerance,
@@ -81,6 +82,10 @@ export interface AssetMarketPricing {
   readonly quoteDecimals: number
   readonly feedUrl: string
   readonly pricePath: string
+  readonly sellBaseFeedUrl?: string
+  readonly sellBasePricePath?: string
+  readonly buyBaseFeedUrl?: string
+  readonly buyBasePricePath?: string
   /** Deviation from the feed this solver accepts. 10 bps matches the reference default. */
   readonly toleranceBps: number
   /** The solver's margin, folded against the maker. */
@@ -298,7 +303,8 @@ export class AssetOfferService {
     const { market, direction } = match
 
     try {
-      const feed = await this.deps.fetchPrice(market.feedUrl, market.pricePath)
+      const marketFeed = assetMarketFeedFor(market, direction)
+      const feed = await this.deps.fetchPrice(marketFeed.feedUrl, marketFeed.pricePath)
       // An asset on BOTH legs: the maker fronts one, we deliver one, they cancel.
       const fronted = input.offerAssetId !== null
       const delivered = input.wantAssetId !== null

@@ -7,7 +7,7 @@ import {
   assetMarketFrom,
   assetMarketKey,
   validateAssetMarket,
-  withoutFeedCredential,
+  withoutMarketFeedCredentials,
   type AssetMarketBody,
   type AssetMarketConfig,
 } from '@arkade-os/solver-core/core/assetMarketConfig.js'
@@ -162,9 +162,14 @@ const marketsOf = (entries: readonly unknown[]): AssetMarketConfig[] => {
       if (market.symbol !== null) symbols.add(market.symbol)
       return market
     } catch (error) {
-      const feed = (entry as AssetMarketBody).feedUrl
+      const body = entry as AssetMarketBody
       throw new Error(
-        `markets[${index}]: ${withoutFeedCredential(messageOf(error), typeof feed === 'string' ? feed.trim() : '')}`,
+        `markets[${index}]: ${withoutMarketFeedCredentials(messageOf(error), {
+          feedUrl: typeof body.feedUrl === 'string' ? body.feedUrl : '',
+          pricePath: '',
+          sellBaseFeedUrl: typeof body.sellBaseFeedUrl === 'string' ? body.sellBaseFeedUrl : undefined,
+          buyBaseFeedUrl: typeof body.buyBaseFeedUrl === 'string' ? body.buyBaseFeedUrl : undefined,
+        })}`,
       )
     }
   })
