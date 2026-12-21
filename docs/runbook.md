@@ -1732,7 +1732,10 @@ market. Changing it clears the checkbox.
 In a config-seeded market, `feedPublic` declares the shared URL. Use
 `sellBaseFeedPublic` or `buyBaseFeedPublic` with its corresponding directional
 URL. A path-only override uses the shared URL's declaration. For an ERC-20 feed
-set `priceFeedPublic` on the asset. Recognized credentials are rejected.
+set `priceFeedPublic` on the asset. A public declaration permits custom query
+names only. If a path segment resembles a credential, the diagnostic counts
+nonempty segments from one and omits the value. Use a public endpoint without
+that segment, even if the value is a resource ID.
 After a market change, verify the relay listing separately. Update or remove
 the full solver-registry card for clients that read that copy.
 

@@ -369,6 +369,20 @@ const rawQueryPairs = (feedUrl: string): Array<[string, string]> => {
     })
 }
 
+const credentialPathIndex = (url: URL): number =>
+  url.pathname
+    .split('/')
+    .filter(Boolean)
+    .findIndex((segment) => looksLikeCredentialValue(safeDecode(segment)))
+
+export const feedPathHint = (feedUrl: string): string => {
+  const url = URL.parse(feedUrl)
+  const index = url ? credentialPathIndex(url) : -1
+  return index < 0
+    ? ''
+    : `. URL path segment ${index + 1} resembles a credential. Use a public URL without that segment. Declaring the feed public only permits custom query names.`
+}
+
 /** A public declaration permits custom query names for this URL. */
 export const feedCredential = (feedUrl: string, declaredPublic = false): boolean => {
   const url = URL.parse(feedUrl)
@@ -380,16 +394,15 @@ export const feedCredential = (feedUrl: string, declaredPublic = false): boolean
     url.username !== '' ||
     url.password !== '' ||
     [...url.searchParams.keys()].some((name) => hiddenQueryParam(name, declaredPublic)) ||
-    url.pathname
-      .split('/')
-      .filter(Boolean)
-      .some((segment) => looksLikeCredentialValue(safeDecode(segment)))
+    credentialPathIndex(url) >= 0
   )
 }
 
 export const validatePublicFeed = (feedUrl: string | undefined, field: string): void => {
   if (!feedUrl || feedCredential(feedUrl, true)) {
-    throw new Error(`${field} requires an HTTP(S) feed URL without credentials or a fragment`)
+    throw new Error(
+      `${field} requires an HTTP(S) feed URL without credentials or a fragment${feedUrl ? feedPathHint(feedUrl) : ''}`,
+    )
   }
 }
 
