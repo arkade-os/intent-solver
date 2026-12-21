@@ -17,10 +17,10 @@
 import { createServer, type Server } from 'node:http'
 import { randomBytes, randomInt } from 'node:crypto'
 import { join } from 'node:path'
-import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { WebSocketServer } from 'ws'
 import { schnorr } from '@noble/curves/secp256k1.js'
-import { ArkAddress, asset, Transaction } from '@arkade-os/sdk'
+import { ArkAddress, asset, RestEmulatorProvider, Transaction } from '@arkade-os/sdk'
 import { relayTransport, requestArkadeSwap } from '@arkade-os/swap/protocol'
 import { attesting } from '@arkade-os/swap/advanced'
 import { nostrRfqTransport } from '@arkade-os/swap/nostr'
@@ -36,7 +36,10 @@ import { depositSpentBy } from '@arkade-os/solver-arkade/arkade/depositSpend.js'
 import { offerInventoryFrom } from '@arkade-os/solver-arkade/arkade/offerInventory.js'
 import { ASSET_CARRIER_SATS, offerInventoryFor } from '@arkade-os/solver-arkade/arkade/offerFulfill.js'
 import { largestOfferOutpoint, liveOfferOutpoints } from '@arkade-os/solver-arkade/arkade/offerOutpoints.js'
-import { directFillRecoveryFor } from '@arkade-os/solver-app/ops/directFillRecovery.js'
+import {
+  DIRECT_FILL_CONFLICT_AFTER_SECONDS,
+  directFillRecoveryFor,
+} from '@arkade-os/solver-app/ops/directFillRecovery.js'
 import { offerExitDelay, offerScriptFrom, type OfferDerivation } from '@arkade-os/solver-arkade/arkade/offerTerms.js'
 import { quotedOfferSettleFor } from '@arkade-os/solver-arkade/arkade/quotedOfferSettle.js'
 import { createArkadeContext, type ArkadeContext } from '@arkade-os/solver-arkade/arkade/wallet.js'
@@ -845,6 +848,57 @@ describe('e2e arkade asset RFQ over relay — quote, deposit, fill, both directi
       } finally {
         await shutdown()
       }
+    },
+    SWAP_TIMEOUT_MS,
+  )
+
+  it(
+    'recovers a lost submission through a direct fill conflict at the timeout',
+    async () => {
+      const { store, tickAll, shutdown } = await harness({}, new Set([RFQ_ASSET_SWAP_DIRECTED]))
+      onTestFinished(shutdown)
+      const transport = requestTransport()
+      const rfqId = randomBytes(32).toString('hex')
+      const swap = await requestSwap(arkade.ctx.wallet, transport, {
+        amount: depositSats(4_000),
+        rfqId,
+        wantAsset: asset.AssetId.fromString(assetId),
+      }).finally(() => transport.close())
+      const { wallet, directFills, reservations } = arkade.ctx
+      await wallet.send({ address: swap.address, amount: Number(swap.fundAmount), extensions: [swap.extension] })
+      const id = (await store.findByRfqId(rfqId))!.id
+      await driveTo(tickAll, store, id, 'funded')
+
+      const submit = vi
+        .spyOn(RestEmulatorProvider.prototype, 'submitTx')
+        .mockRejectedValueOnce(new Error('lost dispatch'))
+      onTestFinished(() => {
+        submit.mockRestore()
+      })
+      await tickAll()
+      expect(submit).toHaveBeenCalledOnce()
+      const key = `rfq:${id}`
+      const attempt = (await directFills.read(key))!
+      const pinned = () => attempt.funding.filter(({ txid, vout }) => reservations.reserved().has(`${txid}:${vout}`))
+      const deadline = (attempt.createdAt + DIRECT_FILL_CONFLICT_AFTER_SECONDS) * 1000
+      const now = vi.spyOn(Date, 'now').mockReturnValue(deadline - 1000)
+      onTestFinished(() => {
+        now.mockRestore()
+      })
+      await tickAll()
+      expect(await directFills.read(key)).toMatchObject({ phase: 'submitting', acknowledged: false })
+      expect(pinned()).toEqual(attempt.funding)
+
+      now.mockReturnValue(deadline)
+      await tickAll()
+      const cancelling = (await directFills.read(key))!
+      expect(cancelling).toMatchObject({ phase: 'cancelling', acknowledged: false })
+      expect(pinned()).toEqual(attempt.funding)
+      const outcomeTxid = Transaction.fromPSBT(base64.decode(cancelling.conflict!.arkTx)).id
+      const refused = await driveTo(tickAll, store, id, 'refused')
+      expect(refused.failureReason).toContain(outcomeTxid)
+      expect(await directFills.read(key)).toMatchObject({ phase: 'cancelled', acknowledged: true, outcomeTxid })
+      expect(pinned()).toHaveLength(0)
     },
     SWAP_TIMEOUT_MS,
   )

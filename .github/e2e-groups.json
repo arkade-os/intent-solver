@@ -21,7 +21,7 @@
     "why": "Checks a lost fill reply and receiver recycle on the fee-free Taxi profile. The solver still needs the emulator for legacy contracts.",
     "profiles": "emulator,nostr,taxi",
     "files": ["assetRfqTaxi.e2e.test.ts"],
-    "regtestRef": "fd11c562820adb385a7faef3c0de1c0bf8c59db2",
+    "regtestRef": "827ca2e7b2dd7324a34b8085555fb106a0d5cf15",
     "taxiRef": "e9d7be237b6eddb2c4c3fbd0a9ed5ddf654b0602",
     "mintAsset": true,
     "lnd": false,
