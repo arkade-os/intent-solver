@@ -953,6 +953,7 @@ describe('Alice, Bob and the solver over the regtest Nostr relay', () => {
       })
 
       const id = (await store.findByRfqId(rfqId))!.id
+      const key = `rfq:${id}`
       expect((await driveTo(tickAll, store, id, 'funded')).depositTxid).toBe(fundingTxid)
       const filled = await driveTo(tickAll, store, id, 'filled')
       expect(filled.contractVersion).toBe(RFQ_ASSET_SWAP_DIRECTED_NONCE)
@@ -966,15 +967,20 @@ describe('Alice, Bob and the solver over the regtest Nostr relay', () => {
         whenExhausted: 'Bob never received the swapped asset',
       })
       expect(await assetUnits(alice.wallet)).toBe(0n)
-      // The journal closed the fill: nothing it recorded is still held.
-      await poll(
+      const attempt = await poll(
         async () => {
-          // The sweep is what closes it, so each poll drives one.
           await tickAll()
-          return (await arkade.ctx.directFills.list()).some((attempt) => attempt.parent.id === id) ? null : true
+          const attempt = await arkade.ctx.directFills.read(key)
+          return attempt?.acknowledged ? attempt : null
         },
-        { attempts: 15, intervalMs: 1_000, whenExhausted: `the journal never released ${id}` },
+        { attempts: 15, intervalMs: 1_000, whenExhausted: `the journal never acknowledged ${key}` },
       )
+      expect(attempt.phase).toBe('settled')
+      expect(attempt.outcomeTxid).toBe(filled.fillTxid)
+      expect(arkade.ctx.directFills.invalid().has(key)).toBe(false)
+      expect(
+        attempt.funding.filter(({ txid, vout }) => arkade.ctx.reservations.reserved().has(`${txid}:${vout}`)),
+      ).toEqual([])
     },
     SWAP_TIMEOUT_MS,
   )
