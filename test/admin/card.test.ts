@@ -257,13 +257,12 @@ describe('GET /api/card', () => {
       quote: ASSET,
       baseDecimals: 8,
       quoteDecimals: 6,
-      feedUrl: 'https://feed.test/price',
-      pricePath: '/price',
-      sellBaseFeedUrl: 'https://feed.test/sell?venue=retail',
-      sellBaseFeedPublic: true,
-      sellBasePricePath: '/sell',
-      buyBaseFeedUrl: 'https://feed.test/buy',
-      buyBasePricePath: '/buy',
+      feedUrl: 'https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=usd',
+      pricePath: '/bitcoin/usd',
+      sellBaseFeedUrl: 'https://feed.test/price?price=99000',
+      sellBasePricePath: '/price/0',
+      buyBaseFeedUrl: 'https://feed.test/price?price=101000',
+      buyBasePricePath: '/price/0',
       toleranceBps: 10,
       feeBps: 25,
       sellBaseFeeBps: 10,
@@ -286,7 +285,8 @@ describe('GET /api/card', () => {
     const asset = body.card!.markets.filter((m) => quoteId(m) === `arkade:mutinynet/asset:${ASSET}`)
     expect(asset).toHaveLength(2)
     expect(asset[0]).toMatchObject({
-      price_feed: 'https://feed.test/sell?venue=retail',
+      price_feed: configured.sellBaseFeedUrl,
+      price_feed_schema: { price_path: '/price/0' },
       fee_bps: 10,
       min_base_amount: '0',
       max_base_amount: '0',
@@ -295,7 +295,8 @@ describe('GET /api/card', () => {
       solver_fee: { base: { flat: '330' } },
     })
     expect(asset[1]).toMatchObject({
-      price_feed: 'https://feed.test/buy',
+      price_feed: configured.buyBaseFeedUrl,
+      price_feed_schema: { price_path: '/price/0' },
       fee_bps: 900,
       fee_flat: '1000000',
       min_base_amount: '10000',

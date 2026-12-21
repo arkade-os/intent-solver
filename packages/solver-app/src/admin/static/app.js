@@ -1845,7 +1845,6 @@ const blankMarket = () => ({
   sellBasePricePath: '',
   buyBaseFeedUrl: '',
   buyBasePricePath: '',
-  publicFeeds: {},
   toleranceBps: '10',
   feeBps: '0',
   sellBaseFeeFlat: '0',
@@ -1870,9 +1869,8 @@ const blankMarket = () => ({
 const bpsFrom = (value) => (value === null || value === undefined ? '' : String(value))
 
 /**
- * EVERY editable column, including the ones no field below renders: PUT is a
- * full replace, so a column the draft drops is one that save deletes. Amounts
- * are held in whole units of their leg, as the form shows them.
+ * Every console-editable column, including ones hidden in the form. Amounts
+ * are held in whole units of their leg. The store handles omitted declarations.
  */
 const draftFrom = (market) => ({
   base: market.base ?? 'BTC',
@@ -1885,11 +1883,6 @@ const draftFrom = (market) => ({
   sellBasePricePath: market.sellBasePricePath ?? '',
   buyBaseFeedUrl: market.buyBaseFeedUrl ?? '',
   buyBasePricePath: market.buyBasePricePath ?? '',
-  publicFeeds: {
-    feedUrl: market.feedPublic === true ? market.feedUrl : undefined,
-    sellBaseFeedUrl: market.sellBaseFeedPublic === true ? market.sellBaseFeedUrl : undefined,
-    buyBaseFeedUrl: market.buyBaseFeedPublic === true ? market.buyBaseFeedUrl : undefined,
-  },
   toleranceBps: String(market.toleranceBps),
   feeBps: String(market.feeBps),
   sellBaseFeeFlat: toHuman(String(market.sellBaseFeeFlat), market.baseDecimals),
@@ -1935,11 +1928,6 @@ const directionalFeedBody = (d) =>
     ]),
   )
 
-const draftFeedIsPublic = (d, key) => {
-  const url = String(d[key] ?? '').trim()
-  return url !== '' && d.publicFeeds?.[key] === url
-}
-
 /**
  * Decimals and bps go as JSON NUMBERS because they are small and the server
  * demands integers; the amount bounds go as STRINGS because they are atomic
@@ -1959,9 +1947,6 @@ const marketBody = (d) => {
     feedUrl: d.feedUrl,
     pricePath: d.pricePath,
     ...directionalFeedBody(d),
-    feedPublic: draftFeedIsPublic(d, 'feedUrl'),
-    sellBaseFeedPublic: draftFeedIsPublic(d, 'sellBaseFeedUrl'),
-    buyBaseFeedPublic: draftFeedIsPublic(d, 'buyBaseFeedUrl'),
     toleranceBps: draftInt(d.toleranceBps),
     feeBps: draftInt(d.feeBps),
     sellBaseFeeFlat: atomic('sellBaseFeeFlat', 'base') || '0',
@@ -2023,32 +2008,6 @@ const field = (key, attrs, read = (text) => text) =>
     ...attrs,
     oninput: (e) => (typed(key, read(e.target.value)), schedulePreview()),
   })
-
-const feedUrlField = (key, attrs) => [
-  field(key, attrs, (text) => {
-    const url = text.trim()
-    if (url !== marketDraft[key]) marketDraft.publicFeeds = { ...marketDraft.publicFeeds, [key]: undefined }
-    return url
-  }),
-  h(
-    'label.check',
-    {
-      hidden: !String(marketDraft[key] ?? '').includes('?') && !draftFeedIsPublic(marketDraft, key),
-      title: 'Declare the full URL safe to share with clients in the solver card',
-    },
-    h('input', {
-      type: 'checkbox',
-      'aria-label': `${attrs['aria-label']} custom query parameters are public`,
-      checked: draftFeedIsPublic(marketDraft, key),
-      oninput: (e) => {
-        const url = e.target.checked ? String(marketDraft[key] ?? '').trim() : undefined
-        marketDraft.publicFeeds = { ...marketDraft.publicFeeds, [key]: url }
-        schedulePreview()
-      },
-    }),
-    ' Custom query parameters are public',
-  ),
-]
 
 /** One grid row. `hidden` rather than absent, so `morph` matches the rows after it to the same nodes. */
 const row = (label, explain, controls, hidden = false) => [
@@ -2209,6 +2168,107 @@ const directionReadout = (side) => {
     h('span.faint', reading),
     readDraftFeed(side.wire) ? null : [' ', h('button.link', { onclick: () => readFeed(side.wire) }, 'read price')],
   ]
+}
+
+const marketFeedFields = (sides) => {
+  const ownUrl = (side) => String(marketDraft[side.feed] ?? '').trim() !== ''
+  const serving = (side) =>
+    (marketDraft.servesOffer || (marketDraft.servesRfq && marketDraft[side.open])) &&
+    toAtomic(marketDraft[side.max], marketDraft[`${side.receives}Decimals`]) !== '0'
+  const sharedSides = sides.filter((side) => serving(side) && !ownUrl(side))
+  const optionalShared = sides.some(ownUrl) && sharedSides.length === 0
+  const showShared = !optionalShared || marketDraft.showSharedFeed === true
+  const readShared = () => {
+    const side = sharedSides.find((candidate) => candidate.wire === previewDirection) ?? sharedSides[0]
+    if (side) readFeed(side.wire)
+  }
+  const { feedUrl } = sharedFeed(marketDraft)
+  if (marketDraft.pricePath !== '' || marketDraft.typed?.has('pricePath')) marketDraft.pathShown = true
+  const showPath = marketDraft.pathShown === true || (feedUrl !== '' && !derivedPricePath(feedUrl))
+  const hasOverrides = sides.some((side) => ownUrl(side) || String(marketDraft[side.path] ?? '').trim() !== '')
+
+  return h(
+    'section.market-feeds',
+    { 'aria-label': 'Price feeds' },
+    h(
+      'div',
+      { hidden: !optionalShared },
+      h(
+        'button.link',
+        {
+          'aria-expanded': String(showShared),
+          onclick: () => ((marketDraft.showSharedFeed = !showShared), paintMarketForm()),
+        },
+        showShared ? 'Hide shared fallback' : 'Show shared fallback',
+      ),
+    ),
+    h(
+      'div.form-grid',
+      row(
+        'Shared feed',
+        `Default price of one ${nameOf('base')} in ${nameOf('quote')} for directions without their own feed.`,
+        [
+          field(
+            'feedUrl',
+            {
+              'aria-label': 'price feed url',
+              placeholder: 'https://…',
+              onchange: readShared,
+              onpaste: () => setTimeout(readShared),
+            },
+            (text) => text.trim(),
+          ),
+          h('span.note', feedReadout()),
+        ],
+        !showShared,
+      ),
+      row(
+        'JSON path',
+        "Where the price sits in the shared feed's reply, for example /data/amount.",
+        [
+          field('pricePath', { 'aria-label': 'json path', placeholder: '/data/amount', onchange: readShared }, (text) =>
+            text.trim(),
+          ),
+        ],
+        !showShared || !showPath,
+      ),
+    ),
+    h(
+      'details.advanced.directional-feeds',
+      { open: hasOverrides },
+      h('summary', 'Directional feeds'),
+      h(
+        'div.form-grid',
+        sides.flatMap((side) => [
+          group(arrow(side)),
+          row('Feed URL', 'Leave blank to use the shared URL.', [
+            field(
+              side.feed,
+              {
+                'aria-label': `${arrow(side)} price feed url`,
+                placeholder: 'Use shared URL',
+                onchange: () => readFeed(side.wire),
+                onpaste: () => setTimeout(() => readFeed(side.wire)),
+              },
+              (text) => text.trim(),
+            ),
+            h('span.note', directionReadout(side)),
+          ]),
+          row('JSON path', 'Leave blank to use the default path for this feed.', [
+            field(
+              side.path,
+              {
+                'aria-label': `${arrow(side)} json path`,
+                placeholder: '/data/amount',
+                onchange: () => readFeed(side.wire),
+              },
+              (text) => text.trim(),
+            ),
+          ]),
+        ]),
+      ),
+    ),
+  )
 }
 
 const assetNote = (id, label, issuer, said) => {
@@ -2695,11 +2755,6 @@ const marketForm = (save = saveMarket, close = () => ((marketDraft = null), rend
           : 'set under Advanced'
   const sats = state.data.markets?.carrier?.sats ?? '?'
   const charged = carrierCharged(marketDraft.carrierMode, carrierDefaultDraft)
-  const feedUrl = String(marketDraft.feedUrl ?? '').trim()
-  // A path, typed or saved, keeps its row for this draft: hidden as it is cleared, the row would take the caret.
-  // A URL alone does not: every URL being typed starts out underivable.
-  if (marketDraft.pricePath !== '' || marketDraft.typed?.has('pricePath')) marketDraft.pathShown = true
-  const showPath = marketDraft.pathShown === true || (feedUrl !== '' && !derivedPricePath(feedUrl))
   const adopted = state.view === 'pricing' ? pricingSelection?.adopted : marketDraft.adopted
   return h(
     'section.panel.market-form',
@@ -2811,79 +2866,15 @@ const marketForm = (save = saveMarket, close = () => ((marketDraft = null), rend
         ],
         assetPair,
       ),
-      row(
-        'Price feed',
-        `Where the price comes from: a URL answering JSON with the price of one ${nameOf('base')} in ` +
-          `${nameOf('quote')}. It is read when you leave the box, and again when you apply.`,
-        [
-          feedUrlField('feedUrl', {
-            'aria-label': 'price feed url',
-            placeholder: 'https://…',
-            onchange: () => readFeed(previewDirection),
-            onpaste: () => setTimeout(() => readFeed(previewDirection)),
-          }),
-          h('span.note', feedReadout()),
-        ],
-      ),
-      row(
-        'JSON path',
-        "Where the price sits in the feed's reply, as a JSON pointer such as /data/amount. Binance and CoinGecko URLs need none.",
-        [
-          field(
-            'pricePath',
-            {
-              'aria-label': 'json path',
-              placeholder: '/data/amount',
-              onchange: () => readFeed(previewDirection),
-            },
-            (text) => text.trim(),
-          ),
-        ],
-        !showPath,
-      ),
+    ),
+    marketFeedFields(sides),
+    h(
+      'div.form-grid',
       row(
         'Limits',
         'Bounds on what the client receives per swap, each way. A direction without both is closed to RFQ quotes, ' +
           "even switched on. Live now is what the running process quotes; the config's corridor flags only seeded these switches once.",
         [sides.map(limitRow), h('span.note', `live now: ${rfqDirectionLine()}`)],
-      ),
-    ),
-    h(
-      'details.advanced.directional-feeds',
-      h('summary', 'Directional feeds'),
-      h(
-        'div.form-grid',
-        group('optional per-direction overrides'),
-        sides.flatMap((side) => [
-          row(
-            `${arrow(side)} feed URL`,
-            'Optional. Leave this and the JSON path blank to use the shared feed. A URL alone derives its JSON path from that URL.',
-            [
-              feedUrlField(side.feed, {
-                'aria-label': `${arrow(side)} price feed url`,
-                placeholder: 'inherit shared URL',
-                onchange: () => readFeed(side.wire),
-                onpaste: () => setTimeout(() => readFeed(side.wire)),
-              }),
-              h('span.note', directionReadout(side)),
-            ],
-          ),
-          row(
-            `${arrow(side)} JSON path`,
-            'Optional. Leave blank to derive from the URL above. Set alone, it reuses the shared URL.',
-            [
-              field(
-                side.path,
-                {
-                  'aria-label': `${arrow(side)} json path`,
-                  placeholder: 'derive from URL',
-                  onchange: () => readFeed(side.wire),
-                },
-                (text) => text.trim(),
-              ),
-            ],
-          ),
-        ]),
       ),
     ),
     h(

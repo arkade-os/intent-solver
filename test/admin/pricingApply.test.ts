@@ -539,6 +539,28 @@ describe('overrides travel in the same two passes', () => {
     await adminStore.close()
   })
 
+  it('replaces a shared feed with two directional feeds through Apply', async () => {
+    const { app, adminStore, fetchPrice } = await build()
+    await put(app, body({ servesOffer: true }))
+    fetchPrice.mockClear()
+    const feeds = {
+      feedUrl: '',
+      sellBaseFeedUrl: 'https://feed.test/sell',
+      sellBasePricePath: '/sell',
+      buyBaseFeedUrl: 'https://feed.test/buy',
+      buyBasePricePath: '/buy',
+    }
+    const seen = await answered(await apply(app, { markets: [body({ servesOffer: true, ...feeds })] }))
+    expect(seen.applied).toEqual([KEY])
+    expect(seen.unapplied).toEqual([])
+    expect(await adminStore.getMarket(KEY)).toMatchObject(feeds)
+    expect(fetchPrice.mock.calls).toEqual([
+      ['https://feed.test/sell', '/sell'],
+      ['https://feed.test/buy', '/buy'],
+    ])
+    await adminStore.close()
+  })
+
   it.each(['omitted', 'resent'])('pauses a private feed with directional fields %s', async (mode) => {
     const { app, adminStore, fetchPrice } = await build()
     const privateFeed = {

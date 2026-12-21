@@ -2235,6 +2235,10 @@ html[data-vt='view'] nav .slens {
   grid-column: 1 / -1;
 }
 
+.market-form .market-feeds {
+  margin-block: 10px 12px;
+}
+
 .market-form .note {
   display: block;
   margin-top: 3px;

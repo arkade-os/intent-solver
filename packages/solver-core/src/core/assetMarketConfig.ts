@@ -57,7 +57,7 @@ export const ASSET_MARKET_DIRECTIONS: readonly AssetMarketDirection[] = ['sell_b
  * is unchanged.
  */
 export interface MarketFeedSource {
-  /** Shared feed URL; fetched when a direction has no URL override of its own. */
+  /** Shared feed URL, or empty when priced directions each have their own URL. */
   feedUrl: string
   feedPublic?: boolean
   /** RFC 6901 pointer into the shared feed response. Empty means derive it. */
@@ -349,9 +349,10 @@ const looksLikeCredentialValue = (value: string): boolean => {
   return /[A-Za-z]/.test(trimmed) && /\d/.test(trimmed) && /^[A-Za-z0-9._~-]+$/.test(trimmed)
 }
 
-const hiddenQueryParam = (name: string, declaredPublic = false): boolean => {
+const hiddenQueryParam = (name: string, value: string, declaredPublic = false): boolean => {
   const decoded = safeDecode(name)
-  return FEED_SECRET.test(decoded) || (!declaredPublic && !PUBLIC_FEED_PARAM.test(decoded))
+  const numericPrice = /^(?:price|buy|sell|bid|ask)$/i.test(decoded) && /^\d+(?:\.\d+)?$/.test(safeDecode(value))
+  return FEED_SECRET.test(decoded) || (!declaredPublic && !PUBLIC_FEED_PARAM.test(decoded) && !numericPrice)
 }
 
 const rawQueryPairs = (feedUrl: string): Array<[string, string]> => {
@@ -373,13 +374,17 @@ const rawQueryPairs = (feedUrl: string): Array<[string, string]> => {
 export const feedCredential = (feedUrl: string, declaredPublic = false): boolean => {
   const url = URL.parse(feedUrl)
   if (url === null) {
-    return declaredPublic || feedUrl.includes('@') || rawQueryPairs(feedUrl).some(([name]) => hiddenQueryParam(name))
+    return (
+      declaredPublic ||
+      feedUrl.includes('@') ||
+      rawQueryPairs(feedUrl).some(([name, value]) => hiddenQueryParam(name, value))
+    )
   }
-  if (declaredPublic && (!/^https?:\/\//i.test(feedUrl) || feedUrl.includes('#'))) return true
+  if (feedUrl.includes('#') || (declaredPublic && !/^https?:\/\//i.test(feedUrl))) return true
   return (
     url.username !== '' ||
     url.password !== '' ||
-    [...url.searchParams.keys()].some((name) => hiddenQueryParam(name, declaredPublic)) ||
+    [...url.searchParams].some(([name, value]) => hiddenQueryParam(name, value, declaredPublic)) ||
     url.pathname
       .split('/')
       .filter(Boolean)
@@ -402,11 +407,11 @@ const credentialValues = (feedUrl: string): string[] => {
     values.push(value, safeDecode(value))
   }
   for (const [name, value] of rawQueryPairs(feedUrl)) {
-    if (hiddenQueryParam(name)) add(value)
+    if (hiddenQueryParam(name, value)) add(value)
   }
   const url = URL.parse(feedUrl)
   if (url !== null) {
-    for (const [name, value] of url.searchParams) if (hiddenQueryParam(name)) add(value)
+    for (const [name, value] of url.searchParams) if (hiddenQueryParam(name, value)) add(value)
     for (const segment of url.pathname.split('/')) {
       const decoded = safeDecode(segment)
       if (looksLikeCredentialValue(decoded)) add(decoded)
@@ -470,6 +475,14 @@ type FeedValidation = Pick<AssetMarketValidation, 'allowPrivateFeedHost'> & {
   pathLabel?: string
 }
 
+export const pricesAssetMarketDirection = (market: AssetMarketConfig, direction: AssetMarketDirection): boolean => {
+  const bounds = direction === 'sell_base' ? market.sellBase : market.buyBase
+  const rfqOpen = direction === 'sell_base' ? market.rfqSellBase : market.rfqBuyBase
+  return (
+    bounds?.max !== 0n && (market.servesOffer || (market.servesRfq && rfqOpen && bounds !== null && bounds.max > 0n))
+  )
+}
+
 /**
  * Refuse a market this solver must not act on, naming the reason. Throws;
  * returns nothing.
@@ -504,10 +517,12 @@ export const validateAssetMarket = (market: AssetMarketConfig, options: AssetMar
   checkBounds('sellBase', market.sellBase)
   checkBounds('buyBase', market.buyBase)
   checkServing(market)
-  validateFeed(market.feedUrl, market.pricePath, {
-    allowPrivateFeedHost: options.allowPrivateFeedHost,
-    storedFeed: options.storedMarket && sharedAssetFeed(options.storedMarket),
-  })
+  if (market.feedUrl.trim() || !(market.sellBaseFeedUrl?.trim() || market.buyBaseFeedUrl?.trim())) {
+    validateFeed(market.feedUrl, market.pricePath, {
+      allowPrivateFeedHost: options.allowPrivateFeedHost,
+      storedFeed: options.storedMarket && sharedAssetFeed(options.storedMarket),
+    })
+  }
   validateDirectionalFeed(market, 'sell_base', options)
   validateDirectionalFeed(market, 'buy_base', options)
   for (const [url, flag] of MARKET_FEED_PUBLIC_FIELDS) {
@@ -569,6 +584,7 @@ const validateDirectionalFeed = (
   options: AssetMarketValidation,
 ): void => {
   const effective = assetMarketFeedFor(market, direction)
+  if (effective.feedUrl === '' && !pricesAssetMarketDirection(market, direction)) return
   const prefix = direction === 'sell_base' ? 'sellBase' : 'buyBase'
   validateFeed(effective.feedUrl, effective.pricePath, {
     allowPrivateFeedHost: options.allowPrivateFeedHost,

@@ -853,19 +853,30 @@ describe('the JSON path row', () => {
   })
 })
 
-it('clears the public declaration when the operator replaces or retypes the feed URL', () => {
-  const feedUrl = 'https://feed.test/price?venue=retail'
-  const panel = previewHarness(RESOLVED, { feedUrl })
-  const flagLabel = 'price feed url custom query parameters are public'
-  fire(labelled(panel.marketsView(), flagLabel), 'input', { checked: true })
-  expect(panel.marketBody(panel.draft()).feedPublic).toBe(true)
-  expect(labelled(panel.marketsView(), flagLabel).attrs).toHaveProperty('checked')
+it('groups the feeds and folds away an unused shared fallback', () => {
+  const panel = previewHarness(RESOLVED, {
+    quote: USDA,
+    symbol: 'USDA',
+    feedUrl: 'https://feed.test/shared',
+    sellBaseFeedUrl: 'https://feed.test/sell?price=99000',
+    buyBaseFeedUrl: 'https://feed.test/buy?price=101000',
+  })
+  const feeds = () => findByClass(panel.marketsView(), 'market-feeds')!
+  const sharedRow = () => {
+    const group = feeds()
+    const input = labelled(group, 'price feed url')
+    return findAll(group, (node) => node.childNodes.includes(input))[0]!
+  }
+  const group = feeds()
+  expect(labelled(group, 'BTC → USDA price feed url').attrs.value).toContain('price=99000')
+  expect(labelled(group, 'USDA → BTC price feed url').attrs.value).toContain('price=101000')
+  expect(textOf(group)).not.toContain('Custom query parameters are public')
+  expect(sharedRow().attrs).toHaveProperty('hidden')
 
-  fire(labelled(panel.marketsView(), 'price feed url'), 'input', { value: 'https://feed.test/price?venue=wholesale' })
-  expect(panel.marketBody(panel.draft()).feedPublic).toBe(false)
-  fire(labelled(panel.marketsView(), 'price feed url'), 'input', { value: feedUrl })
-  expect(labelled(panel.marketsView(), flagLabel).attrs).not.toHaveProperty('checked')
-  expect(panel.marketBody(panel.draft()).feedPublic).toBe(false)
+  const show = findAll(group, (node) => node.tagName === 'button' && textOf(node).includes('Show shared fallback'))[0]!
+  fire(show, 'click', {})
+  expect(labelled(feeds(), 'price feed url').attrs.value).toBe('https://feed.test/shared')
+  expect(sharedRow().attrs).not.toHaveProperty('hidden')
 })
 
 describe('the markets view mounts what it builds', () => {
