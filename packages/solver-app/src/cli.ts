@@ -1192,7 +1192,7 @@ const commands: Record<string, (args: string[]) => Promise<void>> = {
     const { RelayIngress } = await import('@arkade-os/solver-transport/ingress/relay.js')
     const { OpenRfqBidder } = await import('@arkade-os/solver-transport/ingress/openRfq.js')
     const { tokenBucket } = await import('@arkade-os/solver-core/core/openRfq.js')
-    const { deploymentCard } = await import('./admin/routes/card.js')
+    const { deploymentCard, publishableDeploymentCard } = await import('./admin/routes/card.js')
     const { openRfqPairs, openRfqPreview } = await import('./ops/openRfq.js')
     const latencyDiagnostics = config.latencyDiagnostics
     if (latencyDiagnostics && services.receiveService) {
@@ -1284,7 +1284,7 @@ const commands: Record<string, (args: string[]) => Promise<void>> = {
       connection,
       author: services.providerPubkey,
       network: config.network,
-      buildAd: () => deploymentCard(services),
+      buildAd: () => publishableDeploymentCard(services),
       onError: (error) => onError('solver card publish', error),
     })
     if (ads) log('solver card publishing (kind 38859)', config.nostrAdPublish)

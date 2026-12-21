@@ -369,6 +369,40 @@ describe('quote', () => {
     expect(await service.quote(request())).toMatchObject({ accepted: false, reason: 'price_unavailable' })
   })
 
+  it('reads the feed named by the direction being quoted', async () => {
+    const fetchPrice = vi.fn(async () => ({ mantissa: 100_000n, scale: 0 }))
+    const { service } = await harness({
+      markets: [
+        {
+          ...MARKET,
+          buyBaseFeedUrl: 'https://feed.example/buy',
+          buyBasePricePath: '/buy',
+        },
+      ],
+      balance: async () =>
+        new Map<string | null, bigint>([
+          [null, 10n ** 18n],
+          [ASSET_A, 10n ** 18n],
+        ]),
+      fetchPrice,
+      deriveOffer: perClientOffer,
+      newId: sequentialIds(),
+    })
+    expect(await service.quote(request())).toMatchObject({ accepted: true })
+    expect(fetchPrice).toHaveBeenLastCalledWith('https://feed.example/btc', 'price')
+    expect(
+      await service.quote(
+        request({
+          rfqId: 'e'.repeat(64),
+          pair: `arkade:${ASSET_A}->arkade:BTC`,
+          amount: 100_000_000n,
+          makerPublicKey: 'c'.repeat(64),
+        }),
+      ),
+    ).toMatchObject({ accepted: true })
+    expect(fetchPrice).toHaveBeenLastCalledWith('https://feed.example/buy', '/buy')
+  })
+
   /**
    * A quote-time pre-check is permitted by § 9 and is not sufficient — the same
    * gate runs again at action time. Quoting a swap the float cannot cover would

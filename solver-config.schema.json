@@ -218,6 +218,9 @@
               "priceFeed": {
                 "type": "string"
               },
+              "priceFeedPublic": {
+                "type": "boolean"
+              },
               "pricePath": {
                 "type": "string"
               }
@@ -281,7 +284,28 @@
           "feedUrl": {
             "type": "string"
           },
+          "feedPublic": {
+            "type": "boolean"
+          },
           "pricePath": {
+            "type": "string"
+          },
+          "sellBaseFeedUrl": {
+            "type": "string"
+          },
+          "sellBaseFeedPublic": {
+            "type": "boolean"
+          },
+          "sellBasePricePath": {
+            "type": "string"
+          },
+          "buyBaseFeedUrl": {
+            "type": "string"
+          },
+          "buyBaseFeedPublic": {
+            "type": "boolean"
+          },
+          "buyBasePricePath": {
             "type": "string"
           },
           "toleranceBps": {

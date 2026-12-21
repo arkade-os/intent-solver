@@ -35,7 +35,7 @@ import { registerEventRoutes } from './routes/events.js'
 import { registerRebalanceRoutes } from './routes/rebalance.js'
 import type { ChangeFeed } from './events.js'
 import type { AdPublisher } from '@arkade-os/solver-transport/relay/adPublisher.js'
-import { createPriceFeed, type FetchPrice } from '@arkade-os/solver-core/price/feed.js'
+import { createMarketPriceFeed, createPriceFeed, type FetchPrice } from '@arkade-os/solver-core/price/feed.js'
 import { createGuardedFetch } from '@arkade-os/solver-core/price/guardedFetch.js'
 import { nowSeconds } from '@arkade-os/solver-core/util/poll.js'
 import { readStaticFile } from './static.js'
@@ -73,7 +73,7 @@ export interface AdminDeps {
    * The price-feed read `PUT /api/markets` probes a new market's feed with.
    *
    * Injectable so a test can describe a feed without a network, and so the
-   * timeout is one a deployment could set. Defaults to `createPriceFeed()` —
+   * timeout is one a deployment could set. Defaults to `createMarketPriceFeed()` —
    * the same reader the offer path uses, deliberately, because a probe that
    * accepted a feed the real reader would refuse proves nothing.
    */
@@ -147,13 +147,13 @@ export const buildAdminApp = (deps: AdminDeps): Hono => {
   registerConfigRevertRoutes(app, deps)
   // Built once and shared: `feeds.read` is for the preview, never the write probe.
   // Two readers: a saved row may be a grandfathered private feed, a typed URL may not.
-  const savedPrice: FetchPrice = deps.fetchPrice ?? createPriceFeed()
+  const savedPrice: FetchPrice = deps.fetchPrice ?? createMarketPriceFeed()
   const typedPrice: FetchPrice = deps.fetchPrice ?? createPriceFeed({ fetch: createGuardedFetch() })
   const feeds = createFeedCache(savedPrice)
-  registerMarketRoutes(app, { ...deps, fetchPrice: typedPrice }, feeds)
+  registerMarketRoutes(app, { ...deps, fetchPrice: savedPrice }, feeds)
   registerPricingRoutes(app, deps, feeds, createFeedCache(typedPrice))
   // The ordered save across both of the two routes above. @see routes/pricingApply.ts
-  registerPricingApplyRoutes(app, { ...deps, fetchPrice: typedPrice })
+  registerPricingApplyRoutes(app, { ...deps, fetchPrice: savedPrice })
   // BEFORE the actions route, for the reason the card route states below: that
   // route claims `/api/actions/:name` only, but registration order is what
   // keeps the `*` fallback at the very bottom from shadowing anything.

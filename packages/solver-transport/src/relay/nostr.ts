@@ -27,6 +27,7 @@ import type { RelayEvent, RelayFilter, RelayNotice, WireCodec } from './connecti
  */
 export const NOSTR_KIND_DIRECTED = 24859
 export const NOSTR_KIND_BROADCAST = 24860
+export const NOSTR_KIND_DELETE = 5
 
 /**
  * Ceiling on an inbound frame, checked before anything is parsed: it is the
@@ -181,7 +182,21 @@ export const nostrCodec = (identity: NostrIdentity): WireCodec => {
       const createdAt = Math.floor(event.createdAtMs / 1000)
       const payloadJson = JSON.stringify(event.payload)
       let template
-      if (event.recipient !== undefined) {
+      if (event.deletion !== undefined) {
+        if (event.recipient !== undefined || event.topic !== undefined || event.replaceable !== undefined) {
+          throw new Error('a deletion event cannot also be addressed, topiced or replaceable')
+        }
+        const { kind, d } = event.deletion
+        if (!Number.isInteger(kind) || kind < 30_000 || kind >= 40_000) {
+          throw new Error(`kind ${kind} is not in the NIP-01 addressable range`)
+        }
+        template = {
+          kind: NOSTR_KIND_DELETE,
+          created_at: createdAt,
+          tags: [['a', `${kind}:${identity.pubkey}:${d}`]],
+          content: '',
+        }
+      } else if (event.recipient !== undefined) {
         template = {
           kind: NOSTR_KIND_DIRECTED,
           created_at: createdAt,

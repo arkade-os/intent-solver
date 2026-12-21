@@ -14,18 +14,26 @@
 import type { Hono } from 'hono'
 import {
   assetMarketKey,
-  validateAssetMarket,
+  withoutMarketFeedCredentials,
+  withoutMarketFeedUrls,
   type AssetMarketBounds,
   type AssetMarketConfig,
   type CarrierMode,
 } from '@arkade-os/solver-core/core/assetMarketConfig.js'
 import { savePassFor, type SaveField, type SavePass } from '@arkade-os/solver-core/core/saveOrder.js'
-import { createPriceFeed, type FetchPrice } from '@arkade-os/solver-core/price/feed.js'
-import { createGuardedFetch } from '@arkade-os/solver-core/price/guardedFetch.js'
+import { createMarketPriceFeed, type FetchPrice } from '@arkade-os/solver-core/price/feed.js'
 import { messageOf } from '@arkade-os/solver-core/util/poll.js'
 import { carrierSatsFor } from '../../ops/assetRfqMarkets.js'
 import { applyOverrides, editableKnobValues, validateOverride, LIVE_KEYS } from '../settings.js'
-import { marketFrom, marketJson, type MarketBody } from './markets.js'
+import {
+  feedSourceOfBody,
+  marketFrom,
+  marketFromUpdate,
+  marketJson,
+  probeMarketFeeds,
+  validateMarketUpdate,
+  type MarketBody,
+} from './markets.js'
 import type { AdminDeps } from '../server.js'
 
 interface ApplyBody {
@@ -134,15 +142,16 @@ const interimMarket = (
 ): AssetMarketConfig => {
   const interim = narrowedMarket(stored, target, carrierPriced)
   try {
-    validateAssetMarket(interim)
+    validateMarketUpdate(interim, stored)
     return interim
   } catch {
-    return stored
+    // Another save may have revoked the declarations since this snapshot was read.
+    return { ...stored, feedPublic: undefined, sellBaseFeedPublic: undefined, buyBaseFeedPublic: undefined }
   }
 }
 
 export const registerPricingApplyRoutes = (app: Hono, deps: AdminDeps): void => {
-  const fetchPrice: FetchPrice = deps.fetchPrice ?? createPriceFeed({ fetch: createGuardedFetch() })
+  const fetchPrice: FetchPrice = deps.fetchPrice ?? createMarketPriceFeed()
 
   app.post('/api/pricing/apply', async (c) => {
     let body: ApplyBody
@@ -208,27 +217,38 @@ export const registerPricingApplyRoutes = (app: Hono, deps: AdminDeps): void => 
 
     const targets: { key: string; target: AssetMarketConfig; stored: AssetMarketConfig | null }[] = []
     for (const raw of (body.markets ?? []) as MarketBody[]) {
+      const rawBody = (raw ?? {}) as MarketBody
+      const rawFeeds = feedSourceOfBody(rawBody)
       let target: AssetMarketConfig
       let key = 'market'
       try {
-        target = marketFrom((raw ?? {}) as MarketBody)
+        target = marketFrom(rawBody)
         key = assetMarketKey(target.base, target.quote)
-        validateAssetMarket(target)
       } catch (error) {
-        unapplied.push({ key, reason: messageOf(error) })
+        unapplied.push({ key, reason: withoutMarketFeedCredentials(messageOf(error), rawFeeds) })
+        continue
+      }
+      const stored = await store.getMarket(key)
+      try {
+        target = marketFromUpdate(rawBody, target, stored)
+        validateMarketUpdate(target, stored)
+      } catch (error) {
+        unapplied.push({ key, reason: withoutMarketFeedCredentials(messageOf(error), target) })
+        continue
+      }
+      // Order-free key, base-denominated fields: a swapped body finds the row but has no comparable prior.
+      if (stored !== null && (stored.base !== target.base || stored.quote !== target.quote)) {
+        unapplied.push({ key, reason: 'stored with its legs the other way round; delete and recreate it to swap them' })
         continue
       }
       // The same probe `PUT /api/markets` runs: an unreadable feed refuses every offer.
       try {
-        await fetchPrice(target.feedUrl, target.pricePath)
+        await probeMarketFeeds(target, fetchPrice)
       } catch (error) {
-        unapplied.push({ key, reason: `the feed did not answer with a price at that pointer: ${messageOf(error)}` })
-        continue
-      }
-      const stored = await store.getMarket(key)
-      // Order-free key, base-denominated fields: a swapped body finds the row but has no comparable prior.
-      if (stored !== null && (stored.base !== target.base || stored.quote !== target.quote)) {
-        unapplied.push({ key, reason: 'stored with its legs the other way round; delete and recreate it to swap them' })
+        unapplied.push({
+          key,
+          reason: `the feed did not answer with a price at that pointer: ${withoutMarketFeedCredentials(messageOf(error), target)}`,
+        })
         continue
       }
       targets.push({ key, target, stored })
@@ -271,7 +291,7 @@ export const registerPricingApplyRoutes = (app: Hono, deps: AdminDeps): void => 
       await store.recordAction({
         action: 'market-put',
         target: row.marketKey,
-        params: JSON.stringify(marketJson(row)),
+        params: JSON.stringify(withoutMarketFeedUrls(marketJson(row))),
         outcome: 'ok',
         detail: null,
         revision,

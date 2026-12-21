@@ -1,11 +1,12 @@
 import { offerInventoryFrom } from '@arkade-os/solver-arkade/arkade/offerInventory.js'
 import { parseAssetPair, resolveAssetQuote } from '@arkade-os/solver-core/core/assetRfq.js'
+import { assetMarketFeedFor } from '@arkade-os/solver-core/core/assetMarketConfig.js'
 import { giveSatsFor, payoutSatsFor, isCorridor } from '@arkade-os/solver-core/core/corridorPolicy.js'
 import { convertAmount, convertQuoteToBase, type Price } from '@arkade-os/solver-core/core/priceFeed.js'
 import type { OpenRfq, OpenRfqPrice } from '@arkade-os/solver-core/core/openRfq.js'
 import { shortLegFor } from '@arkade-os/solver-core/core/rfqPairs.js'
 import type { SolverCard } from '@arkade-os/solver-core/core/registryCard.js'
-import { createPriceFeed } from '@arkade-os/solver-core/price/feed.js'
+import { createMarketPriceFeed } from '@arkade-os/solver-core/price/feed.js'
 import {
   assetRfqContractVersionsFor,
   RFQ_EVM_RECEIVE_V1,
@@ -32,7 +33,7 @@ export const openRfqPreview = (
     now?: () => number
   } = {},
 ) => {
-  const fetchPrice = options.fetchPrice ?? createPriceFeed()
+  const fetchPrice = options.fetchPrice ?? createMarketPriceFeed()
   const now = options.now ?? (() => Math.floor(Date.now() / 1000))
   return async (open: OpenRfq): Promise<OpenRfqPrice | undefined> => {
     const scope = { network: source.config.network, evmChainId: source.config.evmChain?.chainId }
@@ -60,12 +61,13 @@ export const openRfqPreview = (
       if (!market) return undefined
       const bounds = legs.from === market.base ? market.sellBase : market.buyBase
       if (bounds.max === 0n) return undefined
+      const marketFeed = assetMarketFeedFor(market, legs.from === market.base ? 'sell_base' : 'buy_base')
       const result = resolveAssetQuote({
         pair: legs,
         amount,
         amountSide: open.amount_side,
         market: { ...market, minPayout: bounds.min, maxPayout: bounds.max },
-        feed: await fetchPrice(market.feedUrl, market.pricePath),
+        feed: await fetchPrice(marketFeed.feedUrl, marketFeed.pricePath),
         carrierSats: market.carrierSats,
         dustSats: source.arkade.dustSats,
       })

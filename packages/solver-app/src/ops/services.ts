@@ -55,7 +55,7 @@ import { probeLogScanRange } from '@arkade-os/solver-rails-evm/evm/logScanProbe.
 import { probeTimelockClock } from '@arkade-os/solver-rails-evm/evm/timelockClock.js'
 import { assertEvmClaimTraceSupport } from '@arkade-os/solver-rails-evm/evm/claimTraceProbe.js'
 import { createEvmBroadcaster, nonceSourceFor } from '@arkade-os/solver-rails-evm/evm/broadcast.js'
-import { createPriceFeed } from '@arkade-os/solver-core/price/feed.js'
+import { createMarketPriceFeed } from '@arkade-os/solver-core/price/feed.js'
 import { clampedBefore } from '@arkade-os/solver-core/core/limits.js'
 import { addressFromPrivateKey } from '@arkade-os/solver-rails-evm/evm/transaction.js'
 import { EvmSendSwapService } from '@arkade-os/solver-corridors-evm/send/evmOrchestrator.js'
@@ -931,7 +931,7 @@ export const createServices = async (
         // Same reader the EVM corridors price from — the market config
         // deliberately speaks `evmCorridorConfig.ts`'s feed-plus-pointer dialect
         // so one implementation serves both.
-        fetchPrice: createPriceFeed(),
+        fetchPrice: createMarketPriceFeed(),
         carrierSats: arkade.dustSats,
         chargesDeliveredCarrier: policy.offerChargesDeliveredCarrier,
         minFillAmount: policy.offerMinFillAmount,
@@ -1068,7 +1068,7 @@ export const createServices = async (
     depositAt: async (offerPkScript, depositLeg, acceptDeposit) =>
       largestOfferOutpoint(await liveOfferOutpoints(arkade, offerPkScript), depositLeg, acceptDeposit),
     balance: () => offerInventoryFor(arkade),
-    fetchPrice: createPriceFeed(),
+    fetchPrice: createMarketPriceFeed(),
     settle: quotedOfferSettleFor({
       ctx: arkade,
       emulatorUrl: config.emulatorUrl,
@@ -1539,7 +1539,7 @@ export const createServices = async (
       // bound this corridor alone, which is not what the cap means.
       admission,
       markets: marketsFor('send'),
-      fetchPrice: createPriceFeed(),
+      fetchPrice: createMarketPriceFeed(),
       chain: {
         contractAddress: hex.encode(evmChain.contractAddress),
         chainId: evmChain.chainId,
@@ -1564,7 +1564,7 @@ export const createServices = async (
       ...evmReceiveArkadeDeps(receiveOps, rail?.onchain, tickErrorLogger('evm receive tick')),
       arkade: receiveOps,
       markets: marketsFor('receive'),
-      fetchPrice: createPriceFeed(),
+      fetchPrice: createMarketPriceFeed(),
       // Where the SOLVER claims the client's tokens to. Derived from the same
       // key that signs the claim, so the contract pays the account that asked.
       evmClaimAddress: '0x' + hex.encode(addressFromPrivateKey(evmChain.privateKey)),

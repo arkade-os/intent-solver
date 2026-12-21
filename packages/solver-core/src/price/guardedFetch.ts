@@ -12,12 +12,35 @@ import { lookup as dnsLookup, type LookupAddress } from 'node:dns'
 import http from 'node:http'
 import https from 'node:https'
 import type { LookupFunction } from 'node:net'
-import { Readable } from 'node:stream'
+import { pipeline, Readable, type Transform } from 'node:stream'
+import * as zlib from 'node:zlib'
 import { isPrivateFeedHost } from '../core/assetMarketConfig.js'
 
 const MAX_REDIRECTS = 5
 const REDIRECTS = new Set([301, 302, 303, 307, 308])
 const NULL_BODY = new Set([204, 205, 304])
+const DECODERS = new Map<string, () => Transform>([
+  ['br', zlib.createBrotliDecompress],
+  ['deflate', zlib.createInflate],
+  ['gzip', zlib.createGunzip],
+  ['x-gzip', zlib.createGunzip],
+])
+if (typeof zlib.createZstdDecompress === 'function') DECODERS.set('zstd', zlib.createZstdDecompress)
+
+const decodedBody = (response: http.IncomingMessage): Readable => {
+  const encodings = response.headers['content-encoding']?.toLowerCase().split(',') ?? []
+  const decoders = encodings
+    .map((encoding) => encoding.trim())
+    .filter((encoding) => encoding && encoding !== 'identity')
+    .reverse()
+    .map((encoding) => DECODERS.get(encoding))
+  // Match native fetch's raw-body fallback for an unsupported encoding chain.
+  if (decoders.length === 0 || !decoders.every((decode) => decode !== undefined)) return response
+  const streams = decoders.map((decode) => decode())
+  // Canceling the decoded body must also close the HTTP stream.
+  pipeline([response, ...streams], () => {})
+  return streams.at(-1)!
+}
 
 export interface GuardedFetchDeps {
   lookup?: typeof dnsLookup
@@ -63,6 +86,7 @@ export const createGuardedFetch = (deps: GuardedFetchDeps = {}): typeof globalTh
       if (url.protocol !== 'http:' && url.protocol !== 'https:') {
         throw new Error(`feed ${String(input)}: refused a hop to ${url.protocol}`)
       }
+      if (url.username || url.password) throw new Error('feed URLs cannot contain a username or password')
       // An IP literal never reaches `lookup`: Node connects to it directly.
       if (isPrivate(url.hostname)) throw new Error(`feed ${String(input)}: refused private host ${url.hostname}`)
       const response = await get(url, init)
@@ -74,7 +98,7 @@ export const createGuardedFetch = (deps: GuardedFetchDeps = {}): typeof globalTh
         url = new URL(location, url)
         continue
       }
-      const body = NULL_BODY.has(status) ? null : (Readable.toWeb(response) as ReadableStream<Uint8Array>)
+      const body = NULL_BODY.has(status) ? null : (Readable.toWeb(decodedBody(response)) as ReadableStream<Uint8Array>)
       return new Response(body, { status, statusText: response.statusMessage ?? '' })
     }
   }) as typeof globalThis.fetch

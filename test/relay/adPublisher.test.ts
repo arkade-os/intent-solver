@@ -36,8 +36,9 @@ const signedCard = (maxSats = 50_000): Promise<SolverCard> =>
 const publisherWith = (
   mode: AdPublishMode,
   opts: {
-    build?: () => Promise<SolverCard>
+    build?: () => Promise<SolverCard | null>
     publish?: (card: SolverCard) => Promise<void>
+    withdraw?: () => Promise<void>
     now?: () => number
   } = {},
 ) =>
@@ -45,6 +46,7 @@ const publisherWith = (
     mode,
     buildAd: opts.build ?? (() => signedCard()),
     publish: opts.publish ?? vi.fn(async () => {}),
+    withdraw: opts.withdraw ?? vi.fn(async () => {}),
     now: opts.now ?? (() => 1_800_000_000),
     heartbeatSeconds: AD_HEARTBEAT_SECONDS,
   })
@@ -154,6 +156,63 @@ describe('AdPublisher', () => {
     await p.publishNow()
     expect(sent[2]!.markets[0]).toMatchObject({ max_quote_amount: '60000' })
   })
+
+  it('withdraws in auto when nothing is publishable, once, and publishes again when a card returns', async () => {
+    let card: SolverCard | null = null
+    const publish = vi.fn(async () => {})
+    const withdraw = vi.fn(async () => {})
+    const p = publisherWith('auto', { build: async () => card, publish, withdraw })
+    await p.publishIfDue()
+    await p.publishIfDue()
+    expect(withdraw).toHaveBeenCalledTimes(1)
+    expect(publish).not.toHaveBeenCalled()
+    expect(p.state().lastError).toBeNull()
+
+    card = await signedCard()
+    await p.publishIfDue()
+    expect(publish).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['auto', 'manual'] as const)('retries a withdrawal on the heartbeat in %s mode', async (mode) => {
+    let now = 1_800_000_000
+    const withdraw = vi.fn(async () => {})
+    const p = publisherWith(mode, { build: async () => null, withdraw, now: () => now })
+    await p.publishNow()
+    expect(withdraw).toHaveBeenCalledTimes(1)
+    await p.publishIfDue()
+    expect(withdraw).toHaveBeenCalledTimes(1)
+    now += AD_HEARTBEAT_SECONDS
+    await p.publishIfDue()
+    expect(withdraw).toHaveBeenCalledTimes(2)
+  })
+
+  it('withdraws on publishNow instead of failing when there is no publishable card', async () => {
+    const publish = vi.fn(async () => {})
+    const withdraw = vi.fn(async () => {})
+    const p = publisherWith('manual', { build: async () => null, publish, withdraw })
+    await p.publishNow()
+    expect(withdraw).toHaveBeenCalledTimes(1)
+    expect(publish).not.toHaveBeenCalled()
+  })
+
+  it.each(['auto', 'manual'] as const)('withdraws after a pending %s publication', async (mode) => {
+    let finishBuild!: (card: SolverCard) => void
+    const pending = new Promise<SolverCard>((resolve) => {
+      finishBuild = resolve
+    })
+    const build = vi.fn<() => Promise<SolverCard | null>>().mockReturnValueOnce(pending).mockResolvedValue(null)
+    const events: string[] = []
+    const p = publisherWith(mode, {
+      build,
+      publish: async () => void events.push('publish'),
+      withdraw: async () => void events.push('withdraw'),
+    })
+    const earlier = mode === 'auto' ? p.publishIfDue() : p.publishNow()
+    const later = p.publishNow()
+    finishBuild(await signedCard())
+    await Promise.all([earlier, later])
+    expect(events).toEqual(['publish', 'withdraw'])
+  })
 })
 
 describe('startAdPublishing', () => {
@@ -161,7 +220,11 @@ describe('startAdPublishing', () => {
 
   const start = (
     mode: AdPublishMode,
-    opts: { connected?: { value: boolean }; build?: () => Promise<SolverCard>; onError?: (e: unknown) => void } = {},
+    opts: {
+      connected?: { value: boolean }
+      build?: () => Promise<SolverCard | null>
+      onError?: (e: unknown) => void
+    } = {},
   ) => {
     let clock = 1_800_000_000_000
     const published: RelayEvent[] = []
@@ -196,6 +259,32 @@ describe('startAdPublishing', () => {
     expect(published[0]).toMatchObject({ author: 'solver', replaceable: { kind: 38859, d: 'mutinynet' } })
     expect(verifyCardSig(published[0]!.payload as SolverCard)).toBe(true)
     expect(published[0]!.recipient ?? published[0]!.topic).toBeUndefined()
+  })
+
+  it('requests deletion of the kind-38859 card when nothing is publishable', async () => {
+    vi.useFakeTimers()
+    const { handle, published } = start('manual', { build: async () => null })
+    await handle!.publisher.publishNow()
+    expect(published).toHaveLength(1)
+    expect(published[0]).toMatchObject({
+      author: 'solver',
+      deletion: { kind: 38859, d: 'mutinynet' },
+    })
+    expect(published[0]!.replaceable).toBeUndefined()
+  })
+
+  it('stamps each restored card after its withdrawal even within the same wall-clock second', async () => {
+    vi.useFakeTimers()
+    const card = await signedCard()
+    let available = true
+    const { handle, published } = start('manual', { build: async () => (available ? card : null) })
+    for (const publishCard of [true, false, true, false, true]) {
+      available = publishCard
+      await handle!.publisher.publishNow()
+    }
+    const firstSecond = Math.floor(published[0]!.createdAtMs / 1000)
+    expect(published.map((event) => Math.floor(event.createdAtMs / 1000) - firstSecond)).toEqual([0, 0, 1, 1, 2])
+    handle!.stop()
   })
 
   it('refuses to count a publish while disconnected as published', async () => {
