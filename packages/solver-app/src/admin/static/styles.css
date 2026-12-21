@@ -2239,6 +2239,24 @@ html[data-vt='view'] nav .slens {
   margin-block: 10px 12px;
 }
 
+.market-form .market-direction {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.market-form .direction-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.market-form .direction-heading .check {
+  margin: 0;
+  font-weight: normal;
+}
+
 .market-form .note {
   display: block;
   margin-top: 3px;
@@ -2266,21 +2284,14 @@ input.amount {
 }
 
 .market-form .limit {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 8px;
-  margin-bottom: 4px;
-}
-
-.market-form .limit label.check {
-  flex-basis: 100%;
-  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 7rem));
+  align-items: end;
+  gap: 8px;
 }
 
 .market-form .limit .note {
-  flex-basis: 100%;
-  margin: 0 0 4px;
+  margin: 0 0 2px;
 }
 
 .market-form .pair {

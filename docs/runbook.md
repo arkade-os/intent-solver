@@ -1561,10 +1561,10 @@ otherwise unpublishable feed omits that row. In `auto` mode, the solver
 withdraws the relay card when nothing remains publishable. In `manual` mode,
 click **Post now** to rebuild the card and submit the withdrawal.
 
-The market editor groups the shared feed with **Directional feeds**. A market
-can leave the shared feed blank when every open direction has its own URL.
-Use **Show shared fallback** to edit the shared URL when the directions have
-their own feeds. A directional JSON path without its own URL uses the shared URL.
+The market editor shows minimum and maximum payouts in the asset the client
+receives for each direction. **Show directional feeds** reveals that direction's
+URL and JSON path. Leave the shared feed blank when each served direction has
+its own URL. A directional JSON path without its own URL uses the shared URL.
 
 Public selectors such as `symbol` and numeric `price`, `bid`, or `ask` values
 are publishable by default. The card treats other unrecognized query parameters

@@ -317,8 +317,10 @@ describe('GET /api/card', () => {
       quote: ASSET,
       baseDecimals: 8,
       quoteDecimals: 6,
-      feedUrl: 'https://feed.test/price',
-      pricePath: '/price',
+      feedUrl: '',
+      pricePath: '',
+      buyBaseFeedUrl: 'https://feed.test/buy?price=101000',
+      buyBasePricePath: '/price/0',
       toleranceBps: 10,
       feeBps: 25,
       sellBaseFeeFlat: 330n,
@@ -334,7 +336,12 @@ describe('GET /api/card', () => {
     )
     expect(body.cardOmitted).toEqual([])
     const asset = body.card!.markets.find((m) => quoteId(m) === `arkade:mutinynet/asset:${ASSET}`)!
-    expect(asset).toMatchObject({ fee_flat: '1000000', min_quote_amount: '0', max_quote_amount: '0' })
+    expect(asset).toMatchObject({
+      fee_flat: '1000000',
+      price_feed: configured.buyBaseFeedUrl,
+      min_quote_amount: '0',
+      max_quote_amount: '0',
+    })
 
     const withoutContractVersion = async (market: typeof configured) =>
       (

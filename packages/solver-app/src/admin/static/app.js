@@ -2170,104 +2170,126 @@ const directionReadout = (side) => {
   ]
 }
 
-const marketFeedFields = (sides) => {
+const marketPricingFields = (sides) => {
   const ownUrl = (side) => String(marketDraft[side.feed] ?? '').trim() !== ''
-  const serving = (side) =>
-    (marketDraft.servesOffer || (marketDraft.servesRfq && marketDraft[side.open])) &&
-    toAtomic(marketDraft[side.max], marketDraft[`${side.receives}Decimals`]) !== '0'
-  const sharedSides = sides.filter((side) => serving(side) && !ownUrl(side))
-  const optionalShared = sides.some(ownUrl) && sharedSides.length === 0
-  const showShared = !optionalShared || marketDraft.showSharedFeed === true
-  const readShared = () => {
-    const side = sharedSides.find((candidate) => candidate.wire === previewDirection) ?? sharedSides[0]
-    if (side) readFeed(side.wire)
-  }
+  const hasOverride = (side) => ownUrl(side) || String(marketDraft[side.path] ?? '').trim() !== ''
+  const sharedSides = sides.filter((side) => {
+    const max = toAtomic(marketDraft[side.max], marketDraft[`${side.receives}Decimals`])
+    const quotes = marketDraft.servesRfq && marketDraft[side.open] && Boolean(max)
+    return !ownUrl(side) && max !== '0' && (marketDraft.servesOffer || quotes)
+  })
+  const needsShared = sharedSides.length > 0 || !sides.some(ownUrl)
   const { feedUrl } = sharedFeed(marketDraft)
+  const sharedRefused =
+    feedUrl !== '' && previewData?.invalid?.some(({ key }) => key === 'feedUrl' || key === 'pricePath')
+  const showShared = needsShared || sharedRefused
+  const readShared = () => {
+    if (!needsShared) return
+    readFeed(
+      sharedSides.find((side) => side.wire === previewDirection)?.wire ?? sharedSides[0]?.wire ?? previewDirection,
+    )
+  }
   if (marketDraft.pricePath !== '' || marketDraft.typed?.has('pricePath')) marketDraft.pathShown = true
   const showPath = marketDraft.pathShown === true || (feedUrl !== '' && !derivedPricePath(feedUrl))
-  const hasOverrides = sides.some((side) => ownUrl(side) || String(marketDraft[side.path] ?? '').trim() !== '')
+  const showDirectionalFeeds = marketDraft.showDirectionalFeeds ?? sides.some(hasOverride)
 
   return h(
     'section.market-feeds',
-    { 'aria-label': 'Price feeds' },
+    { 'aria-label': 'Price feeds and payout limits' },
     h(
       'div',
-      { hidden: !optionalShared },
+      { hidden: !showShared },
       h(
-        'button.link',
-        {
-          'aria-expanded': String(showShared),
-          onclick: () => ((marketDraft.showSharedFeed = !showShared), paintMarketForm()),
-        },
-        showShared ? 'Hide shared fallback' : 'Show shared fallback',
-      ),
-    ),
-    h(
-      'div.form-grid',
-      row(
-        'Shared feed',
-        `Default price of one ${nameOf('base')} in ${nameOf('quote')} for directions without their own feed.`,
-        [
-          field(
-            'feedUrl',
-            {
-              'aria-label': 'price feed url',
-              placeholder: 'https://…',
-              onchange: readShared,
-              onpaste: () => setTimeout(readShared),
-            },
-            (text) => text.trim(),
-          ),
-          h('span.note', feedReadout()),
-        ],
-        !showShared,
-      ),
-      row(
-        'JSON path',
-        "Where the price sits in the shared feed's reply, for example /data/amount.",
-        [
+        'div.form-grid',
+        row(
+          'Shared feed',
+          `Price of one ${nameOf('base')} in ${nameOf('quote')} for directions without their own feed.`,
+          [
+            field(
+              'feedUrl',
+              {
+                'aria-label': 'price feed url',
+                placeholder: 'https://…',
+                onchange: readShared,
+                onpaste: () => setTimeout(readShared),
+              },
+              (text) => text.trim(),
+            ),
+            h('span.note', feedReadout()),
+          ],
+        ),
+        row(
+          'JSON path',
+          "Where the price sits in the shared feed's reply, for example /data/amount.",
           field('pricePath', { 'aria-label': 'json path', placeholder: '/data/amount', onchange: readShared }, (text) =>
             text.trim(),
           ),
-        ],
-        !showShared || !showPath,
+          !showPath,
+        ),
       ),
     ),
     h(
-      'details.advanced.directional-feeds',
-      { open: hasOverrides },
-      h('summary', 'Directional feeds'),
+      'button.link',
+      {
+        'aria-expanded': String(showDirectionalFeeds),
+        onclick: () => ((marketDraft.showDirectionalFeeds = !showDirectionalFeeds), paintMarketForm()),
+      },
+      showDirectionalFeeds ? 'Hide directional feeds' : 'Show directional feeds',
+    ),
+    sides.map((side) =>
       h(
-        'div.form-grid',
-        sides.flatMap((side) => [
-          group(arrow(side)),
-          row('Feed URL', 'Leave blank to use the shared URL.', [
+        'section.form-grid.market-direction',
+        { 'aria-label': arrow(side) },
+        h(
+          'div.group.direction-heading',
+          h('span', arrow(side)),
+          h(
+            'label.check',
+            h('input', {
+              type: 'checkbox',
+              'aria-label': `${arrow(side)} open`,
+              checked: marketDraft[side.open],
+              oninput: (e) => ((marketDraft[side.open] = e.target.checked), schedulePreview()),
+            }),
+            ' RFQ quotes',
+          ),
+        ),
+        row(
+          'Feed URL',
+          `Price of one ${nameOf('base')} in ${nameOf('quote')}. Leave blank to use the shared feed.`,
+          [
             field(
               side.feed,
               {
                 'aria-label': `${arrow(side)} price feed url`,
-                placeholder: 'Use shared URL',
+                placeholder: showShared ? 'Use shared URL' : 'https://…',
                 onchange: () => readFeed(side.wire),
                 onpaste: () => setTimeout(() => readFeed(side.wire)),
               },
               (text) => text.trim(),
             ),
-            h('span.note', directionReadout(side)),
-          ]),
-          row('JSON path', 'Leave blank to use the default path for this feed.', [
-            field(
-              side.path,
-              {
-                'aria-label': `${arrow(side)} json path`,
-                placeholder: '/data/amount',
-                onchange: () => readFeed(side.wire),
-              },
-              (text) => text.trim(),
-            ),
-          ]),
-        ]),
+            hasOverride(side) ? h('span.note', directionReadout(side)) : null,
+          ],
+          !showDirectionalFeeds,
+        ),
+        row(
+          'JSON path',
+          'Leave blank to use the default path for this feed.',
+          field(
+            side.path,
+            {
+              'aria-label': `${arrow(side)} json path`,
+              placeholder: '/data/amount',
+              onchange: () => readFeed(side.wire),
+            },
+            (text) => text.trim(),
+          ),
+          !showDirectionalFeeds,
+        ),
+        limitRow(side),
       ),
     ),
+    h('p.note', `Live RFQ · ${rfqDirectionLine()}`),
   )
 }
 
@@ -2288,8 +2310,9 @@ const assetNote = (id, label, issuer, said) => {
 
 const limitWarning = (side, digits) => {
   const [min, max] = [marketDraft[side.min], marketDraft[side.max]].map((value) => String(value ?? '').trim())
-  if (!marketDraft[side.open]) return 'switched off: the client cannot trade this way'
-  if (min === '' && max === '') return 'closed to RFQ until both limits are set'
+  if (min === '' && max === '') {
+    return marketDraft.servesRfq && marketDraft[side.open] ? 'Set both limits to answer RFQs.' : ''
+  }
   if (min === '' || max === '') return 'needs both limits'
   if (digits === null) return `set the ${nameOf(side.receives)} decimals to price these`
   return toAtomic(min, digits) !== null && toAtomic(max, digits) !== null ? '' : `not an amount with ${digits} decimals`
@@ -2297,27 +2320,17 @@ const limitWarning = (side, digits) => {
 
 const limitRow = (side) => {
   const digits = decimalsOf(marketDraft[`${side.receives}Decimals`])
-  const bound = (key, word) =>
-    field(key, { 'aria-label': `${arrow(side)} ${word}`, class: 'amount', inputmode: 'decimal', placeholder: word })
-  return h(
-    'div.limit',
+  const unit = nameOf(side.receives)
+  const bound = (key, label) =>
     h(
-      'label.check',
-      h('input', {
-        type: 'checkbox',
-        'aria-label': `${arrow(side)} open`,
-        checked: marketDraft[side.open],
-        oninput: (e) => ((marketDraft[side.open] = e.target.checked), schedulePreview()),
-      }),
-      ` ${arrow(side)}`,
-    ),
-    h('span.faint', 'client receives'),
-    bound(side.min, 'min'),
-    '–',
-    bound(side.max, 'max'),
-    h('span', nameOf(side.receives)),
+      'label',
+      h('span.note', `${label} ${unit}`),
+      field(side[key], { 'aria-label': `${arrow(side)} ${key}`, inputmode: 'decimal' }),
+    )
+  return row('Payout limits', 'Bounds on what the client receives per swap.', [
+    h('div.limit', bound('min', 'Minimum'), bound('max', 'Maximum')),
     h('span.note', limitWarning(side, digits)),
-  )
+  ])
 }
 
 /** Blank goes out as "0": the server refuses an empty flat fee rather than reading it as none. */
@@ -2867,16 +2880,7 @@ const marketForm = (save = saveMarket, close = () => ((marketDraft = null), rend
         assetPair,
       ),
     ),
-    marketFeedFields(sides),
-    h(
-      'div.form-grid',
-      row(
-        'Limits',
-        'Bounds on what the client receives per swap, each way. A direction without both is closed to RFQ quotes, ' +
-          "even switched on. Live now is what the running process quotes; the config's corridor flags only seeded these switches once.",
-        [sides.map(limitRow), h('span.note', `live now: ${rfqDirectionLine()}`)],
-      ),
-    ),
+    marketPricingFields(sides),
     h(
       'details.advanced',
       h('summary', 'Advanced'),
