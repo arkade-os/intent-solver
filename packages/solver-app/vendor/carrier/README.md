@@ -10,14 +10,14 @@ own SDK and signs it through the solver's identity, so a second copy would hand 
 
 | Archive                                   | Source                                                           | sha256                                                             | sha512 (lockfile `integrity`)                                                                     |
 | ----------------------------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------- |
-| `arkade-taxi-client-0.0.0-1476025c.tgz`   | ArkLabsHQ/arkade-taxi `1476025ce9ef907d156da494159548ef86fe11f5` | `c1d26b0d657a8c4eb90c545871e7f10c40be94f0d61fe5f0383a1d6c17e2f0ba` | `sha512-7cVJePfDyRdDGX3dCrmMEGzAR5bYe5ngPl//i/QfqPWK772yaDmoTVZEcgsmkknmOuCZRnBqxH+5UUqqXzS7Ag==` |
+| `arkade-taxi-client-0.0.0-507418fc.tgz`   | ArkLabsHQ/arkade-taxi `507418fc0f00c257db2e9b31d059a68be95f0328` | `e78446a5a590c15047a98c1ff72e824d682cad9f9e11f590da2cc0319a4ab35d` | `sha512-ArnyWFA0FCPOEsB5+jl/vOsAO77rSHdy4E+r5YYYNyOgYIGcbkkwRetWjSJI2v7NyYWVB2esfs57sVKOcmRG7Q==` |
 | `arkade-taxi-covenant-0.0.0-1476025c.tgz` | ArkLabsHQ/arkade-taxi `1476025ce9ef907d156da494159548ef86fe11f5` | `852a4a0366421c48d0d463ea2e2ecceccc83d6216dc3b7da2d0c7721b768fc30` | `sha512-JrJJRjSMVz/9Iji6IJU/TmxWu/xW4nnQm3igovnMGWsGzFn7q/JuA7Bfk7H7QgqYuSjwrowXg8/bv3QmjYsgJw==` |
 | `arkade-taxi-protocol-0.0.0-1476025c.tgz` | ArkLabsHQ/arkade-taxi `1476025ce9ef907d156da494159548ef86fe11f5` | `66fb4b5c0e56a76471740d03a1de9029150663321c9293d9720a6ad0506eb341` | `sha512-xVUK6x0LHyYnU3ftmCwR2adIyMvMUmOzi8db4vY/GVdunenooYIo1Rdf5+tsmoxHMNW3wT6/a8rLK0QLFurQEw==` |
 
-The Taxi commit is ArkLabsHQ/arkade-taxi main at #74. It includes #64, which makes a covenant
-reclaim one Taxi-signed submission and so changes the covenant script. The Taxi has cut no release, so the packages are 0.0.0 and each file name
-carries the commit. The wallet (arkade-os/wallet#1058) vendors the same bytes, and its native lane
-fails when the two differ, so re-vendor both together.
+The client adds wallet helpers from [Taxi #75](https://github.com/ArkLabsHQ/arkade-taxi/pull/75).
+Only `dist/wallet` differs from the #74 package. The solver uses the unchanged root entry point.
+The covenant and protocol remain at #74. The wallet (arkade-os/wallet#1058) checks these three
+archives against its own copies in its native tests.
 
 Check an archive:
 
@@ -26,16 +26,23 @@ sha256sum packages/solver-app/vendor/carrier/*.tgz
 for f in packages/solver-app/vendor/carrier/*.tgz; do echo "$f sha512-$(openssl dgst -sha512 -binary "$f" | openssl base64 -A)"; done   # compare with pnpm-lock.yaml
 ```
 
-Rebuild them from the Taxi commit, on Linux, since gzip records the OS in each archive's header:
+Rebuild on Linux with Bash. The gzip header records the operating system.
 
 ```sh
 # in an arkade-taxi checkout
-mkdir out && git archive --format=tar 1476025ce9ef907d156da494159548ef86fe11f5 |
-  docker run --rm -i -v "$PWD/out:/out" node:24.22.2-bookworm bash -euo pipefail -c '
+set -euo pipefail
+mkdir out
+for p in client covenant protocol; do
+  ref=1476025ce9ef907d156da494159548ef86fe11f5
+  if [ "$p" = client ]; then ref=507418fc0f00c257db2e9b31d059a68be95f0328; fi
+  git archive --format=tar "$ref" |
+  docker run --rm -i -e p="$p" -v "$PWD/out:/out" node:24.22.2-bookworm bash -euo pipefail -c '
     mkdir /src && cd /src && tar -x && corepack enable
     pnpm install --frozen-lockfile && pnpm -r --filter "@arkade-taxi/client..." build
-    for p in client covenant protocol; do (cd packages/$p && pnpm pack --pack-destination /out); done'
-# then add the -1476025c suffix to each file name in out/, compare sha256 with the table,
+    cd packages/$p && pnpm pack --pack-destination /out'
+  mv "out/arkade-taxi-$p-0.0.0.tgz" "out/arkade-taxi-$p-0.0.0-${ref:0:8}.tgz"
+done
+# compare sha256 with the table,
 # and copy them into packages/solver-app/vendor/carrier/ of the solver checkout
 ```
 
