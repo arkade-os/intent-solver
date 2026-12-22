@@ -42,6 +42,13 @@ relay refusing every publish and an idle market produced byte-identical
 output: silence. That is fixed — codecs decode notices, the connection
 forwards them, `cli relay` logs them.
 
+Multi-relay publications share one encoded event, including across reconnect
+queues, so recipients can deduplicate by wire event ID. Each publish creates a
+fresh encoding; grouped WebSocket connections must use the same codec instance.
+Inbound redeliveries reach the ingress again. Replies go to the originating relay
+and other currently connected relays; they are not queued on unrelated offline
+relays, so their traffic cannot evict replies owed to those relays' clients.
+
 Two other faults were live on that path, both now fixed and both measured:
 
 - **The directed subscription asked for the archive.** `{kinds,#p}` with no

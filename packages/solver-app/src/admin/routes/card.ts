@@ -24,9 +24,9 @@ import {
   rfqContractEnabled,
 } from '@arkade-os/solver-core/core/rfqContract.js'
 
-/** `RELAY_URL` then `SOLVER_CARD_RELAYS`. */
-export const advertisedRelays = (relayUrl: string | null, extra: readonly string[]): string[] =>
-  [...(relayUrl ? [relayUrl] : []), ...extra].map(withoutCredentials)
+/** Active relay URLs followed by card-only relay URLs. */
+export const advertisedRelays = (relayUrls: readonly string[], extra: readonly string[]): string[] =>
+  [...new Set([...relayUrls, ...extra])].map(withoutCredentials)
 
 /** The card goes out with no human reading it, so a `?token=` or `user:pass@` in a relay URL must not ride along. */
 const withoutCredentials = (relay: string): string => {
@@ -204,7 +204,7 @@ export const deploymentCard = async (
       // The wallet identity — the same x-only key makers already address RFQs
       // to, which is what makes the card's rendezvous data self-attesting.
       discoveryPubkey: source.providerPubkey,
-      relays: advertisedRelays(config.relayUrl, config.cardRelays),
+      relays: advertisedRelays(config.relayUrls, config.cardRelays),
       corridors: served,
       assetMarkets: assetMarketsOf(source).publishable,
       ...(options.includeEvm ? { evmMarkets: evmCardMarketsOf(source).publishable } : {}),

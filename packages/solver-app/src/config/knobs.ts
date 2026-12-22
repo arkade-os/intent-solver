@@ -80,6 +80,7 @@ export const PATHS: readonly Row[] = [
   ['offers.quoteValiditySeconds', 'ASSET_QUOTE_VALIDITY_SECONDS'],
   ['offers.carrierFundingWindowSeconds', 'ASSET_CARRIER_FUNDING_WINDOW_SECONDS'],
   ['relay.url', 'RELAY_URL'],
+  ['relay.urls', 'RELAY_URLS'],
   ['relay.protocol', 'RELAY_PROTOCOL'],
   ['relay.healthPath', 'RELAY_HEALTH_PATH'],
   ['relay.openRfqMaxBidsPerMinute', 'OPEN_RFQ_MAX_BIDS_PER_MIN'],

@@ -1181,14 +1181,15 @@ const commands: Record<string, (args: string[]) => Promise<void>> = {
    * process OPENS, and the money-mover runs alongside. No listening port — the
    * end-state architecture, where the solver only subscribes outward.
    *
-   * Requires relay.url. The relay's specific wire protocol is adapted at the
+   * Requires relay.url or relay.urls. The relay's specific wire protocol is adapted at the
    * frame codec in src/relay/connection.ts.
    */
   async relay() {
     const config = loadConfig()
-    if (!config.relayUrl) throw new GiveUp('relay.url is not set')
+    if (config.relayUrls.length === 0) throw new GiveUp('relay.url or relay.urls is not set')
     const services = await createServices(config, { rebalance: 'active', directFills: 'active' })
     const { webSocketRelayConnection, isRelayFault } = await import('@arkade-os/solver-transport/relay/connection.js')
+    const { multiRelayConnection } = await import('@arkade-os/solver-transport/relay/multi.js')
     const { RelayIngress } = await import('@arkade-os/solver-transport/ingress/relay.js')
     const { OpenRfqBidder } = await import('@arkade-os/solver-transport/ingress/openRfq.js')
     const { tokenBucket } = await import('@arkade-os/solver-core/core/openRfq.js')
@@ -1214,18 +1215,31 @@ const commands: Record<string, (args: string[]) => Promise<void>> = {
             services.providerPubkey,
           )
         : undefined
-    const connection = webSocketRelayConnection(config.relayUrl, {
-      onReconnect: (attempt) => log('relay reconnect attempt', attempt),
-      // A relay refusing our events, or tearing down the subscription we
-      // believe is live, is otherwise indistinguishable from a quiet market —
-      // the solver sits there looking healthy and answers nobody. `accepted`
-      // is every publish and says nothing, so only the bad news is logged.
-      onNotice: (notice) => {
-        if (!isRelayFault(notice)) return
-        log(`relay ${notice.kind}${notice.ref ? ` (${notice.ref})` : ''}: ${notice.message ?? 'no reason given'}`)
-      },
-      codec,
-    })
+    const relayConnections: Awaited<ReturnType<typeof webSocketRelayConnection>>[] = []
+    try {
+      for (const url of config.relayUrls) {
+        relayConnections.push(
+          webSocketRelayConnection(url, {
+            onReconnect: (attempt) => log(`relay ${url} reconnect attempt`, attempt),
+            // A relay refusing our events, or tearing down the subscription we
+            // believe is live, is otherwise indistinguishable from a quiet market —
+            // the solver sits there looking healthy and answers nobody. `accepted`
+            // is every publish and says nothing, so only the bad news is logged.
+            onNotice: (notice) => {
+              if (!isRelayFault(notice)) return
+              log(
+                `relay ${url} ${notice.kind}${notice.ref ? ` (${notice.ref})` : ''}: ${notice.message ?? 'no reason given'}`,
+              )
+            },
+            codec,
+          }),
+        )
+      }
+    } catch (error) {
+      await Promise.allSettled(relayConnections.map((relayConnection) => relayConnection.close()))
+      throw error
+    }
+    const connection = multiRelayConnection(relayConnections)
     const onError = (context: string, error: unknown): void => {
       log(`${context}:`, error instanceof Error ? error.message : String(error))
       reporter?.report(context, error)
@@ -1252,7 +1266,7 @@ const commands: Record<string, (args: string[]) => Promise<void>> = {
     await ingress.start()
     log(
       `relay ingress open (outbound only, ${config.relayProtocol}) to`,
-      config.relayUrl,
+      config.relayUrls.join(', '),
       'as',
       services.providerPubkey,
     )
@@ -1342,7 +1356,7 @@ const commands: Record<string, (args: string[]) => Promise<void>> = {
     // — a disconnected solver stays up, stays quiet and looks entirely healthy,
     // and this is the only surface that can say otherwise.
     const admin = await startAdminServer(services, config, 'relay', {
-      relay: { url: config.relayUrl, isConnected: () => connection.isConnected() },
+      relay: { url: config.relayUrls.join(', '), isConnected: () => connection.isConnected() },
       bids,
       adPublisher: ads?.publisher,
     })

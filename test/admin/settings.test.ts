@@ -15,6 +15,7 @@ const config = {
   swapDbPath: '.data/swaps.sqlite',
   sweepConcurrency: 8,
   relayUrl: null,
+  relayUrls: [],
   relayProtocol: 'nostr',
   openRfqMaxBidsPerMinute: 30,
   emulatorUrl: 'http://emulator.test',

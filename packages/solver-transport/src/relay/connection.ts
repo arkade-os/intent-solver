@@ -56,6 +56,11 @@ export interface RelaySubscription {
   close(): Promise<void>
 }
 
+export interface RelayDelivery {
+  /** Reply on the originating relay and any other currently connected relays. */
+  publish(event: RelayEvent): Promise<void>
+}
+
 /**
  * Something the relay said about OUR traffic that is not a delivered event.
  *
@@ -80,9 +85,14 @@ export interface RelayNotice {
 
 export interface RelayConnection {
   /** Send an event to the relay for delivery to matching subscribers. */
-  publish(event: RelayEvent): Promise<void>
-  /** Ask the relay to stream matching events to `onEvent`. Outbound; no port. */
-  subscribe(filter: RelayFilter, onEvent: (event: RelayEvent) => void | Promise<void>): Promise<RelaySubscription>
+  publish(event: RelayEvent, publication?: RelayPublication): Promise<void>
+  /** Connections in a multi-relay group must share the same wire codec instance. */
+  readonly wireCodec?: WireCodec
+  /** Stream matching events; when supplied, delivery publishes replies with route-aware queueing. */
+  subscribe(
+    filter: RelayFilter,
+    onEvent: (event: RelayEvent, delivery?: RelayDelivery) => void | Promise<void>,
+  ): Promise<RelaySubscription>
   /**
    * Is there a live socket right now?
    *
@@ -175,6 +185,22 @@ export interface WireCodec {
    * window, or has no time filter at all can still describe itself.
    */
   effectiveFilter?(filter: RelayFilter): RelayFilter
+}
+
+/** A single publication's lazily encoded wire event, shared across relays. */
+export interface RelayPublication {
+  encode(codec: WireCodec): string
+}
+
+export const relayPublication = (event: RelayEvent): RelayPublication => {
+  let encoded: { codec: WireCodec; wire: string } | undefined
+  return {
+    encode: (codec) => {
+      if (encoded && encoded.codec !== codec) throw new Error('multi-relay connections must share a wire codec')
+      encoded ??= { codec, wire: codec.encodeEvent(event) }
+      return encoded.wire
+    },
+  }
 }
 
 /** The dev broker framing as a codec. */
@@ -322,7 +348,7 @@ export const webSocketRelayConnection = (url: string, options: WebSocketRelayOpt
    * reply retries, and the retry re-enters the queue).
    */
   const MAX_PENDING_EVENTS = 256
-  const pending: RelayEvent[] = []
+  const pending: { event: RelayEvent; publication?: RelayPublication }[] = []
 
   const isOpen = (): boolean => socket !== undefined && socket.readyState === socket.OPEN
 
@@ -332,15 +358,12 @@ export const webSocketRelayConnection = (url: string, options: WebSocketRelayOpt
     return true
   }
 
-  // Only EVENTS ever queue: subscriptions replay from their map on reconnect,
-  // and events are queued in their ABSTRACT form so they hit the codec exactly
-  // once, at send time. The open check has to come first for that to be true:
-  // encodeEvent signs, and seals directed traffic, which is milliseconds of
-  // asymmetric crypto — measured at ~4.6 ms per event — thrown away entirely
-  // if the encoding is done only to discover there is no socket for it.
-  const sendOrQueue = (event: RelayEvent): void => {
-    if (isOpen() && send(codec.encodeEvent(event))) return
-    pending.push(event)
+  const encode = (event: RelayEvent, publication?: RelayPublication): string =>
+    publication ? publication.encode(codec) : codec.encodeEvent(event)
+
+  const sendOrQueue = (event: RelayEvent, publication?: RelayPublication): void => {
+    if (isOpen() && send(encode(event, publication))) return
+    pending.push({ event, publication })
     if (pending.length > MAX_PENDING_EVENTS) pending.shift()
   }
 
@@ -428,9 +451,9 @@ export const webSocketRelayConnection = (url: string, options: WebSocketRelayOpt
       // events that were published while no socket was open.
       for (const [id, sub] of subscriptions) send(codec.encodeSub(id, armFilter(sub)))
       while (pending.length > 0 && socket === ws && ws.readyState === ws.OPEN) {
-        const event = pending.shift()!
+        const { event, publication } = pending.shift()!
         try {
-          send(codec.encodeEvent(event))
+          send(encode(event, publication))
         } catch (error) {
           // Dropped, per event: thrown out of this listener, one unencodable
           // event would strand every queued reply behind it.
@@ -477,7 +500,8 @@ export const webSocketRelayConnection = (url: string, options: WebSocketRelayOpt
   connect()
 
   return {
-    publish: async (event) => sendOrQueue(event),
+    wireCodec: codec,
+    publish: async (event, publication) => sendOrQueue(event, publication),
     isConnected: isOpen,
     subscribe: async (filter, onEvent) => {
       const id = `s${(subCounter += 1)}`

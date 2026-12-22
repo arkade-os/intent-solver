@@ -675,6 +675,7 @@ describe('EVM card discovery', () => {
         ...base.config,
         solverName: 'evm-solver',
         relayUrl: 'wss://relay.example',
+        relayUrls: ['wss://relay.example'],
         cardRelays: [],
         evmMarkets: base.config.evmMarkets.map((market) => ({
           ...market,
