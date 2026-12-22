@@ -1,4 +1,5 @@
 import type { FillWindows } from '../domain/swap/next.js'
+import { DEPOSIT_OUTLASTS_OUR_REFUND_BY, SHORTEST_TIME_LEFT_TO_FUND } from './legs/onchain_send_rules.js'
 
 const MINUTE = 60
 
@@ -14,4 +15,13 @@ export const SEND_WINDOWS: FillWindows = {
   timeToSettle: 90 * MINUTE,
   spareAfterRefundOpens: 120 * MINUTE,
   spareAfterRefundAlone: 120 * MINUTE,
+}
+
+/** The client's lockup on Arkade (`FromArkade`) against our HTLC on Bitcoin (`ToOnchain`). */
+export const ONCHAIN_SEND_WINDOWS: FillWindows = {
+  // One second more: today's rule refuses with exactly that much left, a window only with less.
+  timeToSettle: SHORTEST_TIME_LEFT_TO_FUND + 1,
+  spareAfterRefundOpens: DEPOSIT_OUTLASTS_OUR_REFUND_BY,
+  // Our refund on Bitcoin needs nobody's help, so there is no later moment to keep spare for.
+  spareAfterRefundAlone: 0,
 }
