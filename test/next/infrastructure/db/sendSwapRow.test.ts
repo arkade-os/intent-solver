@@ -89,9 +89,13 @@ describe('a send row read as a swap', () => {
     expect(swapFromSendRow(row({ invoiceSats: 10_031 })).quote.pricing.fee.units).toBe(0n)
   })
 
-  it('goes on waiting for the node on a paid row that has a payment id, whatever preimage the row holds', () => {
-    const swap = swapFromSendRow(row({ state: 'paid', ...PAID }))
-    expect([swap.state, swap.to.state, swap.preimage]).toEqual(['filling', 'locking', null])
+  it('reads the payment as claimed wherever the row holds the preimage that opens its hashlock', () => {
+    for (const state of ['funded', 'paying', 'paid'] as const) {
+      const swap = swapFromSendRow(row({ state, ...PAID }))
+      expect([swap.state, swap.to.state, swap.preimage], state).toEqual(['filled', 'claimed', SECRET])
+    }
+    const typed = swapFromSendRow(row({ state: 'paying', ...SENT, preimage: SECRET.toUpperCase() }))
+    expect(typed.preimage).toBe(SECRET)
   })
 
   it('carries the contract version of the lockup, and none for a row written before versions', () => {
@@ -101,8 +105,15 @@ describe('a send row read as a swap', () => {
     expect(swapFromSendRow(row({ contractVersion: null })).from.terms.version).toBeNull()
   })
 
-  it('ignores a preimage on a row whose state says the payment was never claimed', () => {
-    expect(swapFromSendRow(row({ state: 'funded', ...FUNDED, preimage: SECRET })).preimage).toBeNull()
-    expect(swapFromSendRow(row({ state: 'paying', ...SENT, preimage: SECRET })).preimage).toBeNull()
+  it('treats a preimage that does not open the hashlock, or is not one, as absent', () => {
+    for (const preimage of ['22'.repeat(32), 'not a preimage', '11'.repeat(31)]) {
+      const swap = swapFromSendRow(row({ state: 'paying', ...SENT, preimage }))
+      expect([swap.to.state, swap.preimage], preimage).toEqual(['locking', null])
+    }
+  })
+
+  it('does not claim against a lockup that was never adopted, whatever the row holds', () => {
+    const swap = swapFromSendRow(row({ state: 'quoted', preimage: SECRET }))
+    expect([swap.state, swap.preimage]).toEqual(['quoted', null])
   })
 })

@@ -62,7 +62,7 @@ const legsAt = (row: SendSwapRecord, state: Lived): readonly [from: LegState, to
       return [LegState.Locked, LegState.Locking]
     case SendRowState.Paid:
       // The node says it paid. Until the preimage is read the domain has nothing to call the leg filled with.
-      return [LegState.Locked, row.preimage ? LegState.Claimed : LegState.Locking]
+      return [LegState.Locked, LegState.Locking]
     case SendRowState.Claiming:
       return [LegState.Claiming, LegState.Claimed]
     case SendRowState.Claimed:
@@ -72,7 +72,6 @@ const legsAt = (row: SendSwapRecord, state: Lived): readonly [from: LegState, to
 
 // A failed row forgets the state it failed from. This is the furthest one its columns still prove.
 const lastProven = (row: SendSwapRecord): Lived => {
-  if (row.preimage) return SendRowState.Paid
   if (row.paymentId !== null || row.payAttemptedAt !== null) return SendRowState.Paying
   return row.lockupTxid !== null ? SendRowState.Funded : SendRowState.Quoted
 }
@@ -85,15 +84,26 @@ const references = (...values: (string | null)[]): Reference[] =>
 
 const time = (seconds: number | null): UnixSeconds | null => (seconds === null ? null : UnixSeconds.of(seconds))
 
+// A row can hold any text: an operator may have typed it. One that is not this swap's preimage is treated as absent.
+const preimageThatOpens = (hashlock: Hashlock, text: string | null): Preimage | null => {
+  const hex = text?.toLowerCase() ?? ''
+  if (!/^[0-9a-f]{64}$/.test(hex)) return null
+  const preimage = Preimage.of(hex)
+  return Preimage.opens(preimage, hashlock) ? preimage : null
+}
+
 const versionOf = (row: { contractVersion?: string | null }): ContractVersion | null =>
   row.contractVersion ? ContractVersion.of(row.contractVersion) : null
 
 export const swapFromSendRow = (row: SendSwapRecord): Swap => {
   const failed = isFailed(row.state)
-  // A `paid` row with a payment id is still waiting for the node to show the preimage. One found on such a
-  // row was put there by hand, and today's code polls on without it.
-  const polling = row.state === SendRowState.Paid && row.paymentId !== null
-  const [from, to] = legsAt(polling ? { ...row, preimage: null } : row, failed ? lastProven(row) : row.state)
+  const hashlock = Hashlock.of(row.paymentHash)
+  const preimage = preimageThatOpens(hashlock, row.preimage)
+  const [from, written] = legsAt(row, failed ? lastProven(row) : row.state)
+  // A preimage that opens the hashlock means whoever the invoice pays has been paid, so the lockup is ours to
+  // claim whatever the state says. Today's code follows the state instead, and can refund a lockup it could claim.
+  const paidFor = preimage !== null && from === LegState.Locked
+  const to = paidFor ? LegState.Claimed : written
   // The row keeps one timestamp for both legs; only the payment attempt has its own.
   const changed = UnixSeconds.of(row.updatedAt)
   const sentAt = to === LegState.Locking ? time(row.payAttemptedAt) : null
@@ -107,9 +117,8 @@ export const swapFromSendRow = (row: SendSwapRecord): Swap => {
         fee: Amount.of(BTC, BigInt(Math.max(0, row.amountSats - row.invoiceSats))),
         spreadBps: 0,
       }),
-      hashlock: Hashlock.of(row.paymentHash),
-      // Only where the state says the payment was claimed: see the receive row.
-      preimage: to === LegState.Claimed && row.preimage ? Preimage.of(row.preimage) : null,
+      hashlock,
+      preimage: to === LegState.Claimed ? preimage : null,
       from: Leg.restore(
         Side.From,
         {

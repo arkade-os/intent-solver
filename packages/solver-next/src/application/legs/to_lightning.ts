@@ -23,7 +23,6 @@ import type { ToLeg } from './leg.js'
 
 export const SEND_INVOICE_EXPIRES_TOO_SOON = 'refused to pay: invoice_expires_too_soon'
 export const SEND_PAYMENT_FAILED = 'lightning payment failed terminally'
-export const SEND_PAYMENT_RETURNED = 'lightning payment returned by the backend'
 export const SEND_OWN_INVOICE_NEVER_PAID = 'self-payment failed terminally; our own node says it was never paid'
 export const SEND_OWN_NODE_MAY_COLLECT = `${SEND_PAYMENT_FAILED}; refund withheld — our own node may still collect against this hash`
 export const SEND_OWN_INVOICE_NOT_ASKED = `${SEND_PAYMENT_FAILED}; the self-payment probe could not be asked`
@@ -150,8 +149,9 @@ export class ToLightning implements ToLeg {
       const unpaid = own.status === HoldStatus.Pending || own.status === HoldStatus.Cancelled
       return unpaid ? neverLeft(SEND_OWN_INVOICE_NEVER_PAID) : stuck(SEND_OWN_NODE_MAY_COLLECT)
     }
-    // Learned by the hash alone, production parks it for a person even with the client refunded.
-    return swap.to.fact(FactKind.Funding) === null ? stuck(SEND_PAYMENT_RETURNED) : neverLeft(SEND_PAYMENT_FAILED)
+    // Today's code parks a failure learned by the hash alone even with the client refunded. The node's word
+    // is the same either way, so here it ends as a polled failure does.
+    return neverLeft(SEND_PAYMENT_FAILED)
   }
 
   // A payment committed on another node is invisible to this one, so asking by the hash proves nothing and

@@ -347,10 +347,11 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
       }
     })
 
-    it('is left to a person when it is known by its hash alone, as production leaves it', async () => {
+    it('never left when it is known by its hash alone either: the node says the same thing', async () => {
       expect(await failed(async () => null).observe(filling(), t(1_500))).toEqual({
         state: 'unusable',
-        reason: 'lightning payment returned by the backend',
+        reason: 'lightning payment failed terminally',
+        nothingWentOut: true,
       })
     })
   })

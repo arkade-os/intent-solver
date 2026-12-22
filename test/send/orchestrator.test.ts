@@ -5218,7 +5218,7 @@ describe('SendSwapService.tick — onPlanned', () => {
     const svc = watched(it.compare)
     expect((await svc.tick(await fundedWith(svc))).state).toBe('paid')
     expect(lines).toEqual([])
-    expect(it.counts()).toEqual({ compared: 2, same: 2, different: 0, skipped: 0, failed: 0 })
+    expect(it.counts()).toEqual({ compared: 2, same: 2, different: 0, skipped: 0, failed: 0, onPurpose: 0 })
   })
 
   it('lets the new model agree on a refusal, with what the client has to take back', async () => {
@@ -5310,7 +5310,7 @@ describe('SendSwapService.tick — onPlanned', () => {
     ln.payments.set('pay-1', { id: 'pay-1', status: 'succeeded', preimage: FORGED_PREIMAGE })
     await svc.tick(id)
     expect(lines).toEqual([])
-    expect(it.counts()).toEqual({ compared: 2, same: 2, different: 0, skipped: 0, failed: 0 })
+    expect(it.counts()).toEqual({ compared: 2, same: 2, different: 0, skipped: 0, failed: 0, onPurpose: 0 })
   })
 
   it('logs where a step left a row somewhere the new model would not, with the reason the row was given', async () => {
@@ -5332,6 +5332,21 @@ describe('SendSwapService.tick — onPlanned', () => {
     ])
   })
 
+  it('counts apart, and does not log, a row the new model claims on the preimage it holds', async () => {
+    const it = shadow()
+    const svc = watched(async () => undefined)
+    const funded = await store.get(await fundedWith(svc, AMOUNT, FORGED.invoice))
+    await it.compare(
+      { ...funded, state: 'funded', preimage: FORGED_PREIMAGE },
+      { do: 'start_paying' },
+      {
+        claimsOutlastTheBatch: false,
+      },
+    )
+    expect(lines).toEqual([])
+    expect(it.counts()).toMatchObject({ compared: 0, onPurpose: 1 })
+  })
+
   it('counts what it does not compare yet, and a comparison it could not make, without throwing', async () => {
     const it = shadow()
     const svc = watched(async () => undefined)
@@ -5339,7 +5354,7 @@ describe('SendSwapService.tick — onPlanned', () => {
     await it.compare(row, { do: 'hand_over' }, { claimsOutlastTheBatch: false })
     await it.compare(row, { do: 'wait' }, { claimsOutlastTheBatch: false, coupledReceive: {} as never })
     await it.compare(row, { do: 'wait' }, { claimsOutlastTheBatch: false })
-    expect(it.counts()).toEqual({ compared: 0, same: 0, different: 0, skipped: 2, failed: 1 })
+    expect(it.counts()).toEqual({ compared: 0, same: 0, different: 0, skipped: 2, failed: 1, onPurpose: 0 })
     expect(lines).toEqual([
       `send_shadow_failed {"swapId":"${row.id}","state":"quoted","error":"today's planner did not read the lockup"}`,
     ])

@@ -6,6 +6,8 @@ export interface ShadowCounts {
   different: number
   skipped: number
   failed: number
+  /** Where the new model differs on purpose. Counted, never logged. */
+  onPurpose: number
 }
 
 interface Row {
@@ -23,17 +25,19 @@ const DIFFS_REMEMBERED = 10_000
 
 /** Counts what a shadow compared and logs where the new model differed, under `name`. */
 export const shadowReport = (name: string, log: (line: string) => void) => {
-  const counts: ShadowCounts = { compared: 0, same: 0, different: 0, skipped: 0, failed: 0 }
+  const counts: ShadowCounts = { compared: 0, same: 0, different: 0, skipped: 0, failed: 0, onPurpose: 0 }
   const logged = new Set<string>()
 
   const counted = (outcome: keyof ShadowCounts): void => {
     counts[outcome] += 1
-    if ((counts.compared + counts.skipped + counts.failed) % SUMMARY_EVERY === 0) log(`${name} ${json(counts)}`)
+    if ((counts.compared + counts.skipped + counts.failed + counts.onPurpose) % SUMMARY_EVERY === 0)
+      log(`${name} ${json(counts)}`)
   }
 
   return {
     counts: (): ShadowCounts => ({ ...counts }),
     skipped: (): void => counted('skipped'),
+    onPurpose: (): void => counted('onPurpose'),
 
     /** `note` is logged with a difference and is not compared. */
     compared(row: Row, old: Said, next: Said, note?: string | null): void {

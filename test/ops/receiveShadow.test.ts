@@ -94,7 +94,7 @@ describe('the Lightning receive shadow', () => {
     const it = shadow()
     await it.compare(row(), FUND)
     expect(lines).toEqual([])
-    expect(it.counts()).toEqual({ compared: 1, same: 1, different: 0, skipped: 0, failed: 0 })
+    expect(it.counts()).toEqual({ compared: 1, same: 1, different: 0, skipped: 0, failed: 0, onPurpose: 0 })
   })
 
   it('logs one line when they differ, with both steps and both reasons', async () => {
@@ -144,7 +144,7 @@ describe('the Lightning receive shadow', () => {
     coupled = { id: 'send-1' }
     await it.compare(row(), { do: 'wait' })
     await it.compare(row(), { do: 'wait' }, { coupledSend: { state: 'funded' } as never })
-    expect(it.counts()).toEqual({ compared: 0, same: 0, different: 0, skipped: 5, failed: 0 })
+    expect(it.counts()).toEqual({ compared: 0, same: 0, different: 0, skipped: 5, failed: 0, onPurpose: 0 })
     expect(asked).toEqual([])
   })
 
@@ -179,7 +179,9 @@ describe('the Lightning receive shadow', () => {
   it('logs a count every five hundred rows', async () => {
     const it = shadow()
     for (let i = 0; i < 500; i++) await it.compare(row(), { do: 'fund', coupled: true })
-    expect(lines).toEqual(['receive_shadow {"compared":0,"same":0,"different":0,"skipped":500,"failed":0}'])
+    expect(lines).toEqual([
+      'receive_shadow {"compared":0,"same":0,"different":0,"skipped":500,"failed":0,"onPurpose":0}',
+    ])
   })
 
   it('never throws: a failure is counted and logged, with what failed', async () => {

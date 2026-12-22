@@ -60,6 +60,7 @@ const After = {
   Refused: SendRowState.Refused,
 } as const
 const REFUND_DID_NOT_LAND = 'the refund did not land'
+const RETURNED_BY_HASH = 'lightning payment returned by the backend'
 // The table tells a payment the node has not failed (`paid`) from one not yet asked about (`paying`); a swap does not.
 const afterPayment = ({ state, failureReason }: SendSwapRow, seen: SendStepSeen): string => {
   // Where a resent payment left the row is the node's answer to the send, not a decision.
@@ -67,9 +68,11 @@ const afterPayment = ({ state, failureReason }: SendSwapRow, seen: SendStepSeen)
   if (state === SendRowState.Paying || state === SendRowState.Paid) return After.InFlight
   if (state === SendRowState.Claimed) return After.Claiming
   // The step chose to refuse and give the lockup back; the row is parked only because that send did not land.
-  const refusedButNotRefunded =
-    state === SendRowState.Stuck && seen.ownInvoice === null && failureReason?.includes(REFUND_DID_NOT_LAND)
-  return refusedButNotRefunded ? After.Refused : state
+  const notOurInvoice = state === SendRowState.Stuck && seen.ownInvoice === null
+  const refusedButNotRefunded = notOurInvoice && failureReason?.includes(REFUND_DID_NOT_LAND)
+  // Deliberate difference: today's code parks a payment the node returned when it was found by its hash.
+  const returnedByHash = notOurInvoice && failureReason === RETURNED_BY_HASH
+  return refusedButNotRefunded || returnedByHash ? After.Refused : state
 }
 
 const notCompared = (row: SendSwapRow, old: SendAction, seen: SendReadsSeen): boolean => {
@@ -122,6 +125,11 @@ export const createSendShadow = (deps: SendShadowDeps) => {
       { maxLockupOutputs: deps.maxLockupOutputs, longestWaitForTheLockup: deps.lockupTimeout },
     )
 
+  // Deliberate difference: a row holding the preimage that opens its hash is claimed by the new model in a
+  // state where today's code still pays, polls or refuses. Only a hand edit leaves such a row.
+  const claimsOnItsPreimage = (row: SendSwapRow): boolean =>
+    row.preimage !== null && row.state !== SendRowState.Claiming && read(row).swap.preimage !== null
+
   const decide = async (row: SendSwapRow, seen: SendReadsSeen): Promise<SendStep> => {
     const { swap, toPay } = read(row)
     const legs = { from: lockup(row, seen), to: new ToLightning({ payInvoice: readOnly, getPayment: readOnly }, toPay) }
@@ -173,6 +181,7 @@ export const createSendShadow = (deps: SendShadowDeps) => {
     async compare(row: SendSwapRow, old: SendAction, seen: SendReadsSeen): Promise<void> {
       try {
         if (notCompared(row, old, seen)) return report.skipped()
+        if (claimsOnItsPreimage(row)) return report.onPurpose()
         const next = await decide(row, seen)
         const lockupValue = 'lockupValue' in old ? old.lockupValue : undefined
         const sameValue = lockupValue === next.lockupValue
@@ -192,6 +201,7 @@ export const createSendShadow = (deps: SendShadowDeps) => {
       try {
         // No writer leaves a `paying` row without its key; only a hand edit does, and a swap has no such state.
         if (before.state === SendRowState.Paying && before.idempotencyKey === null) return report.skipped()
+        if (claimsOnItsPreimage(before)) return report.onPurpose()
         const next = await stateAfter(before, seen)
         report.compared(before, { do: afterPayment(after, seen) }, { do: next }, after.failureReason)
       } catch (error) {
