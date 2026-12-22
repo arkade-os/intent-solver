@@ -34,15 +34,20 @@
 
 import type { Hono } from 'hono'
 import {
+  ASSET_MARKET_DIRECTIONS,
   assetMarketFrom,
+  assetMarketFeedFor,
   assetMarketJson,
   assetMarketKey,
+  pricesAssetMarketDirection,
   validateAssetMarket,
+  withoutMarketFeedCredentials,
+  withoutMarketFeedUrls,
   type AssetMarketBody,
   type AssetMarketConfig,
+  type MarketFeedSource,
 } from '@arkade-os/solver-core/core/assetMarketConfig.js'
-import { createPriceFeed, type FetchPrice } from '@arkade-os/solver-core/price/feed.js'
-import { createGuardedFetch } from '@arkade-os/solver-core/price/guardedFetch.js'
+import { createMarketPriceFeed, type FetchPrice } from '@arkade-os/solver-core/price/feed.js'
 import { messageOf } from '@arkade-os/solver-core/util/poll.js'
 import type { AssetMarketRow } from '../db.js'
 import { marketCapability } from '../marketCapability.js'
@@ -65,6 +70,39 @@ export type MarketBody = AssetMarketBody
 
 export const marketFrom = assetMarketFrom
 
+const DIRECTIONAL_FEED_FIELDS = ['sellBaseFeedUrl', 'sellBasePricePath', 'buyBaseFeedUrl', 'buyBasePricePath'] as const
+
+export const feedSourceOfBody = (body: unknown): MarketFeedSource => {
+  const row = (typeof body === 'object' && body !== null ? body : {}) as AssetMarketBody
+  return {
+    feedUrl: typeof row.feedUrl === 'string' ? row.feedUrl : '',
+    pricePath: '',
+    sellBaseFeedUrl: typeof row.sellBaseFeedUrl === 'string' ? row.sellBaseFeedUrl : undefined,
+    buyBaseFeedUrl: typeof row.buyBaseFeedUrl === 'string' ? row.buyBaseFeedUrl : undefined,
+  }
+}
+
+/** Older consoles omit the directional fields; preserve them unless the request explicitly supplies the group. */
+export const marketFromUpdate = (
+  body: MarketBody,
+  parsed: AssetMarketConfig,
+  stored: AssetMarketConfig | null,
+): AssetMarketConfig => {
+  if (stored === null || stored.base !== parsed.base || stored.quote !== parsed.quote) return parsed
+  if (DIRECTIONAL_FEED_FIELDS.some((key) => Object.hasOwn(body, key))) return parsed
+  const preserved: AssetMarketBody = {}
+  for (const key of DIRECTIONAL_FEED_FIELDS) {
+    const value = stored[key]
+    if (value !== undefined) preserved[key] = value
+  }
+  return Object.keys(preserved).length === 0 ? parsed : marketFrom({ ...body, ...preserved })
+}
+
+export const validateMarketUpdate = (market: AssetMarketConfig, stored: AssetMarketConfig | null): void => {
+  const sameMarket = stored !== null && stored.base === market.base && stored.quote === market.quote
+  validateAssetMarket(market, { storedMarket: sameMarket ? stored : undefined })
+}
+
 export const marketJson = (row: AssetMarketRow) => ({
   marketKey: row.marketKey,
   ...assetMarketJson(row),
@@ -72,10 +110,33 @@ export const marketJson = (row: AssetMarketRow) => ({
   updatedAt: row.updatedAt,
 })
 
+/** Read each distinct effective feed once; a shared feed serves both directions. */
+export const probeMarketFeeds = async (
+  market: AssetMarketConfig,
+  fetchPrice: FetchPrice,
+  feeds?: FeedCache,
+): Promise<void> => {
+  if (!market.enabled) return
+  const seen = new Set<string>()
+  for (const direction of ASSET_MARKET_DIRECTIONS) {
+    if (!pricesAssetMarketDirection(market, direction)) continue
+    const feed = assetMarketFeedFor(market, direction)
+    const key = `${feed.feedUrl}\0${feed.pricePath}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    try {
+      const price = await fetchPrice(feed.feedUrl, feed.pricePath)
+      feeds?.prime(feed.feedUrl, feed.pricePath, price)
+    } catch (error) {
+      throw new Error(`${direction} feed could not be read: ${withoutMarketFeedCredentials(messageOf(error), market)}`)
+    }
+  }
+}
+
 export const registerMarketRoutes = (app: Hono, deps: AdminDeps, feeds?: FeedCache): void => {
-  // Built once per registration, not per request: `createPriceFeed` validates
+  // Built once per registration, not per request: `createMarketPriceFeed` validates
   // its timeout eagerly, which is the whole point of that check.
-  const fetchPrice: FetchPrice = deps.fetchPrice ?? createPriceFeed({ fetch: createGuardedFetch() })
+  const fetchPrice: FetchPrice = deps.fetchPrice ?? createMarketPriceFeed()
 
   app.get('/api/markets', async (c) => {
     const rows = await deps.services.adminStore.listMarkets()
@@ -110,33 +171,41 @@ export const registerMarketRoutes = (app: Hono, deps: AdminDeps, feeds?: FeedCac
       return c.json({ error: 'bad_request', message: 'body must be JSON' }, 400)
     }
 
+    const rawBody = (body ?? {}) as MarketBody
+    const rawFeeds = feedSourceOfBody(rawBody)
     let market: AssetMarketConfig
+    let key: string
     try {
-      market = marketFrom((body ?? {}) as MarketBody)
-      // Structure BEFORE the network, so a nonsense spread costs no request and
-      // is reported as itself rather than as a feed that would not answer.
-      validateAssetMarket(market)
+      market = marketFrom(rawBody)
+      key = assetMarketKey(market.base, market.quote)
     } catch (error) {
       // A malformed body and a refused market are one status deliberately: from
       // where the operator sits both are "the console would not take this", and
       // the message names which field.
-      return c.json({ error: 'rejected', message: messageOf(error) }, 400)
+      return c.json({ error: 'rejected', message: withoutMarketFeedCredentials(messageOf(error), rawFeeds) }, 400)
+    }
+
+    const stored = await deps.services.adminStore.getMarket(key)
+    try {
+      market = marketFromUpdate(rawBody, market, stored)
+      validateMarketUpdate(market, stored)
+    } catch (error) {
+      return c.json({ error: 'rejected', message: withoutMarketFeedCredentials(messageOf(error), market) }, 400)
     }
 
     // The probe. A market whose feed cannot be read is one that refuses every
     // offer at run time, so storing it would be storing a pair this solver
     // advertises and never fills — discovered days later, by its absence.
     try {
-      const price = await fetchPrice(market.feedUrl, market.pricePath)
-      // Seeds the cache with a live read, so the preview is usable right after a save.
-      feeds?.prime(market.feedUrl, market.pricePath, price)
+      // Seeds the cache with live reads, so the preview is usable right after a save.
+      await probeMarketFeeds(market, fetchPrice, feeds)
     } catch (error) {
       return c.json(
         {
           error: 'feed_unreadable',
           message:
             `the feed did not answer with a price at that pointer, so this market would refuse every offer: ` +
-            messageOf(error),
+            withoutMarketFeedCredentials(messageOf(error), market),
         },
         400,
       )
@@ -149,7 +218,7 @@ export const registerMarketRoutes = (app: Hono, deps: AdminDeps, feeds?: FeedCac
     await deps.services.adminStore.recordAction({
       action: 'market-put',
       target: row.marketKey,
-      params: JSON.stringify(marketJson(row)),
+      params: JSON.stringify(withoutMarketFeedUrls(marketJson(row))),
       outcome: 'ok',
       detail: null,
     })

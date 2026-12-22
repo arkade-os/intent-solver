@@ -1,7 +1,8 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { RestArkProvider, RestIndexerProvider } from '@arkade-os/sdk'
+import { type RestArkProvider, RestIndexerProvider } from '@arkade-os/sdk'
 import { json, log } from '@arkade-os/solver-core/util/poll.js'
 import { latencyDiagnosticsEnabled } from '@arkade-os/solver-core/util/diagnostics.js'
+import { OffboardObservedArkadeProvider } from './offboardSubmission.js'
 
 export interface ProviderTimingScope {
   fundRef: string
@@ -100,7 +101,7 @@ export class TimedIndexerProvider extends SharedSyncIndexerProvider {
   }
 }
 
-export class TimedArkadeProvider extends RestArkProvider {
+export class TimedArkadeProvider extends OffboardObservedArkadeProvider {
   override async submitTx(...args: Parameters<RestArkProvider['submitTx']>) {
     const scope = timingScope.getStore()
     if (scope) scope.submitStarted = performance.now()

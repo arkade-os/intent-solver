@@ -183,6 +183,7 @@ beforeAll(async () => {
       cadence: { fastestSecondsPerBlock: 1, slowestSecondsPerBlock: 1 },
       timelockCadence: { fastestSecondsPerBlock: 1, slowestSecondsPerBlock: 1 },
       quoteValiditySeconds: 60,
+      orderMarginSeconds: 600,
     },
   })
   available = true

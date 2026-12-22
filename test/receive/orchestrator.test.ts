@@ -8,6 +8,14 @@ import { sha256 } from '@noble/hashes/sha2.js'
 import { base64, hex } from '@scure/base'
 import { ArkAddress } from '@arkade-os/sdk'
 import { appendArkadeScript } from '@arkade-os/swap'
+import { deriveLightningReceive, type RfqQuote } from '@arkade-os/swap/protocol'
+import { RFQ_UNIFIED_HTLC_V1 } from '@arkade-os/solver-core/core/rfqContract.js'
+import { deriveUnilateralDelays } from '@arkade-os/solver-core/core/timelocks.js'
+import {
+  lightningReceiveRfqQuotePayload,
+  RFQ_PAIR_RECEIVE,
+} from '@arkade-os/solver-corridors/wire/lightningReceivePayloads.js'
+import { respondToLightningReceiveRfqRequest } from '@arkade-os/solver-corridors/corridors/rfq.js'
 import {
   EMPTY_LOCKUP_GRACE,
   REFUND_CENSORSHIP_GRACE,
@@ -26,6 +34,7 @@ import {
   evaluateReceiveFunding,
   MAX_FINAL_CLTV_BLOCKS,
   MAX_REFUND_HORIZON,
+  minFinalCltvBlocksFor,
   MIN_SETTLE_WINDOW,
 } from '@arkade-os/solver-core/core/receive.js'
 import { decodeInvoice } from '@arkade-os/solver-core/invoice/decode.js'
@@ -224,6 +233,91 @@ const quoteRequest = (over: Partial<Parameters<ReceiveSwapService['quote']>[0]> 
 })
 
 describe('ReceiveSwapService.quote', () => {
+  it('refuses by name when the unified ladder cannot be built', async () => {
+    arkade.ops.delays = { ...deriveUnilateralDelays(2048), unilateralClaimDelay: 20 }
+    const outcome = await service.quote(quoteRequest({ contractVersion: RFQ_UNIFIED_HTLC_V1 }))
+    expect(outcome).toEqual({ accepted: false, reason: 'recourse_window_unservable' })
+  })
+
+  it('withdraws the row and invoice when the unified quote fails its schema', async () => {
+    arkade.ops.delays = deriveUnilateralDelays(2048)
+    const quote = service.quote.bind(service)
+    vi.spyOn(service, 'quote').mockImplementation(async (request) => {
+      const outcome = await quote(request)
+      return outcome.accepted ? { ...outcome, validUntil: 0 } : outcome
+    })
+    const cancel = vi.spyOn(ln, 'cancelHold')
+    const rfqId = 'ab'.repeat(32)
+
+    await expect(
+      respondToLightningReceiveRfqRequest(
+        service,
+        {
+          v: 1,
+          type: 'rfq_request',
+          rfq_id: rfqId,
+          pair: RFQ_PAIR_RECEIVE,
+          amount: 5_000,
+          amount_side: 'to',
+          profile: {
+            payment_hash: paymentHash,
+            payout_address: CLIENT_PAYOUT_ADDRESS,
+            payout_pubkey: clientPayoutPubkey,
+          },
+        },
+        { contractVersion: RFQ_UNIFIED_HTLC_V1 },
+      ),
+    ).rejects.toThrow(/quote schema: .*valid_until/)
+
+    expect((await store.findByRfqId(rfqId))?.state).toBe('refused')
+    expect(cancel).toHaveBeenCalledWith(paymentHash)
+    expect(await store.committedSats()).toBe(0)
+  })
+
+  it('refuses a claim packet on unified-htlc-v1 before minting an invoice', async () => {
+    arkade.ops.delays = deriveUnilateralDelays(2048)
+    const mint = vi.spyOn(ln, 'createHoldInvoice')
+    const outcome = await service.quote(quoteRequest({ contractVersion: RFQ_UNIFIED_HTLC_V1, claimPacket: 'AQ==' }))
+    expect(outcome).toEqual({ accepted: false, reason: 'invalid_claim_packet' })
+    expect(mint).not.toHaveBeenCalled()
+  })
+
+  it('binds the payout and reloads the client-derived unified script', async () => {
+    arkade.ops.delays = deriveUnilateralDelays(2048)
+    const mint = vi.spyOn(ln, 'createHoldInvoice')
+    const request = quoteRequest({ contractVersion: RFQ_UNIFIED_HTLC_V1 })
+    const outcome = await service.quote(request)
+    if (!outcome.accepted) throw new Error(`quote refused: ${outcome.reason}`)
+    const row = await store.get(outcome.swap.id)
+    const quote = lightningReceiveRfqQuotePayload(row, outcome.validUntil, 'receive-quote') as unknown as RfqQuote
+    expect(row).toMatchObject({ contractVersion: RFQ_UNIFIED_HTLC_V1, emulatorPubkey: null })
+    expect(quote.profile.amount).toBe(String(row.payoutSats))
+    const soloDelay = 15 * 512
+    expect(arkade.ops.delays.unilateralRefundWithoutReceiverDelay).toBeLessThan(MAX_REFUND_HORIZON)
+    expect(row.refundLocktime).toBe(now + MAX_REFUND_HORIZON)
+    expect(row.refundWithoutReceiverDelay).toBe(soloDelay)
+    expect(quote.profile.refund_without_receiver_delay).toBe(soloDelay)
+    expect(mint).toHaveBeenCalledWith(
+      expect.objectContaining({ minFinalCltvBlocks: minFinalCltvBlocksFor(soloDelay, false) }),
+    )
+    const client = deriveLightningReceive(
+      {
+        quote,
+        paymentHash: request.paymentHash,
+        payoutPubkey: hex.decode(request.payoutPubkey),
+        payoutAddress: request.payoutAddress,
+        operatorPubkey: hex.decode(row.serverPubkey),
+        emulatorPubkey: new Uint8Array(),
+        claimDelay: row.claimDelay,
+        hrp: HRP,
+        now,
+      },
+      RFQ_UNIFIED_HTLC_V1,
+    )
+    expect(client.swapPkScript).toEqual(covenantScriptFromRow(receiveCovenantRowFor(row)).pkScript)
+    expect(client.address).toBe(row.lockupAddress)
+  })
+
   it('persists the wallet that minted the hold invoice', async () => {
     Object.defineProperty(ln, 'walletFingerprint', { value: async () => 'probe-wallet' })
     Object.defineProperty(ln, 'getKnownInvoiceState', { value: async () => ({ status: 'pending', expiresAt: null }) })
@@ -2742,6 +2836,19 @@ describe('ReceiveSwapService — block-typed timelocks', () => {
     const row = await store.get(outcome.swap.id)
     // MAX_REFUND_HORIZON is 2h, which is 12 blocks at the nominal interval.
     expect(row.refundLocktime).toBe(TIP + 12)
+  })
+
+  it('keeps unified block refunds in the chain clock and quotes the exact solo delay', async () => {
+    const tip = movableTip(TIP)
+    const outcome = await blockService(tip.provider).quote(quoteRequest({ contractVersion: RFQ_UNIFIED_HTLC_V1 }))
+    if (!outcome.accepted) throw new Error('expected acceptance')
+    const row = await store.get(outcome.swap.id)
+    const quote = lightningReceiveRfqQuotePayload(row, outcome.validUntil, 'receive-quote')
+    expect(row.refundLocktime).toBe(TIP + 12)
+    expect(quote.profile).toMatchObject({
+      refund_without_receiver_delay: BLOCK_DELAYS.unilateralRefundWithoutReceiverDelay,
+    })
+    expect(hex.encode(covenantScriptFromRow(receiveCovenantRowFor(row)).pkScript)).toBe(row.pkScript)
   })
 
   it('builds the covenant from that same height, so the row can spend its own lockup', async () => {

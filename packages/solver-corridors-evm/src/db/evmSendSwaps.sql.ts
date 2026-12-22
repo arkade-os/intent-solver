@@ -57,6 +57,7 @@ const COLUMNS = `
   non_interactive_parameters TEXT,
   preimage                      TEXT,
   claim_ark_txid                TEXT,
+  claim_progress                TEXT,
   refund_ark_txid               TEXT,
   refund_outcome                TEXT,
   rfq_id                        TEXT,
@@ -99,3 +100,10 @@ export const closedOverLock = `SELECT * FROM send_evm_swap AS s
 
 export const claimRefundTxid =
   'UPDATE send_evm_swap SET updated_at = ?, evm_refund_txid = ? WHERE id = ? AND evm_refund_txid IS NULL'
+
+export const columnInfo = 'PRAGMA table_info(send_evm_swap)'
+export const addClaimProgress = 'ALTER TABLE send_evm_swap ADD COLUMN claim_progress TEXT'
+
+export const saveClaimProgress = `UPDATE send_evm_swap
+  SET updated_at = ?, claim_progress = ?, claim_ark_txid = COALESCE(?, claim_ark_txid)
+  WHERE id = ? AND state = 'claiming' AND claim_progress IS ?`

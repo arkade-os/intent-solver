@@ -2,7 +2,7 @@ import { readerSetFromDeps, type FlatCorridorDeps } from '@arkade-os/solver-app/
 import { describe, it, expect } from 'vitest'
 import { hex } from '@scure/base'
 import { schnorr } from '@noble/curves/secp256k1.js'
-import { VHTLCV2ContractHandler } from '@arkade-os/sdk'
+import { contractHandlers, VHTLCV2ContractHandler } from '@arkade-os/sdk'
 import { CovenantSwapScript } from '@arkade-os/solver-arkade/arkade/covenant.js'
 import {
   liveLockupRows,
@@ -106,6 +106,42 @@ describe('lockupContractRegistration', () => {
     const registration = lockupContractRegistration(script, 'ark1address')
     const rebuilt = VHTLCV2ContractHandler.createScript(registration!.params)
     expect(hex.encode(rebuilt.pkScript)).toBe(hex.encode(script.pkScript))
+  })
+})
+
+describe('the unified lockup contract handler', () => {
+  const script = new CovenantSwapScript({
+    receiver: RECEIVER,
+    server: SERVER,
+    preimageHash: new Uint8Array(20).fill(7),
+    refundLocktime: REFUND_LOCKTIME,
+    claimDelay: 512,
+    client: CLIENT,
+    clientRefundDelay: 1024,
+    refundWithoutServerDelay: 2048,
+    unifiedHtlc: { amountSats: 1000, receiverPkScript: P2TR(9), senderPkScript: P2TR(8) },
+  })
+  const registration = lockupContractRegistration(script, 'ark1address')
+  const assertSpendable = async (wallet: Uint8Array, seconds: number) => {
+    const handler = contractHandlers.get(registration.type)!
+    const contract = { ...registration, state: 'active', createdAt: 0 } as never
+    await handler.assertSpendableNow!(handler.createScript(registration.params), contract, {
+      collaborative: true,
+      currentTime: seconds * 1000,
+      chainTime: seconds,
+      walletDescriptor: `tr(${hex.encode(wallet)})`,
+    })
+  }
+
+  it('lets the sender recover once the refund locktime has matured', async () => {
+    await expect(assertSpendable(CLIENT, REFUND_LOCKTIME + 1)).resolves.toBeUndefined()
+  })
+
+  it.each([
+    ['an immature locktime', CLIENT, REFUND_LOCKTIME - 1],
+    ['a wallet that is not the sender', RECEIVER, REFUND_LOCKTIME + 1],
+  ])('refuses %s', async (_name, wallet, seconds) => {
+    await expect(assertSpendable(wallet, seconds)).rejects.toThrow(/requires its sender/)
   })
 })
 

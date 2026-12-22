@@ -615,6 +615,29 @@ describe('the preview panel, run rather than grepped', () => {
     expect(text).toMatch(/1\.00000000\s*BTC/)
     expect(text).not.toContain('1.00000000 sats')
   })
+
+  it('labels a directional buy feed readout in base and quote units, not as an inverse price', async () => {
+    const panel = previewHarness(RESOLVED, {
+      quoteDecimals: '6',
+      symbol: 'USDA',
+      feedUrl: 'https://feed.test/price',
+      pricePath: '/price',
+      buyBaseFeedUrl: 'https://feed.test/buy',
+      buyBasePricePath: '/buy',
+    })
+    const view = panel.marketsView()
+    const buyInput = findAll(
+      view,
+      (node) => node.tagName === 'input' && node.attrs['aria-label'] === 'USDA → BTC price feed url',
+    )[0]!
+    const controls = findAll(view, (node) => node.childNodes.includes(buyInput))[0]!
+    const read = findAll(controls, (node) => node.tagName === 'button')[0]!
+    fire(read, 'click', {})
+    await panel.refreshPreview()
+    const text = textOf(panel.marketsView())
+    expect(text).toContain('1 BTC = 100,000 USDA')
+    expect(text).not.toContain('1 USDA = 100,000 BTC')
+  })
 })
 
 describe('asset labels in the form', () => {
@@ -830,11 +853,80 @@ describe('the JSON path row', () => {
   })
 })
 
+describe('market feeds and payout limits by direction', () => {
+  const market = {
+    quote: USDA,
+    quoteDecimals: '6',
+    symbol: 'USDA',
+    sellBaseMin: '1',
+    sellBaseMax: '630',
+    sellBaseFeedUrl: 'https://feed.test/sell?price=99000',
+  }
+  const showsShared = (node: StubNode): boolean =>
+    node.attrs.hidden === undefined &&
+    (node.attrs['aria-label'] === 'price feed url' || node.childNodes.some(showsShared))
+
+  it('groups each feed with its payout limits and hides the unused shared feed', () => {
+    const panel = previewHarness(RESOLVED, {
+      ...market,
+      buyBaseMin: '0.00001',
+      buyBaseMax: '1',
+      buyBaseFeedUrl: 'https://feed.test/buy?price=101000',
+    })
+    const view = panel.marketsView()
+    const sell = labelled(view, 'BTC → USDA')
+    const buy = labelled(view, 'USDA → BTC')
+    expect(labelled(sell, 'BTC → USDA price feed url').attrs.value).toContain('price=99000')
+    expect(labelled(sell, 'BTC → USDA min').attrs.value).toBe('1')
+    expect(textOf(sell)).toContain('Minimum USDA')
+    expect(labelled(buy, 'USDA → BTC price feed url').attrs.value).toContain('price=101000')
+    expect(labelled(buy, 'USDA → BTC max').attrs.value).toBe('1')
+    expect(textOf(buy)).toContain('Maximum BTC')
+    expect(showsShared(view)).toBe(false)
+    expect(textOf(view)).not.toContain('Show shared fallback')
+  })
+
+  it('shows the saved shared feed when a reopened direction needs it', () => {
+    const panel = previewHarness(RESOLVED, {
+      ...market,
+      feedUrl: 'https://feed.test/shared',
+      buyBaseMin: '0.00001',
+      buyBaseMax: '1',
+      rfqBuyBase: false,
+    })
+    const view = panel.marketsView()
+    expect(showsShared(view)).toBe(false)
+    expect(textOf(view)).not.toContain('Show shared fallback')
+    fire(labelled(view, 'USDA → BTC open'), 'input', { checked: true })
+    const reopened = panel.marketsView()
+    expect(showsShared(reopened)).toBe(true)
+    expect(labelled(reopened, 'price feed url').attrs.value).toBe('https://feed.test/shared')
+  })
+
+  it('shows a shared feed for a bound inherited by offers, even with no RFQ limits on that side', () => {
+    expect(showsShared(previewHarness(RESOLVED, market).marketsView())).toBe(false)
+    expect(showsShared(previewHarness(RESOLVED, { ...market, servesOffer: true }).marketsView())).toBe(true)
+  })
+
+  it('lets the operator clear a refused shared URL after switching to a directional feed', async () => {
+    const panel = previewHarness(
+      { ...RESOLVED, invalid: [{ key: 'feedUrl', reason: 'feedUrl must be an absolute URL' }] },
+      { ...market, rfqBuyBase: false, feedUrl: 'incomplete' },
+    )
+    panel.previewPanel()
+    await panel.refreshPreview()
+    const view = panel.marketsView()
+    expect(showsShared(view)).toBe(true)
+    fire(labelled(view, 'price feed url'), 'input', { value: '' })
+    expect(panel.marketBody(panel.draft())).toMatchObject({ feedUrl: '' })
+  })
+})
+
 describe('the markets view mounts what it builds', () => {
   it('renders the form and the preview panel side by side, not the panel alone', () => {
     const panel = previewHarness(RESOLVED)
     const text = textOf(panel.marketsView())
-    expect(text).toContain('Limits')
+    expect(text).toContain('Payout limits')
     expect(text).toContain('preview — what a client is quoted')
   })
 

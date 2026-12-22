@@ -17,6 +17,7 @@ import {
   type RelayNotice,
   type WireCodec,
 } from '@arkade-os/solver-transport/relay/connection.js'
+import { multiRelayConnection } from '@arkade-os/solver-transport/relay/multi.js'
 
 /** The mock-relay broker, embedded: sub/unsub/event with recipient filtering. */
 const startBroker = (port: number): WebSocketServer => {
@@ -293,6 +294,66 @@ describe('webSocketRelayConnection', () => {
     })
 
     await until(() => seen.some((e) => e.id === 'queued'), 5000)
+  })
+
+  it('keeps an originating relay reply queued despite traffic on another relay', async () => {
+    let firstServer = startBroker(0)
+    const secondServer = startBroker(0)
+    const firstPort = (firstServer.address() as { port: number }).port
+    const secondPort = (secondServer.address() as { port: number }).port
+    let firstOnline = true
+    const first = webSocketRelayConnection(`ws://127.0.0.1:${firstPort}`, { reconnectDelaysMs: [40] })
+    const second = webSocketRelayConnection(`ws://127.0.0.1:${secondPort}`, { reconnectDelaysMs: [40] })
+    const connection = multiRelayConnection([first, second])
+    closed.push(async () => {
+      await connection.close()
+      if (firstOnline) await stopServer(firstServer)
+      await stopServer(secondServer)
+    })
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let started = false
+    let replies = 0
+    await connection.subscribe({ recipient: 'provider' }, async (request, delivery) => {
+      if (request.id === 'first') {
+        started = true
+        await gate
+      }
+      await delivery!.publish({ ...request, id: `reply-${request.id}`, recipient: 'client' })
+      replies++
+    })
+    await until(() => first.isConnected() && second.isConnected())
+    const send = (server: WebSocketServer, id: string) => {
+      for (const socket of server.clients) {
+        socket.send(
+          devCodec.encodeEvent({ id, author: 'client', recipient: 'provider', createdAtMs: Date.now(), payload: {} }),
+        )
+      }
+    }
+
+    send(firstServer, 'first')
+    await until(() => started)
+    await stopServer(firstServer)
+    firstOnline = false
+    await until(() => !first.isConnected())
+    release()
+    await until(() => replies === 1)
+    for (let i = 0; i < 257; i++) send(secondServer, String(i))
+    await until(() => replies === 258)
+
+    firstServer = startBroker(firstPort)
+    firstOnline = true
+    const seen: string[] = []
+    firstServer.on('connection', (socket) => {
+      socket.on('message', (raw) => {
+        const frame = JSON.parse(String(raw)) as { op: string; event?: RelayEvent }
+        if (frame.op === 'event' && frame.event) seen.push(frame.event.id)
+      })
+    })
+    await until(() => seen.length > 0, 5000)
+    expect(seen).toEqual(['reply-first'])
   })
 
   it('flushes the rest of the queue past an event the codec cannot encode', async () => {

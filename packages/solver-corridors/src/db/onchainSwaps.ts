@@ -72,7 +72,21 @@ const PATCH_COLUMNS = new Set([
   'onchain_refund_prior_txids',
   'unrolled_claim',
   'claim_ark_txid',
+  'funding_confirmed_at',
 ])
+
+export interface UnifiedOnchainHtlcTerms {
+  refundDelay: number
+  claimDelay: number
+  payoutPkScript: string
+  refundPkScript: string
+  maxNetworkFeeSats: number
+}
+
+const unifiedHtlcOf = (raw: string | null): Pick<OnchainSendSwapRow, 'unifiedHtlc' | 'htlcRefundDelay'> => {
+  const unifiedHtlc = raw === null ? null : (JSON.parse(raw) as UnifiedOnchainHtlcTerms)
+  return { unifiedHtlc, htlcRefundDelay: unifiedHtlc?.refundDelay ?? null }
+}
 
 export interface OnchainSendSwapRow {
   id: string
@@ -100,7 +114,12 @@ export interface OnchainSendSwapRow {
   pkScript: string
   lockupAddress: string
   refundPkScript: string
-  emulatorPubkey: string
+  /** Null on `unified-htlc-v1`, whose lockup arkd alone co-signs. */
+  emulatorPubkey: string | null
+  contractVersion?: string | null
+  /** The `unified-htlc-v1` Bitcoin lockup's terms; null on the two-leaf HTLC. */
+  unifiedHtlc?: UnifiedOnchainHtlcTerms | null
+  htlcRefundDelay?: number | null
   /**
    * The client's own refund key, hex x-only pubkey. Required on every row
    * created after the client-unilateral refund leaf shipped — the onchain
@@ -151,6 +170,8 @@ export interface OnchainSendSwapRow {
   /** The sat/vB {@link onchainRefundTxid} was built at, so the next version can be priced above it. */
   onchainRefundFeeRate: number | null
   onchainRefundBroadcastAt: number | null
+  /** When the fill was first seen confirmed: a unified row's CSV refund runs from it. Null on two-leaf rows. */
+  fundingConfirmedAt: number | null
   /** The refund versions {@link onchainRefundTxid} replaced, newest first: until one confirms, ANY of them can be the one that does. */
   onchainRefundPriorTxids: string[]
   refundArkTxid: string | null
@@ -189,9 +210,11 @@ const toRow = (raw: Raw): OnchainSendSwapRow => ({
   pkScript: String(raw.pk_script),
   lockupAddress: String(raw.lockup_address),
   refundPkScript: String(raw.refund_pk_script),
-  emulatorPubkey: String(raw.emulator_pubkey),
+  emulatorPubkey: raw.emulator_pubkey === '' ? null : String(raw.emulator_pubkey),
   clientRefundPubkey: String(raw.client_refund_pubkey),
   receiverPkScript: String(raw.receiver_pk_script),
+  contractVersion: text(raw.contract_version),
+  ...unifiedHtlcOf(text(raw.unified_htlc)),
   nonInteractiveParameters:
     raw.non_interactive_parameters === null || raw.non_interactive_parameters === undefined
       ? null
@@ -212,6 +235,7 @@ const toRow = (raw: Raw): OnchainSendSwapRow => ({
   onchainRefundTxid: raw.onchain_refund_txid === null ? null : String(raw.onchain_refund_txid),
   onchainRefundFeeRate: numberOrNull(raw.onchain_refund_fee_rate),
   onchainRefundBroadcastAt: numberOrNull(raw.onchain_refund_broadcast_at),
+  fundingConfirmedAt: numberOrNull(raw.funding_confirmed_at),
   onchainRefundPriorTxids: txidList(raw.onchain_refund_prior_txids),
   refundArkTxid: raw.refund_ark_txid === null ? null : String(raw.refund_ark_txid),
   refundOutcome: raw.refund_outcome === null ? null : (String(raw.refund_outcome) as 'pushed' | 'external'),
@@ -238,7 +262,10 @@ export interface OnchainQuoteRecord {
   pkScript: string
   lockupAddress: string
   refundPkScript: string
-  emulatorPubkey: string
+  /** Null on `unified-htlc-v1`, whose lockup arkd alone co-signs. */
+  emulatorPubkey: string | null
+  contractVersion?: string | null
+  unifiedHtlc?: UnifiedOnchainHtlcTerms | null
   /**
    * The client's own refund key, hex x-only pubkey. Required on every row
    * created after the client-unilateral refund leaf shipped — the onchain
@@ -335,6 +362,10 @@ export class OnchainSendSwapStore extends BaseSwapStore<OnchainSendSwapRow, Onch
     return this.transitionWhere(id, 'funding_onchain', 'refused', { failure_reason: reason }, sql.fundingNotRecorded)
   }
 
+  async parkUnrecorded(id: string, reason: string): Promise<boolean> {
+    return this.transitionWhere(id, 'funding_onchain', 'stuck', { failure_reason: reason }, sql.fundingNotRecorded)
+  }
+
   /** Single-winner, so a worker that loses it never broadcasts the funding it signed. */
   async recordFundingTx(id: string, tx: string): Promise<boolean> {
     const result = await this.driver.run(sql.recordFundingTx, [tx, this.now(), id])
@@ -372,7 +403,7 @@ export class OnchainSendSwapStore extends BaseSwapStore<OnchainSendSwapRow, Onch
       quote.pkScript,
       quote.lockupAddress,
       quote.refundPkScript,
-      quote.emulatorPubkey,
+      quote.emulatorPubkey ?? '',
       quote.clientRefundPubkey,
       quote.receiverPkScript,
       quote.nonInteractiveParameters ? '1' : null,
@@ -383,6 +414,8 @@ export class OnchainSendSwapStore extends BaseSwapStore<OnchainSendSwapRow, Onch
       quote.onchainAddress,
       quote.onchainPkScript,
       quote.rfqId ?? null,
+      quote.contractVersion ?? null,
+      quote.unifiedHtlc ? JSON.stringify(quote.unifiedHtlc) : null,
     ])
     await this.recordEvent(quote.id, null, 'quoted', null)
     return this.get(quote.id)

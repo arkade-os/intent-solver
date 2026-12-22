@@ -375,6 +375,49 @@ describe('the price gate', () => {
     expect(errors).toHaveLength(1)
   })
 
+  it('reads the directional feed for a sell_base offer', async () => {
+    const fetchPrice = vi.fn(async () => priceFrom('1.12'))
+    const { service } = await build({
+      pricing: [
+        {
+          ...pricing[0]!,
+          sellBaseFeedUrl: 'https://feed.test/sell',
+          sellBasePricePath: '/sell',
+        },
+      ],
+      fetchPrice,
+    })
+    expect(await service.consider(found)).toEqual({ fill: true, id: 'fill-1' })
+    expect(fetchPrice).toHaveBeenCalledWith('https://feed.test/sell', '/sell')
+  })
+
+  it('reads the directional feed for a buy_base offer', async () => {
+    const fetchPrice = vi.fn(async () => priceFrom('1.12'))
+    const wantsUsdt = {
+      offer: {
+        swapPkScript: SCRIPT,
+        wantAmount: 900n,
+        wantAsset: { toString: () => USDT },
+        offerAsset: undefined,
+      } as unknown as Offer,
+      txid: 'd'.repeat(64),
+      vout: 0,
+    }
+    const { service } = await build({
+      pricing: [
+        {
+          ...pricing[0]!,
+          buyBaseFeedUrl: 'https://feed.test/buy',
+          buyBasePricePath: '/buy',
+        },
+      ],
+      outputsAt: async () => [{ script: SCRIPT_HEX, value: 1_000 }],
+      fetchPrice,
+    })
+    expect(await service.consider(wantsUsdt)).toEqual({ fill: true, id: 'fill-1' })
+    expect(fetchPrice).toHaveBeenCalledWith('https://feed.test/buy', '/buy')
+  })
+
   it('fails closed for a market that is priced nowhere', async () => {
     const { service } = await build({
       pricing: [{ ...pricing[0]!, base: '99'.repeat(34) }],

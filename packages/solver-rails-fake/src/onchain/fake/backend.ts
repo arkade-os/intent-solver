@@ -8,6 +8,7 @@
  */
 
 import { randomBytes } from 'node:crypto'
+import { schnorr } from '@noble/curves/secp256k1.js'
 import { hex } from '@scure/base'
 import { Address, OutScript, Transaction } from '@scure/btc-signer'
 import { ONCHAIN_NETWORKS, type OnchainNetworkProfile } from '@arkade-os/solver-rails/onchain/htlc.js'
@@ -16,6 +17,7 @@ import type {
   OnchainBalance,
   OnchainSendBackend,
   OnchainTxOutcome,
+  OnchainSpend,
 } from '@arkade-os/solver-core/ports/onchain.js'
 
 /** Whichever network the address belongs to: one fake serves corridors configured for any of them. */
@@ -39,7 +41,7 @@ interface Output {
   address: string
   valueSats: number
   minedAtBlock: number | null
-  spentByWitness: Uint8Array[] | null
+  spentBy: OnchainSpend | null
 }
 
 export class FakeOnchainBackend implements OnchainSendBackend {
@@ -123,7 +125,11 @@ export class FakeOnchainBackend implements OnchainSendBackend {
     outputScript: Uint8Array
   }): Promise<Uint8Array[] | null> {
     const output = this.outputs.find((o) => o.txid === params.txid && o.vout === params.vout)
-    return output?.spentByWitness ?? null
+    return output?.spentBy?.witness ?? null
+  }
+
+  async findSpend(params: { txid: string; vout: number; outputScript: Uint8Array }): Promise<OnchainSpend | null> {
+    return this.outputs.find((o) => o.txid === params.txid && o.vout === params.vout)?.spentBy ?? null
   }
 
   /** The REAL txid: callers pre-commit their own, so a random one reads `unknown` forever. */
@@ -156,7 +162,7 @@ export class FakeOnchainBackend implements OnchainSendBackend {
    * supposed to make impossible.
    */
   private unspentOutputs(): FundedOnchainOutput[] {
-    return this.outputs.filter((o) => o.spentByWitness === null).map((o) => this.toFundedOutput(o))
+    return this.outputs.filter((o) => o.spentBy === null).map((o) => this.toFundedOutput(o))
   }
 
   async getBalance(): Promise<OnchainBalance> {
@@ -169,8 +175,9 @@ export class FakeOnchainBackend implements OnchainSendBackend {
     return { confirmedSats, unconfirmedSats }
   }
 
-  async newReceiveAddress(): Promise<string> {
-    return this.receiveAddress
+  async newReceiveAddress(options?: { taproot?: boolean }): Promise<string> {
+    if (!options?.taproot) return this.receiveAddress
+    return Address(this.network).encode({ type: 'tr', pubkey: schnorr.getPublicKey(new Uint8Array(32).fill(0x11)) })
   }
 
   // -- test control surface, not part of OnchainSendBackend --
@@ -197,7 +204,7 @@ export class FakeOnchainBackend implements OnchainSendBackend {
       address: params.address,
       valueSats: params.amountSats,
       minedAtBlock: null,
-      spentByWitness: null,
+      spentBy: null,
     })
     return { txid, vout }
   }
@@ -233,9 +240,10 @@ export class FakeOnchainBackend implements OnchainSendBackend {
   }
 
   /** Record a claim/refund spend of `(txid, vout)`, with the given witness stack. */
-  spendClaim(txid: string, vout: number, witness: Uint8Array[]): void {
+  spendClaim(txid: string, vout: number, witness: Uint8Array[], outputs: OnchainSpend['outputs'] = []): void {
     const output = this.outputs.find((o) => o.txid === txid && o.vout === vout)
     if (!output) throw new Error(`no such output ${txid}:${vout}`)
-    output.spentByWitness = witness
+    output.spentBy = { txid: fakeTxid(), witness, outputs }
+    this.broadcasts.set(output.spentBy.txid, null)
   }
 }

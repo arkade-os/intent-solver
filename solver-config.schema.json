@@ -36,6 +36,19 @@
             },
             "contractRetentionDays": {
               "type": "number"
+            },
+            "rebalanceRecovery": {
+              "type": "object",
+              "properties": {
+                "adminUrl": {
+                  "type": "string"
+                },
+                "readMacaroon": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false,
+              "description": "Obsolete. Accepted for compatibility with existing config files."
             }
           },
           "additionalProperties": false
@@ -202,6 +215,9 @@
               "priceFeed": {
                 "type": "string"
               },
+              "priceFeedPublic": {
+                "type": "boolean"
+              },
               "pricePath": {
                 "type": "string"
               }
@@ -265,7 +281,28 @@
           "feedUrl": {
             "type": "string"
           },
+          "feedPublic": {
+            "type": "boolean"
+          },
           "pricePath": {
+            "type": "string"
+          },
+          "sellBaseFeedUrl": {
+            "type": "string"
+          },
+          "sellBaseFeedPublic": {
+            "type": "boolean"
+          },
+          "sellBasePricePath": {
+            "type": "string"
+          },
+          "buyBaseFeedUrl": {
+            "type": "string"
+          },
+          "buyBaseFeedPublic": {
+            "type": "boolean"
+          },
+          "buyBasePricePath": {
             "type": "string"
           },
           "toleranceBps": {
@@ -501,6 +538,12 @@
       "properties": {
         "url": {
           "type": "string"
+        },
+        "urls": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         },
         "protocol": {
           "type": "string"

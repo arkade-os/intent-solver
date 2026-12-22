@@ -2,13 +2,14 @@
 import type { Hono } from 'hono'
 import {
   buildSolverCard,
+  NoPublishableMarketsError,
   publishableAssetMarkets,
   signSolverCard,
   publishableEvmMarkets,
   type EvmCardMarket,
   type SolverCard,
 } from '@arkade-os/solver-core/core/registryCard.js'
-import { CORRIDORS } from '@arkade-os/solver-core/core/corridorPolicy.js'
+import { CORRIDORS, type Corridor } from '@arkade-os/solver-core/core/corridorPolicy.js'
 import { messageOf } from '@arkade-os/solver-core/util/poll.js'
 import type { Services } from '../../ops/services.js'
 import { publishStateOf } from '../publishState.js'
@@ -23,9 +24,9 @@ import {
   rfqContractEnabled,
 } from '@arkade-os/solver-core/core/rfqContract.js'
 
-/** `RELAY_URL` then `SOLVER_CARD_RELAYS`. */
-export const advertisedRelays = (relayUrl: string | null, extra: readonly string[]): string[] =>
-  [...(relayUrl ? [relayUrl] : []), ...extra].map(withoutCredentials)
+/** Active relay URLs followed by card-only relay URLs. */
+export const advertisedRelays = (relayUrls: readonly string[], extra: readonly string[]): string[] =>
+  [...new Set([...relayUrls, ...extra])].map(withoutCredentials)
 
 /** The card goes out with no human reading it, so a `?token=` or `user:pass@` in a relay URL must not ride along. */
 const withoutCredentials = (relay: string): string => {
@@ -46,6 +47,13 @@ export type CardSource = Pick<
 > & { arkade: { identity: Pick<Services['arkade']['identity'], 'signMessage'> } }
 
 type AssetRfqMarket = CardSource['assetRfqMarkets'][number]
+
+const corridorRfqServed = (source: CardSource, corridor: Corridor): boolean => {
+  const { contractVersion, contractVersions } = descriptorFor(corridor)
+  return (contractVersions ?? [contractVersion]).some((version) =>
+    rfqContractEnabled(source.bootPolicy.rfqContractVersions, version),
+  )
+}
 
 const isTwoAssetMarket = (market: AssetRfqMarket): boolean => market.base !== null && market.quote !== null
 
@@ -130,14 +138,14 @@ export const cardOmissions = (source: CardSource): string[] => {
     )
     .map((policy) => `${policy.corridor} requires the open-RFQ inline card; the legacy published card stays version 0`)
   return [
-    ...CORRIDORS.filter(
-      (corridor) =>
-        source.bootPolicy.corridorEnabled[corridor] &&
-        !rfqContractEnabled(source.bootPolicy.rfqContractVersions, descriptorFor(corridor).contractVersion),
-    ).map(
-      (corridor) =>
-        `${corridor} is enabled but omitted: contract version ${descriptorFor(corridor).contractVersion} is not in rfq.contractVersions`,
-    ),
+    ...CORRIDORS.flatMap((corridor) => {
+      if (!source.bootPolicy.corridorEnabled[corridor] || corridorRfqServed(source, corridor)) return []
+      const { contractVersion, contractVersions } = descriptorFor(corridor)
+      const versions = contractVersions ?? [contractVersion]
+      return [
+        `${corridor} is enabled but omitted: no supported version in rfq.contractVersions (${versions.join(', ')})`,
+      ]
+    }),
     ...(unavailableRfq.some((market) => !isTwoAssetMarket(market))
       ? [`asset RFQ markets are omitted: none of ${ASSET_RFQ_CONTRACT_VERSIONS.join(', ')} is in rfq.contractVersions`]
       : []),
@@ -160,7 +168,7 @@ export const cardOmissions = (source: CardSource): string[] => {
 }
 
 /**
- * One builder for `/api/card`, `cli card` and the kind-38859 publisher.
+ * One builder for `/api/card`, `cli card`, the kind-38859 publisher and open RFQ bids.
  *
  * Throws rather than returning a partial card: every refusal below is a card
  * that would LIE about the deployment it names, and the route reports the
@@ -182,15 +190,11 @@ export const deploymentCard = async (
 
   // BOOT, not live: the card is SIGNED, none of these three is in `LIVE_KEYS`, and each is snapshotted into a
   // `private readonly` deps at construction — so boot is what the corridor will honour.
+  // Cards advertise markets. The directed request negotiates the settlement contract.
   const served = Object.fromEntries(
-    CORRIDORS.filter(
-      (corridor) =>
-        bootPolicy.corridorEnabled[corridor] &&
-        rfqContractEnabled(bootPolicy.rfqContractVersions, descriptorFor(corridor).contractVersion),
-    ).map((corridor) => [
-      corridor,
-      { limits: bootPolicy.corridorLimits[corridor], fee: bootPolicy.corridorFees[corridor] },
-    ]),
+    CORRIDORS.filter((corridor) => bootPolicy.corridorEnabled[corridor] && corridorRfqServed(source, corridor)).map(
+      (corridor) => [corridor, { limits: bootPolicy.corridorLimits[corridor], fee: bootPolicy.corridorFees[corridor] }],
+    ),
   )
 
   return signSolverCard(
@@ -200,13 +204,27 @@ export const deploymentCard = async (
       // The wallet identity — the same x-only key makers already address RFQs
       // to, which is what makes the card's rendezvous data self-attesting.
       discoveryPubkey: source.providerPubkey,
-      relays: advertisedRelays(config.relayUrl, config.cardRelays),
+      relays: advertisedRelays(config.relayUrls, config.cardRelays),
       corridors: served,
       assetMarkets: assetMarketsOf(source).publishable,
       ...(options.includeEvm ? { evmMarkets: evmCardMarketsOf(source).publishable } : {}),
     }),
     (digest) => source.arkade.identity.signMessage(digest, 'schnorr'),
   )
+}
+
+/** The publisher's view: a deployment with nothing left to advertise withdraws its relay card instead of failing. */
+export const publishableDeploymentCard = async (
+  source: CardSource,
+  name = source.config.solverName ?? undefined,
+  options: { includeEvm?: boolean } = {},
+): Promise<SolverCard | null> => {
+  try {
+    return await deploymentCard(source, name, options)
+  } catch (error) {
+    if (error instanceof NoPublishableMarketsError) return null
+    throw error
+  }
 }
 
 export const registerCardRoutes = (app: Hono, deps: AdminDeps): void => {

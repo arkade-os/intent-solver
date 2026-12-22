@@ -16,7 +16,12 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { buildAdminApp } from '@arkade-os/solver-app/admin/server.js'
 import { AdminStore } from '@arkade-os/solver-app/admin/db.js'
-import { assetMarketKey, assetMarketPolicy, DEFAULT_SERVING } from '@arkade-os/solver-core/core/assetMarketConfig.js'
+import {
+  assetMarketFrom,
+  assetMarketKey,
+  assetMarketPolicy,
+  DEFAULT_SERVING,
+} from '@arkade-os/solver-core/core/assetMarketConfig.js'
 import { assetRfqMarketsFrom } from '@arkade-os/solver-app/ops/assetRfqMarkets.js'
 import { priceFrom } from '@arkade-os/solver-core/core/priceFeed.js'
 import * as simpleMarket from '../../packages/solver-app/src/admin/static/simpleMarket.js'
@@ -54,6 +59,9 @@ const consoleForm = () => {
 const SERVER_DERIVED = ['marketKey', 'createdAt', 'updatedAt', 'serving', 'gaps', 'rfqDirections']
 const editable = (row: Record<string, unknown>) =>
   Object.fromEntries(Object.entries(row).filter(([key]) => !SERVER_DERIVED.includes(key)))
+const CONSOLE_FEED_FIELDS = ['buyBaseFeedUrl', 'buyBasePricePath', 'sellBaseFeedUrl', 'sellBasePricePath']
+const consoleKeys = (row: Record<string, unknown>) =>
+  [...new Set([...Object.keys(editable(row)), ...CONSOLE_FEED_FIELDS])].sort()
 
 /** Six columns, six NON-DEFAULT values. `servesRfq: false` is what makes the two directions expressible. */
 const SERVING = {
@@ -89,7 +97,7 @@ const build = async (
   } = {},
 ) => {
   const adminStore = await AdminStore.open(':memory:', () => 1_000_000)
-  const fetchPrice = vi.fn(async () => {
+  const fetchPrice = vi.fn(async (_url: string, _path: string) => {
     if (opts.feedFails) throw new Error('HTTP 503 Service Unavailable')
     return priceFrom('100000')
   })
@@ -243,6 +251,28 @@ describe('PUT /api/markets', () => {
     await adminStore.close()
   })
 
+  it('keeps feed URLs and their credentials out of the audit payload', async () => {
+    const { app, adminStore } = await build()
+    await put(
+      app,
+      body({
+        sellBaseFeedUrl: 'https://feed.example/sell?token=secret-sell-key',
+        sellBasePricePath: '/sell',
+        buyBaseFeedUrl: 'https://feed.example/buy?apikey=secret-buy-key',
+        buyBasePricePath: '/buy',
+      }),
+    )
+    const [entry] = await adminStore.listActions()
+    expect(entry).toBeDefined()
+    const params = entry!.params!
+    expect(params).not.toContain('secret')
+    expect(params).not.toContain('feed.example')
+    expect(JSON.parse(params)).toMatchObject({ feeBps: 25 })
+    expect(JSON.parse(params)).not.toHaveProperty('sellBaseFeedUrl')
+    expect(JSON.parse(params)).not.toHaveProperty('buyBaseFeedUrl')
+    await adminStore.close()
+  })
+
   it('rejects a body that is not JSON', async () => {
     const { app, adminStore } = await build()
     const response = await app.fetch(
@@ -326,18 +356,245 @@ describe('PUT refuses what the runtime would refuse', () => {
 describe('the feed probe', () => {
   it('reads the feed before storing, using the same reader the offer path uses', async () => {
     const { app, adminStore, fetchPrice } = await build()
-    await put(app, body())
+    await put(app, body({ servesOffer: true }))
     expect(fetchPrice).toHaveBeenCalledWith('https://feed.test/price', '/price')
     await adminStore.close()
   })
 
   it('refuses a market whose feed does not answer, and stores nothing', async () => {
     const { app, adminStore } = await build({ feedFails: true })
-    const response = await put(app, body())
+    const response = await put(app, body({ servesOffer: true }))
     expect(response.status).toBe(400)
     expect((await response.json()) as { error: string }).toMatchObject({ error: 'feed_unreadable' })
     // Otherwise the console would list a pair this solver advertises and never
     // fills, discovered days later by its absence.
+    expect(await adminStore.listMarkets()).toEqual([])
+    await adminStore.close()
+  })
+
+  it('probes each directional feed once and round-trips the overrides', async () => {
+    const { app, adminStore, fetchPrice } = await build()
+    const directional = {
+      sellBaseFeedUrl: 'https://feed.test/sell',
+      sellBasePricePath: '/sell',
+      buyBaseFeedUrl: 'https://feed.test/buy',
+      buyBasePricePath: '/buy',
+    }
+    const response = await put(app, body({ servesOffer: true, ...directional }))
+    expect(response.status).toBe(200)
+    expect(fetchPrice.mock.calls).toEqual([
+      ['https://feed.test/sell', '/sell'],
+      ['https://feed.test/buy', '/buy'],
+    ])
+    expect((await list(app)).markets[0]).toMatchObject(directional)
+    await adminStore.close()
+  })
+
+  it('requires a feed only for the open side of a one-way market', async () => {
+    const { app, adminStore, fetchPrice } = await build()
+    const market = body({
+      ...SERVING,
+      feedUrl: '',
+      sellBaseFeedUrl: 'https://feed.test/sell',
+      sellBasePricePath: '/sell',
+      buyBase: { min: '0', max: '0' },
+    })
+    expect((await put(app, market)).ok).toBe(true)
+    expect(fetchPrice.mock.calls).toEqual([['https://feed.test/sell', '/sell']])
+    const reopened = await put(app, { ...market, buyBase: { min: '1000', max: '1000000' } })
+    expect(reopened.status).toBe(400)
+    expect(await reopened.json()).toMatchObject({ message: expect.stringContaining('buyBaseFeedUrl') })
+    expect(await adminStore.getMarket(KEY)).toMatchObject({ feedUrl: '', buyBase: { min: 0n, max: 0n } })
+    await adminStore.close()
+  })
+
+  it('preserves stored directional overrides when an older console omits the fields', async () => {
+    const { app, adminStore } = await build()
+    const directional = {
+      sellBaseFeedUrl: 'https://feed.test/sell',
+      sellBasePricePath: '/sell',
+      buyBaseFeedUrl: 'https://feed.test/buy',
+      buyBasePricePath: '/buy',
+    }
+    await put(app, body(directional))
+    expect((await put(app, body({ feeBps: 35 }))).status).toBe(200)
+    expect(await adminStore.getMarket(KEY)).toMatchObject({ ...directional, feeBps: 35 })
+    await adminStore.close()
+  })
+
+  it('keeps a public declaration for an unchanged URL and clears it when the URL changes', async () => {
+    const { app, adminStore } = await build()
+    const feedUrl = 'https://feed.test/price?venue=retail'
+    const replacement = 'https://feed.test/price?venue=wholesale'
+    expect((await put(app, body({ feedUrl, feedPublic: true }))).status).toBe(200)
+    const { draftFrom, marketBody } = consoleForm()
+    const draft = draftFrom((await list(app)).markets[0]!)
+    draft.feeBps = '35'
+    expect(marketBody(draft)).not.toHaveProperty('feedPublic')
+    expect((await put(app, marketBody(draft))).status).toBe(200)
+    expect(await adminStore.getMarket(KEY)).toMatchObject({ feedUrl, feedPublic: true, feeBps: 35 })
+
+    draft.feedUrl = replacement
+    expect((await put(app, marketBody(draft))).status).toBe(200)
+    const updated = await adminStore.getMarket(KEY)
+    expect(updated?.feedUrl).toBe(replacement)
+    expect(updated).not.toHaveProperty('feedPublic')
+    await adminStore.close()
+  })
+
+  it('clears stored directional overrides when the current console submits them blank', async () => {
+    const { app, adminStore } = await build()
+    const directional = {
+      sellBaseFeedUrl: 'https://feed.test/sell',
+      sellBasePricePath: '/sell',
+      buyBaseFeedUrl: 'https://feed.test/buy',
+      buyBasePricePath: '/buy',
+    }
+    await put(app, body(directional))
+    const { draftFrom, marketBody } = consoleForm()
+    const draft = draftFrom((await list(app)).markets[0]!)
+    draft.sellBaseFeedUrl = ''
+    draft.sellBasePricePath = ''
+    draft.buyBaseFeedUrl = ''
+    draft.buyBasePricePath = ''
+    expect((await put(app, marketBody(draft))).status).toBe(200)
+    const stored = await adminStore.getMarket(KEY)
+    expect(stored).not.toHaveProperty('sellBaseFeedUrl')
+    expect(stored).not.toHaveProperty('sellBasePricePath')
+    expect(stored).not.toHaveProperty('buyBaseFeedUrl')
+    expect(stored).not.toHaveProperty('buyBasePricePath')
+    await adminStore.close()
+  })
+
+  it('skips probing when the saved market is disabled', async () => {
+    const { app, adminStore, fetchPrice } = await build()
+    const response = await put(
+      app,
+      body({
+        enabled: false,
+        sellBaseFeedUrl: 'https://feed.test/sell',
+        sellBasePricePath: '/sell',
+        buyBaseFeedUrl: 'https://feed.test/buy',
+        buyBasePricePath: '/buy',
+      }),
+    )
+    expect(response.status).toBe(200)
+    expect(fetchPrice).not.toHaveBeenCalled()
+    await adminStore.close()
+  })
+
+  it.each(['omitted', 'resent'])('pauses a private feed with directional fields %s', async (mode) => {
+    const { app, adminStore, fetchPrice } = await build()
+    const privateFeed = {
+      buyBaseFeedUrl: 'http://127.0.0.1:8080/buy',
+      buyBasePricePath: '/buy',
+    }
+    await adminStore.putMarket(assetMarketFrom(body({ servesOffer: true, ...privateFeed })))
+    const directional = mode === 'resent' ? { sellBaseFeedUrl: '', sellBasePricePath: '', ...privateFeed } : {}
+    const response = await put(app, body({ servesOffer: true, enabled: false, ...directional }))
+    expect(response.status).toBe(200)
+    expect(await adminStore.getMarket(KEY)).toMatchObject({ enabled: false, ...privateFeed })
+    expect(fetchPrice).not.toHaveBeenCalled()
+    await adminStore.close()
+  })
+
+  it.each([
+    { field: 'buyBaseFeedUrl', change: { enabled: false, buyBaseFeedUrl: 'http://localhost:8080/other' } },
+    { field: 'buyBasePricePath', change: { buyBasePricePath: '/other' } },
+    { field: 'sellBaseFeedUrl', change: { sellBaseFeedUrl: 'http://localhost:8080/buy', sellBasePricePath: '/buy' } },
+  ])('refuses a change to $field for a saved private feed before probing', async ({ field, change }) => {
+    const { app, adminStore, fetchPrice } = await build()
+    const privateFeed = { buyBaseFeedUrl: 'http://localhost:8080/buy', buyBasePricePath: '/buy' }
+    await adminStore.putMarket(assetMarketFrom(body({ servesOffer: true, ...privateFeed })))
+    const response = await put(app, body({ servesOffer: true, ...privateFeed, ...change }))
+    expect(response.status).toBe(400)
+    expect(await response.json()).toMatchObject({ message: expect.stringContaining(field) })
+    expect(await adminStore.getMarket(KEY)).toMatchObject({ enabled: true, ...privateFeed })
+    expect(fetchPrice).not.toHaveBeenCalled()
+    await adminStore.close()
+  })
+
+  it('skips a closed direction while probing the open one', async () => {
+    const { app, adminStore, fetchPrice } = await build()
+    const response = await put(
+      app,
+      body({
+        servesRfq: true,
+        rfqSellBase: true,
+        rfqBuyBase: false,
+        sellBase: { min: '1000', max: '1000000' },
+        buyBaseFeedUrl: 'https://feed.test/buy',
+        buyBasePricePath: '/buy',
+      }),
+    )
+    expect(response.status).toBe(200)
+    expect(fetchPrice.mock.calls).toEqual([['https://feed.test/price', '/price']])
+    await adminStore.close()
+  })
+
+  it('does not probe a null-bound RFQ direction the runtime closes', async () => {
+    const { app, adminStore, fetchPrice } = await build()
+    fetchPrice.mockImplementation(async (url: string) => {
+      if (url === 'https://feed.test/buy') throw new Error('HTTP 503')
+      return priceFrom('100000')
+    })
+    const response = await put(
+      app,
+      body({
+        servesOffer: false,
+        servesRfq: true,
+        rfqSellBase: true,
+        rfqBuyBase: true,
+        sellBase: { min: '1000', max: '1000000' },
+        buyBase: null,
+        buyBaseFeedUrl: 'https://feed.test/buy',
+        buyBasePricePath: '/buy',
+      }),
+    )
+    expect(response.status).toBe(200)
+    expect(fetchPrice.mock.calls).toEqual([['https://feed.test/price', '/price']])
+    await adminStore.close()
+  })
+
+  it('redacts credentials and names the direction when a directional probe fails', async () => {
+    const { app, adminStore, fetchPrice } = await build()
+    const buy = 'https://feed.example/buy?apikey=secret-buy-key'
+    fetchPrice.mockImplementation(async (url: string) => {
+      if (url === buy) throw new Error(`HTTP 503 from ${url}`)
+      return priceFrom('100000')
+    })
+    const response = await put(
+      app,
+      body({
+        buyBase: { min: '1000', max: '1000000' },
+        buyBaseFeedUrl: buy,
+        buyBasePricePath: '/buy',
+      }),
+    )
+    expect(response.status).toBe(400)
+    const answer = (await response.json()) as { message: string }
+    expect(answer.message).toContain('buy_base feed could not be read')
+    expect(answer.message).toContain('<feed URL>')
+    expect(answer.message).not.toContain('secret-buy-key')
+    await adminStore.close()
+  })
+
+  it('refuses the write when a directional feed cannot be read', async () => {
+    const { app, adminStore, fetchPrice } = await build()
+    fetchPrice.mockImplementation(async (url: string) => {
+      if (url === 'https://feed.test/buy') throw new Error('HTTP 503')
+      return priceFrom('100000')
+    })
+    const response = await put(
+      app,
+      body({
+        buyBase: { min: '1000', max: '1000000' },
+        buyBaseFeedUrl: 'https://feed.test/buy',
+        buyBasePricePath: '/buy',
+      }),
+    )
+    expect(response.status).toBe(400)
+    expect((await response.json()) as { error: string }).toMatchObject({ error: 'feed_unreadable' })
     expect(await adminStore.listMarkets()).toEqual([])
     await adminStore.close()
   })
@@ -353,8 +610,8 @@ describe('the feed probe', () => {
 describe('the write probe is never served from the preview cache', () => {
   it('fetches on every PUT, and the second PUT reads the feed again', async () => {
     const { app, adminStore, fetchPrice } = await build()
-    await put(app, body())
-    await put(app, body({ feeBps: 30 }))
+    await put(app, body({ servesOffer: true }))
+    await put(app, body({ servesOffer: true, feeBps: 30 }))
     expect(fetchPrice).toHaveBeenCalledTimes(2)
     await adminStore.close()
   })
@@ -551,7 +808,7 @@ describe('a console save round-trips what the API handed it', () => {
     const { app, adminStore } = await saved()
     const [row] = (await list(app)).markets
     const { draftFrom, marketBody } = consoleForm()
-    expect(Object.keys(marketBody(draftFrom(row!))).sort()).toEqual(Object.keys(editable(row!)).sort())
+    expect(Object.keys(marketBody(draftFrom(row!))).sort()).toEqual(consoleKeys(row!))
     await adminStore.close()
   })
 
@@ -559,7 +816,7 @@ describe('a console save round-trips what the API handed it', () => {
     const { app, adminStore } = await saved()
     const [row] = (await list(app)).markets
     const { blankMarket, marketBody } = consoleForm()
-    expect(Object.keys(marketBody(blankMarket())).sort()).toEqual(Object.keys(editable(row!)).sort())
+    expect(Object.keys(marketBody(blankMarket())).sort()).toEqual(consoleKeys(row!))
     await adminStore.close()
   })
 

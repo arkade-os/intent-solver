@@ -15,6 +15,12 @@
  * one shared base, and `OnchainSendBackend` adds `fund()`.
  */
 
+export interface OnchainSpend {
+  txid: string
+  witness: Uint8Array[]
+  outputs: { pkScript: Uint8Array; valueSats: number }[]
+}
+
 export interface FundedOnchainOutput {
   txid: string
   vout: number
@@ -99,6 +105,9 @@ export interface OnchainBackend {
    */
   findSpendWitness(params: { txid: string; vout: number; outputScript: Uint8Array }): Promise<Uint8Array[] | null>
 
+  /** {@link findSpendWitness} with the spender's txid and outputs, which tell a covenant refund from a foreign spend. */
+  findSpend(params: { txid: string; vout: number; outputScript: Uint8Array }): Promise<OnchainSpend | null>
+
   /** Broadcast an already-signed raw transaction — used for the solver's own refund spend. */
   broadcastRaw(txHex: string): Promise<{ txid: string }>
 
@@ -134,7 +143,7 @@ export interface OnchainBackend {
    * adapter — and decoding it there also fails loudly if a backend is pointed
    * at the wrong network.
    */
-  newReceiveAddress(): Promise<string>
+  newReceiveAddress(options?: { taproot?: boolean }): Promise<string>
 
   /**
    * Turn whatever has landed at {@link newReceiveAddress} into balance this

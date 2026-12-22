@@ -1110,6 +1110,7 @@ const commands: Record<string, (args: string[]) => Promise<void>> = {
       corridors: services.corridors,
       readers: services.readers,
       network: config.network,
+      evmChainId: config.evmChain?.chainId,
       // The socket peer is the requester identity. Behind a reverse proxy this
       // becomes the proxy's address for everyone — deploy direct, or the quota
       // is shared by all clients (fail-closed, never spoofable).
@@ -1144,18 +1145,19 @@ const commands: Record<string, (args: string[]) => Promise<void>> = {
    * process OPENS, and the money-mover runs alongside. No listening port — the
    * end-state architecture, where the solver only subscribes outward.
    *
-   * Requires relay.url. The relay's specific wire protocol is adapted at the
+   * Requires relay.url or relay.urls. The relay's specific wire protocol is adapted at the
    * frame codec in src/relay/connection.ts.
    */
   async relay() {
     const config = loadConfig()
-    if (!config.relayUrl) throw new GiveUp('relay.url is not set')
+    if (config.relayUrls.length === 0) throw new GiveUp('relay.url or relay.urls is not set')
     const services = await createServices(config, { rebalance: 'active' })
     const { webSocketRelayConnection, isRelayFault } = await import('@arkade-os/solver-transport/relay/connection.js')
+    const { multiRelayConnection } = await import('@arkade-os/solver-transport/relay/multi.js')
     const { RelayIngress } = await import('@arkade-os/solver-transport/ingress/relay.js')
     const { OpenRfqBidder } = await import('@arkade-os/solver-transport/ingress/openRfq.js')
     const { tokenBucket } = await import('@arkade-os/solver-core/core/openRfq.js')
-    const { deploymentCard } = await import('./admin/routes/card.js')
+    const { deploymentCard, publishableDeploymentCard } = await import('./admin/routes/card.js')
     const { openRfqPairs, openRfqPreview } = await import('./ops/openRfq.js')
     const latencyDiagnostics = config.latencyDiagnostics
     if (latencyDiagnostics && services.receiveService) {
@@ -1177,18 +1179,31 @@ const commands: Record<string, (args: string[]) => Promise<void>> = {
             services.providerPubkey,
           )
         : undefined
-    const connection = webSocketRelayConnection(config.relayUrl, {
-      onReconnect: (attempt) => log('relay reconnect attempt', attempt),
-      // A relay refusing our events, or tearing down the subscription we
-      // believe is live, is otherwise indistinguishable from a quiet market —
-      // the solver sits there looking healthy and answers nobody. `accepted`
-      // is every publish and says nothing, so only the bad news is logged.
-      onNotice: (notice) => {
-        if (!isRelayFault(notice)) return
-        log(`relay ${notice.kind}${notice.ref ? ` (${notice.ref})` : ''}: ${notice.message ?? 'no reason given'}`)
-      },
-      codec,
-    })
+    const relayConnections: Awaited<ReturnType<typeof webSocketRelayConnection>>[] = []
+    try {
+      for (const url of config.relayUrls) {
+        relayConnections.push(
+          webSocketRelayConnection(url, {
+            onReconnect: (attempt) => log(`relay ${url} reconnect attempt`, attempt),
+            // A relay refusing our events, or tearing down the subscription we
+            // believe is live, is otherwise indistinguishable from a quiet market —
+            // the solver sits there looking healthy and answers nobody. `accepted`
+            // is every publish and says nothing, so only the bad news is logged.
+            onNotice: (notice) => {
+              if (!isRelayFault(notice)) return
+              log(
+                `relay ${url} ${notice.kind}${notice.ref ? ` (${notice.ref})` : ''}: ${notice.message ?? 'no reason given'}`,
+              )
+            },
+            codec,
+          }),
+        )
+      }
+    } catch (error) {
+      await Promise.allSettled(relayConnections.map((relayConnection) => relayConnection.close()))
+      throw error
+    }
+    const connection = multiRelayConnection(relayConnections)
     const onError = (context: string, error: unknown): void => {
       log(`${context}:`, error instanceof Error ? error.message : String(error))
       reporter?.report(context, error)
@@ -1207,6 +1222,7 @@ const commands: Record<string, (args: string[]) => Promise<void>> = {
       corridors: services.corridors,
       readers: services.readers,
       providerPubkey: services.providerPubkey,
+      pairScope: { network: config.network, evmChainId: config.evmChain?.chainId },
       onError,
       onRefusal,
       onQuoteTiming: latencyDiagnostics ? (sample) => log('rfq_relay_timing', json(sample)) : undefined,
@@ -1214,7 +1230,7 @@ const commands: Record<string, (args: string[]) => Promise<void>> = {
     await ingress.start()
     log(
       `relay ingress open (outbound only, ${config.relayProtocol}) to`,
-      config.relayUrl,
+      config.relayUrls.join(', '),
       'as',
       services.providerPubkey,
     )
@@ -1246,7 +1262,7 @@ const commands: Record<string, (args: string[]) => Promise<void>> = {
       connection,
       author: services.providerPubkey,
       network: config.network,
-      buildAd: () => deploymentCard(services),
+      buildAd: () => publishableDeploymentCard(services),
       onError: (error) => onError('solver card publish', error),
     })
     if (ads) log('solver card publishing (kind 38859)', config.nostrAdPublish)
@@ -1304,7 +1320,7 @@ const commands: Record<string, (args: string[]) => Promise<void>> = {
     // — a disconnected solver stays up, stays quiet and looks entirely healthy,
     // and this is the only surface that can say otherwise.
     const admin = await startAdminServer(services, config, 'relay', {
-      relay: { url: config.relayUrl, isConnected: () => connection.isConnected() },
+      relay: { url: config.relayUrls.join(', '), isConnected: () => connection.isConnected() },
       bids,
       adPublisher: ads?.publisher,
     })

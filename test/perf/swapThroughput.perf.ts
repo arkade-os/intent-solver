@@ -21,7 +21,7 @@
  * N sats. A's Arkade sats end up in the solver's float and the solver's float
  * ends up as B's Arkade lockup, so across the pair the money has moved A -> B
  * with the solver as the only counterparty either of them ever spoke to. Both
- * legs of the Lightning payment cross the same boltz-lnd <-> lnd channel in
+ * legs of the Lightning payment cross the same lnd-peer <-> lnd channel in
  * opposite directions, so the channel nets out too and a long run does not
  * exhaust it.
  *
@@ -177,7 +177,7 @@ const ONCHAIN_SEND = count('PERF_ONCHAIN_SEND', 10)
  * Coupled self-payment refreshes: one client quoting BOTH Lightning corridors
  * against one bolt11. Each consumes one wallet and two Arkade lockups, and no
  * Lightning capacity at all, so it does not compete with the paired corridors
- * for the boltz-lnd channel.
+ * for the lnd-peer channel.
  */
 const SELF_PAYMENT = count('PERF_SELF_PAYMENT', 10)
 const TOTAL_SWAPS = LN_SEND + LN_RECEIVE + ONCHAIN_SEND + SELF_PAYMENT
@@ -582,7 +582,7 @@ const runLightningReceive = async (wallet: FleetWallet): Promise<SwapTiming> => 
           solverPubkey: funded.solverPubkey,
           solverRefundPkScript: funded.solverRefundPkScript,
           serverPubkey: funded.serverPubkey,
-          emulatorPubkey: funded.emulatorPubkey,
+          emulatorPubkey: funded.emulatorPubkey!,
           paymentHash: funded.paymentHash,
           refundLocktime: funded.refundLocktime,
           claimDelay: funded.claimDelay,
@@ -761,7 +761,7 @@ const runSelfPayment = async (wallet: FleetWallet): Promise<SwapTiming> => {
           solverPubkey: paidOut.solverPubkey,
           solverRefundPkScript: paidOut.solverRefundPkScript,
           serverPubkey: paidOut.serverPubkey,
-          emulatorPubkey: paidOut.emulatorPubkey,
+          emulatorPubkey: paidOut.emulatorPubkey!,
           paymentHash: paidOut.paymentHash,
           refundLocktime: paidOut.refundLocktime,
           claimDelay: paidOut.claimDelay,

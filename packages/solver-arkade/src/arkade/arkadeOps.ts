@@ -10,7 +10,7 @@
  */
 
 import type { UnilateralDelays } from '@arkade-os/solver-core/core/timelocks.js'
-import type { FundedOutput, LockupSpendEvidence } from './wallet.js'
+import type { ArkadeClaimAttempt, FundedOutput, LockupSpendEvidence } from './wallet.js'
 import type { CovenantScriptRow } from './covenantRow.js'
 import type { SaveUnrolledSpend, UnrolledSpendRecord, UnrolledSpendStep } from './unrolledSpend.js'
 import type { SweptClaimEvidence, SweptClaimJournal } from './sweptClaimEvidence.js'
@@ -55,13 +55,25 @@ export interface ArkadeOps {
     outputs: FundedOutput[],
     preimageHex: string,
   ): Promise<{ txid: string; inputsActuallySubmitted: FundedOutput[] }>
+  claimJournaled?(
+    row: CovenantScriptRow,
+    outputs: FundedOutput[],
+    preimageHex: string,
+    beforeSubmit: (attempt: ArkadeClaimAttempt) => Promise<void>,
+    retry?: ArkadeClaimAttempt,
+  ): Promise<{ txid: string; inputsActuallySubmitted: FundedOutput[] }>
   /** Finalize our claim arkd accepted without finalizing; its Arkade txid, or null when the lockup's spend is not that. */
-  finalizePendingClaim?(row: CovenantScriptRow, preimageHex: string): Promise<string | null>
+  finalizePendingClaim?(
+    row: CovenantScriptRow,
+    preimageHex: string,
+    expected?: ArkadeClaimAttempt,
+  ): Promise<string | null>
+  hasCompetingClaim?(expected: ArkadeClaimAttempt): Promise<boolean>
   /** Push the covenant refund of the script the row describes. Needs no keys of ours. */
   refund(row: CovenantScriptRow, outputs: FundedOutput[]): Promise<string>
   findLockupOutpoints?(
     pkScriptHex: string,
-  ): Promise<{ txid: string; vout: number; spent: boolean; unrolled: boolean }[]>
+  ): Promise<{ txid: string; vout: number; value?: number; spent: boolean; unrolled: boolean }[]>
   /** The preimage revealed by whatever spent `outpoints`, verified against the hash, or null — lets a claim that landed before a crash be recognised as ours. */
   findClaimPreimage?(
     outpoints: readonly { txid: string; vout: number }[],

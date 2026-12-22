@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
-import { RebalanceService, type RebalanceSource } from '../../packages/solver-app/src/ops/rebalance.js'
+import {
+  RebalanceService,
+  RebalanceWalletStopped,
+  type RebalanceSource,
+} from '../../packages/solver-app/src/ops/rebalance.js'
 import { RebalanceStore, parseTransferCursor } from '../../packages/solver-app/src/ops/rebalanceStore.js'
 import { betterSqliteDriver } from '@arkade-os/solver-db/driver.js'
 import type { BalanceCheckpoint } from '../../packages/solver-app/src/ops/balanceCheckpoints.js'
@@ -21,6 +25,10 @@ const policy: RebalancePolicy = {
   cooldownSeconds: 300,
   targets: { 'rail:onchain': { minimumSats: 1000, targetSats: 5000 } },
 }
+
+const forfeitInput = { txid: '01'.repeat(32), vout: 0 }
+const stoppedSend = () => new RebalanceWalletStopped(new Error('failed to create commitment tx'), forfeitInput)
+const unfundedCheck = { matchingOutputs: 0, sourceInputsFound: 1, sourceInputsUnspent: 1 }
 
 const setup = async () => {
   const driver = betterSqliteDriver(':memory:')
@@ -53,7 +61,7 @@ const setup = async () => {
       quote: vi.fn(async (deposit: RebalanceDeposit) => ({
         debitSats: deposit.netSats + 10,
         feeSats: 10,
-        inputs: [{ txid: '01'.repeat(32), vout: 0, value: 20000 }],
+        inputs: [{ ...forfeitInput, value: 20000 }],
         expiresAt: now + 60,
       })),
       reserve: vi.fn(async () => release),
@@ -610,6 +618,60 @@ describe('backend rebalancing', () => {
     }
   })
 
+  it('records only successful funding checks while preserving the original uncertain-send error', async () => {
+    const f = await setup()
+    try {
+      const error = 'failed to create commitment tx: rpc error: code = Unknown desc = no coin selection possible'
+      const q = await f.service.quote({ poolId: 'rail:onchain', amountSats: 5000, requestKey: 'funding-evidence' })
+      f.submit.mockRejectedValueOnce(new Error(error))
+      await f.service.submit(q.id)
+
+      const readFailure = new Error('indexer is unavailable')
+      f.deps.source.reconcile.mockRejectedValueOnce(readFailure)
+      await f.service.tick()
+      expect(await f.store.get(q.id)).toMatchObject({
+        state: 'needs_reconciliation',
+        submissionError: error,
+        error: readFailure.message,
+      })
+      expect((await f.store.get(q.id))?.fundingCheck).toBeUndefined()
+
+      const firstCheck = { matchingOutputs: 0, sourceInputsFound: 1, sourceInputsUnspent: 1 }
+      f.deps.source.reconcile.mockResolvedValueOnce({ state: 'unknown', fundingCheck: firstCheck })
+      f.advance()
+      await f.service.tick()
+      expect((await f.store.get(q.id))?.fundingCheck).toEqual({ checkedAt: 1400, ...firstCheck })
+
+      f.deps.source.reconcile.mockRejectedValueOnce(readFailure)
+      f.advance()
+      await f.service.tick()
+      expect(await f.store.get(q.id)).toMatchObject({
+        submissionError: error,
+        error: readFailure.message,
+        fundingCheck: { checkedAt: 1400, ...firstCheck },
+      })
+
+      const lastCheck = { matchingOutputs: 1, sourceInputsFound: 1, sourceInputsUnspent: 0 }
+      f.deps.source.reconcile.mockResolvedValueOnce({ state: 'unknown', fundingCheck: lastCheck })
+      f.advance()
+      await f.service.tick()
+      expect(await f.store.get(q.id)).toMatchObject({
+        state: 'needs_reconciliation',
+        fundingCheck: { checkedAt: 2200, ...lastCheck },
+      })
+      expect(f.submit).toHaveBeenCalledTimes(1)
+      expect(f.release).not.toHaveBeenCalled()
+
+      f.deps.source.reconcile.mockResolvedValueOnce({ state: 'submitted', fundingTxid: 'ab'.repeat(32) })
+      await f.service.tick()
+      expect(await f.store.get(q.id)).toMatchObject({ state: 'pending', fundingTxid: 'ab'.repeat(32) })
+      expect((await f.store.get(q.id))?.fundingCheck).toBeUndefined()
+      expect((await f.store.get(q.id))?.submissionError).toBeUndefined()
+    } finally {
+      await f.driver.close()
+    }
+  })
+
   it('automatic refills count pending transfers and observe credit before completing', async () => {
     const f = await setup()
     try {
@@ -635,6 +697,104 @@ describe('backend rebalancing', () => {
       f.credit()
       await f.service.tick()
       expect((await f.store.list())[0]?.state).toBe('completed')
+    } finally {
+      await f.driver.close()
+    }
+  })
+
+  it('keeps a legacy failed send held when its message is the only evidence that the wallet stopped', async () => {
+    const f = await setup()
+    try {
+      f.submit.mockRejectedValueOnce(new Error('failed to create commitment tx'))
+      const q = await f.service.quote({ poolId: 'rail:onchain', amountSats: 5000, requestKey: 'legacy-failure' })
+      const stuck = await f.service.submit(q.id)
+      expect(stuck.failedSendWalletInput).toBeUndefined()
+      expect(f.service.failedSendRecoveryStatus(stuck)).toBe('wallet-proof-missing')
+      await expect(f.service.resolveFailedSend(q.id)).rejects.toThrow(/no wallet record/)
+      expect(f.deps.source.reconcile).not.toHaveBeenCalled()
+      expect(f.release).not.toHaveBeenCalled()
+      expect(await f.store.rollingDebit(1000)).toBe(5010)
+    } finally {
+      await f.driver.close()
+    }
+  })
+
+  it('resolves a wallet-observed send after fresh funding and input checks and releases the hold after journaling', async () => {
+    const f = await setup()
+    try {
+      f.submit.mockRejectedValueOnce(stoppedSend())
+      const q = await f.service.quote({ poolId: 'rail:onchain', amountSats: 5000, requestKey: 'resolve' })
+      const stuck = await f.service.submit(q.id)
+      expect((await f.store.get(q.id))?.failedSendWalletInput).toEqual(forfeitInput)
+      expect(f.service.failedSendRecoveryStatus(stuck)).toBe('available')
+      await expect(f.service.cancel(q.id)).rejects.toThrow(/unsubmitted quote/)
+      f.deps.source.reconcile.mockResolvedValue({
+        state: 'unknown',
+        fundingCheck: unfundedCheck,
+        walletForfeitInputVerified: true,
+      })
+      let stateWhenReleased: Promise<RebalanceTransfer | undefined> | undefined
+      f.release.mockImplementation(() => {
+        stateWhenReleased = f.store.get(q.id)
+      })
+      const [resolved, repeated] = await Promise.all([
+        f.service.resolveFailedSend(q.id),
+        f.service.resolveFailedSend(q.id),
+      ])
+      expect(resolved).toMatchObject({
+        state: 'failed',
+        failedSendResolution: { kind: 'arkade-wallet-stopped-before-forfeits', forfeitInput, confirmedAt: 1000 },
+        debitSats: stuck.debitSats,
+        chargedAt: stuck.chargedAt,
+        inputs: stuck.inputs,
+        submissionError: stuck.submissionError,
+      })
+      expect(await stateWhenReleased).toEqual(resolved)
+      expect(repeated).toEqual(resolved)
+      expect(f.release).toHaveBeenCalledOnce()
+      expect(f.deps.source.reconcile).toHaveBeenCalledExactlyOnceWith(stuck, true)
+      expect(await f.store.rollingDebit(1000)).toBe(0)
+      expect(await f.store.lastAttempt()).toBe(1000)
+      expect(await f.store.active()).toEqual([])
+      f.deps.source.reserve.mockClear()
+      await RebalanceService.create(f.deps)
+      expect(f.deps.source.reserve).not.toHaveBeenCalled()
+    } finally {
+      await f.driver.close()
+    }
+  })
+
+  it('holds unresolved inputs through conflicting chain evidence and a concurrent journal change', async () => {
+    const f = await setup()
+    try {
+      f.submit.mockRejectedValueOnce(stoppedSend())
+      const q = await f.service.quote({ poolId: 'rail:onchain', amountSats: 5000, requestKey: 'ambiguous' })
+      await f.service.submit(q.id)
+      f.deps.source.reconcile.mockResolvedValueOnce({
+        state: 'unknown',
+        fundingCheck: unfundedCheck,
+        walletForfeitInputVerified: false,
+      })
+      await expect(f.service.resolveFailedSend(q.id)).rejects.toThrow(/funding evidence prevents/)
+      for (const check of [
+        { ...unfundedCheck, matchingOutputs: 1 },
+        { ...unfundedCheck, sourceInputsFound: 0, sourceInputsUnspent: 0 },
+        { ...unfundedCheck, sourceInputsUnspent: 0 },
+      ]) {
+        f.deps.source.reconcile.mockResolvedValueOnce({
+          state: 'unknown',
+          fundingCheck: check,
+          walletForfeitInputVerified: true,
+        })
+        await expect(f.service.resolveFailedSend(q.id)).rejects.toThrow(/funding evidence prevents/)
+      }
+      f.deps.source.reconcile.mockImplementationOnce(async (row) => {
+        await f.store.save({ ...row, state: 'pending', fundingTxid: 'ab'.repeat(32) })
+        return { state: 'unknown', fundingCheck: unfundedCheck, walletForfeitInputVerified: true }
+      })
+      await expect(f.service.resolveFailedSend(q.id)).rejects.toThrow(/transfer changed/)
+      expect(await f.store.get(q.id)).toMatchObject({ state: 'pending', fundingTxid: 'ab'.repeat(32) })
+      expect(f.release).not.toHaveBeenCalled()
     } finally {
       await f.driver.close()
     }

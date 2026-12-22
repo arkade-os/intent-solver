@@ -9,7 +9,13 @@ import {
   type OpenRfqPrice,
 } from '@arkade-os/solver-core/core/openRfq.js'
 import type { SolverCard } from '@arkade-os/solver-core/core/registryCard.js'
-import { eventId, type RelayConnection, type RelayEvent, type RelaySubscription } from '../relay/connection.js'
+import {
+  eventId,
+  type RelayConnection,
+  type RelayDelivery,
+  type RelayEvent,
+  type RelaySubscription,
+} from '../relay/connection.js'
 
 export interface OpenRfqBidderDeps {
   connection: RelayConnection
@@ -71,8 +77,9 @@ export class OpenRfqBidder {
     }
     for (const pair of pairs) {
       if (this.stopped || this.subscriptions.has(pair)) continue
-      const subscription = await this.deps.connection.subscribe({ topic: pair, sinceMs: this.now() }, (event) =>
-        this.handle(event),
+      const subscription = await this.deps.connection.subscribe(
+        { topic: pair, sinceMs: this.now() },
+        (event, delivery) => this.handle(event, delivery),
       )
       if (this.stopped) await subscription.close()
       else this.subscriptions.set(pair, subscription)
@@ -87,7 +94,7 @@ export class OpenRfqBidder {
     await Promise.all(subscriptions.map((subscription) => subscription.close()))
   }
 
-  private async handle(event: RelayEvent): Promise<void> {
+  private async handle(event: RelayEvent, delivery?: RelayDelivery): Promise<void> {
     try {
       const parsed = RfqOpen.safeParse(event.payload)
       const now = this.now()
@@ -120,7 +127,7 @@ export class OpenRfqBidder {
       if (!(await this.deps.pairs()).includes(open.pair)) return
       if (this.stopped || Math.floor(this.now() / 1000) >= open.bids_until) return
       const bid = rfqBidPayload(open, { ...price, card })
-      await this.deps.connection.publish({
+      await (delivery ?? this.deps.connection).publish({
         id: eventId(this.deps.providerPubkey, this.now()),
         author: this.deps.providerPubkey,
         recipient: event.author,

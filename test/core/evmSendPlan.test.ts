@@ -87,7 +87,10 @@ describe('rule 5 - a quote binds only until valid_until', () => {
   })
 
   it('still locks from funded inside the window', () => {
-    expect(planEvmSend(row({ state: 'funded' }), seen({ nowSeconds: NOW + 59 }))).toEqual({ do: 'lock_evm' })
+    expect(planEvmSend(row({ state: 'funded' }), seen({ nowSeconds: NOW + 59, arkadeLockupFunded: true }))).toEqual({
+      do: 'lock_evm',
+    })
+    expect(planEvmSend(row({ state: 'funded' }), seen({ nowSeconds: NOW + 59 }))).toEqual({ do: 'wait' })
   })
 })
 

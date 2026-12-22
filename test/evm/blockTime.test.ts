@@ -32,6 +32,18 @@ describe('deadlineSecondsForBlock — reading someone else`s timelock', () => {
     expect(answer).toBeLessThan(ifItHadUsedSlow)
   })
 
+  it('returns whole seconds at a sub-second cadence, rounded toward now', () => {
+    // 1_001 blocks at 0.25 s is 250.25 s. The Arkade refund locktime derived
+    // from this must be an integer, and the earlier second is the safe side.
+    const deadline = deadlineSecondsForBlock({
+      timeoutBlock: 1_001n,
+      currentBlock: 0n,
+      nowSeconds: NOW,
+      cadence: FAST_L2,
+    })
+    expect(deadline).toBe(NOW + 250)
+  })
+
   it('reports a passed deadline as being in the past, unclamped', () => {
     // Once the chain is past the timeout the deadline genuinely IS behind us,
     // and every caller reads that correctly as "too late". Flooring it at now

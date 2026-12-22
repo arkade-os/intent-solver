@@ -19,6 +19,7 @@ import {
   findLockupOutpoints,
   findLockups,
   findSweptLockups,
+  hasCompetingClaim,
   lockupProvablySpent,
   lockupSpendEvidence,
   refundSwapScript,
@@ -73,6 +74,20 @@ export const arkadeOpsFromContext = async (ctx: ArkadeContext, emulator: Emulato
     row.receiverPubkey === providerPubkey
       ? null
       : `swap ${row.id} was quoted under a different provider key; the live key cannot claim it`
+  const claimDetailed = async (
+    row: CovenantScriptRow,
+    outputs: Parameters<ArkadeOps['claim']>[1],
+    preimageHex: string,
+    beforeSubmit?: Parameters<NonNullable<ArkadeOps['claimJournaled']>>[3],
+    retry?: Parameters<NonNullable<ArkadeOps['claimJournaled']>>[4],
+  ) => {
+    const mismatch = keyMismatch(row)
+    if (mismatch) throw new Error(mismatch)
+    const script = covenantScriptFromRow(row)
+    assertScriptMatchesRow(script, row)
+    const destination = await ctx.wallet.getAddress()
+    return claimSwapScriptDetailed(ctx, script, outputs, hex.decode(preimageHex), destination, beforeSubmit, retry)
+  }
   return {
     providerPubkey,
     serverPubkey: hex.encode(ctx.wallet.arkServerPublicKey),
@@ -92,21 +107,16 @@ export const arkadeOpsFromContext = async (ctx: ArkadeContext, emulator: Emulato
       const destination = await ctx.wallet.getAddress()
       return claimSwapScript(ctx, script, outputs, hex.decode(preimageHex), destination)
     },
-    claimDetailed: async (row, outputs, preimageHex) => {
+    claimDetailed,
+    claimJournaled: claimDetailed,
+    finalizePendingClaim: async (row, preimageHex, expected) => {
       const mismatch = keyMismatch(row)
       if (mismatch) throw new Error(mismatch)
       const script = covenantScriptFromRow(row)
       assertScriptMatchesRow(script, row)
-      const destination = await ctx.wallet.getAddress()
-      return claimSwapScriptDetailed(ctx, script, outputs, hex.decode(preimageHex), destination)
+      return finalizePendingClaim(ctx, script, row.pkScript, hex.decode(preimageHex), expected)
     },
-    finalizePendingClaim: async (row, preimageHex) => {
-      const mismatch = keyMismatch(row)
-      if (mismatch) throw new Error(mismatch)
-      const script = covenantScriptFromRow(row)
-      assertScriptMatchesRow(script, row)
-      return finalizePendingClaim(ctx, script, row.pkScript, hex.decode(preimageHex))
-    },
+    hasCompetingClaim: (expected) => hasCompetingClaim(ctx, expected),
     refund: async (row, outputs) => {
       const script = covenantScriptFromRow(row)
       assertScriptMatchesRow(script, row)

@@ -20,11 +20,14 @@ import type { OpenRfq } from '@arkade-os/solver-core/core/openRfq.js'
 import {
   RFQ_ASSET_SWAP_DIRECTED,
   RFQ_ASSET_SWAP_DIRECTED_NONCE,
+  RFQ_ASSET_SWAP_DIRECTED_NONCE_V2,
   RFQ_ASSET_SWAP_V2,
   RFQ_CONTRACT_VERSIONS,
   RFQ_EVM_RECEIVE_V1,
   RFQ_EVM_SEND_V1,
+  RFQ_LIGHTNING_RECEIVE_V2,
   RFQ_LIGHTNING_SEND_V2,
+  RFQ_UNIFIED_HTLC_V1,
 } from '@arkade-os/solver-core/core/rfqContract.js'
 
 const asset = 'ab'.repeat(34)
@@ -107,6 +110,26 @@ const source = () => ({
 })
 
 describe('public price previews', () => {
+  it('reads the directional feed for each asset direction', async () => {
+    const services = source()
+    services.assetRfqMarkets = [
+      {
+        ...services.assetRfqMarkets[0]!,
+        sellBaseFeedUrl: 'https://prices.example/sell',
+        sellBasePricePath: '/sell',
+        buyBaseFeedUrl: 'https://prices.example/buy',
+        buyBasePricePath: '/buy',
+      } as unknown as (typeof services.assetRfqMarkets)[number],
+    ]
+    const fetchPrice = vi.fn(async () => ({ mantissa: 5n, scale: 1 }))
+    const preview = openRfqPreview(services as unknown as Services, { fetchPrice })
+    const assetLeg = `arkade:bitcoin/asset:${asset}`
+    expect(await preview(open(`${btc}->${assetLeg}`, '100000000'))).toBeDefined()
+    expect(fetchPrice).toHaveBeenLastCalledWith('https://prices.example/buy', '/buy')
+    expect(await preview(open(`${assetLeg}->${btc}`, '1000000000000000000'))).toBeDefined()
+    expect(fetchPrice).toHaveBeenLastCalledWith('https://prices.example/sell', '/sell')
+  })
+
   it('bids in both directions of a two-asset market only with nonce RFQs enabled', async () => {
     const other = 'cd'.repeat(34)
     const services = source()
@@ -132,6 +155,8 @@ describe('public price previews', () => {
     const buy = open(`${to}->${from}`, '100', 'to')
     services.policy.rfqContractVersions = [RFQ_ASSET_SWAP_DIRECTED]
     expect(await preview(sell)).toBeUndefined()
+    services.policy.rfqContractVersions = [RFQ_ASSET_SWAP_DIRECTED_NONCE_V2]
+    expect(await preview(sell)).toMatchObject({ from_amount: '100', to_amount: '200' })
     services.policy.rfqContractVersions = [RFQ_ASSET_SWAP_DIRECTED_NONCE]
     expect(await preview(sell)).toMatchObject({ from_amount: '100', to_amount: '200' })
     expect(await preview(buy)).toMatchObject({ from_amount: '200', to_amount: '100' })
@@ -360,7 +385,11 @@ describe('public price previews', () => {
     expect(previewAmounts).toHaveBeenNthCalledWith(1, 10000, 'from')
     expect(previewAmounts).toHaveBeenNthCalledWith(2, 9850, 'to')
     expect(await preview(open(`${btc}->bitcoin:bitcoin/slip44:0`, '9007199254740992'))).toBeUndefined()
-    expect(previewAmounts).toHaveBeenCalledTimes(2)
+    services.policy.rfqContractVersions = [RFQ_UNIFIED_HTLC_V1]
+    expect(await preview(open(`${btc}->bitcoin:bitcoin/slip44:0`, '10000'))).toEqual(priced)
+    services.policy.rfqContractVersions = ['lightning-send-v2']
+    expect(await preview(open(`${btc}->bitcoin:bitcoin/slip44:0`, '10000'))).toBeUndefined()
+    expect(previewAmounts).toHaveBeenCalledTimes(3)
     expect(services.corridors.get).toHaveBeenCalledWith('arkade:BTC->onchain:BTC')
   })
 
@@ -539,14 +568,23 @@ describe('public price previews', () => {
     expect(await priced(without(RFQ_ASSET_SWAP_V2), `${btc}->${tokenId}`, '100000')).toBeDefined()
     expect(await priced(without(RFQ_ASSET_SWAP_DIRECTED), `${btc}->${tokenId}`, '100000')).toBeDefined()
     expect(await priced(without(RFQ_ASSET_SWAP_DIRECTED_NONCE), `${btc}->${tokenId}`, '100000')).toBeDefined()
+    expect(await priced(without(RFQ_ASSET_SWAP_DIRECTED_NONCE_V2), `${btc}->${tokenId}`, '100000')).toBeDefined()
     expect(
-      await priced(without(RFQ_ASSET_SWAP_DIRECTED, RFQ_ASSET_SWAP_DIRECTED_NONCE), `${btc}->${tokenId}`, '100000'),
+      await priced(
+        without(RFQ_ASSET_SWAP_DIRECTED, RFQ_ASSET_SWAP_DIRECTED_NONCE, RFQ_ASSET_SWAP_DIRECTED_NONCE_V2),
+        `${btc}->${tokenId}`,
+        '100000',
+      ),
     ).toBeUndefined()
     expect(await priced(without(RFQ_EVM_SEND_V1), `${btc}->${evm}`, '10000')).toBeUndefined()
     expect(await priced(without(RFQ_EVM_RECEIVE_V1), `${evm}->${btc}`, '10000000')).toBeUndefined()
     expect(await priced(without(RFQ_EVM_RECEIVE_V1), `${btc}->${evm}`, '10000')).toBeDefined()
-    expect(await priced(without(RFQ_LIGHTNING_SEND_V2), `${btc}->${ln}`, '10000')).toBeUndefined()
-    expect(await priced(without(RFQ_LIGHTNING_SEND_V2), `${ln}->${btc}`, '10000')).toBeDefined()
+    expect(await priced([RFQ_UNIFIED_HTLC_V1], `${btc}->${ln}`, '10000')).toBeDefined()
+    expect(await priced([RFQ_UNIFIED_HTLC_V1], `${ln}->${btc}`, '10000')).toBeDefined()
+    expect(await priced(without(RFQ_LIGHTNING_SEND_V2, RFQ_UNIFIED_HTLC_V1), `${btc}->${ln}`, '10000')).toBeUndefined()
+    expect(
+      await priced(without(RFQ_LIGHTNING_RECEIVE_V2, RFQ_UNIFIED_HTLC_V1), `${ln}->${btc}`, '10000'),
+    ).toBeUndefined()
   })
 
   it('drops an EVM direction from the inline card when its contract version is disabled', () => {
@@ -626,13 +664,25 @@ describe('EVM card discovery', () => {
   it('keeps the published card on v0 and includes EVM only in the requested inline variant', async () => {
     const base = source()
     const providerPubkey = bytesToHex(schnorr.getPublicKey(new Uint8Array(32).fill(1)))
+    const priceFeed = 'https://prices.example/btc?venue=retail'
     const services = {
       ...base,
       providerPubkey,
       assetMarkets: [],
       liveOfferMarkets: [],
       assetRfqMarkets: [],
-      config: { ...base.config, solverName: 'evm-solver', relayUrl: 'wss://relay.example', cardRelays: [] },
+      config: {
+        ...base.config,
+        solverName: 'evm-solver',
+        relayUrl: 'wss://relay.example',
+        relayUrls: ['wss://relay.example'],
+        cardRelays: [],
+        evmMarkets: base.config.evmMarkets.map((market) => ({
+          ...market,
+          priceFeed: priceFeed.replace('https:', 'HTTPS:'),
+          priceFeedPublic: true,
+        })),
+      },
       bootPolicy: {
         ...base.bootPolicy,
         corridorEnabled: { 'arkade:BTC->lightning:BTC': true, 'lightning:BTC->arkade:BTC': true },
@@ -652,6 +702,7 @@ describe('EVM card discovery', () => {
     expect(openRfqPairs(published)).toEqual([`${btc}->bolt11:bitcoin/slip44:0`, `bolt11:bitcoin/slip44:0->${btc}`])
     expect(inline.version).toBe(1)
     expect(inline.markets).toHaveLength(2)
+    expect(inline.markets).toContainEqual(expect.objectContaining({ price_feed: priceFeed }))
     expect(cardErrors(inline, 'bitcoin')).toEqual([])
     expect(openRfqPairs(inline)).toEqual([
       `${btc}->bolt11:bitcoin/slip44:0`,
@@ -670,7 +721,7 @@ describe('EVM card discovery', () => {
     'omits EVM card markets whose feed URL contains a %s credential',
     (parameter) => {
       const priceFeed = `https://prices.example/btc?${parameter}=secret`
-      const market = { ...evm, priceFeed }
+      const market = { ...evm, priceFeed, priceFeedPublic: true }
       const result = publishableEvmMarkets([market], 'bitcoin')
       expect(result.publishable).toEqual([])
       expect(result.omitted.length).toBeGreaterThan(0)

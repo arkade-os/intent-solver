@@ -23,7 +23,7 @@ import {
   assetMarketJson,
   assetMarketKey,
   validateAssetMarket,
-  withoutFeedCredential,
+  withoutMarketFeedCredentials,
   type AssetMarketConfig,
 } from '@arkade-os/solver-core/core/assetMarketConfig.js'
 import { log, messageOf } from '@arkade-os/solver-core/util/poll.js'
@@ -360,7 +360,7 @@ export const exportDocument = (
     } catch (error) {
       leftOut.push({
         path: `market ${assetMarketKey(market.base, market.quote)}`,
-        reason: withoutFeedCredential(messageOf(error), market.feedUrl),
+        reason: withoutMarketFeedCredentials(messageOf(error), market),
       })
     }
   }
@@ -495,6 +495,7 @@ export const describeSettings = (
     // (`tickAllInner` re-runs `withinTolerance` live), so a flip would fail fills already accepted.
     { key: 'OFFER_CHARGE_CARRIER', value: config.offerChargesDeliveredCarrier, source: 'config', editable: false },
     { key: 'RELAY_URL', value: config.relayUrl ?? '(unset)', source: 'config', editable: false },
+    { key: 'RELAY_URLS', value: config.relayUrls.join(', ') || '(unset)', source: 'config', editable: false },
     { key: 'RELAY_PROTOCOL', value: config.relayProtocol, source: 'config', editable: false },
     { key: 'OPEN_RFQ_MAX_BIDS_PER_MIN', value: config.openRfqMaxBidsPerMinute, source: 'config', editable: false },
   )

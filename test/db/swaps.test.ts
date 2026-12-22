@@ -86,7 +86,8 @@ describe('insertQuote', () => {
     // still-valid invoice must not be burned forever.
     await store.insertQuote(quote())
     await store.fail('swap-1', 'quoted', 'lockup timeout')
-    const again = await store.insertQuote(quote({ id: 'swap-2' }))
+    await expect(store.insertQuote(quote({ id: 'same-script' }))).rejects.toBeInstanceOf(UniqueConstraintError)
+    const again = await store.insertQuote(quote({ id: 'swap-2', pkScript: '5120' + 'bc'.repeat(32) }))
     expect(again.id).toBe('swap-2')
     // The live lookup sees the new one; the hash is blocked again while it lives.
     expect((await store.findLiveByPaymentHash(again.paymentHash))?.id).toBe('swap-2')

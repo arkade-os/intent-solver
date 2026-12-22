@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, vi } from 'vitest'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -129,7 +129,47 @@ describe('loadConfig — where the document comes from', () => {
   })
 })
 
+describe('obsolete rebalance recovery config', () => {
+  it('warns without logging the unused URL or credential', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const rebalanceRecovery = { adminUrl: 'https://private.example', readMacaroon: 'sample-credential' }
+    try {
+      loadConfig({
+        env: inline({
+          ...minimalDoc,
+          rails: { ...minimalDoc.rails, arkade: { ...minimalDoc.rails.arkade, rebalanceRecovery } },
+        }),
+      })
+      expect(warn.mock.calls).toEqual([
+        ['rails.arkade.rebalanceRecovery is obsolete and ignored. Remove this block from the solver config.'],
+      ])
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('names leftover admin environment variables without printing their values', () => {
+    const error = errorOf(() =>
+      loadConfig({ env: inline(minimalDoc, { ARKADE_REBALANCE_READ_MACAROON: 'sample-credential' }) }),
+    )
+    expect(error).toContain('ARKADE_REBALANCE_READ_MACAROON')
+    expect(error).not.toContain('sample-credential')
+  })
+})
+
 describe('loadConfig — the old environment', () => {
+  it('adds RELAY_URLS to document relays in order, without duplicates', () => {
+    const doc = { ...minimalDoc, relay: { url: 'wss://primary', urls: ['wss://second'] } }
+    const config = loadConfig({
+      env: inline(doc, { RELAY_URLS: ' wss://second, wss://third, wss://primary ' }),
+    })
+    expect(config.relayUrls).toEqual(['wss://primary', 'wss://second', 'wss://third'])
+    expect(config.relayUrl).toBe('wss://primary')
+    const envOnly = loadConfig({ env: inline(minimalDoc, { RELAY_URLS: 'wss://first, wss://second' }) })
+    expect(envOnly.relayUrls).toEqual(['wss://first', 'wss://second'])
+    expect(envOnly.relayUrl).toBe('wss://first')
+  })
+
   it('refuses a lingering legacy variable, naming it', () => {
     expect(() => loadConfig({ env: inline(minimalDoc, { LN_SEND_FEE_BPS: '5', ARK_MNEMONIC: 'x' }) })).toThrow(
       /legacy environment variables are set and would be ignored: ARK_MNEMONIC, LN_SEND_FEE_BPS/,

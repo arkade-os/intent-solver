@@ -17,17 +17,18 @@
  * quote, so a client that missed our first reply recovers it by asking again.
  */
 
-import type { RelayConnection, RelayEvent, RelaySubscription } from '../relay/connection.js'
+import type { RelayConnection, RelayDelivery, RelayEvent, RelaySubscription } from '../relay/connection.js'
 import { eventId } from '../relay/connection.js'
 import { rfqRefusalPayload } from '@arkade-os/solver-core/core/rfqProtocol.js'
 import { respondToRfqRequest, respondToRfqStatus } from './rfq.js'
 import { reportRfqRefusal, type RfqRefusalObserver } from './refusals.js'
 import type { CorridorReaderSet, CorridorSet } from '@arkade-os/solver-core/core/corridor.js'
+import type { RfqPairScope } from '@arkade-os/solver-core/core/rfqPairs.js'
 
 /** Publish a payload addressed to one recipient — the reply shape both
  * ingress classes share. */
 const publishTo = async (
-  connection: RelayConnection,
+  connection: Pick<RelayConnection, 'publish'>,
   author: string,
   recipient: string,
   payload: Record<string, unknown>,
@@ -45,6 +46,8 @@ export interface RelayIngressDeps {
   connection: RelayConnection
   /** The provider's x-only pubkey, hex — the address clients send offers to. */
   providerPubkey: string
+  /** Where CAIP-19 pairs resolve. Absent, every CAIP-19 pair is `unsupported_pair`. */
+  pairScope?: RfqPairScope
   /** Emitted for observability; never throws into the loop. */
   onError?: (context: string, error: unknown) => void
   /**
@@ -79,7 +82,7 @@ export class RelayIngress {
     // verify, a decrypt and a signed reply to nobody.
     this.subscription = await this.deps.connection.subscribe(
       { recipient: this.deps.providerPubkey, sinceMs: this.now() },
-      (event) => this.handle(event),
+      (event, delivery) => this.handle(event, delivery),
     )
   }
 
@@ -89,7 +92,7 @@ export class RelayIngress {
   }
 
   /** One inbound event. Never throws — a bad request must not kill the loop. */
-  private async handle(event: RelayEvent): Promise<void> {
+  private async handle(event: RelayEvent, delivery?: RelayDelivery): Promise<void> {
     try {
       const type = (event.payload as { type?: unknown } | null)?.type
 
@@ -103,26 +106,29 @@ export class RelayIngress {
         const rfqId = (event.payload as { rfq_id?: unknown } | null)?.rfq_id
         let outcome
         try {
-          outcome = await respondToRfqRequest(this.deps.corridors, event.payload, { requesterKey: event.author })
+          outcome = await respondToRfqRequest(this.deps.corridors, event.payload, {
+            requesterKey: event.author,
+            pairScope: this.deps.pairScope,
+          })
         } catch (error) {
           this.deps.onError?.('relay quote', error)
           if (typeof rfqId === 'string') {
             const quoteMs = Math.round(performance.now() - quoteStarted)
             const payload = rfqRefusalPayload(rfqId, 'pricing_unavailable')
-            await this.publishTimed(event.author, payload, 'pricing_unavailable', quoteMs, rfqId.slice(0, 12))
+            await this.publishTimed(event.author, payload, 'pricing_unavailable', quoteMs, rfqId.slice(0, 12), delivery)
           }
           return
         }
         const quoteMs = Math.round(performance.now() - quoteStarted)
         reportRfqRefusal(this.deps.onRefusal, 'relay', 'rfq_request', outcome)
         const rfqRef = typeof rfqId === 'string' ? rfqId.slice(0, 12) : undefined
-        await this.publishTimed(event.author, outcome.payload, outcome.kind, quoteMs, rfqRef)
+        await this.publishTimed(event.author, outcome.payload, outcome.kind, quoteMs, rfqRef, delivery)
         return
       }
       if (type === 'rfq_status_request') {
         const outcome = await respondToRfqStatus(this.deps.readers, event.payload)
         reportRfqRefusal(this.deps.onRefusal, 'relay', 'rfq_status_request', outcome)
-        await this.reply(event.author, outcome.payload)
+        await this.reply(event.author, outcome.payload, delivery)
         return
       }
       // Anything else — a reply echoed back, another protocol's event, the
@@ -133,8 +139,8 @@ export class RelayIngress {
     }
   }
 
-  private async reply(recipient: string, payload: Record<string, unknown>): Promise<void> {
-    await publishTo(this.deps.connection, this.deps.providerPubkey, recipient, payload, this.now())
+  private async reply(recipient: string, payload: Record<string, unknown>, delivery?: RelayDelivery): Promise<void> {
+    await publishTo(delivery ?? this.deps.connection, this.deps.providerPubkey, recipient, payload, this.now())
   }
 
   private async publishTimed(
@@ -143,9 +149,10 @@ export class RelayIngress {
     outcome: string,
     quoteMs: number,
     rfqRef: string | undefined,
+    delivery?: RelayDelivery,
   ): Promise<void> {
     const publishStarted = performance.now()
-    await this.reply(recipient, payload)
+    await this.reply(recipient, payload, delivery)
     try {
       this.deps.onQuoteTiming?.({ rfqRef, quoteMs, publishMs: Math.round(performance.now() - publishStarted), outcome })
     } catch {}

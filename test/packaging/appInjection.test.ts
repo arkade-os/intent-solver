@@ -138,6 +138,7 @@ const solverConfig = (): Config => {
     adminAllowedHosts: [],
     adminRestartEnabled: false,
     relayUrl: null,
+    relayUrls: [],
     relayProtocol: 'nostr',
     openRfqMaxBidsPerMinute: 60,
     relayHealthPath: '/healthz',
