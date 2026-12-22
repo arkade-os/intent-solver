@@ -76,6 +76,7 @@ const makeDeps = (
     allDisabled?: boolean
     lnSendFlatSats?: number
     relayUrl?: string | null
+    relayUrls?: string[]
     solverName?: string | null
     cardRelays?: string[]
     nostrAdPublish?: AdPublishMode
@@ -112,6 +113,7 @@ const makeDeps = (
     services: {
       config: {
         relayUrl: over.relayUrl === undefined ? 'wss://relay.example' : over.relayUrl,
+        relayUrls: over.relayUrls ?? (over.relayUrl === null ? [] : [over.relayUrl ?? 'wss://relay.example']),
         solverName: over.solverName === undefined ? 'test-solver' : over.solverName,
         cardRelays: over.cardRelays ?? [],
         lockupTimeoutSeconds: 600,
@@ -516,6 +518,17 @@ describe('GET /api/card', () => {
 
   it('adds SOLVER_CARD_RELAYS beyond RELAY_URL, exactly as `cli card` does', async () => {
     const { body } = await getCard(makeDeps({ cardRelays: ['wss://second.example', 'wss://third.example'] }))
+    expect(body.card?.transports.nostr.relays).toEqual([
+      'wss://relay.example',
+      'wss://second.example',
+      'wss://third.example',
+    ])
+  })
+
+  it('advertises every active relay before the card-only relays', async () => {
+    const { body } = await getCard(
+      makeDeps({ relayUrls: ['wss://relay.example', 'wss://second.example'], cardRelays: ['wss://third.example'] }),
+    )
     expect(body.card?.transports.nostr.relays).toEqual([
       'wss://relay.example',
       'wss://second.example',

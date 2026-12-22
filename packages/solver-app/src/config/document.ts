@@ -182,6 +182,7 @@ const buildSchema = (railNames: readonly string[]) =>
     }),
     relay: section({
       url: str,
+      urls: strings,
       protocol: str,
       healthPath: str,
       openRfqMaxBidsPerMinute: num,

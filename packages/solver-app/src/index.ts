@@ -118,6 +118,7 @@ export {
   type RelayFrame,
   type RelaySubscription,
 } from '@arkade-os/solver-transport/relay/connection.js'
+export { multiRelayConnection } from '@arkade-os/solver-transport/relay/multi.js'
 export {
   buildWorker,
   makeWorkerEntry,

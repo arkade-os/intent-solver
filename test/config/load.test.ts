@@ -158,6 +158,18 @@ describe('obsolete rebalance recovery config', () => {
 })
 
 describe('loadConfig — the old environment', () => {
+  it('adds RELAY_URLS to document relays in order, without duplicates', () => {
+    const doc = { ...minimalDoc, relay: { url: 'wss://primary', urls: ['wss://second'] } }
+    const config = loadConfig({
+      env: inline(doc, { RELAY_URLS: ' wss://second, wss://third, wss://primary ' }),
+    })
+    expect(config.relayUrls).toEqual(['wss://primary', 'wss://second', 'wss://third'])
+    expect(config.relayUrl).toBe('wss://primary')
+    const envOnly = loadConfig({ env: inline(minimalDoc, { RELAY_URLS: 'wss://first, wss://second' }) })
+    expect(envOnly.relayUrls).toEqual(['wss://first', 'wss://second'])
+    expect(envOnly.relayUrl).toBe('wss://first')
+  })
+
   it('refuses a lingering legacy variable, naming it', () => {
     expect(() => loadConfig({ env: inline(minimalDoc, { LN_SEND_FEE_BPS: '5', ARK_MNEMONIC: 'x' }) })).toThrow(
       /legacy environment variables are set and would be ignored: ARK_MNEMONIC, LN_SEND_FEE_BPS/,
