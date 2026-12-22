@@ -73,6 +73,15 @@ export const Reference = { of: (value: string): Reference => nonEmpty('reference
 export type ContractVersion = Brand<string, 'ContractVersion'>
 export const ContractVersion = { of: (value: string): ContractVersion => nonEmpty('contract version', value) }
 
+/** The numbers and names that go with a code. Whoever shows it to a person chooses the words. */
+export type Figures = Readonly<Record<string, string | number>>
+
+/** Something a person should hear about while the swap goes on as it is. */
+export interface Warning {
+  readonly code: string
+  readonly figures?: Figures
+}
+
 export type FactHistory = Readonly<Record<FactKind, readonly Reference[]>>
 
 export type LegFacts = Partial<Record<FactKind, Reference>>
@@ -87,6 +96,7 @@ export type Observation =
   | {
       readonly state: typeof Shown.Unusable
       readonly reason: string
+      readonly figures?: Figures
       readonly units?: bigint
       /** The rail is certain that nothing of ours is out on this leg, whatever the swap has on record. */
       readonly nothingWentOut?: boolean
@@ -103,8 +113,14 @@ export type Observation =
       readonly nothingWentOut?: boolean
       /** With `pending`: the rail cannot say whether a fill we started left, and sending it again is safe. */
       readonly mayResend?: boolean
+      readonly warning?: Warning
     }
-  | { readonly state: typeof Shown.Claimed; readonly preimage?: Preimage; readonly reference?: Reference }
+  | {
+      readonly state: typeof Shown.Claimed
+      readonly preimage?: Preimage
+      readonly reference?: Reference
+      readonly warning?: Warning
+    }
   | { readonly state: typeof Shown.Refunded; readonly reference?: Reference }
 
 export interface LegTerms {

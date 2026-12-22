@@ -98,6 +98,17 @@ describe('the next step of a swap, whatever its rails', () => {
     expect(step(filled().startRefund(t(REFUND_OPENS_AT)), REFUND_OPENS_AT + 1, { to: OUT })).toEqual({ do: 'refund' })
   })
 
+  it('passes on what a leg warns about while it waits, the payout first, and only while it waits', () => {
+    const slow = { code: 'slow', figures: { seconds: 9 } }
+    const low = { code: 'low' }
+    const waiting = step(filled(), REFUND_OPENS_AT - 1, { to: { ...OUT, warning: slow } })
+    expect(waiting).toEqual({ do: 'wait', warning: slow })
+    const both = { from: { ...deposit(), warning: low }, to: { ...OUT, warning: slow } }
+    expect(step(filled(), REFUND_OPENS_AT - 1, both)).toEqual({ do: 'wait', warning: slow })
+    expect(step(filled(), REFUND_OPENS_AT - 1, { ...both, to: OUT })).toEqual({ do: 'wait', warning: low })
+    expect(step(filled(), REFUND_OPENS_AT, both)).toEqual({ do: 'refund' })
+  })
+
   it('does not push a refund at a payout the rail does not show there', () => {
     const refunding = filled().startRefund(t(REFUND_OPENS_AT))
     expect(step(refunding, REFUND_OPENS_AT + 1, { to: { state: 'unknown' } })).toEqual({ do: 'wait' })

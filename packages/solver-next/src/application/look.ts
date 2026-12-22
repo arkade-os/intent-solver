@@ -1,6 +1,6 @@
 import type { UnixSeconds } from '../domain/shared/time.js'
 import { LegState, Shown, Side, type Observation } from '../domain/swap/leg.js'
-import { Do, FillRefusal, next, type FillWindows, type Seen, type Step } from '../domain/swap/next.js'
+import { Do, FillRefusal, next, waitingOn, type FillWindows, type Seen, type Step } from '../domain/swap/next.js'
 import type { Swap } from '../domain/swap/swap.js'
 import { SwapState } from '../domain/swap/swap_state.js'
 import type { LegReader } from './legs/leg.js'
@@ -53,7 +53,7 @@ export const look = async (
   const deposit = !isOver(from.state) && !fillFound && !inFlight ? await legs.from.observe(swap, now) : UNREAD
   const seen: Seen = { from: deposit, to: payout }
   const recorded = swap.record(Side.From, seen.from, now).record(Side.To, seen.to, now)
-  if (moved(swap, recorded)) return { swap: recorded, step: WAIT, seen }
+  if (moved(swap, recorded)) return { swap: recorded, step: waitingOn(seen), seen }
   const step = next(recorded, seen, now, windows)
   if (step.do !== Do.Fill) return { swap: recorded, step, seen }
   if (!(await gates.approved(recorded))) return { swap: recorded, step: WAIT, seen }

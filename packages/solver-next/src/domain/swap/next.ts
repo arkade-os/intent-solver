@@ -1,6 +1,6 @@
 import type { ValueOf } from '../shared/brand.js'
 import type { UnixSeconds } from '../shared/time.js'
-import { LegState, Shown, type Observation } from './leg.js'
+import { LegState, Shown, type Observation, type Warning } from './leg.js'
 import type { Swap } from './swap.js'
 import { SwapState } from './swap_state.js'
 
@@ -31,7 +31,8 @@ export const FILL_NEVER_SEEN = 'the fill was started and never seen on its rail'
 export const CLAIMED_WITHOUT_PREIMAGE = 'the payout is claimed and no preimage is known'
 
 export type Step =
-  | { readonly do: typeof Do.Wait | typeof Do.Fill | typeof Do.Settle | typeof Do.Refund }
+  | { readonly do: typeof Do.Wait; readonly warning?: Warning }
+  | { readonly do: typeof Do.Fill | typeof Do.Settle | typeof Do.Refund }
   | { readonly do: typeof Do.Refuse | typeof Do.Stick; readonly reason: string }
 
 /** What the rails showed on this pass. A fill goes by this, never by what an earlier pass recorded. */
@@ -48,6 +49,14 @@ export interface FillWindows {
 }
 
 const WAIT: Step = { do: Do.Wait }
+
+export const warningOf = (seen: Observation): Warning | undefined => ('warning' in seen ? seen.warning : undefined)
+
+/** Nothing to do on this pass. What a leg warned about is passed on, ours first. */
+export const waitingOn = (seen: Seen): Step => {
+  const warning = warningOf(seen.to) ?? warningOf(seen.from)
+  return warning === undefined ? WAIT : { do: Do.Wait, warning }
+}
 
 /**
  * Why the `to` leg must not be filled right now. Once filled, the client can claim it until our refund opens,
@@ -77,6 +86,7 @@ export const whatStopsTheFill = (
 export const next = (swap: Swap, seen: Seen, now: UnixSeconds, windows: FillWindows): Step => {
   if (SwapState.isTerminal(swap.state)) return WAIT
   const { from, to } = swap
+  const waiting = waitingOn(seen)
   const refundOpen = to.expiresAt !== null && now >= to.expiresAt
 
   // Getting paid comes first, then taking ours back, and that only while the rail shows it there to take.
@@ -99,13 +109,13 @@ export const next = (swap: Swap, seen: Seen, now: UnixSeconds, windows: FillWind
     if (payout.state === Shown.Pending && payout.mayResend && stops !== undefined) {
       return stops === null ? { do: Do.Fill } : { do: Do.Stick, reason: stops }
     }
-    return refundOpen ? { do: Do.Stick, reason: FILL_NEVER_SEEN } : WAIT
+    return refundOpen ? { do: Do.Stick, reason: FILL_NEVER_SEEN } : waiting
   }
   if (to.state === LegState.Pending && from.state === LegState.Locked) {
-    if (stops === undefined) return WAIT
+    if (stops === undefined) return waiting
     return stops === null ? { do: Do.Fill } : { do: Do.Refuse, reason: stops }
   }
   if (from.state === LegState.Pending && swap.quote.expiredAt(now))
     return { do: Do.Refuse, reason: FillRefusal.QuoteExpired }
-  return WAIT
+  return waiting
 }

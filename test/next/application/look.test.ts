@@ -40,3 +40,12 @@ describe('the last gates before a fill', () => {
     expect(asked).toEqual([])
   })
 })
+
+describe('a pass that records something new', () => {
+  it('waits for the next one, and still passes on what the leg warned about', async () => {
+    const warning = { code: 'late', figures: { secondsLeft: 5 } }
+    const found = { from: legs.from, to: { observe: async (): Promise<Observation> => ({ state: 'locked', warning }) } }
+    const looked = await look(funded, found, t(1_200), WINDOWS)
+    expect([looked.swap.to.state, looked.step]).toEqual(['locked', { do: 'wait', warning }])
+  })
+})
