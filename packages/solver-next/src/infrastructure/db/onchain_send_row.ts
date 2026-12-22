@@ -1,0 +1,188 @@
+import { refundOpensAt } from '../../application/legs/onchain_send_rules.js'
+import type { ValueOf } from '../../domain/shared/brand.js'
+import { Rail } from '../../domain/shared/endpoint.js'
+import { Amount } from '../../domain/shared/amount.js'
+import { Asset } from '../../domain/shared/asset.js'
+import { RfqId, SwapId } from '../../domain/shared/ids.js'
+import { UnixSeconds } from '../../domain/shared/time.js'
+import { Hashlock, Preimage } from '../../domain/swap/hashlock.js'
+import { ContractKind, ContractVersion, Leg, LegState, Reference, Side } from '../../domain/swap/leg.js'
+import { Quote } from '../../domain/swap/quote.js'
+import { Swap } from '../../domain/swap/swap.js'
+import { SwapOutcome } from '../../domain/swap/swap_state.js'
+
+const BTC = Asset.of('BTC')
+
+/** The states of the legacy table, as its rows spell them. */
+export const OnchainSendRowState = {
+  Quoted: 'quoted',
+  Funded: 'funded',
+  FundingOnchain: 'funding_onchain',
+  AwaitingClaim: 'awaiting_claim',
+  Claiming: 'claiming',
+  Claimed: 'claimed',
+  RefundingOnchain: 'refunding_onchain',
+  Refunded: 'refunded',
+  Refused: 'refused',
+  Stuck: 'stuck',
+} as const
+
+type Failed = typeof OnchainSendRowState.Refused | typeof OnchainSendRowState.Stuck
+type Lived = Exclude<ValueOf<typeof OnchainSendRowState>, Failed>
+
+/** The columns of `send_onchain_swap` an onchain send is read from. The table has more; they describe the two contracts. */
+export interface OnchainSendSwapRecord {
+  readonly id: string
+  readonly state: Lived | Failed
+  readonly updatedAt: number
+  readonly paymentHash: string
+  /** What the client locks: the payout and our fee. */
+  readonly amountSats: number
+  readonly payoutSats: number
+  /** When the client can take the lockup back. */
+  readonly refundLocktime: number
+  readonly htlcLocktime: number
+  /** Seconds our refund also waits after the funding confirms. Absent or null on an HTLC without that delay. */
+  readonly htlcRefundDelay?: number | null
+  readonly fundingConfirmedAt?: number | null
+  readonly onchainLockupTxid: string | null
+  readonly onchainLockupVout: number | null
+  readonly fundingTxid: string | null
+  readonly fundingVout: number | null
+  /** The signed funding, written before it is broadcast. */
+  readonly fundingTx: string | null
+  readonly fundStartedAt: number | null
+  readonly preimage: string | null
+  readonly claimArkTxid: string | null
+  readonly onchainRefundTxid: string | null
+  /** The refunds `onchainRefundTxid` replaced, newest first. */
+  readonly onchainRefundPriorTxids: readonly string[]
+  readonly refundArkTxid: string | null
+  readonly failureReason: string | null
+  readonly rfqId: string | null
+  /** Absent on rows written before contracts had versions. */
+  readonly contractVersion?: string | null
+}
+
+const legsAt = (row: OnchainSendSwapRecord, state: Lived): readonly [from: LegState, to: LegState] => {
+  switch (state) {
+    case OnchainSendRowState.Quoted:
+      return [LegState.Pending, LegState.Pending]
+    case OnchainSendRowState.Funded:
+      return [LegState.Locked, LegState.Pending]
+    case OnchainSendRowState.FundingOnchain:
+      return [LegState.Locked, LegState.Locking]
+    case OnchainSendRowState.AwaitingClaim:
+      return [LegState.Locked, LegState.Locked]
+    case OnchainSendRowState.Claiming:
+      return [LegState.Claiming, LegState.Claimed]
+    case OnchainSendRowState.Claimed:
+      return [LegState.Claimed, LegState.Claimed]
+    case OnchainSendRowState.RefundingOnchain:
+      return [LegState.Locked, LegState.Refunding]
+    case OnchainSendRowState.Refunded:
+      // Our refund landed. The client's lockup stays theirs to take back, and the row says once it went.
+      return [row.refundArkTxid === null ? LegState.Locked : LegState.Refunded, LegState.Refunded]
+  }
+}
+
+// A failed row forgets the state it failed from. This is the furthest one its columns still prove.
+const lastProven = (row: OnchainSendSwapRecord): Lived => {
+  if (row.onchainRefundTxid !== null || row.onchainRefundPriorTxids.length > 0) {
+    return OnchainSendRowState.RefundingOnchain
+  }
+  if (row.fundingTxid !== null) return OnchainSendRowState.AwaitingClaim
+  if (row.fundingTx !== null || row.fundStartedAt !== null) return OnchainSendRowState.FundingOnchain
+  return row.onchainLockupTxid !== null ? OnchainSendRowState.Funded : OnchainSendRowState.Quoted
+}
+
+const isFailed = (state: Lived | Failed): state is Failed =>
+  state === OnchainSendRowState.Refused || state === OnchainSendRowState.Stuck
+
+const references = (...values: (string | null)[]): Reference[] =>
+  values.filter((value): value is string => value !== null).map(Reference.of)
+
+const outpoint = (txid: string | null, vout: number | null): string | null =>
+  txid === null || vout === null ? txid : `${txid}:${vout}`
+
+const time = (seconds: number | null): UnixSeconds | null => (seconds === null ? null : UnixSeconds.of(seconds))
+
+// A row can hold any text: an operator may have typed it. One that is not this swap's preimage is treated as absent.
+const preimageThatOpens = (hashlock: Hashlock, text: string | null): Preimage | null => {
+  const hex = text?.toLowerCase() ?? ''
+  if (!/^[0-9a-f]{64}$/.test(hex)) return null
+  const preimage = Preimage.of(hex)
+  return Preimage.opens(preimage, hashlock) ? preimage : null
+}
+
+export const swapFromOnchainSendRow = (row: OnchainSendSwapRecord): Swap => {
+  const failed = isFailed(row.state)
+  const hashlock = Hashlock.of(row.paymentHash)
+  const preimage = preimageThatOpens(hashlock, row.preimage)
+  // The preimage is the client's own secret, so on the row it proves nothing was paid: only a funded HTLC that a
+  // failed row still names makes it a claim.
+  const claimedBeforeFailing = failed && preimage !== null && row.fundingTxid !== null
+  const [from, to] = claimedBeforeFailing
+    ? ([LegState.Locked, LegState.Claimed] as const)
+    : legsAt(row, failed ? lastProven(row) : row.state)
+  const changed = UnixSeconds.of(row.updatedAt)
+  const startedAt = to === LegState.Locking ? time(row.fundStartedAt) : null
+  const fundedAndOurs = to === LegState.Locked || to === LegState.Refunding
+  const refundOpens = fundedAndOurs
+    ? refundOpensAt(
+        { refundNotBefore: row.htlcLocktime, refundDelay: row.htlcRefundDelay ?? null },
+        row.fundingConfirmedAt ?? null,
+      )
+    : null
+  return Swap.restore(
+    {
+      id: SwapId.of(row.id),
+      rfqId: row.rfqId === null ? null : RfqId.of(row.rfqId),
+      // Nothing expires once the lockup is there: how long it may take to arrive is the deposit leg's rule.
+      quote: Quote.of(null, {
+        fee: Amount.of(BTC, BigInt(Math.max(0, row.amountSats - row.payoutSats))),
+        spreadBps: 0,
+      }),
+      hashlock,
+      preimage: to === LegState.Claimed ? preimage : null,
+      from: Leg.restore(
+        Side.From,
+        {
+          rail: Rail.Arkade,
+          amount: Amount.of(BTC, BigInt(row.amountSats)),
+          contract: ContractKind.Vhtlc,
+          version: row.contractVersion ? ContractVersion.of(row.contractVersion) : null,
+        },
+        from,
+        {
+          funding: references(outpoint(row.onchainLockupTxid, row.onchainLockupVout)),
+          claim: references(row.claimArkTxid),
+          refund: references(row.refundArkTxid),
+        },
+        changed,
+        UnixSeconds.of(row.refundLocktime),
+      ),
+      to: Leg.restore(
+        Side.To,
+        {
+          rail: Rail.Onchain,
+          amount: Amount.of(BTC, BigInt(row.payoutSats)),
+          contract: ContractKind.OnchainHtlc,
+          version: null,
+        },
+        to,
+        {
+          funding: references(outpoint(row.fundingTxid, row.fundingVout)),
+          claim: [],
+          refund: references(...[...row.onchainRefundPriorTxids].reverse(), row.onchainRefundTxid),
+        },
+        startedAt ?? changed,
+        time(refundOpens),
+      ),
+      outcome: failed ? (row.state === OnchainSendRowState.Refused ? SwapOutcome.Refused : SwapOutcome.Stuck) : null,
+      outcomeReason: failed ? row.failureReason : null,
+    },
+    // The row has no revision column. Every write moves `updated_at` forward, so it serves as one.
+    row.updatedAt,
+  )
+}
