@@ -64,6 +64,15 @@ describe('the client lockup of a Lightning send', () => {
     })
   })
 
+  it('waits the longest wait and no less for a quote with no invoice to outlive', () => {
+    const open = rules({ invoiceExpiresAt: null, quotedAt: after(-15 * MINUTE + 1) })
+    const whole = { heldSats: 10_000, spendableSats: [10_000] }
+    expect(whatToDoWithTheLockup(whole, open, NOW)).toEqual({ do: 'adopt' })
+    expect(whatToDoWithTheLockup(whole, { ...open, quotedAt: after(-15 * MINUTE) }, NOW)).toMatchObject({
+      reason: 'lockup arrived after the funding deadline',
+    })
+  })
+
   it('is refused once the wait is over, in words that say what arrived', () => {
     const late = rules({ quotedAt: after(-15 * MINUTE) })
     expect(whatToDoWithTheLockup({ heldSats: 0, spendableSats: [] }, late, NOW)).toEqual({

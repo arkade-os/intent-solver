@@ -1,4 +1,3 @@
-import { RuleViolated } from '../../domain/shared/error.js'
 import { UnixSeconds } from '../../domain/shared/time.js'
 import { LegState, Shown, type Observation } from '../../domain/swap/leg.js'
 import {
@@ -26,10 +25,19 @@ export interface ClientLockup extends ClientLockupSeen {
 export const SEND_KEY_ROTATED = 'provider key rotated since quote; refusing to pay an unclaimable lockup'
 export const SEND_REFUND_ALONE_TOO_EARLY = 'refused to proceed: client solo refund opens before the quoted refund'
 export const SEND_LOCKUP_INSUFFICIENT = 'refused to pay: lockup_insufficient'
+/** A code: it comes with `expiresAt` and `neededUntil`, and each route words it. */
+export const LOCKUP_EXPIRES_TOO_SOON = 'lockup_expires_too_soon'
 
 export interface ClientLockupSettings {
   readonly maxLockupOutputs: number
   readonly longestWaitForTheLockup?: number
+  /** The last moment a claim could still need the lockup. An output whose batch expires sooner is not adopted. */
+  /**
+   * Whether value on an output that carries assets, which a claim cannot spend, is left out of what covers the
+   * payout. Off, a lockup adopted before its outputs were kept is covered by everything at its address.
+   */
+  readonly onlyPlainOutputsCover?: boolean
+  readonly neededUntil?: (swap: Swap) => Promise<UnixSeconds>
 }
 
 const total = (outputs: readonly { value: number }[]): number => outputs.reduce((sum, output) => sum + output.value, 0)
@@ -73,27 +81,51 @@ export class FromArkade implements LegReader {
     }
     const locked = contract.lockedSats ?? 0
     if (!(locked >= contract.amountSats)) return unusable(SEND_LOCKUP_INSUFFICIENT)
-    return { state: Shown.Locked, units: BigInt(locked), expiresAt: await this.payDeadline(swap, refundOpensAt, now) }
+    // No more than is still there, so that a lockup the client emptied is not taken for a full one.
+    const units = BigInt(Math.min(locked, total(await this.cover(contract))))
+    return { state: Shown.Locked, units, expiresAt: await this.payDeadline(swap, refundOpensAt, now) }
   }
 
   private async funding(swap: Swap, contract: ClientLockupContract, now: UnixSeconds): Promise<Observation> {
-    const { validUntil } = swap.quote
-    if (validUntil === null) throw new RuleViolated(`swap ${swap.id}: a quote paid from a lockup must expire`)
+    const lockup = await this.read(swap)
     const step = whatToDoWithTheLockup(
-      await this.read(swap),
+      lockup,
       {
         amountSats: contract.amountSats,
         maxOutputs: this.settings.maxLockupOutputs,
         quotedAt: UnixSeconds.of(contract.quotedAt),
-        invoiceExpiresAt: validUntil,
+        invoiceExpiresAt: swap.quote.validUntil,
         longestWait: this.settings.longestWaitForTheLockup ?? LONGEST_WAIT_FOR_THE_LOCKUP,
       },
       now,
     )
-    if (step.do === LockupDo.Adopt) return { state: Shown.Locked, units: BigInt(contract.amountSats) }
+    if (step.do === LockupDo.Adopt) {
+      const tooSoon = await this.expiresTooSoon(swap, contract, lockup)
+      return tooSoon ?? { state: Shown.Locked, units: BigInt(contract.amountSats) }
+    }
     if (step.do === LockupDo.Wait) return { state: Shown.Pending }
     const units = step.heldSats === null ? undefined : BigInt(step.heldSats)
     return { state: Shown.Unusable, reason: step.reason, units }
+  }
+
+  private async expiresTooSoon(
+    swap: Swap,
+    contract: ClientLockupContract,
+    lockup: ClientLockup,
+  ): Promise<Observation | null> {
+    const { neededUntil } = this.settings
+    if (neededUntil === undefined || this.arkade.claimsOutlastTheBatch(contract)) return null
+    const until = await neededUntil(swap)
+    const early = lockup.spendable.flatMap(({ expiresAt }) =>
+      expiresAt !== undefined && expiresAt < until ? [expiresAt] : [],
+    )
+    if (early.length === 0) return null
+    return {
+      state: Shown.Unusable,
+      reason: LOCKUP_EXPIRES_TOO_SOON,
+      figures: { expiresAt: Math.min(...early), neededUntil: until },
+      units: BigInt(lockup.heldSats),
+    }
   }
 
   async read(swap: Swap): Promise<ClientLockup> {
@@ -109,7 +141,7 @@ export class FromArkade implements LegReader {
    */
   async payDeadline(swap: Swap, refundOpensAt: UnixSeconds, now: UnixSeconds): Promise<UnixSeconds> {
     const contract = await this.contracts.contract(swap.id)
-    const outputs = await this.arkade.available(contract)
+    const outputs = await this.cover(contract)
     if (!stillThere(contract, outputs)) return now
     if (this.arkade.claimsOutlastTheBatch(contract)) return refundOpensAt
 
@@ -124,5 +156,10 @@ export class FromArkade implements LegReader {
       if (output.expiresAt !== undefined) deadline = Math.min(deadline, output.expiresAt)
     }
     return UnixSeconds.of(deadline)
+  }
+
+  private async cover(contract: ClientLockupContract): Promise<ClientLockupOutput[]> {
+    const outputs = await this.arkade.available(contract)
+    return this.settings.onlyPlainOutputsCover ? outputs.filter((output) => !output.assets?.length) : outputs
   }
 }

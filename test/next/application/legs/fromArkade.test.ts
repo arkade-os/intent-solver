@@ -32,6 +32,13 @@ const output = (txid: string, value: number, more: Partial<ClientLockupOutput> =
   ...more,
 })
 
+const ARKADE: ClientLockups = {
+  available: async () => [],
+  claimKeyStillOurs: () => true,
+  claimsOutlastTheBatch: () => false,
+  refundOpensAt: async () => REFUND_OPENS_AT,
+  secondsToRefundAlone: () => 4_096,
+}
 const legOn = (
   outputs: ClientLockupOutput[],
   contract = CONTRACT,
@@ -39,11 +46,10 @@ const legOn = (
   keyStillOurs = true,
 ) => {
   const arkade: ClientLockups = {
+    ...ARKADE,
     available: async () => outputs,
     claimKeyStillOurs: () => keyStillOurs,
     claimsOutlastTheBatch: () => claimsOutlastTheBatch,
-    refundOpensAt: async () => REFUND_OPENS_AT,
-    secondsToRefundAlone: () => 4_096,
   }
   return new FromArkade({ contract: async () => contract }, arkade)
 }
@@ -135,6 +141,53 @@ describe('a client lockup: what it shows the swap', () => {
       state: 'unusable',
       reason,
     })
+  })
+
+  it('shows no more than is still there once adopted, so that an emptied lockup is not taken for a full one', async () => {
+    expect(await legOn([output('a', 4_000)], taken).observe(funded, t(NOW))).toMatchObject({ units: 4_000n })
+    expect(await legOn([], taken).observe(funded, t(NOW))).toEqual({ state: 'locked', units: 0n, expiresAt: NOW })
+  })
+
+  it('counts value on an output that carries assets as cover only where the route lets it', async () => {
+    const withAssets = [output('a', 10_000, { assets: [{}] })]
+    const legacy = { ...taken, adopted: null }
+    const leg = (onlyPlainOutputsCover: boolean) =>
+      new FromArkade(
+        { contract: async () => legacy },
+        { ...ARKADE, available: async () => withAssets },
+        { maxLockupOutputs: 1, onlyPlainOutputsCover },
+      )
+    expect(await leg(false).observe(funded, t(NOW))).toMatchObject({ units: 10_000n, expiresAt: REFUND_OPENS_AT })
+    expect(await leg(true).observe(funded, t(NOW))).toMatchObject({ units: 0n, expiresAt: NOW })
+  })
+
+  it('waits only the longest wait for a lockup whose quote never expires', async () => {
+    const open = quoted({ at: t(NOW), quote: Quote.of(null, { fee: btc(10n), spreadBps: 0 }) })
+    expect(await legOn([whole]).observe(open, t(NOW + 899))).toEqual({ state: 'locked', units: 10_000n })
+    expect(await legOn([whole]).observe(open, t(NOW + 900))).toMatchObject({
+      state: 'unusable',
+      reason: 'lockup arrived after the funding deadline',
+    })
+  })
+
+  it('does not adopt an output whose batch expires before a claim could last need it', async () => {
+    const until = t(NOW + 50_000)
+    const leg = (outputs: ClientLockupOutput[], claimsOutlastTheBatch = false) =>
+      new FromArkade(
+        { contract: async () => CONTRACT },
+        { ...ARKADE, available: async () => outputs, claimsOutlastTheBatch: () => claimsOutlastTheBatch },
+        { maxLockupOutputs: 4, neededUntil: async () => until },
+      )
+    const lasting = output('a', 6_000, { expiresAt: until })
+    const early = [lasting, output('b', 3_000, { expiresAt: until - 1 }), output('c', 1_000, { expiresAt: until - 9 })]
+    expect(await leg([lasting, output('b', 4_000)]).observe(fresh, t(NOW))).toEqual({ state: 'locked', units: 10_000n })
+    expect(await leg(early).observe(fresh, t(NOW))).toEqual({
+      state: 'unusable',
+      reason: 'lockup_expires_too_soon',
+      figures: { expiresAt: until - 9, neededUntil: until },
+      units: 10_000n,
+    })
+    expect((await leg(early, true).observe(fresh, t(NOW))).state).toBe('locked')
   })
 
   it('is still read while the payment is in flight, and says nothing once it is claimed', async () => {

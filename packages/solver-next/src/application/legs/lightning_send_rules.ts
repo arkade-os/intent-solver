@@ -27,7 +27,8 @@ export interface LockupRules {
   readonly amountSats: number
   readonly maxOutputs: number
   readonly quotedAt: UnixSeconds
-  readonly invoiceExpiresAt: UnixSeconds
+  /** Null where the quote has no invoice to outlive: then only the longest wait counts. */
+  readonly invoiceExpiresAt: UnixSeconds | null
   readonly longestWait: number
 }
 
@@ -43,10 +44,13 @@ export type LockupStep =
   /** `heldSats` is what the client has to take back. Null when nothing is there. */
   | { readonly do: typeof LockupDo.Refuse; readonly reason: string; readonly heldSats: number | null }
 
+export const LOCKUP_ARRIVED_LATE = 'lockup arrived after the funding deadline'
+
 // The words are what clients and logs already see.
 const whyTooLate = (rules: LockupRules, claimable: number, now: number): string => {
-  if (now >= rules.invoiceExpiresAt) return 'invoice expired before funding completed'
-  if (claimable >= rules.amountSats) return 'lockup arrived after the funding deadline'
+  if (rules.invoiceExpiresAt !== null && now >= rules.invoiceExpiresAt)
+    return 'invoice expired before funding completed'
+  if (claimable >= rules.amountSats) return LOCKUP_ARRIVED_LATE
   return claimable > 0 ? `lockup timeout with partial ${claimable} sats` : 'lockup timeout'
 }
 
@@ -68,7 +72,11 @@ export const whatToDoWithTheLockup = (seen: ClientLockupSeen, rules: LockupRules
   if (claimable < amountSats && heldSats >= amountSats) {
     return refuse(`lockup funded on an asset vtxo a claim cannot spend: ${heldSats} held, ${claimable} spendable`)
   }
-  const tooLate = now >= lockupDeadline(rules.quotedAt, rules.invoiceExpiresAt, rules.longestWait)
+  const deadline =
+    rules.invoiceExpiresAt === null
+      ? rules.quotedAt + rules.longestWait
+      : lockupDeadline(rules.quotedAt, rules.invoiceExpiresAt, rules.longestWait)
+  const tooLate = now >= deadline
   if (tooLate) return refuse(whyTooLate(rules, claimable, now))
   return claimable === amountSats ? { do: LockupDo.Adopt } : { do: LockupDo.Wait }
 }
