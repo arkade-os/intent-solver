@@ -181,11 +181,20 @@ describe('our lockup on Arkade: its state', () => {
     expect(await expired.read(toLocked())).toEqual(at('gone'))
   })
 
-  it('is refunded once our recorded refund spent the output, and not before', async () => {
+  it('is refunded once the wallet proves our refund spent the output, and not before', async () => {
     world.history = [output('pay')]
     expect(await lockup.read(refunding('refund-tx'))).toEqual(at('funded'))
     world.history = [output('pay', PAYOUT, { spent: true })]
+    world.lostRefund = 'refund-tx'
     expect(await lockup.read(refunding('refund-tx'))).toEqual(at('refunded', 'pay:0', { refundTx: 'refund-tx' }))
+  })
+
+  it('does not take a refund id on record as proof: a refund by hand may have swept dust while a claim took ours', async () => {
+    world.history = [output('pay', PAYOUT, { spent: true })]
+    expect(await lockup.read(refunding('dust-refund'))).toEqual(at('gone'))
+    // The claim becomes readable a moment later, and the swap is still there to settle on it.
+    world.claimedOn = 'pay:0'
+    expect((await lockup.read(refunding('dust-refund'))).status).toBe('claimed')
   })
 
   it('is not refunded by a refund on record alone: it may have swept only dust', async () => {
@@ -413,8 +422,10 @@ describe('our lockup on Arkade: what it shows the swap', () => {
     expect(await lockup.observe(toLocked(), t(2_000))).toEqual({ state: 'claimed', preimage: SECRET })
   })
 
-  it('is refunded only for a refund we started', async () => {
+  it('is refunded only for a refund we started and the wallet proves', async () => {
     world.history = spent()
+    expect(await lockup.observe(refunding('refund-tx'), t(1_100))).toEqual({ state: 'unknown' })
+    world.lostRefund = 'refund-tx'
     expect(await lockup.observe(refunding('refund-tx'), t(2_000))).toEqual({
       state: 'refunded',
       reference: 'refund-tx',

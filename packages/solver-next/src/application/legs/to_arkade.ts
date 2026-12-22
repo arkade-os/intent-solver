@@ -163,9 +163,9 @@ export class ToArkade implements ToLeg {
       if (seen !== null) return lockupAt(LockupStatus.Gone, ours)
     }
 
-    // A refund transaction on record proves nothing alone: it may have swept only dust. Our output must be spent.
-    const refundTx = swap.to.fact(FactKind.Refund)
-    if (refundTx !== null && seen?.spent === true) return lockupAt(LockupStatus.Refunded, ours, { refundTx })
+    // A refund id on record is not proof, even with our output spent: a refund made by hand may have swept only
+    // dust while the client's claim took ours and is not readable yet. Only the wallet can prove a refund, by
+    // rebuilding the spend of what was spent through the refund leaf.
     const lost =
       swap.to.state === LegState.Refunding ? ((await arkade.finalizePendingRefund?.(contract)) ?? null) : null
     return lost === null

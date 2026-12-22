@@ -167,9 +167,6 @@ const intended = (s: Situation, old: { do: string }, step: ReceiveStep): string 
   if (s.state === 'refunding' && old.do === 'record_refund' && neitherSpentNorSpendable) {
     return 'our output is neither spent nor spendable: a refund the server finished cannot have spent it'
   }
-  if (s.state === 'refunding' && s.refundOnRecord && step.do === 'record_refund' && ourOutput?.spent === true) {
-    return 'a refund made by hand is on the row and our output is spent: today waits, then calls the lockup gone'
-  }
   return null
 }
 
@@ -240,7 +237,7 @@ describe('the Lightning receive decision', () => {
         throw new Error(`differs on ${JSON.stringify(s)}: today ${JSON.stringify(old)}, ours ${JSON.stringify(ours)}`)
       }
     }
-    expect(onPurpose.size).toBe(3)
+    expect(onPurpose.size).toBe(2)
     expect(Object.keys(counts).sort()).toEqual(
       ['adopt', 'arm', 'fail', 'fund', 'record_claim', 'record_refund', 'refund', 'settle', 'stuck', 'wait'].sort(),
     )
