@@ -4,8 +4,6 @@ export const ErrorCode = {
   Invalid: 'invalid',
   IllegalTransition: 'illegal_transition',
   RuleViolated: 'rule_violated',
-  Conflict: 'conflict',
-  Corrupt: 'corrupt',
 } as const
 
 export type ErrorCode = ValueOf<typeof ErrorCode>
@@ -29,12 +27,4 @@ export class IllegalTransition extends DomainError {
 
 export class RuleViolated extends DomainError {
   readonly code = ErrorCode.RuleViolated
-}
-
-export class Conflict extends DomainError {
-  readonly code = ErrorCode.Conflict
-}
-
-export class CorruptHistory extends DomainError {
-  readonly code = ErrorCode.Corrupt
 }
