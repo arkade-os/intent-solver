@@ -105,6 +105,7 @@ export interface EvmSendSwapRow {
   nonInteractiveParameters: boolean | null
   preimage: string | null
   claimArkTxid: string | null
+  claimProgress: string | null
   refundArkTxid: string | null
   /**
    * How the Arkade lockup left the script: 'pushed' (our sweep spent the
@@ -122,6 +123,7 @@ const toRow = (raw: Raw): EvmSendSwapRow => ({
   state: String(raw.state) as EvmSendSwapState,
   evmRefundTxid: text(raw.evm_refund_txid),
   claimArkTxid: text(raw.claim_ark_txid),
+  claimProgress: text(raw.claim_progress),
   refundOutcome: text(raw.refund_outcome),
 })
 
@@ -135,6 +137,7 @@ export type EvmSendQuoteRecord = Omit<
   | 'evmClaimTxid'
   | 'preimage'
   | 'claimArkTxid'
+  | 'claimProgress'
   | 'refundArkTxid'
   | 'refundOutcome'
   | 'failureReason'
@@ -168,6 +171,7 @@ export class EvmSendSwapStore extends EvmSwapStore<EvmSendSwapRow, EvmSendSwapSt
         'evm_claim_txid',
         'preimage',
         'claim_ark_txid',
+        'claim_progress',
         'refund_ark_txid',
         'refund_outcome',
         'failure_reason',
@@ -178,6 +182,10 @@ export class EvmSendSwapStore extends EvmSwapStore<EvmSendSwapRow, EvmSendSwapSt
   static async open(driver: SqlDriver | string, now: () => number = nowSeconds): Promise<EvmSendSwapStore> {
     const store = new EvmSendSwapStore(typeof driver === 'string' ? betterSqliteDriver(driver) : driver, now)
     await store.driver.exec(sql.SCHEMA)
+    await store.driver.transaction(async () => {
+      const columns = await store.driver.all<{ name: string }>(sql.columnInfo)
+      if (!columns.some(({ name }) => name === 'claim_progress')) await store.driver.exec(sql.addClaimProgress)
+    })
     return store
   }
 
@@ -214,6 +222,16 @@ export class EvmSendSwapStore extends EvmSwapStore<EvmSendSwapRow, EvmSendSwapSt
   /** First writer wins, true when that was us: the resend has no state CAS to ride. */
   async claimRefundTxid(id: string, txid: string): Promise<boolean> {
     const result = await this.driver.run(sql.claimRefundTxid, [this.now(), txid, id])
+    return (result?.changes ?? 0) > 0
+  }
+
+  async saveClaimProgress(
+    id: string,
+    previous: string | null,
+    next: string,
+    txid: string | null = null,
+  ): Promise<boolean> {
+    const result = await this.driver.run(sql.saveClaimProgress, [this.now(), next, txid, id, previous])
     return (result?.changes ?? 0) > 0
   }
 }

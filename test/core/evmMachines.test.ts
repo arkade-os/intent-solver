@@ -15,7 +15,7 @@ import { betterSqliteDriver } from '@arkade-os/solver-corridors/db/driver.js'
 const SEND_EDGES = {
   quoted: ['locking_evm', 'claiming', 'refused', 'stuck'],
   funded: ['locking_evm', 'claiming', 'refused', 'stuck'],
-  locking_evm: ['awaiting_claim', 'claiming', 'refunding_evm', 'stuck'],
+  locking_evm: ['awaiting_claim', 'claiming', 'refunding_evm', 'refused', 'stuck'],
   awaiting_claim: ['claiming', 'refunding_evm', 'stuck'],
   claiming: ['claimed', 'stuck'],
   claimed: [],

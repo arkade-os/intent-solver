@@ -50,7 +50,7 @@ sets every field. Below, `rails.lightning.backend` is a path into it, and
 | `admin.port`                                                        | no (off)                                                     | admin console port. Unset means no console and no new socket. **No authentication — see "The admin console"**                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `admin.host`                                                        | no (`127.0.0.1`)                                             | admin console binding. A non-loopback value is ALLOWED (the container needs it); access control is a reverse proxy's job                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `admin.allowedHosts`                                                | no (unset: any `Host`)                                       | opt-in DNS-rebinding guard: once set, a state-changing request must carry one of these `Host` values, the bound host or its loopback aliases, or the console answers `403 host_not_allowed`; include the port unless it is the scheme's default. Set it on a console a browser can reach without authentication in front of it                                                                                                                                                                                           |
-| `relay.url`                                                         | yes for `relay` (the default command)                        | outbound relay WebSocket URL (e.g. `wss://nostr.arkade.sh`) — `wss://`, not `https://`                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `relay.url` / `relay.urls`                                          | at least one for `relay`                                     | outbound relay WebSocket URL(s) (e.g. `wss://nostr.arkade.sh`); legacy `relay.url` remains supported and `relay.urls` adds connections — `wss://`, not `https://`                                                                                                                                                                                                                                                                                              |
 | `relay.healthPath`                                                  | no (`.data/relay-health`; `/data/relay-health` in the image) | `relay` refreshes this file's mtime every 10s while the relay socket is up; the image's HEALTHCHECK reads it                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `relay.protocol`                                                    | no (`nostr`)                                                 | relay wire dialect; `dev` speaks the mock-relay broker framing                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `relay.openRfqMaxBidsPerMinute`                                     | no (`30`)                                                    | open-RFQ bidding rate cap (`relay` mode); `0` disables bidding                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
@@ -796,9 +796,9 @@ the reasons to take one.
   never stuck — the next sweep rebuilds it at today's rate on its own.
 - **A receive row in `refunding` or `refunding_arkade` carrying
   `unrolled_refund` is refunding a lockup the client unrolled onto Bitcoin.**
-  arkd co-signs the refund on L1 through `CosignOnchainTx`, so this needs arkd
-  v0.9.22 or later. The refund pays the solver's boarding address, and the
-  float's boarding settle brings it back into Arkade.
+  arkd co-signs the refund on L1 through `CosignOnchainTx`. The refund pays the
+  solver's boarding address, and the float's boarding settle brings it back
+  into Arkade.
   - arkd co-signs an outpoint once, so the refund is never replaced. If it
     drops, the row rebroadcasts the same transaction. If it has not confirmed
     after 20 minutes, it gets one co-signed CPFP child.
@@ -806,8 +806,6 @@ the reasons to take one.
     refuses to co-sign the outpoint again, so every retry shows up as a tick
     error naming arkd's refusal. The row escalates once arkd's window closes,
     and the failure reason names the solo leaf.
-  - On arkd older than v0.9.22 the co-sign endpoint returns 404. That also
-    shows up as a tick error every interval, not as a startup check.
   - The row escalates to `stuck` only once `P` can no longer be collected.
     That happens when the lockup was spent with no `P` in the witness, or when
     arkd stops co-signing because the client's own exit is near. The failure
@@ -1535,7 +1533,8 @@ cli card <name> > <registry-checkout>/solvers/<network>/<name>.json
 The card advertises one corridor market (`BTC/lightning:BTC`, quote side
 bounded by the live limits: the network profile's minimum
 (`packages/solver-core/src/core/networks.ts`, not configurable) and the `limits.maxSwapSats` cap),
-lists `relay.url` (plus any `relay.cardRelays`) as the RFQ
+lists all active relays (`relay.url` and `relay.urls`, plus any
+`relay.cardRelays`) as the RFQ
 rendezvous, and is BIP340-signed by the wallet identity — the same x-only key
 clients already address relay traffic to, which the registry requires for
 corridor cards.
@@ -1555,14 +1554,56 @@ wallets read only that.
 Wallets drop a relay card more than two hours old. `auto` keeps it fresh on
 its own; `manual` re-sends only a card the operator published since the
 process started, so after any restart, publish again from the console
-(**Publish now**) within two hours or the solver drops out of discovery.
+(**Post now**) within two hours or the solver drops out of discovery.
+
+Markets with separate directional feeds publish as complementary one-sided
+rows, because each card row carries one `price_feed`. A credential-bearing or
+otherwise unpublishable feed omits that row. In `auto` mode, the solver
+withdraws the relay card when nothing remains publishable. In `manual` mode,
+click **Post now** to rebuild the card and submit the withdrawal.
+
+The market editor shows minimum and maximum payouts in the asset the client
+receives for each direction. **Show directional feeds** reveals that direction's
+URL and JSON path. Leave the shared feed blank when each served direction has
+its own URL. A directional JSON path without its own URL uses the shared URL.
+
+Public selectors such as `symbol` and numeric `price`, `bid`, or `ask` values
+are publishable by default. The card treats other unrecognized query parameters
+as potential credentials. To declare an exact URL with those parameters public,
+set its public flag in the JSON configuration.
+
+```json
+{
+  "feedUrl": "https://feed.example/price?venue=retail&format=json",
+  "pricePath": "/price",
+  "feedPublic": true
+}
+```
+
+In a config-seeded market, `feedPublic` declares the shared URL. Use
+`sellBaseFeedPublic` or `buyBaseFeedPublic` with its corresponding directional
+URL. A path-only override uses the shared URL's declaration. For an ERC-20 feed
+set `priceFeedPublic` on the asset. Recognized credentials are rejected.
+After a market change, verify the relay listing separately. Update or remove
+the full solver-registry card for clients that read that copy.
+
+A feed that relies on a DNS alias resolving to a private address now fails the
+guarded price read. Check those feeds before upgrading.
+
+Before rolling back, set a valid shared `feedUrl` and `pricePath` on every
+market. Older binaries need them even for paused markets. Check that the shared
+feed and configured fees produce the intended terms for both directions. Pause
+any market whose shared feed cannot reproduce those terms. Use a config that
+v0.8.0 accepts by removing the directional feed fields and public flags.
+Rolling forward reactivates the overrides on disk. A public declaration applies
+only if its saved URL matches the current feed URL.
 
 Two gotchas:
 
 - **Submit only after solver-registry PR #12 has merged** — that PR adds
   corridor-market support to the registry's schema and validator; the
   pre-corridor `main` rejects every corridor field this card carries.
-- **`relay.url` must be `wss://` to generate a card**, even where the
+- **Active relay URLs must be `wss://` to generate a card**, even where the
   service itself tolerates a plaintext `ws://` relay locally (regtest):
   the registry only accepts TLS relay URLs, so `cli card` refuses them
   up front rather than emitting a card CI would bounce.
@@ -1597,7 +1638,7 @@ Three more things that cost time if forgotten:
   defaults to `E2E_ENV_FILE=.env.regtest.lnd`, whose `WALLET_DB_PATH` is
   `.data/ark-regtest-lnd.sqlite` — not `.env.regtest`'s. Funding one does not
   fund the other.
-- **A stack rebuild regenerates boltz-lnd's TLS cert and macaroon.** The
+- **A stack rebuild regenerates lnd-peer's TLS cert and macaroon.** The
   repo-root copies must be re-extracted with the two `docker cp` lines in the
   LND walkthrough below, or the onchain corridor fails in `beforeAll` with
   `14 UNAVAILABLE ... self-signed certificate in certificate chain`.
@@ -1638,7 +1679,7 @@ git clone https://github.com/arklabsHQ/arkade-regtest && cd arkade-regtest
 ARKD_VTXO_TREE_EXPIRY=6144 ARKD_UNILATERAL_EXIT_DELAY=512 \
 ARKD_PUBLIC_UNILATERAL_EXIT_DELAY=512 ARKD_BOARDING_EXIT_DELAY=2048 \
 ARKD_CHECKPOINT_EXIT_DELAY=1536 \
-node regtest.mjs start --clean
+node regtest.mjs start --clean --profile emulator
 
 # 2. this repo
 cp .env.regtest.example .env.regtest       # fill WALLET_MNEMONIC with any bip39 phrase
@@ -1681,26 +1722,26 @@ The `rails.lightning.backend: "fake"` walkthrough above never sends a real Light
 — it forges and self-settles invoices, so it needs no Lightning node at all and
 never touches arkade-regtest's own LND nodes.
 
-`rails.lightning.backend: "lnd"` removes that limitation: arkade-regtest's `boltz` profile
-brings up its own `boltz-lnd` node, already funded on-chain and channeled to
-a second counterparty `lnd` node by the stack's own setup (`lib/setup/boltz.mjs`
+`rails.lightning.backend: "lnd"` removes that limitation: arkade-regtest's `lightning` profile
+brings up its own `lnd-peer` node, already funded on-chain and channeled to
+a second counterparty `lnd` node by the stack's own setup (`lib/setup/lightning.mjs`
 funds it, opens the channel, mines confirmations, and balances it — nothing
 extra is needed from this repo). Point this service's LND backend at
-`boltz-lnd`, and `cli send` moves a real HTLC across that channel.
+`lnd-peer`, and `cli send` moves a real HTLC across that channel.
 
 ```bash
-# 1. the stack, including the boltz profile (full `start` brings up everything)
+# 1. the stack, including the lightning profile
 #    Same overrides as the fake walkthrough — see "Why the stack needs those
 #    overrides". A bare `start` brings up a stack this service cannot use.
 git clone https://github.com/arklabsHQ/arkade-regtest && cd arkade-regtest
 ARKD_VTXO_TREE_EXPIRY=6144 ARKD_UNILATERAL_EXIT_DELAY=512 \
 ARKD_PUBLIC_UNILATERAL_EXIT_DELAY=512 ARKD_BOARDING_EXIT_DELAY=2048 \
 ARKD_CHECKPOINT_EXIT_DELAY=1536 \
-node regtest.mjs start --clean
+node regtest.mjs start --clean --profile emulator,lightning
 
-# 2. extract boltz-lnd's TLS cert and macaroon
-docker cp boltz-lnd:/root/.lnd/tls.cert ../intent-solver/boltz-lnd-tls.cert
-docker cp boltz-lnd:/root/.lnd/data/chain/bitcoin/regtest/admin.macaroon ../intent-solver/boltz-lnd-admin.macaroon
+# 2. extract lnd-peer's TLS cert and macaroon
+docker cp lnd-peer:/root/.lnd/tls.cert ../intent-solver/boltz-lnd-tls.cert
+docker cp lnd-peer:/root/.lnd/data/chain/bitcoin/regtest/admin.macaroon ../intent-solver/boltz-lnd-admin.macaroon
 
 # 3. this repo
 cd ../intent-solver
@@ -1715,7 +1756,7 @@ node --experimental-eventsource --env-file=.env.regtest.lnd packages/solver-app/
 cli() { SOLVER_CONFIG=solver.regtest-lnd.json node --experimental-eventsource packages/solver-app/dist/cli.js "$@"; }
 cli balances
 
-# 6. full send E2E: a REAL invoice from the counterparty lnd -> quote -> fund own derivation -> pay over the boltz-lnd<->lnd channel -> claim
+# 6. full send E2E: a REAL invoice from the counterparty lnd -> quote -> fund own derivation -> pay over the lnd-peer<->lnd channel -> claim
 cd ../arkade-regtest
 INVOICE=$(node regtest.mjs create-invoice --secondary)
 cd ../intent-solver
@@ -1730,17 +1771,17 @@ reach `claimed` — the same convention the fake-backend walkthrough uses).
 
 Reuses the SAME LND setup as the section above — `OnchainSendBackend`
 selection follows `rails.lightning.backend` exactly (no separate onchain config knob), so
-pointing this service at `boltz-lnd` already gives it a real onchain wallet
+pointing this service at `lnd-peer` already gives it a real onchain wallet
 (`sendToChainAddress`, `getChainTransactions`, `broadcastChainTransaction` —
 `packages/solver-rails-lnd/src/onchain/lnd/adapter.ts`) with no additional setup beyond steps 1-5 above.
 
 ```bash
-# steps 1-5 as above (stack + boltz profile, cert/macaroon extraction, fund
+# steps 1-5 as above (stack + lightning profile, cert/macaroon extraction, fund
 # the Arkade wallet, sanity-check the LND connection)
 
 # 6. full onchain-send E2E, both roles in one process (packages/solver-app/src/cli.ts's
 #    send-onchain command): quote -> fund the Arkade lockup from our own
-#    wallet -> observe the solver fund the onchain HTLC via boltz-lnd's
+#    wallet -> observe the solver fund the onchain HTLC via lnd-peer's
 #    onchain wallet -> sign and broadcast the CLIENT's claim transaction with
 #    an ephemeral keypair generated for the self-test -> drive to claimed.
 cli send-onchain 50000
@@ -1794,7 +1835,7 @@ drives `quote`/`tick` directly, which is what `packages/solver-app/src/cli.ts`'s
 internally anyway.
 
 ```bash
-# steps 1-5 of the LND walkthrough above (stack + boltz profile, cert/macaroon
+# steps 1-5 of the LND walkthrough above (stack + lightning profile, cert/macaroon
 # extraction, fund AND SETTLE the Arkade wallet), then:
 pnpm test:e2e
 ```
@@ -1812,7 +1853,7 @@ just brought a stack up.
 corridors that can share one stack configuration, and the splits are forced by
 that stack rather than chosen for speed: only the `asset` group mints an asset,
 because an asset coin changes what every later sats-only selection can spend.
-The Lightning and onchain legs use `boltz` to fund `boltz-lnd` and open its channel.
+The Lightning and onchain legs use the `lightning` profile to fund `lnd-peer` and open its channel.
 `test/ci/e2eGroups.test.ts` — inside the unit suite, which IS a merge gate —
 fails if any `test/e2e/*.e2e.test.ts` is in no group or in two, so a new corridor
 cannot quietly run nowhere. After each leg, `scripts/e2e-report.mjs` prints the
@@ -1869,7 +1910,8 @@ settlement. Non-interactive claim execution depends on the chosen service.
 
 A new RFQ carrying bare ciphertext or a malformed packet is refused before
 an invoice is issued. Send a framed claim packet or omit `profile.claim_packet`
-and use a collaborative claim.
+and use a collaborative claim. A `unified-htlc-v1` receive takes no
+`profile.claim_packet` at all: one is refused as `invalid_claim_packet`.
 
 If a lockup was already funded without the packet extension, upgrading cannot
 add a packet to that transaction. A service that already received a reveal
@@ -2069,9 +2111,8 @@ the SDK's own `toTimelock`, not ours.
 
 Two reasons to want it, both regtest-only:
 
-- **One arkd for both.** VHTLC chain swaps need a block-typed `vtxoTreeExpiry`
-  (the stack's `boltz` profile, above). A seconds-only solver forces a second
-  arkd beside it.
+- **One arkd for both.** VHTLC chain swaps need a block-typed `vtxoTreeExpiry`.
+  A seconds-only solver forces a second arkd beside it.
 - **Timelocks that mature by mining.** `generatetoaddress` advances a block-typed
   CSV immediately. A seconds-typed one waits on median-time-past, which regtest
   does **not** fast-forward just because blocks were produced — mine a hundred

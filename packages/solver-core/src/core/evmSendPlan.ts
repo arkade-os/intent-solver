@@ -146,7 +146,7 @@ export const planEvmSend = (row: EvmSendPlanRow, seen: EvmSendObservation): EvmS
       if (seen.nowSeconds >= row.validUntil) {
         return { do: 'refuse', reason: 'lockup funded after the quote expired' }
       }
-      return { do: 'lock_evm' }
+      return seen.arkadeLockupFunded ? { do: 'lock_evm' } : { do: 'wait' }
 
     case 'locking_evm':
       // Absent means not landed YET or reverted; only the receipt separates

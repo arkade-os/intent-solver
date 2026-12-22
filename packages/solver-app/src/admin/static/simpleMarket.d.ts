@@ -15,6 +15,8 @@ export interface Direction {
   max: 'sellBaseMax' | 'buyBaseMax'
   flat: 'sellBaseFeeFlat' | 'buyBaseFeeFlat'
   bps: 'sellBaseFeeBps' | 'buyBaseFeeBps'
+  feed: 'sellBaseFeedUrl' | 'buyBaseFeedUrl'
+  path: 'sellBasePricePath' | 'buyBasePricePath'
 }
 
 export interface AssetLabel {
@@ -25,6 +27,21 @@ export interface AssetLabel {
 export interface Range {
   min: string
   max: string
+}
+
+export interface Feed {
+  feedUrl: string
+  pricePath: string
+  derived: boolean
+}
+
+export interface MarketFeedDraft {
+  feedUrl?: string | null
+  pricePath?: string | null
+  sellBaseFeedUrl?: string | null
+  sellBasePricePath?: string | null
+  buyBaseFeedUrl?: string | null
+  buyBasePricePath?: string | null
 }
 
 export declare const isBtcLeg: (leg: string | null | undefined) => boolean
@@ -53,6 +70,8 @@ export declare const unboundedOpenDirections: (
   },
 ) => Direction[]
 export declare const derivedPricePath: (feedUrl: string) => string | null
+export declare const sharedFeed: (draft: Pick<MarketFeedDraft, 'feedUrl' | 'pricePath'>) => Feed
+export declare const directionFeed: (draft: MarketFeedDraft, wire: 'sell_base' | 'buy_base') => Feed
 export declare const limitDefaults: (
   feed: { mantissa: string; scale: number } | null | undefined,
   assetDecimals: unknown,

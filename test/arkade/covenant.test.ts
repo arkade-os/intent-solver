@@ -3,8 +3,9 @@ import { hex } from '@scure/base'
 import { schnorr } from '@noble/curves/secp256k1.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { ripemd160 } from '@noble/hashes/legacy.js'
-import { ArkAddress, arkade, VHTLC, VHTLCV2ContractHandler } from '@arkade-os/sdk'
+import { ArkAddress, arkade, contractHandlers, UnifiedHTLC, VHTLC, VHTLCV2ContractHandler } from '@arkade-os/sdk'
 import { CovenantSwapScript, enforcePayTo, preimageCondition } from '@arkade-os/solver-arkade/arkade/covenant.js'
+import { lockupContractRegistration } from '@arkade-os/solver-arkade/arkade/vtxoLifecycle.js'
 
 const key = (fill: number): Uint8Array => schnorr.getPublicKey(new Uint8Array(32).fill(fill))
 const p2tr = (program: Uint8Array): Uint8Array => Uint8Array.from([0x51, 0x20, ...program])
@@ -50,6 +51,42 @@ const params = () => ({
 })
 
 const paramsV2 = params
+
+describe('UnifiedHTLC', () => {
+  it('rebuilds the unified tree, its operator reveals and its registered contract', () => {
+    const { nonInteractiveParameters, ...base } = params()
+    const { receiverPkScript, senderPkScript } = nonInteractiveParameters
+    const profile = { amountSats: 5000, receiverPkScript, senderPkScript }
+    const script = new CovenantSwapScript({
+      ...base,
+      unifiedHtlc: profile,
+    })
+    const expected = UnifiedHTLC.script({
+      rail: 'arkade',
+      sender: CLIENT,
+      receiver: RECEIVER,
+      operatorKey: SERVER,
+      preimageHash: PREIMAGE_HASH,
+      refundLocktime: BigInt(REFUND_LOCKTIME),
+      claimDelay: { type: 'seconds', value: BigInt(CLAIM_DELAY) },
+      jointRefundDelay: { type: 'seconds', value: BigInt(REFUND_WITHOUT_SERVER_DELAY) },
+      soloRefundDelay: { type: 'seconds', value: BigInt(CLIENT_REFUND_DELAY) },
+      receiverScript: RECEIVER_PAYOUT.slice(2),
+      senderScript: DEST.slice(2),
+      minClaimSat: 5000n,
+      claimFeeCapSat: 0n,
+    })
+    expect(script.encode()).toEqual(expected.encode())
+    expect(script.pkScript).toEqual(expected.pkScript)
+    expect(script.pkScript).not.toEqual(new CovenantSwapScript(params()).pkScript)
+    expect(script.arkadeTweaks('refundWithoutReceiver')).toEqual(
+      expected.operatorKeyTweaks(expected.functionByName('refundWithoutReceiver')!),
+    )
+    const registration = lockupContractRegistration(script, script.address('ark', SERVER).encode())
+    const restored = contractHandlers.get(registration.type)!.createScript(registration.params)
+    expect(restored.pkScript).toEqual(expected.pkScript)
+  })
+})
 
 describe('preimageCondition', () => {
   it('encodes HASH160 <hash> EQUAL and nothing else', () => {

@@ -203,7 +203,7 @@ describe('e2e self-payment refresh (lightning:BTC->arkade:BTC coupled to arkade:
           solverPubkey: paidOut.solverPubkey,
           solverRefundPkScript: paidOut.solverRefundPkScript,
           serverPubkey: paidOut.serverPubkey,
-          emulatorPubkey: paidOut.emulatorPubkey,
+          emulatorPubkey: paidOut.emulatorPubkey!,
           paymentHash: paidOut.paymentHash,
           refundLocktime: paidOut.refundLocktime,
           claimDelay: paidOut.claimDelay,

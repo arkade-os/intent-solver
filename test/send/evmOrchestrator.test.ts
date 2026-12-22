@@ -7,6 +7,9 @@
  */
 
 import { describe, it, expect, vi } from 'vitest'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { EvmSendSwapService, type EvmSendServiceDeps } from '@arkade-os/solver-corridors-evm/send/evmOrchestrator.js'
 import { AdmissionControl } from '@arkade-os/solver-core/core/admission.js'
 import { EvmSendSwapStore, type EvmSendQuoteRecord } from '@arkade-os/solver-corridors-evm/db/evmSendSwaps.js'
@@ -63,6 +66,14 @@ const LOCK_CALL = { to: new Uint8Array(20), data: Uint8Array.of(0xcd, 0x41, 0x30
 
 const LOCK_BLOCK = 19_000_000n
 const TIMELOCK = 21_000_000n
+const adopted = (value: number) => [{ txid: 'cc'.repeat(32), vout: 0, value }]
+const claimProgress = () =>
+  JSON.stringify({ collateral: adopted(quote().amountSats), collected: [], pending: null, unrolled: {} })
+const claimInFull: EvmSendServiceDeps['submitArkadeClaim'] = async (row, _preimage, prepare) => {
+  const txid = 'ark-txid'
+  await prepare({ txid, inputs: [{ txid: 'cc'.repeat(32), vout: 0, value: row.amountSats }] })
+  return txid
+}
 const payoutLockForQuote = () => {
   const saved = quote()
   return {
@@ -76,8 +87,8 @@ const payoutLockForQuote = () => {
 }
 
 const build = async (over: Partial<EvmSendServiceDeps> = {}) => {
-  const store = await EvmSendSwapStore.open(betterSqliteDriver(':memory:'), () => NOW)
-  await store.insertQuote(quote())
+  const store = over.store ?? (await EvmSendSwapStore.open(betterSqliteDriver(':memory:'), () => NOW))
+  if (!over.store) await store.insertQuote(quote())
   // An `evm` override MERGES onto this: a method missing from a replacement
   // throws a TypeError the orchestrator swallows.
   const evm = {
@@ -97,11 +108,11 @@ const build = async (over: Partial<EvmSendServiceDeps> = {}) => {
   const deps: EvmSendServiceDeps = {
     store,
     broadcast: vi.fn().mockResolvedValue('0xtx'),
-    arkadeLockupFunded: vi.fn().mockResolvedValue(true),
-    claimArkade: vi.fn().mockResolvedValue('ark-txid'),
+    eligibleArkadeCollateral: async (row) => adopted(row.amountSats),
+    submitArkadeClaim: vi.fn(claimInFull),
     lockFor: vi.fn().mockReturnValue({ timelock: TIMELOCK }) as unknown as EvmSendServiceDeps['lockFor'],
     blockHeight: vi.fn().mockResolvedValue(20_000_000),
-    timelockHeight: vi.fn().mockResolvedValue(20_000_000),
+    timelockHeight: vi.fn().mockResolvedValue(20_999_000),
     // Quote-time deps. Every test in this file drives `tick`, which reads none
     // of them — they are here so the fixture satisfies the type, and are
     // deliberately inert so a tick test that started depending on one would
@@ -388,7 +399,7 @@ describe('the preimage is found AFTER the lock is gone', () => {
         allowance: vi.fn().mockResolvedValue(0n),
         lockCalls: vi.fn().mockReturnValue([LOCK_CALL]),
       } as unknown as EvmSendServiceDeps['evm'],
-      arkadeLockupFunded: vi.fn().mockResolvedValue(false),
+      eligibleArkadeCollateral: vi.fn().mockResolvedValue([]),
     })
     await service.tick('swap-1')
     expect(findClaimPreimage).not.toHaveBeenCalled()
@@ -475,7 +486,7 @@ describe('a preimage scan the node refuses must not strand the solver’s tokens
       expect(row.state).toBe('awaiting_claim')
       expect(row.preimage).toBeNull()
       expect(broadcast).not.toHaveBeenCalled()
-      expect(deps.claimArkade).not.toHaveBeenCalled()
+      expect(deps.submitArkadeClaim).not.toHaveBeenCalled()
       expect(deps.payoutFunding).toBe(payoutFunding)
       expect(ensure).not.toHaveBeenCalled()
       expect(onTickError).toHaveBeenCalledTimes(1)
@@ -484,7 +495,12 @@ describe('a preimage scan the node refuses must not strand the solver’s tokens
       await service.tickAll()
 
       row = await store.get('swap-1')
-      expect(deps.claimArkade).toHaveBeenCalledWith(expect.anything(), '7b'.repeat(32))
+      expect(deps.submitArkadeClaim).toHaveBeenCalledWith(
+        expect.anything(),
+        '7b'.repeat(32),
+        expect.any(Function),
+        undefined,
+      )
       expect(row.state).toBe('claimed')
       expect(broadcast).not.toHaveBeenCalled()
       await store.close()
@@ -547,7 +563,7 @@ describe('a quarantined receiver invariant closes only the public live row', () 
           findClaimPreimage: vi.fn().mockResolvedValue(null),
         } as never,
         blockHeight: vi.fn().mockResolvedValue(20_000_000),
-        timelockHeight: vi.fn().mockResolvedValue(20_000_000),
+        timelockHeight: vi.fn().mockResolvedValue(20_999_000),
         lockFor: vi.fn().mockReturnValue(payoutLockForQuote()) as never,
         payoutFunding: { identity: 'test-provider', ensure } as never,
         onTickError,
@@ -555,7 +571,10 @@ describe('a quarantined receiver invariant closes only the public live row', () 
       if (mode === 'start') {
         await seedState(store, 'swap-1', 'funded')
       } else {
-        await store.transition('swap-1', 'quoted', 'locking_evm', { evm_lock_txid: '0xtx' })
+        await store.transition('swap-1', 'quoted', 'locking_evm', {
+          evm_lock_txid: '0xtx',
+          claim_progress: claimProgress(),
+        })
       }
       const lateLockQuery = vi.spyOn(store, 'findClosedOverLock')
 
@@ -585,12 +604,15 @@ describe('a quarantined receiver invariant closes only the public live row', () 
         transactionOutcome: vi.fn().mockResolvedValue('pending'),
       } as never,
       blockHeight: vi.fn().mockResolvedValue(20_000_000),
-      timelockHeight: vi.fn().mockResolvedValue(20_000_000),
+      timelockHeight: vi.fn().mockResolvedValue(20_999_000),
       lockFor: vi.fn().mockReturnValue(payoutLockForQuote()) as never,
       payoutFunding: { identity: 'test-provider', ensure } as never,
       onTickError,
     })
-    await store.transition('swap-1', 'quoted', 'locking_evm', { evm_lock_txid: '0xtx' })
+    await store.transition('swap-1', 'quoted', 'locking_evm', {
+      evm_lock_txid: '0xtx',
+      claim_progress: claimProgress(),
+    })
 
     await service.tickAll()
     expect((await store.get('swap-1')).state).toBe('locking_evm')
@@ -759,7 +781,7 @@ describe('the scan floor comes from the lock, never from the chain tip', () => {
 })
 
 describe('the preimage is persisted BEFORE the Arkade claim is attempted', () => {
-  it('has the preimage on disk by the time claimArkade runs', async () => {
+  it('has the preimage on disk by the time submitArkadeClaim runs', async () => {
     // It is the money. A crash after claiming but before recording it loses the
     // one secret that makes the lockup spendable, and no chain read recovers it
     // once the Claim event has aged out of the scan window.
@@ -774,10 +796,12 @@ describe('the preimage is persisted BEFORE the Arkade claim is attempted', () =>
         refundCall: vi.fn(),
         claimCall: vi.fn(),
       } as unknown as EvmSendServiceDeps['evm'],
-      claimArkade: vi.fn().mockImplementation(async () => {
-        preimageAtClaim = (await store.get('swap-1')).preimage
-        return 'ark-txid'
-      }),
+      submitArkadeClaim: vi
+        .fn<EvmSendServiceDeps['submitArkadeClaim']>()
+        .mockImplementation(async (row, preimage, prepare) => {
+          preimageAtClaim = (await store.get('swap-1')).preimage
+          return claimInFull(row, preimage, prepare)
+        }),
     })
     await store.transition('swap-1', 'quoted', 'locking_evm', { evm_lock_txid: '0xtx' })
     await store.transition('swap-1', 'locking_evm', 'awaiting_claim')
@@ -787,14 +811,199 @@ describe('the preimage is persisted BEFORE the Arkade claim is attempted', () =>
   })
 
   it('retries the Arkade claim from the stored preimage while an EVM read is unavailable', async () => {
-    const claimArkade = vi.fn().mockResolvedValue('ark-txid')
+    const submitArkadeClaim = vi.fn(claimInFull)
     const { store, service } = await build({
-      claimArkade,
+      submitArkadeClaim,
       evm: { isLocked: vi.fn().mockRejectedValue(new Error('rpc unavailable')) } as never,
     })
     await store.transition('swap-1', 'quoted', 'claiming', { preimage: 'ab'.repeat(32) })
     await expect(service.tick('swap-1')).resolves.toMatchObject({ state: 'claimed' })
-    expect(claimArkade).toHaveBeenCalledOnce()
+    expect(submitArkadeClaim).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    ['JSON', '{"fixture-content":'],
+    ['structure', '{"collateral":null,"collected":[{"value":"fixture-content"}],"pending":null,"unrolled":{}}'],
+  ])('reports invalid claim progress %s without attempting settlement', async (kind, saved) => {
+    const submitArkadeClaim = vi.fn(claimInFull)
+    const onTickError = vi.fn()
+    const { store, service } = await build({ submitArkadeClaim, onTickError })
+    try {
+      await store.transition('swap-1', 'quoted', 'claiming', {
+        preimage: 'ab'.repeat(32),
+        claim_progress: saved,
+      })
+      await expect(service.tickAll()).resolves.toMatchObject([{ state: 'claiming', claimProgress: saved }])
+      expect(submitArkadeClaim).not.toHaveBeenCalled()
+      expect(onTickError).toHaveBeenCalledWith('swap-1', new Error(`swap swap-1: invalid claim_progress ${kind}`))
+    } finally {
+      await store.close()
+    }
+  })
+
+  it('keeps waiting for a recorded Arkade claim receipt after the refund deadline', async () => {
+    const inputs = adopted(quote().amountSats)
+    const pending = { txid: 'ark-txid', inputs }
+    const onTickError = vi.fn()
+    const submitArkadeClaim = vi
+      .fn<EvmSendServiceDeps['submitArkadeClaim']>()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(pending.txid)
+    const { store, service } = await build({ now: () => quote().refundLocktime, submitArkadeClaim, onTickError })
+    try {
+      await store.transition('swap-1', 'quoted', 'claiming', {
+        preimage: 'ab'.repeat(32),
+        claim_progress: JSON.stringify({ collateral: inputs, collected: [], pending, unrolled: {} }),
+      })
+      await expect(service.tick('swap-1')).resolves.toMatchObject({ state: 'claiming', claimArkTxid: null })
+      await expect(service.tick('swap-1')).resolves.toMatchObject({ state: 'claiming', claimArkTxid: null })
+      expect(onTickError).toHaveBeenCalledOnce()
+      await expect(service.tick('swap-1')).resolves.toMatchObject({ state: 'claimed', claimArkTxid: pending.txid })
+      expect(submitArkadeClaim.mock.calls.map(([, , , recoverOnly]) => recoverOnly)).toEqual([true, true, true])
+    } finally {
+      await store.close()
+    }
+  })
+
+  it('finishes expired recovery when a recorded claim input has a proven competing spend', async () => {
+    const inputs = adopted(quote().amountSats)
+    const pending = { txid: 'ark-txid', inputs }
+    const { store, deps, service } = await build({
+      now: () => quote().refundLocktime,
+      submitArkadeClaim: async () => null,
+    })
+    deps.arkade.hasCompetingClaim = vi.fn().mockResolvedValue(true)
+    try {
+      await store.transition('swap-1', 'quoted', 'claiming', {
+        preimage: 'ab'.repeat(32),
+        claim_progress: JSON.stringify({ collateral: inputs, collected: [], pending, unrolled: {} }),
+      })
+      await expect(service.tick('swap-1')).resolves.toMatchObject({ state: 'stuck', claimArkTxid: null })
+      expect(deps.arkade.hasCompetingClaim).toHaveBeenCalledWith(pending)
+    } finally {
+      await store.close()
+    }
+  })
+
+  it('retains a pending attempt when its receipt lookup fails after the deadline', async () => {
+    const inputs = adopted(quote().amountSats)
+    const pending = { txid: 'ark-txid', inputs }
+    const error = new Error('Arkade receipt lookup unavailable')
+    const onTickError = vi.fn()
+    const { store, deps, service } = await build({
+      now: () => quote().refundLocktime,
+      submitArkadeClaim: vi.fn().mockRejectedValue(error),
+      onTickError,
+    })
+    deps.arkade.hasCompetingClaim = vi.fn()
+    try {
+      const saved = JSON.stringify({ collateral: inputs, collected: [], pending, unrolled: {} })
+      await store.transition('swap-1', 'quoted', 'claiming', { preimage: 'ab'.repeat(32), claim_progress: saved })
+      await expect(service.tick('swap-1')).resolves.toMatchObject({ state: 'claiming', claimProgress: saved })
+      expect(onTickError).toHaveBeenCalledWith('swap-1', error)
+      expect(deps.arkade.hasCompetingClaim).not.toHaveBeenCalled()
+    } finally {
+      await store.close()
+    }
+  })
+
+  it.each([
+    ['is not visible', null],
+    ['lookup fails', new Error('Arkade checkpoint unavailable')],
+  ])('reconciles a confirmed Bitcoin recovery when the Arkade receipt %s', async (_label, error) => {
+    const input = adopted(quote().amountSats)[0]!
+    const record = { txid: 'l1-txid', tx: null, feeRate: 1, broadcastAt: NOW, cpfpTxid: null }
+    const claimUnrolled = vi.fn().mockResolvedValue({ kind: 'confirmed', record })
+    const onTickError = vi.fn()
+    const { store, deps, service } = await build({
+      now: () => quote().refundLocktime,
+      submitArkadeClaim: error === null ? async () => null : vi.fn().mockRejectedValue(error),
+      onTickError,
+    })
+    deps.arkade.findLockupOutpoints = vi.fn()
+    deps.arkade.claimUnrolled = claimUnrolled
+    try {
+      await store.transition('swap-1', 'quoted', 'claiming', {
+        preimage: 'ab'.repeat(32),
+        claim_progress: JSON.stringify({
+          collateral: [input],
+          collected: [],
+          pending: { txid: 'ark-txid', inputs: [input] },
+          unrolled: { [`${input.txid}:${input.vout}`]: { input, record } },
+        }),
+      })
+      const row = await service.tick('swap-1')
+      expect(row.state).toBe('claimed')
+      expect(JSON.parse(row.claimProgress!)).toMatchObject({ collected: [input], pending: null })
+      expect(deps.arkade.findLockupOutpoints).not.toHaveBeenCalled()
+      if (error !== null) expect(onTickError).toHaveBeenCalledWith('swap-1', error)
+    } finally {
+      await store.close()
+    }
+  })
+
+  it('resumes recorded collection after reopening SQLite and completes when the remainder arrives', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'evm-send-'))
+    const path = join(dir, 'swaps.db')
+    let store = await EvmSendSwapStore.open(path, () => NOW)
+    const first = { txid: 'first-claim', inputs: [{ txid: 'aa'.repeat(32), vout: 0, value: 20_000 }] }
+    const second = { txid: 'second-claim', inputs: [{ txid: 'aa'.repeat(32), vout: 1, value: 30_000 }] }
+    try {
+      await store.insertQuote(quote())
+      await store.transition('swap-1', 'quoted', 'claiming', { preimage: 'ab'.repeat(32) })
+      const { deps, service } = await build({
+        store,
+        submitArkadeClaim: vi
+          .fn<EvmSendServiceDeps['submitArkadeClaim']>()
+          .mockImplementationOnce(async (_row, _p, prepare) => {
+            await prepare(first)
+            throw new Error('claim acknowledgement unavailable')
+          }),
+      })
+      await expect(service.tick('swap-1')).rejects.toThrow('acknowledgement unavailable')
+      await store.close()
+      store = await EvmSendSwapStore.open(path, () => NOW)
+      const submitArkadeClaim = vi
+        .fn<EvmSendServiceDeps['submitArkadeClaim']>()
+        .mockImplementationOnce(async (row) => {
+          expect(JSON.parse(row.claimProgress!)).toMatchObject({ collected: [], pending: first })
+          return first.txid
+        })
+        .mockResolvedValueOnce(null)
+        .mockImplementationOnce(async (_row, _p, prepare) => {
+          await prepare(second)
+          return second.txid
+        })
+      const resumed = new EvmSendSwapService({ ...deps, store, submitArkadeClaim })
+      await expect(resumed.tick('swap-1')).resolves.toMatchObject({ state: 'claiming', claimArkTxid: first.txid })
+      await expect(resumed.tick('swap-1')).resolves.toMatchObject({ state: 'claimed', claimArkTxid: second.txid })
+    } finally {
+      await store.close()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('counts an adopted output once its Bitcoin claim confirms', async () => {
+    const input = { txid: 'cc'.repeat(32), vout: 0, value: quote().amountSats }
+    const record = { txid: 'l1-txid', tx: null, feeRate: 1, broadcastAt: NOW, cpfpTxid: null }
+    const claimUnrolled = vi.fn().mockResolvedValueOnce({ kind: 'pending', record })
+    const fixture = await build({ submitArkadeClaim: async () => null })
+    const { store, deps } = fixture
+    deps.arkade.findLockupOutpoints = async () => [{ ...input, spent: false, unrolled: true }]
+    deps.arkade.claimUnrolled = claimUnrolled
+    try {
+      await store.transition('swap-1', 'quoted', 'locking_evm', {
+        claim_progress: JSON.stringify({ collateral: [input], collected: [], pending: null, unrolled: {} }),
+      })
+      await store.transition('swap-1', 'locking_evm', 'claiming', { preimage: 'ab'.repeat(32) })
+      await expect(fixture.service.tick('swap-1')).resolves.toMatchObject({ state: 'claiming' })
+      claimUnrolled.mockResolvedValueOnce({ kind: 'confirmed', record })
+      await expect(fixture.service.tick('swap-1')).resolves.toMatchObject({ state: 'claimed' })
+      expect(claimUnrolled.mock.calls[1]?.[2]).toEqual(record)
+    } finally {
+      await store.close()
+    }
   })
 })
 
@@ -805,10 +1014,10 @@ describe('tickAll', () => {
     const blocked = new Promise<void>((resolve) => (release = resolve))
     const started = new Promise<void>((resolve) => (entered = resolve))
     const { store, service } = await build({
-      arkadeLockupFunded: async () => {
+      eligibleArkadeCollateral: async () => {
         entered()
         await blocked
-        return false
+        return []
       },
     })
     const findLive = vi.spyOn(store, 'findLive')
@@ -826,7 +1035,7 @@ describe('tickAll', () => {
   })
 
   it('allows a new sweep after a store read rejects', async () => {
-    const { store, service } = await build({ arkadeLockupFunded: async () => false })
+    const { store, service } = await build({ eligibleArkadeCollateral: async () => [] })
     vi.spyOn(store, 'findLive').mockRejectedValueOnce(new Error('store unavailable'))
     try {
       await expect(service.tickAll()).rejects.toThrow('store unavailable')
@@ -951,7 +1160,8 @@ describe('concurrent EVM lock submissions', () => {
       now += 61
       h.release()
       await Promise.all([first, second])
-      expect(h.sequence).toEqual(['allowance:0', 'approve:1', 'lock:1'])
+      expect(h.sequence).toEqual(['allowance:0', 'approve:1'])
+      expect(await h.store.get('swap-1')).toMatchObject({ state: 'refused', evmLockTxid: null })
       expect((await h.store.get('swap-2')).state).toBe('refused')
     } finally {
       h.release()

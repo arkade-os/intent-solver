@@ -111,10 +111,17 @@ describe('an unrolled send lockup is claimed without arkd co-signing', () => {
       })
       const session = await Unroll.sessionFor(ctx.wallet, { txid: funded.txid, vout: funded.vout }, feeWallet)
       let unrollComplete = false
+      let staleFeeCoins = 0
       for (let stepIndex = 0; stepIndex < 20; stepIndex++) {
         const step = await session.next()
         if (step.type === Unroll.StepType.WAIT) await mineBlocks(1)
-        await step.do()
+        try {
+          await step.do()
+        } catch (error) {
+          if (!String(error).includes('bad-txns-inputs-missingorspent') || ++staleFeeCoins > 3) throw error
+          await new Promise((settle) => setTimeout(settle, 2_500))
+          continue
+        }
         if (step.type === Unroll.StepType.UNROLL) await mineBlocks(1)
         if (step.type === Unroll.StepType.DONE) {
           unrollComplete = true

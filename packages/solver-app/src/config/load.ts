@@ -7,7 +7,7 @@ import {
   assetMarketFrom,
   assetMarketKey,
   validateAssetMarket,
-  withoutFeedCredential,
+  withoutMarketFeedCredentials,
   type AssetMarketBody,
   type AssetMarketConfig,
 } from '@arkade-os/solver-core/core/assetMarketConfig.js'
@@ -114,7 +114,9 @@ export const readDocument = (env: NodeJS.ProcessEnv): unknown => {
 export const LEGACY_IGNORED = ['HOST', 'PORT'] as const
 
 const LEGACY = new Set(
-  PATHS.map(([, knob]) => legacyEnvName(knob)).filter((name) => !(LEGACY_IGNORED as readonly string[]).includes(name)),
+  PATHS.map(([, knob]) => legacyEnvName(knob)).filter(
+    (name) => name !== 'RELAY_URLS' && !(LEGACY_IGNORED as readonly string[]).includes(name),
+  ),
 )
 // No LND_ family: its settings are all exact ids above, and Kubernetes derives LND_PORT & co from a service named lnd.
 const LEGACY_FAMILY = /^(LN_SEND|LN_RECEIVE|ONCHAIN_SEND|EVM|ASSET|OFFER)_/
@@ -162,9 +164,14 @@ const marketsOf = (entries: readonly unknown[]): AssetMarketConfig[] => {
       if (market.symbol !== null) symbols.add(market.symbol)
       return market
     } catch (error) {
-      const feed = (entry as AssetMarketBody).feedUrl
+      const body = entry as AssetMarketBody
       throw new Error(
-        `markets[${index}]: ${withoutFeedCredential(messageOf(error), typeof feed === 'string' ? feed.trim() : '')}`,
+        `markets[${index}]: ${withoutMarketFeedCredentials(messageOf(error), {
+          feedUrl: typeof body.feedUrl === 'string' ? body.feedUrl : '',
+          pricePath: '',
+          sellBaseFeedUrl: typeof body.sellBaseFeedUrl === 'string' ? body.sellBaseFeedUrl : undefined,
+          buyBaseFeedUrl: typeof body.buyBaseFeedUrl === 'string' ? body.buyBaseFeedUrl : undefined,
+        })}`,
       )
     }
   })
@@ -181,7 +188,12 @@ export const loadConfig = (opts: LoadOptions = {}): Config => {
   const parsed = parseDocument(raw, lightningRailNames())
   const profile = opts.profile ?? registeredProfile
   const doc = profile ? parseDocument(profile(parsed), lightningRailNames()) : parsed
-  const { knobs, pathOf, railBlock } = documentToKnobs(doc)
+  if (doc.rails?.arkade?.rebalanceRecovery !== undefined)
+    console.warn('rails.arkade.rebalanceRecovery is obsolete and ignored. Remove this block from the solver config.')
+  const { knobs: documentKnobs, pathOf, railBlock } = documentToKnobs(doc)
+  const knobs = env.RELAY_URLS?.trim()
+    ? { ...documentKnobs, RELAY_URLS: [documentKnobs.RELAY_URLS, env.RELAY_URLS].filter(Boolean).join(',') }
+    : documentKnobs
   const documentMarkets = marketsOf(doc.markets ?? [])
   try {
     return {

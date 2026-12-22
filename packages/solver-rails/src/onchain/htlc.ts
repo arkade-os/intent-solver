@@ -91,6 +91,9 @@ const claimLeafScript = (hash160: Uint8Array, claimPubkey: Uint8Array): Uint8Arr
 const refundLeafScript = (refundLocktime: number, refundPubkey: Uint8Array): Uint8Array =>
   Script.encode([refundLocktime, 'CHECKLOCKTIMEVERIFY', 'DROP', refundPubkey, 'CHECKSIG'])
 
+export const encodeControlBlock = (block: Parameters<typeof TaprootControlBlock.encode>[0]): Uint8Array =>
+  TaprootControlBlock.encode(block)
+
 export const buildOnchainHtlc = (params: OnchainHtlcParams): OnchainHtlc => {
   // scriptHashFromPaymentHash (src/core/preimage.ts) already asserts the
   // 32-byte length and throws "payment hash must be 32 bytes, got N" —

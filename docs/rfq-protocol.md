@@ -41,9 +41,10 @@ out of scope for this spec — the Lightning legs use RFQ permanently.
   so solvers can extend responses without a version bump.
 - **Versions.** The envelope's `v` names the protocol version. The reference
   implementation uses `v: 1` for directed negotiation and open price discovery
-  (§ 4.6). The reserved directed `v: 2` draft makes two breaking changes:
-  amounts are strings only (§ 2.1), and pairs and topics use CAIP-19 identifiers
-  (§ 2.2). Open discovery already requires canonical atomic strings and
+  (§ 4.6). A directed `v: 1` pair may use CAIP-19 identifiers instead of the
+  short form (§ 2.2), so clients move to them without a new version. The reserved
+  directed `v: 2` draft makes one breaking change: amounts are strings only
+  (§ 2.1). Open discovery already requires canonical atomic strings and
   directional CAIP-19 pairs under its `v: 1` envelope. Card schema versions
   are independent of RFQ envelope versions.
 - **Contract versions** are a separate axis: which settlement contract a pair's
@@ -59,9 +60,9 @@ out of scope for this spec — the Lightning legs use RFQ permanently.
 
 ## 2. Corridors, assets, pairs
 
-This section describes directed `v: 1` identifiers. The reserved directed
-`v: 2` draft replaces them with CAIP-19 identifiers (§ 2.2). Open discovery
-uses the directional CAIP-19 pair defined in § 4.6.
+This section describes the short form of directed `v: 1` identifiers. A
+directed request may name its pair with CAIP-19 identifiers instead (§ 2.2).
+Open discovery uses the directional CAIP-19 pair defined in § 4.6.
 
 A **leg** is `<corridor>:<asset>`. A **pair** is directional:
 `<from-leg>-><to-leg>`. Direction matters — `arkade:BTC->lightning:BTC` and
@@ -220,14 +221,14 @@ network-scoped. These registry market keys remain unchanged. Open discovery
 uses the exact directional CAIP-19 pair as its subscription tag (§ 4.6);
 it does not derive a registry market key.
 
-### 2.2 Identifiers in directed `v: 2` _(reserved draft)_
+### 2.2 CAIP-19 identifiers in directed `v: 1`
 
-`v: 2` legs are the CAIP-19 asset ids that solver-registry cards already use.
-One id holds the corridor, the network and the asset.
+A directed `v: 1` request spells its pair in one of two ways: in the short
+form (§ 2), or as two CAIP-19 asset ids, the ids that solver-registry cards
+already use. One id names the rail, the network and the asset.
 
-This section describes a future directed-negotiation version. Open discovery
-reuses these canonical leg spellings with its own directional `->` pair and
-topic (§ 4.6); it does not use the draft aliases or sorted topic below.
+Open discovery uses the same leg spellings with its own directional `->` pair
+and topic (§ 4.6); it does not use the reserved topic key below.
 
 **Legs.** A leg is `<corridor>:<network>/<asset-namespace>:<asset-reference>`:
 
@@ -249,7 +250,7 @@ topic (§ 4.6); it does not use the draft aliases or sorted topic below.
 - Every character is lowercase, including hex and ERC-20 addresses. Receivers
   compare ids byte for byte.
 
-**Pairs.** A pair is `<from-leg>-><to-leg>`, directional as in `v: 1`:
+**Pairs.** A pair is `<from-leg>-><to-leg>`, directional as in the short form:
 
 ```text
 arkade:bitcoin/slip44:0->bolt11:bitcoin/slip44:0
@@ -259,26 +260,15 @@ arkade:bitcoin/slip44:0->bolt11:bitcoin/slip44:0
   allows (two Arkade-issued asset legs on `mutinynet`).
 - A solver refuses a pair for a network it does not serve, with
   `unsupported_pair`.
-- A client SHOULD send canonical pairs. Every pair a solver sends is
-  canonical, whatever spelling the request used.
+- Both legs use the same spelling. A pair that mixes a CAIP-19 leg with a
+  short-form leg gets `unsupported_pair`.
+- A solver answers with the pair as the request spelled it, because a `v: 1`
+  client compares the quoted pair byte for byte with the pair it sent.
 
-**Aliases.** A directed `v: 2` solver accepts these directed `v: 1` spellings
-in `rfq_request`. It resolves each one on its own network:
-
-| alias               | canonical leg                          |
-| ------------------- | -------------------------------------- |
-| `arkade:BTC`        | `arkade:<network>/slip44:<coin-type>`  |
-| `lightning:BTC`     | `bolt11:<network>/slip44:<coin-type>`  |
-| `onchain:BTC`       | `bitcoin:<network>/slip44:<coin-type>` |
-| `arkade:<asset-id>` | `arkade:<network>/asset:<asset-id>`    |
-
-- Any other non-canonical spelling gets `unsupported_pair`.
-- A client compares the quoted pair with the canonical form of the pair it
-  sent.
-
-**Reserved topic key.** This directed `v: 2` draft defines a topic key from
-the two canonical legs joined with `~`. This draft key has no direction, so
-the leg order is fixed; it is not the open-discovery tag (§ 4.6):
+**Reserved topic key.** This section reserves a topic key: the two canonical
+legs joined with `~`. Nothing reads it yet, because each directed message
+goes to its recipient's key (§ 3.1). The key is not the open-discovery tag
+(§ 4.6). It has no direction, so these rules fix the leg order:
 
 - When exactly one leg is on `arkade`, the `arkade` leg comes first.
 - Otherwise the legs sort in byte order.
@@ -293,12 +283,15 @@ legs. A client derives the topic key from the pair, never from a registry
 card: the registry's market key joins the card's ids with `/`, in the card's
 own order.
 
-**Migration.** `v: 1` clients compare the quoted pair byte for byte with the
-pair they sent, so a solver answers each request in the request's own version.
+**Migration.** No version changes. A solver answers in the spelling the
+request used, so a client that sends the short form sees no difference.
 
-1. Solvers add `v: 2` and keep serving `v: 1` unchanged.
-2. Clients move to `v: 2`.
-3. Solvers drop `v: 1` once no client sends it.
+1. Solvers accept CAIP-19 pairs and keep serving the short form unchanged.
+   The reference solver does (`packages/solver-core/src/core/rfqPairs.ts`).
+2. Clients send CAIP-19 pairs. A solver that predates step 1 refuses them
+   with `unsupported_pair`, so a client switches only after the solvers it
+   uses accept them.
+3. Solvers drop the short form once no client sends it.
 
 ## 3. Transport
 
@@ -497,8 +490,57 @@ one.
   quotes the pair's baseline contract and the quote carries no
   `contract_version`, byte for byte what a client predating the field
   receives; an asset pair refuses it as `unsupported_pair` instead (§ 7.2.1).
-  A solver predating the field refuses it as an unknown field, so a
-  client that can also derive the baseline retries without it.
+  A solver predating the field refuses it as an unknown field. A client may
+  retry without it if it supports the baseline contract for new swaps.
+- **Version-specific fields.** Some
+  contract versions take request fields the baseline does not:
+  `unified-htlc-v1` takes `profile.payout_pk_script` and
+  `profile.max_network_fee` on `arkade:BTC->onchain:BTC` (§ 7.1.3.1).
+  Its three pairs are BTC only and omit `profile.asset`.
+  Negotiation strips only `contract_versions` before the corridor's strict
+  schema reads the rest (`negotiatingContractVersion`,
+  `packages/solver-core/src/core/corridor.ts`). A solver that negotiates but
+  predates a field therefore refuses the whole request, and a retry that drops
+  only the list still carries the field. A client sends one of three shapes:
+  1. **Default** — no `contract_versions` and no version-specific field: byte
+     for byte the request of a client predating both.
+  2. **Opt-in** — `contract_versions` together with the fields its listed
+     versions take. A version-specific field never travels without the list.
+  3. **Fallback** — after `unsupported_payload` whose `error_code` is absent
+     or `contract_version_unsupported`, the default shape under a fresh
+     `rfq_id` (§ 4.5).
+
+  A solver refuses a version-specific field beside a negotiated version that
+  does not take it as it refuses an unknown field. A solver that predates
+  negotiation, predates a field, or serves none of the listed versions
+  therefore answers an opt-in with one of the two refusals that trigger the
+  fallback. For `arkade:BTC->onchain:BTC`, the opt-in carries both L1 fields
+  and the fallback removes both with the version list.
+
+#### Versioned wire schemas
+
+A supported `(pair, contract_version)` has separate JSON Schemas for the
+`rfq_request` and `rfq_quote` wire messages. The schemas share the RFQ envelope
+and define the required fields, accepted encodings and allowed profile
+properties for that pair and version. The
+[RFQ contract schema bundle](schemas/rfq-contracts.schema.json) publishes the unified HTLC version
+for the three negotiated BTC pairs under Draft-07 `definitions`. The root
+accepts the union of those message shapes. To check the selected version,
+use its named `.request` or `.quote` definition.
+
+The solver selects the version under the rules above and validates the
+request against that version's schema. The client validates the quote
+against the schema identified by the quote's `pair` and `contract_version`.
+A request with no version list retains the baseline shape. A fallback to a
+different request shape uses a fresh `rfq_id`. Schema validation preserves
+the refusal codes in § 10, including `payout_not_taproot`.
+
+The JSON Schemas describe the wire shape. Both peers still enforce the
+binding checks in § 4.2 and derive the exact contracts in § 7.1. These checks
+include fee and amount equality, timelock ordering and address comparison.
+A version identifier fixes the artifact and its binding rules. A change
+that invalidates an existing valid message or changes contract derivation
+requires a new version identifier.
 
 ### 4.2 `rfq_quote`
 
@@ -550,9 +592,22 @@ one.
   is still the commitment; derive that contract and compare as before.
 - The top-level fields `solver_pubkey`, `valid_until`, `from_amount`,
   `to_amount` and `refund_locktime` are **binding fields**. HTLC send quotes
-  also bind `profile.refund_without_receiver_delay`: the exact BIP68 delay the
-  client must put in its solo-refund leaf. Other profile fields are
-  compare-only or informational.
+  and `unified-htlc-v1` Lightning receive quotes also bind
+  `profile.refund_without_receiver_delay`: the exact BIP68 delay the client
+  must use to derive the solo-refund leaf. Quotes under `unified-htlc-v1`
+  (§ 7.1) also bind `profile.amount`, `profile.asset` when present and,
+  for `arkade:BTC->onchain:BTC`, `profile.max_network_fee`,
+  `profile.htlc_refund_delay` and `profile.htlc_claim_delay`. Each is a
+  contract argument, so each moves the address, and none can be compare-only.
+  `profile.amount` is REQUIRED there, a canonical decimal string (§ 2.1) that
+  MUST equal, as an integer, the § 7.1.1.2 derivation from `from_amount` or
+  `to_amount`; `profile.asset` and `profile.max_network_fee` MUST echo the
+  request's. The two L1 delays are REQUIRED for `unified-htlc-v1` onchain
+  sends. The solver chooses each as an exact BIP68 delay, as it chooses
+  `profile.refund_without_receiver_delay`, and the client checks them against
+  its own `/v1/info` (§ 7.1.3.1). A client MUST refuse a quote that omits a
+  required field or where any of them does not match or check out. Other
+  profile fields are compare-only or informational.
 
 ### 4.3 `rfq_refusal`
 
@@ -622,8 +677,8 @@ Relays redeliver, clients retry, and networks duplicate. The rules:
   re-quoted only after every prior swap on it is `refused`/`expired` without
   exposure (a hash whose preimage the solver may already know is burned
   forever).
-- In `v: 2` these comparisons use canonical pairs (§ 2.2). A retry that
-  spells the same pair with an alias is the same request.
+- These comparisons use the short-form pair that a CAIP-19 pair resolves to
+  (§ 2.2). A retry that spells the same pair the other way is the same request.
 
 ### 4.6 Open RFQ — public price discovery
 
@@ -640,7 +695,7 @@ and recovery retain their existing version and fields.
 contains plaintext JSON, with no recipient or `p` tag. Its `t` tag MUST equal
 the payload's directional `pair`: canonical CAIP-19 legs joined with `->`, in
 client-gives then client-receives order. Leg spellings are defined in § 2.2;
-no aliases, sorting or registry market-key conversion applies to this flow.
+no short form, sorting or registry market-key conversion applies to this flow.
 The arrow is the directed pairs' separator (§ 2.2). `~` stays reserved for the
 undirected topic key there, so a `~`-joined open pair is malformed.
 
@@ -832,6 +887,19 @@ for the server's key. And a receive leg's non-interactive claim by covclaimd
 (§ 7.1.2) works on a server-key lockup only if covclaimd submits that claim
 to the Arkade server; the client's own interactive claim works either way.
 
+**Under `unified-htlc-v1`**, no emulator key exists. Each covenant leaf's co-signer is
+the Arkade server's own key `X` tweaked by that leaf's covenant, `t(X, fn)`,
+and `X` is the `signerPubkey` the client reads from its own `/v1/info`.
+`profile.emulator_pubkey` MUST be absent: a request naming it is refused
+`unsupported_payload`, `error_code` `unsupported_emulator_pubkey`. arkd signs
+for `t(X, fn)` since `ArkLabsHQ/arkd#127`. The deprecated
+covclaimd signs through the emulator, which cannot sign for `t(X, fn)`. A
+`UnifiedHTLC` claim template for `arkade-os/executor` is to
+replace it as the claim service; until one is registered, a receiving client
+(§ 7.1.2) claims for itself. On `unified-htlc-v1` onchain sends arkd also
+co-signs the L1 HTLC, so every L1 path that opens before a CSV needs it
+(§ 7.1.3.1).
+
 ## 7. Settlement profiles
 
 A profile defines the `profile` objects of request/quote/status, the funding
@@ -854,6 +922,32 @@ atomic class is NOT an exception, though this document long said it was: it
 funds an offer covenant rather than sending a message, and its refund is
 `cancel` — a 2-of-2 of the funder and the Arkade Service, needing no solver
 signature and carrying no timelock. § 7.2.)
+
+**Contract versions.** A request naming no `contract_versions` gets the pair's
+baseline (§ 4.1). `unified-htlc-v1` selects the same nine-leaf artifact on both
+rails, with terms bound independently to each funded leg.
+
+| Version                                                        | Pairs                      | Arkade lockup                | L1 HTLC                   |
+| -------------------------------------------------------------- | -------------------------- | ---------------------------- | ------------------------- |
+| `lightning-send-v2`, `lightning-receive-v2`, `onchain-send-v2` | § 7.1.1, § 7.1.2, § 7.1.3  | `VHTLC.ScriptV2` (§ 7.1.1.1) | Two-leaf P2TR (§ 7.1.3)   |
+| `unified-htlc-v1`                                              | Lightning send and receive | `UnifiedHTLC` (§ 7.1.1.2)    |                           |
+| `unified-htlc-v1`                                              | `arkade:BTC->onchain:BTC`  | `UnifiedHTLC` (§ 7.1.1.2)    | `UnifiedHTLC` (§ 7.1.3.1) |
+
+`(pair, contract_version)` pins the settlement derivation and the artifact's
+`codeHash`. A different derivation requires a different version. The corridor
+fee remains `from_amount − to_amount`. Funded lockups retain their original
+trees.
+
+The reference solver enables `unified-htlc-v1` for Lightning sends and receives
+by default. The TypeScript swap client requires this version for new Lightning
+quotes. Deployed clients that omit `contract_versions` still receive their
+baseline quote. A deployment with
+an explicit `rfq.contractVersions` allowlist needs to include
+`unified-htlc-v1` to serve the new clients. Unified settlement needs an arkd
+that runs Arkade Script in its signer. The Bitcoin schema specifies both leg
+derivations, and the solver serves both (§ 7.1.3.1). It refunds the Bitcoin
+lockup through the solo CSV leaf, which needs no co-signer, so it never asks
+arkd to co-sign an L1 spend.
 
 #### 7.1.1 `arkade:BTC->lightning:BTC` — implemented today
 
@@ -933,10 +1027,17 @@ each converted as blocks × 600 climbed to a 512-second boundary. A client that
 re-derives with the base values mixes units and its address will not match —
 derive the other two rungs with that same rule.
 
-##### 7.1.1.1 The covenant script: eight leaves, nine with the timelocked non-interactive refund leaf
+**Under `unified-htlc-v1`** the lockup is the `UnifiedHTLC` tree of § 7.1.1.2, in the same roles: the solver is
+`receiver`, the client is `sender`, and `amount` is `from_amount`. The request
+only adds the version and carries no `emulator_pubkey` (§ 6); the quote adds
+`profile.amount`. The solver's fill is still the `claim` leaf, and its refund
+sweep pushes `nonInteractiveRefund` through arkd.
 
-Every RFQ-family quote commits to the extended tree — `VHTLC.ScriptV2` from
-`@arkade-os/sdk`, the same class `@arkade-os/swap`'s reference client builds,
+##### 7.1.1.1 The baseline covenant script (`VHTLC.ScriptV2`): eight leaves, nine with the timelocked non-interactive refund leaf
+
+Every RFQ-family quote on a baseline version (§ 7.1) commits to the extended
+tree — `VHTLC.ScriptV2` from `@arkade-os/sdk`, the same class
+`@arkade-os/swap`'s reference client builds,
 so the client's and the solver's derivations are byte-identical by
 construction GIVEN THE SAME PARAMETERS — same class, so there is no
 independent-reimplementation drift to worry about for how a leaf is built,
@@ -1052,6 +1153,73 @@ claim**, and a timelocked **refund** (server + covenant key, anyone can
 push, after `refund_locktime`). None of the client-cooperative leaves exist
 there.
 
+##### 7.1.1.2 The `unified-htlc-v1` lockup: `UnifiedHTLC`, nine leaves
+
+Under `unified-htlc-v1` each leg uses
+`UnifiedHTLC` from `@arkade-os/sdk`, artifact `codeHash`
+`sha256:7083c06cdf430682c923fd759ef23bb114dd74a74285d84b54d33bd26ea13d1b`.
+As in § 7.1.1.1, `receiver` claims with `P`, `sender` is refunded, and the six
+signature leaves keep their roles. In the three covenant leaves the Arkade
+server and the emulator covenant key become one key, `X` tweaked by the leaf's
+covenant:
+
+| leaf                                  | needs                                             | § 7.1.1.1 role                    |
+| ------------------------------------- | ------------------------------------------------- | --------------------------------- |
+| `claim`                               | `P`, receiver, `X`                                | claim                             |
+| `refund`                              | sender, receiver, `X`                             | refund collaborative              |
+| `refundWithoutReceiver`               | sender, `X`, after `refund_locktime`              | refund without receiver           |
+| `unilateralClaim`                     | `P`, receiver, after `unilateral_claim_delay`     | unilateral claim                  |
+| `unilateralRefund`                    | sender, receiver, after `unilateral_refund_delay` | refund without server             |
+| `unilateralRefundWithoutReceiver`     | sender, after `refund_without_receiver_delay`     | refund unilateral                 |
+| `nonInteractiveClaim`                 | `P`, `t(X, payReceiver)`                          | non-interactive claim             |
+| `nonInteractiveRefund`                | receiver, `t(X, paySender)`                       | non-interactive refund            |
+| `nonInteractiveRefundWithoutReceiver` | `t(X, paySender)`, after `refund_locktime`        | timelocked non-interactive refund |
+
+On an ordinary spend, both covenants check output `i`, the spent input's
+own index. Batch registration proofs must use the first spent input
+(index 1 after the proof input) and pay output 0. The covenants reject
+delete proofs and registration proofs that mark an onchain output. The
+selected payout must be a v1 witness program.
+
+`payReceiver` pays `receiverScript` at least
+`max(minClaimSat, inputValue − claimFeeCapSat)`, with `claimFeeCapSat = 0` on
+Arkade, plus at least the bound amount of `asset` when one is bound.
+`paySender` pays `senderScript` at least the input value. Both carry
+the input's assets to output `i` exactly (`OP_TUNNEL` with the assets flag), so
+a covenant spend can neither strip assets sent to the lockup nor mix others in.
+
+| `UnifiedHTLC` argument                           | client funds (§ 7.1.1, § 7.1.3)                 | solver funds (§ 7.1.2)                  |
+| ------------------------------------------------ | ----------------------------------------------- | --------------------------------------- |
+| `sender`                                         | `client_refund_pubkey`                          | `solver_pubkey`                         |
+| `receiver`                                       | `solver_pubkey`                                 | `payout_pubkey`                         |
+| `operatorKey` (`X`)                              | `signerPubkey` from the client's own `/v1/info` | the same                                |
+| `senderScript`                                   | the witness program of `refund_address`         | `solver_refund_pk_script` minus `5120`  |
+| `receiverScript`                                 | `receiver_pk_script` minus `5120`               | the witness program of `payout_address` |
+| `minClaimSat`                                    | `from_amount`                                   | `to_amount`                             |
+| `claimFeeCapSat`                                 | `0`                                             | `0`                                     |
+| `asset`                                          | `profile.asset`, absent on these BTC pairs      | the same                                |
+| `preimageHash`, `refundLocktime`, the three CSVs | as on the baseline tree                         | the same                                |
+
+`minClaimSat` is the funding the quote expects, so even a lockup funded short pays
+its receiver at least `minClaimSat` through the covenant. The quote states it as
+`profile.amount` (§ 4.2). Onchain send's L1 HTLC has its own floor
+(§ 7.1.3.1). `profile.asset` is
+`{ "id": <asset id, § 2>, "amount": <atomic units, § 2.1> }`. The three pairs
+this version serves are BTC on both legs, so it is absent and the contract
+binds no asset.
+
+Spend rules:
+
+- The Arkade server co-signs the covenant leaves itself, through `submitTx`;
+  the standalone emulator plays no part.
+- Every co-signed spend, the solver's ordinary `claim` included, reveals in its
+  input's `arkadetweak` PSBT field the hash of each covenant it does not run.
+  arkd recognises a tweaked key only by a script hash it knows, and refuses a
+  tree whose keys it cannot account for. A CSV spend reveals none.
+- A negotiated version is exact. § 7.1.1.1's rule of deriving both the eight-
+  and nine-leaf shapes serves clients that name no version and does not extend
+  to this tree.
+
 #### 7.1.2 `lightning:BTC->arkade:BTC` — implemented today
 
 The client is paid over Lightning and the sats land on Arkade
@@ -1061,7 +1229,7 @@ The client is paid over Lightning and the sats land on Arkade
   client), `payout_address` (the client's Arkade address), and `payout_pubkey`
   (the client's x-only receiver key for a collaborative claim). The client can
   include an optional base64-encoded `claim_packet` sealed to a claim service of
-  its choice. The encoded field must contain 1–2048 characters. Omit it for
+  its choice, except under `unified-htlc-v1` (below). The encoded field must contain 1–2048 characters. Omit it for
   a self-claim.
 - **Claim packet format** uses a 1-byte type, a 2-byte big-endian length and
   the value for each TLV. The packet includes ciphertext (`0x01`) and the
@@ -1102,6 +1270,17 @@ The client is paid over Lightning and the sats land on Arkade
   settles the held Lightning payment with it.
 - Funding gates and the refund locktime derivation for this profile are the
   § 9 receive-side invariants.
+- **Under `unified-htlc-v1`** the solver funds the `UnifiedHTLC` tree of § 7.1.1.2, roles inverted: the client
+  is `receiver`, the solver is `sender`, and `amount` is `to_amount`. The quote
+  MUST bind `profile.refund_without_receiver_delay`. The solver extends its
+  solo-refund delay as needed to cover the horizon through `refund_locktime`,
+  following the same rounding and clock rules as § 7.1.1. The client MUST
+  validate this delay and use it to derive the lockup. The solver uses the
+  same delay for the invoice's minimum final CLTV delta and persisted swap.
+  A claim service pushes `nonInteractiveClaim` through arkd, which covclaimd
+  cannot do (§ 6). `profile.claim_packet` MUST therefore be absent: a request
+  carrying it is refused `unsupported_payload`, `error_code`
+  `invalid_claim_packet`.
 
 #### 7.1.3 `arkade:BTC->onchain:BTC` — implemented today
 
@@ -1134,6 +1313,111 @@ Arkade lockup.
   HTLC with `to_amount` — the amount minus this corridor's fee, fixed at
   quote time. A quote whose payout would be below the onchain dust floor is
   refused (`pricing_unavailable`), never funded.
+- **Under `unified-htlc-v1`** the
+  Arkade lockup is the `UnifiedHTLC` tree of § 7.1.1.2 in § 7.1.1's roles,
+  with `minClaimSat = from_amount`. The Bitcoin lockup uses the same tree
+  with the terms below.
+
+##### 7.1.3.1 The `unified-htlc-v1` Bitcoin lockup
+
+The solver funds `UnifiedHTLC` on L1. The solver is `sender` and the client is `receiver`. The
+leaves are those in § 7.1.1.2, and arkd co-signs through `CosignOnchainTx`.
+Both-party and receiver-authorized refunds can return the coin before the
+absolute timeout with the receiver's consent. The solo refund opens before
+the solo claim, so an arkd outage gives the funder the first unilateral spend.
+
+- **request.profile** adds `payout_pk_script`, the client's L1 destination as
+  a hex pkScript, and `max_network_fee`, the most the covenant claim may leave
+  to fees, in sats as a canonical decimal string (§ 2.1).
+  `payout_pk_script` is a derivation input, not a compare-only field:
+  `payReceiver` pins it. It MUST be v1 P2TR (`5120` + 32 bytes), else the
+  request is refused `unsupported_payload`, `error_code` `payout_not_taproot`
+  (§ 10). `payout_pubkey` stays, as `receiver`.
+- **quote.profile** adds `htlc_refund_pk_script`, the solver's P2TR refund
+  destination, which `paySender` pins. It is compare-only like
+  `receiver_pk_script`: a wrong value only hurts the solver. The quote echoes
+  `max_network_fee` as a binding field (§ 4.2) and binds `htlc_refund_delay`
+  and `htlc_claim_delay`. Both refund CSVs bind `htlc_refund_delay`, and
+  the solo claim CSV binds `htlc_claim_delay`. The
+  solver chooses both as it chooses `refund_without_receiver_delay`: each is
+  the exact BIP68 delay, in seconds and a multiple of 512, in that field's
+  encoding. `htlc_pubkey` stays, as `sender`, and `htlc_address` is still the
+  compare-only address.
+
+| `UnifiedHTLC` argument                | carrier                                                      |
+| ------------------------------------- | ------------------------------------------------------------ |
+| `sender`                              | `htlc_pubkey`                                                |
+| `receiver`                            | `payout_pubkey`                                              |
+| `operatorKey` (`X`)                   | `signerPubkey` from the client's own `/v1/info`              |
+| `preimageHash`                        | as on the two-leaf HTLC: HASH160 of `P`, from `payment_hash` |
+| `refundLocktime`                      | `htlc_locktime`                                              |
+| `soloRefundDelay`, `jointRefundDelay` | `htlc_refund_delay`                                          |
+| `claimDelay`                          | `htlc_claim_delay`                                           |
+| `receiverScript`                      | `payout_pk_script` minus `5120`                              |
+| `senderScript`                        | `htlc_refund_pk_script` minus `5120`                         |
+| `minClaimSat`                         | `to_amount − max_network_fee`, which MUST be positive        |
+| `claimFeeCapSat`                      | `max_network_fee`                                            |
+| `asset`                               | absent; the L1 asset leg waits on `ArkLabsHQ/arkd#202`       |
+
+**Amounts.** `to_amount` is still what the solver funds the HTLC with.
+`payReceiver` requires `output_i.value >= max(minClaimSat, inputValue − claimFeeCapSat)`, so
+with `minClaimSat = to_amount − max_network_fee` and `claimFeeCapSat = max_network_fee` the
+covenant claim pays the client at least the net and leaves at most
+`max_network_fee` to miners or to whoever builds the claim. An exact-out client
+asks for `to_amount` = its wanted payout + `max_network_fee`. `paySender`
+requires at least the input value, so the refund covenant takes nothing from
+the coin and its pusher adds the fee. The signature leaves bind no fee; their
+signers choose it.
+
+**The ladder is reversed** relative to the Arkade lockup. The client validates
+both delays, builds them into its derivation, and refuses a quote that omits
+either or breaks any of these:
+
+- `htlc_refund_delay`, the solver's solo refund, is long enough that it cannot
+  open within the claim margin of `htlc_locktime`. It is not floored by the
+  operator's `boardingExitDelay`.
+- `htlc_claim_delay`, the client's solo claim, is greater than
+  `htlc_refund_delay`, in the same unit. With arkd withholding every signature
+  the solver's solo refund then opens first; in the other order the client
+  could unroll and refund the Arkade lockup and still claim L1 later with `P`.
+- Both are in seconds on an arkd whose delays are in seconds.
+
+`htlc_locktime`, the contract's `refundLocktime`, stays a timestamp: an arkd on
+seconds refuses a block-height one. It MUST fall inside arkd's co-sign window,
+since arkd co-signs nothing once the coin's smallest CSV is within its margin
+of maturing. A solver MUST allow for the oldest fill it could fund and the
+operator's configured safety margin.
+
+The reference solver sets `htlc_refund_delay` to the time from the quote to
+`htlc_locktime` plus the claim margin, rounded up to 512 seconds, and
+`htlc_claim_delay` two hours above it. It treats its solo refund as open at
+`htlc_locktime + htlc_refund_delay`, the latest it can open for a fill that
+confirmed by `htlc_locktime`, and derives `refund_locktime` and the lockup's
+solo refund from that time instead of from `htlc_locktime`. It refuses to
+fund inside the claim window before `htlc_locktime`, and sends its solo refund
+`htlc_refund_delay` after it sees the fill confirm, however late that is. A
+fill that is broadcast in time and still unconfirmed is reported to the
+operator, as on the two-leaf HTLC, with two times: the last confirmation that
+leaves the solo refund room to confirm before `refund_locktime` less the claim
+window, and the last after which the solo refund cannot open before
+`refund_locktime`. The operator bumps the fill or pays for it with a child:
+that is how this solver resolves a late fill. A spend through a refund
+covenant, which any party may broadcast, is recorded as the refund once it
+confirms. One still unconfirmed when the solo refund is due is replaced with
+the solo refund, so a claim cannot replace it after `refund_locktime`. A
+covenant refund paid offchain through a batch registration is reported to the
+operator.
+
+Before serving this version, the solver MUST bound when the L1 fill can
+confirm. Both the Arkade-side absolute refund and its earliest solo refund
+must give the solver time to confirm its L1 solo refund after that bound,
+with reorg headroom. The Arkade lockup must remain claimable over that window.
+If a fill runs late, the solver or its operator must resolve the outstanding
+funding transaction before relying on that bound. A solver unable to meet these
+requirements does not serve this version.
+
+The solver still reads `P` off the client's L1 claim and claims the Arkade
+lockup with it. No claim packet exists for that L1 claim yet (§ 12).
 
 #### 7.1.4 `onchain:BTC->arkade:BTC` — not served
 
@@ -1494,8 +1778,8 @@ NOT publish standing offers in order to serve this corridor.
 
 **Pairs.** The corridor quotes BTC/asset and pairs of two distinct Arkade
 assets. Each asset leg is a literal lowercase 68-hex asset ID per § 2. Two
-asset legs require `asset-swap-directed-nonce`. The covenant binds the payout
-asset and amount. The solver checks the funded output against the input asset
+asset legs require `asset-swap-directed-nonce` or
+`asset-swap-directed-nonce-v2`. The covenant binds the payout asset and amount. The solver checks the funded output against the input asset
 and amount in the recorded quote before filling.
 
 **Both amount sides.** `amount_side` is `"from"` or `"to"`. § 4.2 gives how
@@ -1559,9 +1843,21 @@ derived, but only to settle deposits quoted before this, and a stored
 offers on the packet path (§ 7.2) are unchanged. The watcher skips packets
 directed at another solver and leaves nonce-bearing deposits to the RFQ handler.
 
-To pause new nonce-bearing quotes, remove `asset-swap-directed-nonce` from the
-configured version list. Keep a solver build that can read the new version
-while those deposits can still settle or be recovered.
+To pause new nonce-bearing quotes, remove `asset-swap-directed-nonce` and
+`asset-swap-directed-nonce-v2` from `rfq.contractVersions`. Keep a solver build
+that can read both versions while existing deposits can still settle or be recovered.
+
+**Contract version `asset-swap-directed-nonce-v2`.** The same nonce covenant,
+read with a single operator key. `fulfill` takes the `taker` signature and one
+co-signature from arkd on its own key tweaked by `fulfill`. No emulator key
+appears in any leaf, so the address does not depend on a co-signer key, and the
+solver ignores `profile.emulator_pubkey` for this version. `cancel` and the exit
+leaf are unchanged. The solver takes the client's first listed version it
+serves, and clients list this one last, so a deployment serving all three gives
+it only to a client that names it first. Filling it needs an arkd that
+runs Arkade Script in its signer. Against an arkd that cannot co-sign it, leave
+it out of the configured version list: its deposit could not be filled and
+would stay the client's to cancel.
 
 **Late funding, and who can undo it.** § 5's rule holds: a deposit first
 observed after `valid_until` MUST NOT be filled. It bites harder here than on a
@@ -1579,9 +1875,10 @@ than a missing feature.
 the enabled RFQ directions when the nonce contract version is available and
 `relay.url` identifies the relay that receives directed requests.
 Open RFQs use those directions for indicative bids. A client selects a solver
-and negotiates the binding quote via directed RFQ. A client that knows the
-solver's key, a relay and the pair can also send a directed RFQ when the
-market's feed cannot be represented in the card schema.
+and negotiates the binding quote via directed RFQ. When both open directions
+use different feeds, the card carries two complementary one-sided market rows
+for the same pair, one per direction and feed, using the existing `price_feed`
+field. The card version stays at 0 (or 1 when a market uses an EVM corridor).
 
 ## 8. Lifecycle
 
@@ -1711,6 +2008,12 @@ Additionally:
   `<CORRIDOR>_FEE_BPS`/`_FEE_FLAT_SATS`, and `<CORRIDOR>_ENABLED` to darken a
   corridor entirely — an unserved corridor refuses `unsupported_pair`); the
   fee lives in the quote's two amounts per § 4.2 and is fixed at quote time.
+- **`unified-htlc-v1` onchain sends** (§ 7.1.3.1). Up to `max_network_fee` of the L1 payout may go to miners or
+  to whoever builds the claim; the refund covenant takes nothing from the coin,
+  and its pusher adds the fee. The L1 ladder holds: `htlc_claim_delay` is greater
+  than `htlc_refund_delay`, and `htlc_locktime` falls inside arkd's co-sign
+  window. The normative timelock-ordering invariant (§ 7.1.4) is unchanged
+  and still governs the Arkade lockup.
 
 ## 10. Refusal reasons
 
@@ -1769,7 +2072,8 @@ fixed by the code; `unit`, when present, is `blocks`, `characters` or `sats`.
 | `invoice_sub_satoshi_amount`   | use an invoice whose amount is a whole number of sats                                                 |
 | `invoice_too_long`             | use an invoice no longer than `limit` characters                                                      |
 | `invoice_wrong_network`        | use an invoice for the pair's network                                                                 |
-| `unsupported_emulator_pubkey`  | omit `emulator_pubkey` (and derive with the default key), or name a server signer key with no cutoff  |
+| `payout_not_taproot`           | use a v1 P2TR `payout_pk_script`, or request the baseline (§ 7.1.3.1)                                 |
+| `unsupported_emulator_pubkey`  | omit `emulator_pubkey`, or on a baseline contract name a server signer key with no cutoff (§ 6)       |
 
 Solvers MUST NOT return free-form diagnostic text, raw request values, backend
 errors, inventory levels or pricing configuration in a refusal. Those belong in
@@ -1786,6 +2090,7 @@ The reference implementation's internal refusal names map onto the closed set
 | `zero_amount_invoice`        | `unsupported_payload` |
 | `invalid_refund_address`     | `unsupported_payload` |
 | `invalid_payout_address`     | `unsupported_payload` |
+| `payout_not_taproot`         | `unsupported_payload` |
 | `invalid_claim_packet`       | `unsupported_payload` |
 | `unsupported_payload`        | `unsupported_payload` |
 | `invoice_expired`            | `invoice_expired`     |
@@ -1799,6 +2104,9 @@ The reference implementation's internal refusal names map onto the closed set
 | `duplicate_swap`             | `quote_conflict`      |
 | `provider_at_capacity`       | `exposure_cap`        |
 | `rate_limited`               | `rate_limited`        |
+
+`payout_not_taproot` is specified for `unified-htlc-v1` onchain sends (§ 7.1.3.1) and NOT
+yet implemented: no corridor raises it today.
 
 `payable_amount_unmatchable` is the Lightning receive leg's exact-in guard: a
 deployment whose backend wraps the hold invoice it publishes could not find a
@@ -1929,8 +2237,8 @@ have a tested reference in this repo.
   registry, never derived from chain metadata (§ 2.1). Until that exists a
   solver serving a cross-corridor same-asset pair is trusting its own config,
   and a wrong-issuer id is a swap into a worthless lookalike rather than a
-  refusal. `v: 2` (§ 2.2) removes the shared ticker: each leg names its own
-  native id. Whether two native ids are one asset is still configuration.
+  refusal. A CAIP-19 pair (§ 2.2) removes the shared ticker: each leg names its
+  own native id. Whether two native ids are one asset is still configuration.
 - **Routing.** § 2 says new corridors and assets extend the registries without
   changing the protocol. That holds for EDGES and not for ROUTES. Every
   message here names exactly one `pair`, so a trade that transits an
@@ -1946,3 +2254,5 @@ have a tested reference in this repo.
   decreasing timelock ladder whose per-hop cost on an Arkade leg is bounded
   below by the operator's own unilateral exit delay. Neither the
   representation nor the ladder is specified here.
+- **L1 claim packet for `unified-htlc-v1`.** The client claims the Bitcoin
+  payout itself until there is a claim packet for a third-party service.

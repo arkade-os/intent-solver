@@ -43,6 +43,7 @@ const config = (over: Partial<Config> = {}): Config =>
     swapDbPath: '/tmp/swaps.sqlite',
     sweepConcurrency: 4,
     relayUrl: 'wss://relay.example',
+    relayUrls: ['wss://relay.example'],
     relayProtocol: 'nostr',
     openRfqMaxBidsPerMinute: 10,
     sendHintScidDenylist: new Set<string>(),

@@ -19,6 +19,7 @@ const at = (doc: unknown, path: string): unknown =>
 
 // Exactly one of each pair may be set; the example shows the file form.
 const ALTERNATIVES = new Set(['rails.lightning.lnd.cert', 'rails.lightning.lnd.macaroon'])
+const OBSOLETE = new Set(['rails.arkade.rebalanceRecovery.adminUrl', 'rails.arkade.rebalanceRecovery.readMacaroon'])
 const SECRETS = [
   'rails.arkade.mnemonic',
   'rails.evm.arbitrum.privateKey',
@@ -32,9 +33,9 @@ describe('solver.example.json', () => {
     expect(() => parseDocument(example, [])).not.toThrow()
   })
 
-  it('holds every setting the document knows', () => {
+  it('holds every current setting', () => {
     const missing = PATHS.map(([path]) => path).filter(
-      (path) => !ALTERNATIVES.has(path) && at(example, path) === undefined,
+      (path) => !ALTERNATIVES.has(path) && !OBSOLETE.has(path) && at(example, path) === undefined,
     )
     expect(missing).toEqual([])
   })
@@ -50,7 +51,8 @@ describe('solver.example.json', () => {
     doc.rails.lightning.backend = 'fake'
     doc.rails.evm.arbitrum.privateKey = `0x${'22'.repeat(32)}`
     doc.sentry.dsn = 'https://key@o0.ingest.sentry.io/1'
-    expect(loadConfig({ env: { SOLVER_CONFIG_JSON: JSON.stringify(doc) } }).network).toBe('regtest')
+    const config = loadConfig({ env: { SOLVER_CONFIG_JSON: JSON.stringify(doc) } })
+    expect(config.network).toBe('regtest')
   })
 })
 

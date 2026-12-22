@@ -29,6 +29,7 @@ const RECEIVE_SWAP_COLUMNS = `
   lockup_address                 TEXT NOT NULL,
   solver_refund_pk_script         TEXT NOT NULL,
   non_interactive_parameters TEXT,
+  contract_version               TEXT,
   arkade_lockup_txid             TEXT,
   arkade_lockup_vout             INTEGER,
   arkade_lockup_value            INTEGER,
@@ -69,6 +70,7 @@ export const ADDED_COLUMNS: readonly (readonly [column: string, type: string])[]
   ['payout_sats', 'INTEGER'],
   ['settle_attempted_at', 'INTEGER'],
   ['non_interactive_parameters', 'TEXT'],
+  ['contract_version', 'TEXT'],
   ['fund_started_at', 'INTEGER'],
   ['invoice_wallet_fingerprint', 'TEXT'],
   ['invoice_backend_name', 'TEXT'],
@@ -103,5 +105,5 @@ export const insertQuote = `INSERT INTO receive_swap (
         payout_address, payout_pk_script, payout_pubkey, claim_packet,
         refund_locktime, solver_pubkey, server_pubkey, claim_delay, refund_delay, refund_without_receiver_delay,
         emulator_pubkey, pk_script, lockup_address, solver_refund_pk_script,
-        non_interactive_parameters, rfq_id, invoice_wallet_fingerprint, invoice_backend_name
-      ) VALUES (?, 'quoted', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        non_interactive_parameters, rfq_id, invoice_wallet_fingerprint, invoice_backend_name, contract_version
+      ) VALUES (?, 'quoted', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`

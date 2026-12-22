@@ -122,9 +122,9 @@ describe('LightningReceiveRfqRequest', () => {
 })
 
 describe('lightningReceiveRfqQuotePayload', () => {
-  it('carries the binding fields at the top level, profile fields compare-only', () => {
+  it('preserves the legacy quote shape', () => {
     const payload = lightningReceiveRfqQuotePayload(row, 1_800_000_900, 'r1')
-    expect(payload).toMatchObject({
+    expect(payload).toEqual({
       v: 1,
       type: 'rfq_quote',
       rfq_id: 'r1',

@@ -49,6 +49,8 @@ export const PATHS: readonly Row[] = [
   ['rails.arkade.unilateralExitDelay', 'ARKADE_UNILATERAL_EXIT_DELAY'],
   ['rails.arkade.poolAutoMint', 'POOL_AUTO_MINT'],
   ['rails.arkade.contractRetentionDays', 'CONTRACT_RETENTION_DAYS'],
+  ['rails.arkade.rebalanceRecovery.adminUrl', 'ARKADE_REBALANCE_ADMIN_URL'],
+  ['rails.arkade.rebalanceRecovery.readMacaroon', 'ARKADE_REBALANCE_READ_MACAROON'],
   ['rails.lightning.backend', 'LN_BACKEND'],
   ['rails.lightning.lnd.socket', 'LND_SOCKET'],
   ['rails.lightning.lnd.cert', 'LND_CERT'],
@@ -76,6 +78,7 @@ export const PATHS: readonly Row[] = [
   ['offers.carrierPricing', 'ASSET_CARRIER_PRICING'],
   ['offers.quoteValiditySeconds', 'ASSET_QUOTE_VALIDITY_SECONDS'],
   ['relay.url', 'RELAY_URL'],
+  ['relay.urls', 'RELAY_URLS'],
   ['relay.protocol', 'RELAY_PROTOCOL'],
   ['relay.healthPath', 'RELAY_HEALTH_PATH'],
   ['relay.openRfqMaxBidsPerMinute', 'OPEN_RFQ_MAX_BIDS_PER_MIN'],
@@ -212,6 +215,7 @@ export const documentToKnobs = (doc: SolverDocument): Flattened => {
       }
       evmTokens.push(`${symbol}:${asset.address}:${asset.decimals}`)
       set(`EVM_${symbol}_PRICE_FEED`, jsonPath(['assets', label, 'priceFeed']), asset.priceFeed)
+      set(`EVM_${symbol}_PRICE_FEED_PUBLIC`, jsonPath(['assets', label, 'priceFeedPublic']), asset.priceFeedPublic)
       set(`EVM_${symbol}_PRICE_PATH`, jsonPath(['assets', label, 'pricePath']), asset.pricePath)
     } else {
       arkadeTokens.push(`${symbol}:${asset.assetId}`)
@@ -289,6 +293,7 @@ export const documentToKnobs = (doc: SolverDocument): Flattened => {
 /** Settings whose value is a credential: an error naming one never repeats what was written. */
 export const SECRET_KNOBS: ReadonlySet<string> = new Set([
   'WALLET_MNEMONIC',
+  'ARKADE_REBALANCE_READ_MACAROON',
   'LND_CERT',
   'LND_MACAROON',
   'EVM_PRIVATE_KEY',

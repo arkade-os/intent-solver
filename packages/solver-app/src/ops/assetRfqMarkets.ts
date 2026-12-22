@@ -138,6 +138,10 @@ export const assetRfqMarketsFrom = (
         buyBase,
         feedUrl: market.feedUrl,
         pricePath: market.pricePath,
+        ...(market.sellBaseFeedUrl === undefined ? {} : { sellBaseFeedUrl: market.sellBaseFeedUrl }),
+        ...(market.sellBasePricePath === undefined ? {} : { sellBasePricePath: market.sellBasePricePath }),
+        ...(market.buyBaseFeedUrl === undefined ? {} : { buyBaseFeedUrl: market.buyBaseFeedUrl }),
+        ...(market.buyBasePricePath === undefined ? {} : { buyBasePricePath: market.buyBasePricePath }),
         carrierSats: market.base === null || market.quote === null ? carrierSatsFor(market.carrierMode, carrier) : 0n,
       },
     ]
@@ -252,30 +256,33 @@ export const assetCardMarketsFromPolicy = (args: {
   /** `ASSET_CARRIER_PRICING`. Keyed on the mode, not `carrierSats`: `cli card` builds its RFQ markets with no dust. */
   rfqCarrierPricedByDefault: boolean
 }): AssetCardMarket[] =>
-  assetCardMarkets(args.pricing, args.offerBounds).flatMap((market) => {
-    const pricing = args.pricing.find(
-      (candidate) => candidate.base === market.base && candidate.quote === market.quote,
-    )!
-    const hasBtc = market.base === null || market.quote === null
-    const servesOffers = hasBtc && args.offerMarkets.some((pair) => samePair(pricing, pair))
-    const rfq = args.rfqMarkets.find((candidate) => candidate.base === market.base && candidate.quote === market.quote)
-    if (!servesOffers && !rfq) return []
+  assetCardMarkets(
+    args.pricing.flatMap((pricing) => {
+      const hasBtc = pricing.base === null || pricing.quote === null
+      const servesOffers = hasBtc && args.offerMarkets.some((pair) => samePair(pricing, pair))
+      const rfq = args.rfqMarkets.find(
+        (candidate) => candidate.base === pricing.base && candidate.quote === pricing.quote,
+      )
+      if (!servesOffers && !rfq) return []
 
-    // One flag for both paths, so set it when either charges: a preview that
-    // skips a charge we take is refused by the client's floor on every quote.
-    const charges =
-      (servesOffers && args.chargesDeliveredCarrier === true) ||
-      (hasBtc && rfq !== undefined && carrierPriced(pricing.carrierMode, args.rfqCarrierPricedByDefault))
-    const sellBase = unionBounds(servesOffers ? market.sellBase : undefined, rfq?.sellBase)
-    const buyBase = unionBounds(servesOffers ? market.buyBase : undefined, rfq?.buyBase)
-    return [
-      {
-        ...market,
-        ...(charges ? { chargesDeliveredCarrier: true } : {}),
-        sellBase,
-        buyBase,
-        sellBaseFeeFlat: sellBase && sellBase.max > 0n ? market.sellBaseFeeFlat : 0n,
-        buyBaseFeeFlat: buyBase && buyBase.max > 0n ? market.buyBaseFeeFlat : 0n,
-      },
-    ]
-  })
+      // One flag for both paths, so set it when either charges: a preview that
+      // skips a charge we take is refused by the client's floor on every quote.
+      const charges =
+        (servesOffers && args.chargesDeliveredCarrier === true) ||
+        (hasBtc && rfq !== undefined && carrierPriced(pricing.carrierMode, args.rfqCarrierPricedByDefault))
+      const offer = args.offerBounds.max === 0n ? undefined : args.offerBounds
+      const sellBase = unionBounds(servesOffers ? (pricing.sellBase ?? offer) : undefined, rfq?.sellBase)
+      const buyBase = unionBounds(servesOffers ? (pricing.buyBase ?? offer) : undefined, rfq?.buyBase)
+      return [
+        {
+          ...pricing,
+          ...(charges ? { chargesDeliveredCarrier: true } : {}),
+          sellBase: sellBase ?? { min: 0n, max: 0n },
+          buyBase: buyBase ?? { min: 0n, max: 0n },
+          sellBaseFeeFlat: sellBase && sellBase.max > 0n ? pricing.sellBaseFeeFlat : 0n,
+          buyBaseFeeFlat: buyBase && buyBase.max > 0n ? pricing.buyBaseFeeFlat : 0n,
+        },
+      ]
+    }),
+    { min: 0n, max: 0n },
+  )

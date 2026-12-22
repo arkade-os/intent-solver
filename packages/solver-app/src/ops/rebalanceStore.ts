@@ -1,5 +1,5 @@
 import type { SqlDriver } from '@arkade-os/solver-core/core/driver.js'
-import type { RebalanceTransfer } from '@arkade-os/solver-core/ports/rebalance.js'
+import type { RebalanceFailedSendResolution, RebalanceTransfer } from '@arkade-os/solver-core/ports/rebalance.js'
 import * as sql from './rebalanceStore.sql.js'
 
 const safeInteger = (value: unknown, name: string): number => {
@@ -127,6 +127,45 @@ export class RebalanceStore {
   async get(id: string): Promise<RebalanceTransfer | undefined> {
     const row = await this.driver.get<{ data: string }>(sql.byId, [id])
     return row ? decode(row.data) : undefined
+  }
+
+  async resolveFailedSend(
+    expected: RebalanceTransfer,
+    proof: Extract<RebalanceFailedSendResolution, { kind: 'arkade-wallet-stopped-before-forfeits' }>,
+  ): Promise<RebalanceTransfer | undefined> {
+    const savedInput = expected.failedSendWalletInput
+    const { txid, vout } = proof.forfeitInput
+    if (
+      expected.state !== 'needs_reconciliation' ||
+      expected.deposit.kind !== 'onchain' ||
+      expected.chargedAt === undefined ||
+      expected.fundingTxid !== undefined ||
+      expected.creditedSats !== undefined ||
+      expected.failedSendResolution !== undefined ||
+      !savedInput ||
+      savedInput.txid !== txid ||
+      savedInput.vout !== vout ||
+      !expected.inputs.some((input) => input.txid === txid && input.vout === vout)
+    )
+      return
+    const stored = await this.driver.get<{ data: string }>(sql.byId, [expected.id])
+    if (!stored || encode(decode(stored.data)) !== encode(expected)) return
+    const resolved: RebalanceTransfer = {
+      ...expected,
+      state: 'failed',
+      updatedAt: safeInteger(proof.confirmedAt, 'failed send resolution time'),
+      failedSendResolution: proof,
+    }
+    delete resolved.error
+    const result = await this.driver.run(sql.resolveFailedSend, [
+      encode(resolved),
+      expected.id,
+      expected.requestKey,
+      expected.chargedAt,
+      String(expected.debitSats),
+      stored.data,
+    ])
+    if (result.changes === 1) return resolved
   }
 
   async byKey(key: string): Promise<RebalanceTransfer | undefined> {

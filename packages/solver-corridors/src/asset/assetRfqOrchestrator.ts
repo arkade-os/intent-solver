@@ -51,8 +51,13 @@ import { capture, unwrap } from '@arkade-os/solver-core/util/capture.js'
 import { createSerialiser, type Serialiser } from '@arkade-os/solver-core/util/serialise.js'
 import { QUOTE_RATE_LIMIT, QUOTE_RATE_WINDOW_SECONDS, RateLimiter } from '@arkade-os/solver-core/core/rateLimit.js'
 import { UniqueConstraintError } from '@arkade-os/solver-core/core/driver.js'
-import { RFQ_ASSET_SWAP_DIRECTED_NONCE } from '@arkade-os/solver-core/core/rfqContract.js'
+import {
+  NONCE_RFQ_CONTRACT_VERSIONS,
+  RFQ_ASSET_SWAP_DIRECTED_NONCE_V2,
+  bindsRfqNonce,
+} from '@arkade-os/solver-core/core/rfqContract.js'
 import { hasExactOfferAsset, heldOf } from '@arkade-os/solver-arkade/arkade/offerFill.js'
+import { assetMarketFeedFor } from '@arkade-os/solver-core/core/assetMarketConfig.js'
 import {
   DEPOSIT_SPENT_REASON,
   OfferNotSubmittedError,
@@ -87,6 +92,10 @@ export interface AssetRfqMarket extends Omit<AssetQuoteMarket, 'minPayout' | 'ma
   buyBase: { min: bigint; max: bigint }
   feedUrl: string
   pricePath: string
+  sellBaseFeedUrl?: string
+  sellBasePricePath?: string
+  buyBaseFeedUrl?: string
+  buyBasePricePath?: string
   /** Sats netted into the quoted amounts for the carrier output. ON THE MARKET, not `deps`: it leaves on the
    * quote's own outcome, so the published `carrier_sats` is always what the amounts were netted against. */
   carrierSats: bigint
@@ -268,11 +277,11 @@ export class AssetRfqSwapService {
       }
     }
     const twoAssets = pair.from !== null && pair.to !== null
-    if (twoAssets && request.contractVersion !== RFQ_ASSET_SWAP_DIRECTED_NONCE) {
+    if (twoAssets && !bindsRfqNonce(request.contractVersion)) {
       return {
         accepted: false,
         reason: 'unsupported_pair',
-        detail: `a two-asset quote requires ${RFQ_ASSET_SWAP_DIRECTED_NONCE}`,
+        detail: `a two-asset quote requires ${NONCE_RFQ_CONTRACT_VERSIONS.join(' or ')}`,
       }
     }
 
@@ -296,8 +305,9 @@ export class AssetRfqSwapService {
     if (request.requesterKey !== undefined && !this.quoteLimiter.take(request.requesterKey)) {
       return { accepted: false, reason: 'rate_limited' }
     }
+    // v2's leaves name no co-signer key (arkd co-signs `fulfill` on its own), so a named one cannot move the address.
     const emulatorPubkey =
-      request.emulatorPubkey === undefined
+      request.emulatorPubkey === undefined || request.contractVersion === RFQ_ASSET_SWAP_DIRECTED_NONCE_V2
         ? undefined
         : ((await this.deps.cosignerKey?.(request.emulatorPubkey)) ?? null)
     if (emulatorPubkey === null) return { accepted: false, reason: 'unsupported_emulator_pubkey' }
@@ -305,7 +315,8 @@ export class AssetRfqSwapService {
     const inventoryP = capture(this.deps.balance())
     let feed: Price
     try {
-      feed = await this.deps.fetchPrice(market.feedUrl, market.pricePath)
+      const marketFeed = assetMarketFeedFor(market, pair.from === market.base ? 'sell_base' : 'buy_base')
+      feed = await this.deps.fetchPrice(marketFeed.feedUrl, marketFeed.pricePath)
     } catch (error) {
       // An unreadable feed must never become a free fill.
       this.deps.onError?.('price', error)
@@ -584,7 +595,11 @@ export class AssetRfqSwapService {
         this.deps.onError?.('price', new Error(`no market configured for ${row.pair}; fill ${row.id} goes unmarked`))
         return
       }
-      const feed = await this.deps.fetchPrice(market.feedUrl, market.pricePath)
+      const marketFeed = assetMarketFeedFor(
+        market,
+        row.fromAssetId === market.base && row.toAssetId === market.quote ? 'sell_base' : 'buy_base',
+      )
+      const feed = await this.deps.fetchPrice(marketFeed.feedUrl, marketFeed.pricePath)
       if (feed.mantissa <= 0n || feed.scale < 0) {
         this.deps.onError?.('price', new Error(`unusable price for ${row.pair}: ${feed.mantissa}e-${feed.scale}`))
         return

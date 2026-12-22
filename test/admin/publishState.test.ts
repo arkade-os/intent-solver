@@ -35,7 +35,14 @@ const allCorridors = <T>(value: T) => ({
 const card = { version: 0, name: 'test-solver', discovery_pubkey: PUBKEY, markets: [] } as unknown as SolverCard
 
 const publisherWith = (mode: AdPublishMode, publish = vi.fn(async () => {})) =>
-  new AdPublisher({ mode, buildAd: async () => card, publish, now: () => 1_800_000_000, heartbeatSeconds: 1800 })
+  new AdPublisher({
+    mode,
+    buildAd: async () => card,
+    publish,
+    withdraw: vi.fn(async () => {}),
+    now: () => 1_800_000_000,
+    heartbeatSeconds: 1800,
+  })
 
 /**
  * A double complete for BOTH routes — every member either handler reaches.
@@ -64,6 +71,7 @@ const makeDeps = (over: { nostrAdPublish?: AdPublishMode; adPublisher?: AdPublis
         arkade: { operatorUrl: 'http://arkade' },
         emulatorUrl: 'http://emu',
         relayUrl: 'wss://relay.example',
+        relayUrls: ['wss://relay.example'],
         solverName: 'test-solver',
         cardRelays: [],
         network: 'mutinynet',

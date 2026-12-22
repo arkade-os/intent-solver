@@ -69,6 +69,19 @@ const swapScript = () =>
     },
   })
 
+const unifiedScript = () =>
+  new CovenantSwapScript({
+    receiver: RECEIVER,
+    server: SERVER,
+    preimageHash: ripemd160(sha256(new Uint8Array(32).fill(7))),
+    refundLocktime: 1_800_000_000,
+    claimDelay: 512,
+    client: key(11),
+    clientRefundDelay: 6144,
+    refundWithoutServerDelay: 5120,
+    unifiedHtlc: { amountSats: 1976, receiverPkScript: SOLVER_PAYOUT, senderPkScript: CLIENT_REFUND },
+  })
+
 const sourceTx = (vout: number, amount: bigint): { id: string; b64: string } => {
   const tx = new Transaction({ allowUnknown: true, allowUnknownInputs: true, allowUnknownOutputs: true })
   tx.addInput({ txid: 'c'.repeat(64), index: vout, witnessUtxo: { script: CLIENT_REFUND, amount: 1_000_000n } })
@@ -240,6 +253,60 @@ describe('swept claim event subscription', () => {
     expect(prepared).not.toHaveBeenCalled()
     expect(registered).toHaveLength(0)
     expect(ctx.reservations.reserved().size).toBe(0)
+  })
+})
+
+describe('refundSweptSwapScript on a UnifiedHTLC lockup', () => {
+  const swept: FundedOutput[] = [
+    { txid: sourceTx(0, 5016n).id, vout: 0, value: 5016 },
+    { txid: sourceTx(1, 1512n).id, vout: 1, value: 1512 },
+  ]
+  const coin = (vout: number) => ({ txid: sourceTx(vout, 50_000n).id, vout, value: 50_000 })
+
+  beforeEach(() => {
+    submitIntent.mockClear()
+    join.mockClear()
+  })
+
+  it('registers one intent per output, spent at vin 1 and refunded at output 0', async () => {
+    const { ctx, registered } = stack({ swept })
+
+    await refundSweptSwapScript(ctx, 'http://emulator', unifiedScript(), swept, CLIENT_REFUND)
+
+    expect(submitIntent).not.toHaveBeenCalled()
+    expect(registered).toHaveLength(swept.length)
+    swept.forEach((lockup, index) => {
+      const proof = Transaction.fromPSBT(base64.decode(registered[index]!.proof))
+      expect(proof.inputsLength).toBe(2)
+      expect(hex.encode(proof.getInput(1).txid!)).toBe(lockup.txid)
+      expect(proof.outputsLength).toBe(2)
+      expect(hex.encode(proof.getOutput(0).script!)).toBe(hex.encode(CLIENT_REFUND))
+      expect(proof.getOutput(0).amount).toBe(BigInt(lockup.value))
+      const packet = Extension.fromBytes(proof.getOutput(1).script!).getEmulatorPacket()
+      expect(packet?.entries.map((entry) => entry.vin)).toEqual([1])
+      expect(hex.encode(packet!.entries[0]!.script)).toBe(hex.encode(unifiedScript().refundArkadeScript))
+    })
+  })
+
+  it('pays each intent from its own fee coin, keeping the refund at output 0', async () => {
+    const { ctx, registered } = stack({ swept, inputFee: 'amount * 0.01', floatCoins: [coin(8), coin(9)] })
+
+    await refundSweptSwapScript(ctx, 'http://emulator', unifiedScript(), swept, CLIENT_REFUND)
+
+    const proofs = registered.map(({ proof }) => Transaction.fromPSBT(base64.decode(proof)))
+    expect(proofs.map((proof) => hex.encode(proof.getInput(2).txid!))).toEqual([coin(8).txid, coin(9).txid])
+    expect(proofs.map((proof) => proof.getOutput(0).amount)).toEqual([5016n, 1512n])
+    expect(ctx.reservations.reserved().size).toBe(0)
+  })
+
+  it('still refunds the other outputs when one batch fails, and reports the failure', async () => {
+    join.mockRejectedValueOnce(new Error('batch failed'))
+    const { ctx, registered } = stack({ swept })
+
+    await expect(refundSweptSwapScript(ctx, 'http://emulator', unifiedScript(), swept, CLIENT_REFUND)).rejects.toThrow(
+      'batch failed',
+    )
+    expect(registered).toHaveLength(2)
   })
 })
 

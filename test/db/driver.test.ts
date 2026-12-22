@@ -244,7 +244,7 @@ describe('the same store behaviour through the D1 driver', () => {
     expect((await migrated.history(first.id)).map((e) => e.to)).toEqual(['quoted', 'refused'])
 
     // The exact case the rebuild exists for: same hash again after a refusal.
-    const again = await migrated.insertQuote(quote({ id: 'swap-2' }))
+    const again = await migrated.insertQuote(quote({ id: 'swap-2', pkScript: 'retry-script' }))
     expect(again.id).toBe('swap-2')
     // And live uniqueness still holds.
     await expect(migrated.insertQuote(quote({ id: 'swap-3' }))).rejects.toThrow(/UNIQUE/i)

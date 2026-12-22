@@ -8,7 +8,12 @@ import { z } from 'zod'
 import { ALL_DESCRIPTORS } from '@arkade-os/solver-corridors/corridors/index.js'
 import { betterSqliteDriver } from '@arkade-os/solver-corridors/db/driver.js'
 import { resolveDbLayout } from '@arkade-os/solver-corridors/db/layout.js'
-import { feedCredential } from '@arkade-os/solver-core/core/assetMarketConfig.js'
+import {
+  feedCredential,
+  marketFeedIsPublic,
+  MARKET_FEED_PUBLIC_FIELDS,
+  type MarketFeedSource,
+} from '@arkade-os/solver-core/core/assetMarketConfig.js'
 import { parseEvmTokens } from '@arkade-os/solver-core/core/evmCorridorConfig.js'
 import { messageOf } from '@arkade-os/solver-core/util/poll.js'
 import { swapDbPath } from '../config.js'
@@ -108,6 +113,7 @@ export const envToDocument = (
       address: token.address,
       decimals: token.decimals,
       ...(read(`EVM_${token.symbol}_PRICE_FEED`) ? { priceFeed: read(`EVM_${token.symbol}_PRICE_FEED`) } : {}),
+      ...(read(`EVM_${token.symbol}_PRICE_FEED_PUBLIC`) === 'true' ? { priceFeedPublic: true } : {}),
       ...(read(`EVM_${token.symbol}_PRICE_PATH`) ? { pricePath: read(`EVM_${token.symbol}_PRICE_PATH`) } : {}),
     })
     for (const [stem, pair] of [
@@ -255,8 +261,18 @@ const SECRET_EVM_FIELDS = new Set(
  */
 export const redactDocument = (doc: unknown): unknown => {
   const rails = new Set(lightningRailNames())
-  const walk = (node: unknown, at: readonly (string | number)[]): unknown => {
+  const walk = (node: unknown, at: readonly (string | number)[], parent?: Record<string, unknown>): unknown => {
     const key = String(at.at(-1) ?? '')
+    const marketFeed =
+      at.length === 3 && at[0] === 'markets' && MARKET_FEED_PUBLIC_FIELDS.some(([field]) => field === key)
+    const evmFeed = at.length === 3 && at[0] === 'assets' && key === 'priceFeed'
+    if (typeof node === 'string' && (marketFeed || evmFeed)) {
+      const url = node.trim()
+      const declaredPublic = marketFeed
+        ? marketFeedIsPublic((parent ?? {}) as Partial<MarketFeedSource>, url)
+        : parent?.priceFeedPublic === true
+      return (evmFeed && !declaredPublic) || feedCredential(url, declaredPublic) ? placeholder(at) : node
+    }
     const evmSecret = at.length === 4 && at[0] === 'rails' && at[1] === 'evm' && SECRET_EVM_FIELDS.has(key)
     // A record's key is a name the operator chose (an asset, corridor, chain or rail), not a field to judge.
     const recordKey =
@@ -266,15 +282,13 @@ export const redactDocument = (doc: unknown): unknown => {
     const secretName = !recordKey && (SECRET_FIELD.test(key) || /priceFeed$/i.test(key))
     const named = SECRET_PATHS.has(jsonPath(at)) || evmSecret || secretName
     const inRail = at[0] === 'rails' && at[1] === 'lightning' && rails.has(String(at[2]))
-    // The console shows a market's feed in clear, so only a credential in it is held back, not any query string.
-    const marketFeed = at.length === 3 && at[0] === 'markets' && key === 'feedUrl'
     const shaped =
-      typeof node === 'string' &&
-      (marketFeed ? feedCredential(node) : credentialShaped(node) || (inRail && /^[a-z][a-z0-9+.-]*:\/\//i.test(node)))
+      typeof node === 'string' && (credentialShaped(node) || (inRail && /^[a-z][a-z0-9+.-]*:\/\//i.test(node)))
     if ((named && node !== null) || shaped) return placeholder(at)
     if (Array.isArray(node)) return node.map((item, index) => walk(item, [...at, index]))
     if (node === null || typeof node !== 'object') return node
-    return Object.fromEntries(Object.entries(node).map(([name, value]) => [name, walk(value, [...at, name])]))
+    const record = node as Record<string, unknown>
+    return Object.fromEntries(Object.entries(record).map(([name, value]) => [name, walk(value, [...at, name], record)]))
   }
   return walk(doc, [])
 }

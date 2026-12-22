@@ -21,10 +21,10 @@ import {
 import { createNotifier } from '@arkade-os/solver-app/ops/notify.js'
 import { schnorr } from '@noble/curves/secp256k1.js'
 import { CovenantSwapScript } from '@arkade-os/solver-arkade/arkade/covenant.js'
-import { LOCKUP_CONTRACT_TYPE, lockupContractRegistration } from '@arkade-os/solver-arkade/arkade/vtxoLifecycle.js'
+import { LOCKUP_CONTRACT_TYPES, lockupContractRegistration } from '@arkade-os/solver-arkade/arkade/vtxoLifecycle.js'
 import { RebalanceStore } from '../../packages/solver-app/src/ops/rebalanceStore.js'
 import { betterSqliteDriver } from '@arkade-os/solver-db/driver.js'
-import type { RebalanceTransfer } from '@arkade-os/solver-core/ports/rebalance.js'
+import type { RebalanceFailedSendResolution, RebalanceTransfer } from '@arkade-os/solver-core/ports/rebalance.js'
 
 const stores: AdminStore[] = []
 const directories: string[] = []
@@ -151,6 +151,16 @@ const overlapFixture = async (path?: string) => {
   return { ...f, first, second }
 }
 
+const forfeitInput = { txid: 'ab'.repeat(32), vout: 0 }
+const failedSendProof = (): Extract<
+  RebalanceFailedSendResolution,
+  { kind: 'arkade-wallet-stopped-before-forfeits' }
+> => ({
+  kind: 'arkade-wallet-stopped-before-forfeits',
+  confirmedAt: Math.floor(Date.now() / 1000),
+  forfeitInput,
+})
+
 const withdrawalFixture = async (path?: string) => {
   vi.useFakeTimers({ toFake: ['Date'] })
   const f = await fixture(path)
@@ -193,6 +203,50 @@ afterEach(async () => {
 })
 
 describe('operator withdrawal balance accounting', () => {
+  it('releases the reserved overlap allowance after a proven failed rebalance and reports unrelated loss', async () => {
+    const f = await rebalanceFixture()
+    await f.sample()
+    f.transfer.state = 'needs_reconciliation'
+    f.transfer.failedSendWalletInput = forfeitInput
+    await f.store.create(f.transfer)
+    await f.services.adminStore.createOperatorWithdrawal({
+      id: 'withdrawal-1',
+      scope: balanceCheckpointScope(f.services),
+      source: 'arkade',
+      address: 'bc1destination',
+      amountSats: 100,
+    })
+    await f.services.adminStore.transitionOperatorWithdrawal('withdrawal-1', 'preparing', 'sending')
+    const reference = 'ab'.repeat(32)
+    await f.services.adminStore.transitionOperatorWithdrawal('withdrawal-1', 'sending', 'sent', {
+      feeSats: 10,
+      reference,
+    })
+    const overlapping = await f.sample()
+    expect(overlapping.operatorWithdrawals?.rebalanceIds).toEqual([f.transfer.id])
+    expect(overlapping.operatorWithdrawals?.rebalanceReservedSats).toBe('500')
+
+    expect(await f.store.resolveFailedSend(f.transfer, failedSendProof())).toMatchObject({ state: 'failed' })
+    const resolved = await f.sample()
+    expect(resolved.operatorWithdrawals?.rebalanceIds).toEqual([])
+    expect(resolved.operatorWithdrawals?.rebalanceReservedSats).toBe('0')
+    expect(resolved.operatorWithdrawals?.rebalanceAllowanceBasis).toBeUndefined()
+    expect(resolved.operatorWithdrawals?.pending).toHaveLength(1)
+
+    f.history.push({
+      key: { boardingTxid: '', commitmentTxid: '', arkTxid: reference },
+      type: 'SENT',
+      amount: 110,
+      settled: true,
+      createdAt: Date.now(),
+    })
+    f.arkade.total -= 135
+    const accounted = await f.sample()
+    expect(accounted.operatorWithdrawals?.explained?.[0]?.debitSats).toBe('110')
+    expect(accounted.rebalance?.feeAllowanceUsedSats).toBe('0')
+    expect(accounted.decreases).toEqual([expect.objectContaining({ asset: 'BTC', decrease: '25' })])
+  })
+
   it('accounts for an exact observed Arkade debit without changing the raw balance or sending a recovery', async () => {
     const f = await withdrawalFixture()
     await f.sample()
@@ -853,6 +907,33 @@ describe('operator withdrawal balance accounting', () => {
 })
 
 describe('rebalance balance accounting', () => {
+  it('leaves a newly observed source debit available to a transfer that can still settle', async () => {
+    const f = await rebalanceFixture()
+    await f.sample()
+    f.transfer.state = 'needs_reconciliation'
+    f.transfer.failedSendWalletInput = forfeitInput
+    await f.store.create(f.transfer)
+    const tracked = await f.sample()
+    expect(tracked.rebalance?.pending).toEqual([expect.objectContaining({ id: f.transfer.id, debitObserved: false })])
+
+    const second: RebalanceTransfer = {
+      ...f.transfer,
+      id: 'rebalance-2',
+      requestKey: 'rebalance-2',
+      state: 'pending',
+      failedSendWalletInput: undefined,
+      chargedAt: Math.floor(Date.now() / 1000),
+    }
+    expect(await f.store.resolveFailedSend(f.transfer, failedSendProof())).toMatchObject({ state: 'failed' })
+    await f.store.create(second)
+    f.arkade.total -= 500
+    const accounted = await f.sample()
+    expect(accounted.rebalance?.pending).toEqual([
+      expect.objectContaining({ id: second.id, observedDebitSats: '500', remainingSats: '500' }),
+    ])
+    expect(accounted.decreases).toEqual([])
+  })
+
   it('does not mistake an unrelated credit followed by an Arkade debit for rebalance settlement', async () => {
     const f = await rebalanceFixture()
     await f.sample()
@@ -876,6 +957,26 @@ describe('rebalance balance accounting', () => {
     expect(settled.decreases).toEqual([])
     expect(settled.rebalance?.attributionDeferred).toBeUndefined()
     expect(settled.unrecovered).toEqual([])
+  })
+
+  it('clears the balance deferral after a wallet-proven failure and a fresh complete checkpoint', async () => {
+    const f = await rebalanceFixture()
+    await f.sample()
+    f.transfer.state = 'needs_reconciliation'
+    f.transfer.failedSendWalletInput = forfeitInput
+    await f.store.create(f.transfer)
+    await f.sample()
+    f.onchain.confirmedSats += 400
+    const deferred = await f.sample()
+    expect(deferred.rebalance?.attributionDeferred?.transferIds).toEqual([f.transfer.id])
+
+    expect(await f.store.resolveFailedSend(f.transfer, failedSendProof())).toMatchObject({ state: 'failed' })
+    const first = await f.sample()
+    expect(first.rebalance?.pending).toEqual([])
+    expect(first.rebalance?.attributionDeferred).toBeDefined()
+    const fresh = await f.sample()
+    expect(fresh.rebalance?.attributionDeferred).toBeUndefined()
+    expect(formatCheckpointDeferral(fresh, 'regtest')).toBeNull()
   })
 
   it('defers an unrelated backend rise and Arkade fall in the same checkpoint', async () => {
@@ -1675,7 +1776,7 @@ describe('balance checkpoints', () => {
     f.lockups.push(lockup(USER, SOLVER, 300), lockup(SOLVER, USER, 200))
     f.arkade.total += 500
     expect((await f.sample()).arkade?.totalSats).toBe('1200')
-    expect(f.getContractsWithVtxos).toHaveBeenCalledWith({ type: [LOCKUP_CONTRACT_TYPE] }, undefined, {
+    expect(f.getContractsWithVtxos).toHaveBeenCalledWith({ type: LOCKUP_CONTRACT_TYPES }, undefined, {
       maxSyncAgeMs: Number.MAX_SAFE_INTEGER,
       unspentOnly: true,
     })

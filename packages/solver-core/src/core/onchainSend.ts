@@ -8,7 +8,7 @@
  * delta and no routing budget to add.
  */
 
-import { HOUR, MINUTE, rawDelaySeconds } from './timelocks.js'
+import { HOUR, MINUTE, SEQUENCE_GRANULARITY_SECONDS, ceilToGranularity, rawDelaySeconds } from './timelocks.js'
 import type { Limits } from './limits.js'
 
 /** How long a quoted swap stays fundable before it is considered abandoned. */
@@ -144,10 +144,56 @@ export interface OnchainSendAcceptanceParams {
   unilateralClaimDelay: number
   now: number
   minConfirmations?: number
+  /** Quote the L1 leg as `UnifiedHTLC`, whose solver refund is a CSV from the fill's confirmation. */
+  unifiedHtlc?: boolean
 }
 
+/** The solver's solo refund must open first, with room to confirm before the client's solo claim. */
+export const UNIFIED_HTLC_CLAIM_HEADROOM_SECONDS = ceilToGranularity(ONCHAIN_ORDER_MARGIN_SECONDS)
+
+/**
+ * When the solo refund opens for a fill that confirmed by `htlc_locktime`: the quote's terms are sized
+ * on it. Only the fill's broadcast is bounded, so a CSV refund arms by {@link unifiedRefundArmsAt}.
+ * Zero delay is the two-leaf HTLC, refundable at its CLTV.
+ */
+export const htlcRefundOpensAt = (row: { htlcLocktime: number; htlcRefundDelay?: number | null }): number =>
+  row.htlcLocktime + (row.htlcRefundDelay ?? 0)
+
+/** BIP68 compares MTP with MTP, so the lag {@link HTLC_REFUND_MTP_MARGIN} covers cancels: this is for jitter. */
+export const BIP68_ARM_MARGIN_SECONDS = 2 * ONCHAIN_SECONDS_PER_BLOCK
+
+export const unifiedRefundArmsAt = (fundingConfirmedAt: number, htlcRefundDelay: number): number =>
+  fundingConfirmedAt + htlcRefundDelay + BIP68_ARM_MARGIN_SECONDS
+
+/** What the stuck-funding alert leaves for the solver's own refund to confirm. */
+export const REFUND_CONFIRM_BUDGET_SECONDS = 3 * ONCHAIN_SECONDS_PER_BLOCK
+
+/**
+ * A unified fill's two deadlines. `bumpBy`: the last confirm that leaves the CSV refund room to confirm
+ * before {@link onchainRefundConfirmDeadline}. `noReturn`: past it the refund cannot open before
+ * `refundLocktime`, when the client may take back the Arkade lockup.
+ */
+export const unifiedFillDeadlines = (
+  row: { refundLocktime: number; htlcRefundDelay: number },
+  lockupExpiresAt?: number,
+): { bumpBy: number; noReturn: number } => ({
+  bumpBy:
+    onchainRefundConfirmDeadline(row.refundLocktime, lockupExpiresAt) -
+    row.htlcRefundDelay -
+    REFUND_CONFIRM_BUDGET_SECONDS,
+  noReturn: row.refundLocktime - row.htlcRefundDelay,
+})
+
 export type OnchainSendAcceptance =
-  | { accept: true; refundLocktime: number; htlcLocktime: number; minConfirmations: number; lockupDeadline: number }
+  | {
+      accept: true
+      refundLocktime: number
+      htlcLocktime: number
+      minConfirmations: number
+      lockupDeadline: number
+      htlcRefundDelay?: number
+      htlcClaimDelay?: number
+    }
   | { accept: false; reason: OnchainSendAcceptanceRefusal }
 
 /** The pure quote-time gate: servable amount, and the deadlines the quote carries. */
@@ -157,12 +203,23 @@ export const evaluateOnchainSendAcceptance = (params: OnchainSendAcceptanceParam
   }
   const minConfirmations = clampMinConfirmations(params.minConfirmations)
   const htlcLocktime = htlcLocktimeFor(minConfirmations, params.now)
+  // The client refuses a solo refund that could open within its claim margin of htlc_locktime.
+  const htlcRefundDelay = params.unifiedHtlc
+    ? ceilToGranularity(htlcLocktime - params.now + ONCHAIN_CLAIM_MARGIN_SECONDS) + SEQUENCE_GRANULARITY_SECONDS
+    : undefined
   return {
     accept: true,
-    refundLocktime: onchainRefundLocktimeFor(htlcLocktime, params.unilateralClaimDelay, params.now),
+    refundLocktime: onchainRefundLocktimeFor(
+      htlcRefundOpensAt({ htlcLocktime, htlcRefundDelay }),
+      params.unilateralClaimDelay,
+      params.now,
+    ),
     htlcLocktime,
     minConfirmations,
     lockupDeadline: params.now + DEFAULT_ONCHAIN_LOCKUP_TIMEOUT,
+    ...(htlcRefundDelay === undefined
+      ? {}
+      : { htlcRefundDelay, htlcClaimDelay: htlcRefundDelay + UNIFIED_HTLC_CLAIM_HEADROOM_SECONDS }),
   }
 }
 

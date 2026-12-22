@@ -114,6 +114,7 @@ const claimCoins = (
         forfeitTapLeafScript: leaf,
         intentTapLeafScript: leaf,
         extraWitness: [preimage],
+        operatorKeyTweaks: script.arkadeTweaks('claim'),
       }) as unknown as ExtendedVirtualCoin,
   )
   return feeCoin ? [...lockups, feeCoin] : lockups
@@ -191,14 +192,10 @@ export const claimSweptSwapScript = async (
   if (swept.some((output) => (output.assets ?? []).length > 0)) {
     throw new Error('refusing to batch-claim a swept output carrying Arkade assets')
   }
-  if (
-    preimage.length !== 32 ||
-    hex.encode(ripemd160(sha256(preimage))) !== hex.encode(script.vhtlcOptions.preimageHash)
-  ) {
+  if (preimage.length !== 32 || hex.encode(ripemd160(sha256(preimage))) !== hex.encode(script.preimageHash)) {
     throw new Error('swept claim preimage does not match the lockup script')
   }
-  const payoutPkScript = script.vhtlcOptions.nonInteractiveParameters?.receiverPkScript
-  if (!payoutPkScript) throw new Error('swept claim has no committed receiver payout script')
+  const payoutPkScript = script.receiverPkScript
 
   const info = await ctx.wallet.arkProvider.getInfo()
   const estimator = new Estimator(info.fees.intentFee)

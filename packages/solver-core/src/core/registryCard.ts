@@ -21,7 +21,13 @@ import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js'
 import { ASSET_ID_HEX, ASSET_ID_HEX_LENGTH, ASSETS } from './marketKey.js'
 import { isSwapNetwork } from './networks.js'
 import { defaultPricePath } from './priceFeed.js'
-import { feedCredential, type AssetMarketPricingView } from './assetMarketConfig.js'
+import {
+  assetMarketFeedFor,
+  feedCredential,
+  marketFeedIsPublic,
+  type AssetMarketDirection,
+  type AssetMarketPricingView,
+} from './assetMarketConfig.js'
 import { payoutSatsFor, type Corridor, type Fee } from './corridorPolicy.js'
 import type { Limits } from './limits.js'
 import type { SwapNetwork } from './networks.js'
@@ -33,8 +39,7 @@ const RELAY = /^wss?:\/\/[^\s]+$/
 const MAX_RELAYS = 8
 /** The registry's ceiling on an asset's `decimals` AND on `price_decimals`. */
 const MAX_DECIMALS = 18
-/** Label width. The schema demands a ticker the config has none of, and the
- * spec makes labels decoration — clients group and price by `id`. */
+/** Label width for an asset leg without a symbol; labels are decoration, clients group and price by `id`. */
 const LABEL_CHARS = 8
 
 // CAIP-19 ids, mirroring solver-registry's `discovery-client/src/validate.ts`
@@ -88,6 +93,7 @@ export interface EvmCardMarket {
   chainId: number
   token: { address: string; symbol: string; decimals: number }
   priceFeed: string
+  priceFeedPublic?: boolean
   pricePath: string
   send?: { limits: Limits; fee: Fee; tokenLimits?: { minUnits: bigint; maxUnits: bigint } }
   receive?: { limits: Limits; fee: Fee; tokenLimits?: { minUnits: bigint; maxUnits: bigint } }
@@ -99,7 +105,9 @@ export interface AssetCardMarket {
   quote: string | null
   baseDecimals: number
   quoteDecimals: number
+  symbol?: string | null
   feedUrl: string
+  feedPublic?: boolean
   /** RFC 6901 pointer, ALREADY resolved: `''` reads as the whole document to a client. */
   pricePath: string
   feeBps: number
@@ -139,6 +147,13 @@ export interface SolverCard {
   sig?: string
 }
 
+export class NoPublishableMarketsError extends Error {
+  constructor() {
+    super('no corridor is enabled, so there is no honest card to publish')
+    this.name = 'NoPublishableMarketsError'
+  }
+}
+
 /**
  * The markets a card can advertise, and the two corridors each is made of.
  *
@@ -164,7 +179,12 @@ const MARKETS = [
   },
 ] as const satisfies readonly { quoteNamespace: ChainNamespace; quoteFrom: Corridor; baseFrom: Corridor | null }[]
 
-const cardAsset = (leg: string | null, decimals: number, network: SwapNetwork): Record<string, unknown> => {
+const cardAsset = (
+  leg: string | null,
+  decimals: number,
+  network: SwapNetwork,
+  symbol?: string | null,
+): Record<string, unknown> => {
   if (!Number.isInteger(decimals) || decimals < 0 || decimals > MAX_DECIMALS) {
     throw new Error(`an asset leg's decimals must be an integer in 0..${MAX_DECIMALS} to publish, got ${decimals}`)
   }
@@ -183,7 +203,12 @@ const cardAsset = (leg: string | null, decimals: number, network: SwapNetwork): 
     )
   }
   const label = leg.slice(0, LABEL_CHARS)
-  return { id: `${ARKADE}:${network}/asset:${leg}`, name: `Arkade asset ${label}`, ticker: label, decimals }
+  return {
+    id: `${ARKADE}:${network}/asset:${leg}`,
+    name: symbol || `Arkade asset ${label}`,
+    ticker: symbol || label,
+    decimals,
+  }
 }
 
 /** A side's bounds. Absent or zeroed is the schema's disabled `"0"`/`"0"`. */
@@ -202,6 +227,22 @@ interface SolverFeeSide {
   bps: number
 }
 
+type CardMarketDirection = 'sell' | 'buy' | 'both'
+
+interface SeenAssetMarket {
+  order: string
+  baseDecimals: number
+  quoteDecimals: number
+  symbol: string | null
+  direction: CardMarketDirection
+}
+
+const sameAssetMarketShape = (a: SeenAssetMarket, b: SeenAssetMarket): boolean =>
+  a.order === b.order &&
+  a.baseDecimals === b.baseDecimals &&
+  a.quoteDecimals === b.quoteDecimals &&
+  a.symbol === b.symbol
+
 /** Keyed by the side DEPOSITED. When the spreads differ BOTH are stated, even
  * the one equal to `fee_bps`: the registry requires `fee_bps` to equal the widest
  * spread declared, so stating only the narrower gets the card refused. */
@@ -216,24 +257,26 @@ const solverFeeField = (base: SolverFeeSide, quote: SolverFeeSide): Record<strin
   return Object.keys(entries).length === 0 ? {} : { solver_fee: entries }
 }
 
+// Published schemas require a lowercase scheme. Keep the path and query verbatim.
+const cardPriceFeedUrl = (url: string): string => url.replace(/^https?:\/\//i, (scheme) => scheme.toLowerCase())
+
 const assetMarketEntry = (
   market: AssetCardMarket,
-  seen: Set<string>,
+  seen: Map<string, SeenAssetMarket[]>,
   network: SwapNetwork,
 ): Record<string, unknown> => {
   if (market.base === market.quote) {
     throw new Error(`an asset market names ${market.base ?? 'BTC'} on both legs; the two legs must differ`)
   }
-  const baseAsset = cardAsset(market.base, market.baseDecimals, network)
-  const quoteAsset = cardAsset(market.quote, market.quoteDecimals, network)
+  // A two-asset market's symbol names the pair, not either leg.
+  const symbol = market.base === null || market.quote === null ? market.symbol : null
+  const baseAsset = cardAsset(market.base, market.baseDecimals, network, symbol)
+  const quoteAsset = cardAsset(market.quote, market.quoteDecimals, network, symbol)
   // The CONFIGURED leg order, base then quote, is what the card publishes —
   // while `marketKeyForPair` sorts its two arkade legs, so the two disagree
   // for an asset id sorting before `btc`. Pre-existing; reachability is
   // unaffected, because a directed RFQ goes to `discovery_pubkey`.
   const pair = `${baseAsset.ticker}/${quoteAsset.ticker}`
-  const key = legPairKey(market)
-  if (seen.has(key)) throw new Error(`${pair} is configured twice; one pair may publish only one price`)
-  seen.add(key)
 
   // Every spread the card can carry: a caller hands us an AssetCardMarket, so a
   // bad directional value would reach `Math.max` and publish a bad fee_bps.
@@ -250,8 +293,8 @@ const assetMarketEntry = (
   if (!market.feedUrl.trim()) {
     throw new Error(`${pair} carries different assets, so it must publish a price_feed`)
   }
-  if (feedCredential(market.feedUrl)) {
-    throw new Error(`${pair} price_feed carries a credential, which cannot be published in a solver card`)
+  if (feedCredential(market.feedUrl, market.feedPublic === true)) {
+    throw new Error(`${pair} price_feed carries a credential or uses an unrecognized query parameter`)
   }
   if (!market.pricePath) {
     throw new Error(`${pair} price_path must be resolved before publishing; "" reads as the whole feed document`)
@@ -284,6 +327,26 @@ const assetMarketEntry = (
     }
     throw new Error(`${pair} enables neither side, and the registry requires at least one`)
   }
+  const direction: CardMarketDirection = base.max === '0' ? 'sell' : quote.max === '0' ? 'buy' : 'both'
+  const key = legPairKey(market)
+  const prior = seen.get(key) ?? []
+  const current: SeenAssetMarket = {
+    order: `${market.base ?? 'BTC'}/${market.quote ?? 'BTC'}`,
+    baseDecimals: market.baseDecimals,
+    quoteDecimals: market.quoteDecimals,
+    symbol: symbol ?? null,
+    direction,
+  }
+  const complementary =
+    prior.length === 1 &&
+    sameAssetMarketShape(prior[0]!, current) &&
+    prior[0]!.direction !== 'both' &&
+    direction !== 'both' &&
+    prior[0]!.direction !== direction
+  if (prior.length > 0 && !complementary) {
+    throw new Error(`${pair} is configured twice; one pair may publish one shared row or complementary one-sided rows`)
+  }
+  seen.set(key, [...prior, current])
   return {
     base_asset: baseAsset,
     quote_asset: quoteAsset,
@@ -296,7 +359,7 @@ const assetMarketEntry = (
       { flat: quote.max !== '0' ? sellBaseFeeFlat : 0n, bps: sellBaseFeeBps },
       { flat: base.max !== '0' ? buyBaseFeeFlat : 0n, bps: buyBaseFeeBps },
     ),
-    price_feed: market.feedUrl,
+    price_feed: cardPriceFeedUrl(market.feedUrl),
     price_feed_schema: { type: 'json', price_path: market.pricePath },
     price_decimals: priceDecimals,
     min_base_amount: base.min,
@@ -311,13 +374,15 @@ const assetMarketEntries = (
   markets: readonly AssetCardMarket[],
   network: SwapNetwork,
 ): Array<Record<string, unknown>> => {
-  const seen = new Set<string>()
+  const seen = new Map<string, SeenAssetMarket[]>()
   return markets.map((market) => assetMarketEntry(market, seen, network))
 }
 
 /**
  * Resolves the two things the store leaves open — the price pointer and an
  * inherited bound. Shared: `cli card` and `/api/card` must print one card.
+ * Two open directions with different feeds become complementary one-sided
+ * rows, because each card row carries only one price feed.
  */
 export const assetCardMarkets = (
   markets: readonly AssetMarketPricingView[],
@@ -326,24 +391,66 @@ export const assetCardMarkets = (
   // A zeroed pair is UNSET, not a bound: `config.ts` leaves both at 0n when
   // OFFER_MARKETS names nothing — "zeroes here are unread, not permissive".
   const fallback = inherited.max === 0n ? undefined : inherited
-  return markets.map((market) => ({
-    base: market.base,
-    quote: market.quote,
-    baseDecimals: market.baseDecimals,
-    quoteDecimals: market.quoteDecimals,
-    feedUrl: market.feedUrl,
-    // `?? ''` cannot be reached by a stored market: `validateAssetMarket`
-    // refuses an empty path its feed url cannot supply one for.
-    pricePath: market.pricePath || (defaultPricePath(market.feedUrl) ?? ''),
-    feeBps: market.feeBps,
-    sellBaseFeeBps: market.sellBaseFeeBps,
-    buyBaseFeeBps: market.buyBaseFeeBps,
-    sellBaseFeeFlat: market.sellBaseFeeFlat,
-    buyBaseFeeFlat: market.buyBaseFeeFlat,
-    // Blank inherits where it can and otherwise stays blank; neither is unserved.
-    sellBase: market.sellBase ?? fallback,
-    buyBase: market.buyBase ?? fallback,
-  }))
+  return markets.flatMap((market) => {
+    const sellBase = market.sellBase ?? fallback
+    const buyBase = market.buyBase ?? fallback
+    const openSell = sellBase !== undefined && sellBase.max > 0n
+    const openBuy = buyBase !== undefined && buyBase.max > 0n
+    const cardFeedFor = (direction: AssetMarketDirection) => {
+      const { feedUrl, pricePath } = assetMarketFeedFor(market, direction)
+      return { feedUrl, pricePath, ...(marketFeedIsPublic(market, feedUrl) ? { feedPublic: true } : {}) }
+    }
+    const sellFeed = cardFeedFor('sell_base')
+    const buyFeed = cardFeedFor('buy_base')
+    const card = {
+      base: market.base,
+      quote: market.quote,
+      baseDecimals: market.baseDecimals,
+      quoteDecimals: market.quoteDecimals,
+      symbol: market.symbol,
+      feeBps: market.feeBps,
+      sellBaseFeeBps: market.sellBaseFeeBps,
+      buyBaseFeeBps: market.buyBaseFeeBps,
+      sellBaseFeeFlat: market.sellBaseFeeFlat,
+      buyBaseFeeFlat: market.buyBaseFeeFlat,
+      ...(market.chargesDeliveredCarrier === true ? { chargesDeliveredCarrier: true } : {}),
+      // Blank inherits where it can and otherwise stays blank; neither is unserved.
+      sellBase,
+      buyBase,
+    }
+    // A card row carries one feed; mixed-feed directions must be split.
+    const feedsDiffer = sellFeed.feedUrl !== buyFeed.feedUrl || sellFeed.pricePath !== buyFeed.pricePath
+    if (!openSell || !openBuy || !feedsDiffer) {
+      const feed = openSell && !openBuy ? sellFeed : openBuy && !openSell ? buyFeed : sellFeed
+      return [{ ...card, ...feed }]
+    }
+    const sellBps = market.sellBaseFeeBps ?? market.feeBps
+    const buyBps = market.buyBaseFeeBps ?? market.feeBps
+    return [
+      {
+        ...card,
+        feeBps: sellBps,
+        sellBaseFeeBps: sellBps,
+        buyBaseFeeBps: sellBps,
+        sellBaseFeeFlat: market.sellBaseFeeFlat,
+        buyBaseFeeFlat: 0n,
+        ...sellFeed,
+        sellBase,
+        buyBase: { min: 0n, max: 0n },
+      },
+      {
+        ...card,
+        feeBps: buyBps,
+        sellBaseFeeBps: buyBps,
+        buyBaseFeeBps: buyBps,
+        sellBaseFeeFlat: 0n,
+        buyBaseFeeFlat: market.buyBaseFeeFlat,
+        ...buyFeed,
+        sellBase: { min: 0n, max: 0n },
+        buyBase,
+      },
+    ]
+  })
 }
 
 /** Full legs, not the 8-char ticker slice, which two markets can share. */
@@ -360,7 +467,7 @@ export const publishableAssetMarkets = (
 ): { publishable: AssetCardMarket[]; omitted: string[] } => {
   const publishable: AssetCardMarket[] = []
   const omitted: string[] = []
-  const seen = new Set<string>()
+  const seen = new Map<string, SeenAssetMarket[]>()
   for (const market of markets) {
     try {
       assetMarketEntry(market, seen, network)
@@ -387,15 +494,8 @@ const evmMarketEntry = (market: EvmCardMarket, network: SwapNetwork): Record<str
   if (!receive && !send) throw new Error('neither EVM direction is enabled')
   if (!market.priceFeed.trim() || !(market.pricePath || defaultPricePath(market.priceFeed)))
     throw new Error('EVM price feed and resolved pointer are required')
-  const feedUrl = new URL(market.priceFeed)
-  // Card feeds must be public; arbitrary parameter names and URL paths can hide credentials
-  // that this recognized-name check cannot identify.
-  if (
-    feedUrl.username ||
-    feedUrl.password ||
-    [...feedUrl.searchParams.keys()].some((key) => /(?:key|token|secret|auth|password)/i.test(key))
-  )
-    throw new Error('a private price-feed credential cannot be published in a solver card')
+  if (feedCredential(market.priceFeed, market.priceFeedPublic === true))
+    throw new Error('a private price-feed credential or an unrecognized query parameter cannot be published')
   for (const direction of [receive, send]) {
     if (!direction) continue
     if (
@@ -448,7 +548,7 @@ const evmMarketEntry = (market: EvmCardMarket, network: SwapNetwork): Record<str
       { bps: send?.fee.bps ?? 0, flat: BigInt(send?.fee.flatSats ?? 0) },
       { bps: receive?.fee.bps ?? 0, flat: 0n },
     ),
-    price_feed: market.priceFeed,
+    price_feed: cardPriceFeedUrl(market.priceFeed),
     price_feed_schema: { type: 'json', price_path: market.pricePath || defaultPricePath(market.priceFeed) || '' },
     price_decimals: 8 - market.token.decimals,
     min_base_amount: base.min,
@@ -580,7 +680,7 @@ export const buildSolverCard = (inputs: SolverCardInputs): SolverCard => {
     ]
   })
   if (markets.length === 0 && assetMarkets.length === 0 && evmMarkets.length === 0) {
-    throw new Error('no corridor is enabled, so there is no honest card to publish')
+    throw new NoPublishableMarketsError()
   }
 
   return {

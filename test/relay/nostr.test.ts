@@ -268,6 +268,31 @@ describe('nostrCodec events', () => {
     expect(sealed.content).not.toContain('discovery_pubkey')
     expect(() => solverCodec.encodeEvent(cardEvent({ replaceable: { kind: 1, d: 'bitcoin' } }))).toThrow(/addressable/)
   })
+
+  it('encodes a NIP-09 deletion request for an addressable document', () => {
+    const [, event] = JSON.parse(
+      solverCodec.encodeEvent({
+        id: 'delete',
+        author: solver.pubkey,
+        createdAtMs: 1_800_000_000_000,
+        payload: {},
+        deletion: { kind: 38859, d: 'bitcoin' },
+      }),
+    )
+    expect(event).toMatchObject({ kind: 5, pubkey: solver.pubkey, created_at: 1_800_000_000, content: '' })
+    expect(event.tags).toEqual([['a', `38859:${solver.pubkey}:bitcoin`]])
+    expect(verifyEvent(event)).toBe(true)
+    expect(() =>
+      solverCodec.encodeEvent({
+        id: 'delete',
+        author: solver.pubkey,
+        createdAtMs: 1_800_000_000_000,
+        payload: {},
+        deletion: { kind: 38859, d: 'bitcoin' },
+        replaceable: { kind: 38859, d: 'bitcoin' },
+      }),
+    ).toThrow(/deletion event/)
+  })
 })
 
 describe('nostrCodec relay feedback', () => {

@@ -5,11 +5,20 @@ import { schnorr } from '@noble/curves/secp256k1.js'
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js'
 import { buildAdminApp } from '@arkade-os/solver-app/admin/server.js'
 import { cardErrors, validateCard } from '@arkade-os/solver-discovery'
-import { cardOmissions, deploymentCard, type CardSource } from '@arkade-os/solver-app/admin/routes/card.js'
+import {
+  cardOmissions,
+  deploymentCard,
+  publishableDeploymentCard,
+  type CardSource,
+} from '@arkade-os/solver-app/admin/routes/card.js'
+import { openRfqPairs } from '@arkade-os/solver-app/ops/openRfq.js'
 import {
   RFQ_ASSET_SWAP_DIRECTED,
   RFQ_ASSET_SWAP_DIRECTED_NONCE,
+  RFQ_ASSET_SWAP_DIRECTED_NONCE_V2,
   RFQ_CONTRACT_VERSIONS,
+  RFQ_LIGHTNING_SEND_V2,
+  RFQ_UNIFIED_HTLC_V1,
 } from '@arkade-os/solver-core/core/rfqContract.js'
 import { verifyCardSig, type SolverCard } from '@arkade-os/solver-core/core/registryCard.js'
 import { AdPublisher, type AdPublishMode } from '@arkade-os/solver-transport/relay/adPublisher.js'
@@ -40,7 +49,15 @@ const publisher = (
   mode: AdPublishMode,
   publish = vi.fn(async () => {}),
   buildAd = async (): Promise<SolverCard> => STUB_CARD,
-) => new AdPublisher({ mode, buildAd, publish, now: () => 1_800_000_000, heartbeatSeconds: 1800 })
+) =>
+  new AdPublisher({
+    mode,
+    buildAd,
+    publish,
+    withdraw: vi.fn(async () => {}),
+    now: () => 1_800_000_000,
+    heartbeatSeconds: 1800,
+  })
 
 /**
  * A COMPLETE service double — every member the card route actually reaches,
@@ -59,6 +76,7 @@ const makeDeps = (
     allDisabled?: boolean
     lnSendFlatSats?: number
     relayUrl?: string | null
+    relayUrls?: string[]
     solverName?: string | null
     cardRelays?: string[]
     nostrAdPublish?: AdPublishMode
@@ -95,6 +113,7 @@ const makeDeps = (
     services: {
       config: {
         relayUrl: over.relayUrl === undefined ? 'wss://relay.example' : over.relayUrl,
+        relayUrls: over.relayUrls ?? (over.relayUrl === null ? [] : [over.relayUrl ?? 'wss://relay.example']),
         solverName: over.solverName === undefined ? 'test-solver' : over.solverName,
         cardRelays: over.cardRelays ?? [],
         lockupTimeoutSeconds: 600,
@@ -131,6 +150,7 @@ const makeDeps = (
 
 const ASSET = `${'9c'.repeat(32)}0001`
 const GUCCI = `f394dcbf${'e9'.repeat(30)}`
+const CUSTOM_FEED = 'https://feed.example/price?venue=retail,spot&format=json'
 
 const BOLT11_BTC = 'bolt11:mutinynet/slip44:1'
 const ONCHAIN_BTC = 'bitcoin:mutinynet/slip44:1'
@@ -188,7 +208,15 @@ describe('GET /api/card', () => {
     expect(body.card!.markets[0]).toMatchObject({ fee_bps: 30 })
   })
 
-  it('advertises a configured asset market, and still verifies with it aboard', async () => {
+  it.each([
+    { feedUrl: 'https://api.binance.com/api/v3/ticker/price?symbol=BTCUSDT', pricePath: '', feedPublic: false },
+    {
+      feedUrl: CUSTOM_FEED.replace('https:', 'HTTPS:'),
+      pricePath: '/price',
+      feedPublic: true,
+      cardUrl: CUSTOM_FEED,
+    },
+  ])('advertises a configured market with feed $feedUrl', async ({ feedUrl, pricePath, feedPublic, cardUrl }) => {
     // A market the deployment serves and the card omits is the whole bug.
     const { body } = await getCard(
       makeDeps({
@@ -199,8 +227,9 @@ describe('GET /api/card', () => {
             quote: ASSET,
             baseDecimals: 8,
             quoteDecimals: 6,
-            feedUrl: 'https://api.binance.com/api/v3/ticker/price?symbol=BTCUSDT',
-            pricePath: '',
+            feedUrl,
+            feedPublic,
+            pricePath,
             toleranceBps: 10,
             feeBps: 25,
             sellBase: { min: 1_000_000n, max: 500_000_000n },
@@ -211,6 +240,7 @@ describe('GET /api/card', () => {
     expect(body.cardError).toBeNull()
     const asset = body.card!.markets.find((m) => quoteId(m) === `arkade:mutinynet/asset:${ASSET}`)!
     expect(asset).toMatchObject({
+      price_feed: cardUrl ?? feedUrl,
       fee_bps: 25,
       price_decimals: 2,
       min_quote_amount: '1000000',
@@ -218,7 +248,68 @@ describe('GET /api/card', () => {
     expect(asset.price_feed_schema).toEqual({ type: 'json', price_path: '/price' })
     expect(asset.min_base_amount).toBe('5000')
     expect(asset.max_base_amount).toBe('900000')
+    expect(cardErrors(body.card!, 'mutinynet')).toEqual([])
     // The signature must cover the added market, not a card built before it.
+    expect(verifyCardSig(body.card!)).toBe(true)
+  })
+
+  it('advertises directional feeds as two one-sided rows in one version-0 card', async () => {
+    const configured = {
+      base: null,
+      quote: ASSET,
+      baseDecimals: 8,
+      quoteDecimals: 6,
+      feedUrl: 'https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=usd',
+      pricePath: '/bitcoin/usd',
+      sellBaseFeedUrl: 'https://feed.test/price?price=99000',
+      sellBasePricePath: '/price/0',
+      buyBaseFeedUrl: 'https://feed.test/price?price=101000',
+      buyBasePricePath: '/price/0',
+      toleranceBps: 10,
+      feeBps: 25,
+      sellBaseFeeBps: 10,
+      buyBaseFeeBps: 900,
+      sellBaseFeeFlat: 330n,
+      buyBaseFeeFlat: 1_000_000n,
+      sellBase: { min: 1_000_000n, max: 500_000_000n },
+      buyBase: { min: 10_000n, max: 2_000_000n },
+    }
+    const { status, body } = await getCard(
+      makeDeps({
+        assetMarkets: [configured],
+        assetRfqMarkets: [{ ...configured, symbol: 'ASSET' }],
+      }),
+    )
+    expect(status).toBe(200)
+    expect(body.cardError).toBeNull()
+    expect(body.cardOmitted).toEqual([])
+    expect(body.card!.version).toBe(0)
+    const asset = body.card!.markets.filter((m) => quoteId(m) === `arkade:mutinynet/asset:${ASSET}`)
+    expect(asset).toHaveLength(2)
+    expect(asset[0]).toMatchObject({
+      price_feed: configured.sellBaseFeedUrl,
+      price_feed_schema: { price_path: '/price/0' },
+      fee_bps: 10,
+      min_base_amount: '0',
+      max_base_amount: '0',
+      min_quote_amount: '1000000',
+      max_quote_amount: '500000000',
+      solver_fee: { base: { flat: '330' } },
+    })
+    expect(asset[1]).toMatchObject({
+      price_feed: configured.buyBaseFeedUrl,
+      price_feed_schema: { price_path: '/price/0' },
+      fee_bps: 900,
+      fee_flat: '1000000',
+      min_base_amount: '10000',
+      max_base_amount: '2000000',
+      min_quote_amount: '0',
+      max_quote_amount: '0',
+      solver_fee: { quote: { flat: '1000000' } },
+    })
+    expect(asset.every((m) => !('price_feeds' in m))).toBe(true)
+    expect(validateCard(body.card).ok).toBe(true)
+    expect(cardErrors(body.card!, 'mutinynet')).toEqual([])
     expect(verifyCardSig(body.card!)).toBe(true)
   })
 
@@ -228,8 +319,10 @@ describe('GET /api/card', () => {
       quote: ASSET,
       baseDecimals: 8,
       quoteDecimals: 6,
-      feedUrl: 'https://feed.test/price',
-      pricePath: '/price',
+      feedUrl: '',
+      pricePath: '',
+      buyBaseFeedUrl: 'https://feed.test/buy?price=101000',
+      buyBasePricePath: '/price/0',
       toleranceBps: 10,
       feeBps: 25,
       sellBaseFeeFlat: 330n,
@@ -245,7 +338,12 @@ describe('GET /api/card', () => {
     )
     expect(body.cardOmitted).toEqual([])
     const asset = body.card!.markets.find((m) => quoteId(m) === `arkade:mutinynet/asset:${ASSET}`)!
-    expect(asset).toMatchObject({ fee_flat: '1000000', min_quote_amount: '0', max_quote_amount: '0' })
+    expect(asset).toMatchObject({
+      fee_flat: '1000000',
+      price_feed: configured.buyBaseFeedUrl,
+      min_quote_amount: '0',
+      max_quote_amount: '0',
+    })
 
     const withoutContractVersion = async (market: typeof configured) =>
       (
@@ -260,7 +358,7 @@ describe('GET /api/card', () => {
     const off = await withoutContractVersion(configured)
     expect(off.card!.markets.some((m) => quoteId(m) === `arkade:mutinynet/asset:${ASSET}`)).toBe(false)
     expect(off.cardOmitted).toEqual([
-      `asset RFQ markets are omitted: none of ${RFQ_ASSET_SWAP_DIRECTED_NONCE}, ${RFQ_ASSET_SWAP_DIRECTED} is in rfq.contractVersions`,
+      `asset RFQ markets are omitted: none of ${RFQ_ASSET_SWAP_DIRECTED_NONCE}, ${RFQ_ASSET_SWAP_DIRECTED}, ${RFQ_ASSET_SWAP_DIRECTED_NONCE_V2} is in rfq.contractVersions`,
     ])
     const faulty = await withoutContractVersion({ ...configured, baseDecimals: 6 })
     expect(faulty.cardOmitted.join(' ')).toContain('the BTC leg is 8 decimals (sats), got 6')
@@ -275,7 +373,7 @@ describe('GET /api/card', () => {
           }),
         )
       ).body
-    for (const version of [RFQ_ASSET_SWAP_DIRECTED_NONCE, RFQ_ASSET_SWAP_DIRECTED]) {
+    for (const version of [RFQ_ASSET_SWAP_DIRECTED_NONCE, RFQ_ASSET_SWAP_DIRECTED, RFQ_ASSET_SWAP_DIRECTED_NONCE_V2]) {
       const directedOnly = await servingOnly([version])
       expect(directedOnly.card!.markets.some((m) => quoteId(m) === `arkade:mutinynet/asset:${ASSET}`)).toBe(true)
       expect(directedOnly.cardOmitted.join(' ')).not.toContain('asset RFQ markets are omitted')
@@ -322,6 +420,8 @@ describe('GET /api/card', () => {
     const hintOnly = await read(RFQ_ASSET_SWAP_DIRECTED_NONCE, null)
     expect(hintOnly.card!.markets.some((m) => quoteId(m) === `arkade:mutinynet/asset:${ASSET}`)).toBe(false)
     expect(hintOnly.cardOmitted.join(' ')).toContain('relay.url is not set')
+    const singleKey = await read(RFQ_ASSET_SWAP_DIRECTED_NONCE_V2)
+    expect(singleKey.card!.markets.some((m) => quoteId(m) === `arkade:mutinynet/asset:${ASSET}`)).toBe(true)
     const on = await read(RFQ_ASSET_SWAP_DIRECTED_NONCE)
     expect(validateCard(on.card).ok).toBe(true)
     expect(cardErrors(on.card!, 'mutinynet')).toEqual([])
@@ -425,6 +525,17 @@ describe('GET /api/card', () => {
     ])
   })
 
+  it('advertises every active relay before the card-only relays', async () => {
+    const { body } = await getCard(
+      makeDeps({ relayUrls: ['wss://relay.example', 'wss://second.example'], cardRelays: ['wss://third.example'] }),
+    )
+    expect(body.card?.transports.nostr.relays).toEqual([
+      'wss://relay.example',
+      'wss://second.example',
+      'wss://third.example',
+    ])
+  })
+
   it('strips credentials from a relay URL before advertising it', async () => {
     const { body } = await getCard(makeDeps({ cardRelays: ['wss://user:pw@second.example/nostr?token=secret'] }))
     expect(body.card?.transports.nostr.relays).toEqual(['wss://relay.example', 'wss://second.example/nostr'])
@@ -476,6 +587,43 @@ describe('GET /api/card', () => {
     const { body } = await getCard(makeDeps({ allDisabled: true }))
     expect(body.card).toBeNull()
     expect(body.cardError).toContain('no corridor is enabled')
+  })
+
+  it('turns the empty-card refusal into a withdrawal for the publisher, but keeps other refusals', async () => {
+    const empty = (makeDeps({ allDisabled: true }) as unknown as { services: CardSource }).services
+    await expect(publishableDeploymentCard(empty)).resolves.toBeNull()
+    const unnamed = (makeDeps({ solverName: null }) as unknown as { services: CardSource }).services
+    await expect(publishableDeploymentCard(unnamed)).rejects.toThrow(/name is not set/)
+  })
+
+  it('withdraws when credential-bearing directional feeds leave no publishable last market', async () => {
+    const configured = {
+      base: null,
+      quote: ASSET,
+      baseDecimals: 8,
+      quoteDecimals: 6,
+      feedUrl: 'https://feed.test/price?apikey=shared-secret',
+      pricePath: '/price',
+      sellBaseFeedUrl: 'https://feed.test/sell?apikey=sell-secret',
+      sellBasePricePath: '/sell',
+      buyBaseFeedUrl: 'https://feed.test/buy?apikey=buy-secret',
+      buyBasePricePath: '/buy',
+      toleranceBps: 10,
+      feeBps: 25,
+      sellBaseFeeFlat: 0n,
+      buyBaseFeeFlat: 0n,
+      sellBase: { min: 1n, max: 100n },
+      buyBase: { min: 2n, max: 200n },
+    }
+    const source = (
+      makeDeps({
+        allDisabled: true,
+        assetMarkets: [configured],
+        assetRfqMarkets: [{ ...configured, symbol: 'ASSET' }],
+      }) as unknown as { services: CardSource }
+    ).services
+    await expect(deploymentCard(source)).rejects.toThrow(/no corridor is enabled/)
+    await expect(publishableDeploymentCard(source)).resolves.toBeNull()
   })
 
   // This used to assert a refusal, on the premise that the card could carry
@@ -739,10 +887,12 @@ describe('deploymentCard', () => {
     expect(verifyCardSig(card)).toBe(true)
   })
 
-  it('omits a direction whose RFQ contract version is disabled', async () => {
+  it('omits a direction with no enabled version', async () => {
     const source = sourceOf(
       makeDeps({
-        rfqContractVersions: RFQ_CONTRACT_VERSIONS.filter((version) => version !== 'lightning-send-v2'),
+        rfqContractVersions: RFQ_CONTRACT_VERSIONS.filter(
+          (version) => version !== RFQ_LIGHTNING_SEND_V2 && version !== RFQ_UNIFIED_HTLC_V1,
+        ),
       }),
     )
     const card = await deploymentCard(source)
@@ -750,7 +900,23 @@ describe('deploymentCard', () => {
       String((market.quote_asset as { id?: unknown }).id).includes('bolt11:'),
     )
     expect(lightning?.max_quote_amount).toBe('0')
-    expect(cardOmissions(source).join(' ')).toContain('lightning-send-v2')
+    expect(cardOmissions(source)).toEqual([
+      'arkade:BTC->lightning:BTC is enabled but omitted: no supported version in rfq.contractVersions (unified-htlc-v1, lightning-send-v2)',
+    ])
+  })
+
+  it('advertises every unified-only direction on public and inline cards', async () => {
+    const source = sourceOf(makeDeps({ rfqContractVersions: [RFQ_UNIFIED_HTLC_V1] }))
+    const arkade = 'arkade:mutinynet/slip44:1'
+    const lightning = 'bolt11:mutinynet/slip44:1'
+    const pairs = [`${arkade}->${lightning}`, `${lightning}->${arkade}`, `${arkade}->bitcoin:mutinynet/slip44:1`]
+    for (const options of [{}, { includeEvm: true }]) {
+      const card = await deploymentCard(source, undefined, options)
+      expect(verifyCardSig(card)).toBe(true)
+      expect(validateCard(card).ok).toBe(true)
+      expect(openRfqPairs(card)).toEqual(pairs)
+    }
+    expect(cardOmissions(source)).toEqual([])
   })
 
   it('reports omitted asset RFQ markets only when there are some to omit', () => {

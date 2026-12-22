@@ -76,13 +76,13 @@ describe('createServices — stores follow the resolved layout', () => {
 
   it('opens every store on the shared driver when consolidated', () => {
     const body = createServicesBody()
-    for (const store of ['SwapStore.open', 'OnchainSendSwapStore.open', 'ReceiveSwapStore.open', 'AdminStore.open']) {
-      const at = body.indexOf(`${store}(`)
-      expect(at, `${store} is not opened in createServices`).toBeGreaterThan(-1)
-      // `shared ?? layout.x` — the shared connection when there is one, that
-      // store's own file when there is not.
-      expect(body.slice(at, at + 120)).toMatch(/shared \?\? layout\./)
-    }
+    expect(body).toContain('const shared = layout.consolidated ? swapFile : undefined')
+    expect(body).toContain('SwapStore.open(swapFile)')
+    expect(body).toContain('const onchainFile = shared ?? betterSqliteDriver(layout.onchainSend)')
+    expect(body).toContain('const receiveFile = shared ?? betterSqliteDriver(layout.receive)')
+    expect(body).toContain('OnchainSendSwapStore.open(onchainFile)')
+    expect(body).toContain('ReceiveSwapStore.open(receiveFile)')
+    expect(body).toContain('AdminStore.open(shared ?? layout.admin,')
   })
 
   it('opens the card command’s admin store through the layout too', () => {

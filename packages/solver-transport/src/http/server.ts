@@ -47,6 +47,8 @@ export interface HttpDeps {
    */
   readers: CorridorReaderSet
   network: string
+  /** The EIP-155 chain this solver's ERC-20 swaps settle on, so a CAIP-19 pair can name it. */
+  evmChainId?: number
   /**
    * Requester identity for quote admission control (socket address on Node,
    * CF header on Workers). Supplied by the runtime binding — this module stays
@@ -90,7 +92,10 @@ export const buildApp = (deps: HttpDeps): Hono => {
       if ((body as { type?: unknown } | null)?.type === 'rfq_request') {
         let outcome
         try {
-          outcome = await respondToRfqRequest(corridors, body, { requesterKey: deps.clientKey?.(c) })
+          outcome = await respondToRfqRequest(corridors, body, {
+            requesterKey: deps.clientKey?.(c),
+            pairScope: { network: deps.network, evmChainId: deps.evmChainId },
+          })
         } catch (error) {
           // Matches the relay's catch. `pricing_unavailable` because the reason
           // vocabulary is closed; 422 because that is where this path's other
