@@ -5,7 +5,7 @@ import { Asset } from '../../domain/shared/asset.js'
 import { RfqId, SwapId } from '../../domain/shared/ids.js'
 import { UnixSeconds } from '../../domain/shared/time.js'
 import { Hashlock, Preimage } from '../../domain/swap/hashlock.js'
-import { ContractKind, Leg, LegState, Reference, Side } from '../../domain/swap/leg.js'
+import { ContractKind, ContractVersion, Leg, LegState, Reference, Side } from '../../domain/swap/leg.js'
 import { Quote } from '../../domain/swap/quote.js'
 import { Swap } from '../../domain/swap/swap.js'
 import { SwapOutcome } from '../../domain/swap/swap_state.js'
@@ -46,6 +46,8 @@ export interface ReceiveSwapRecord {
   readonly refundArkTxid: string | null
   readonly failureReason: string | null
   readonly rfqId: string | null
+  /** Absent on rows written before contracts had versions. */
+  readonly contractVersion?: string | null
 }
 
 const legsAt = (row: ReceiveSwapRecord, state: Lived): readonly [from: LegState, to: LegState] => {
@@ -98,6 +100,7 @@ export const swapFromReceiveRow = (row: ReceiveSwapRecord): Swap => {
   const payout = Amount.of(BTC, BigInt(row.payoutSats))
   const fee = Amount.of(BTC, BigInt(Math.max(0, row.amountSats - row.payoutSats)))
   const refund = row.refundArkTxid === null ? [] : [Reference.of(row.refundArkTxid)]
+  const version = row.contractVersion ? ContractVersion.of(row.contractVersion) : null
   return Swap.restore(
     {
       id: SwapId.of(row.id),
@@ -117,7 +120,7 @@ export const swapFromReceiveRow = (row: ReceiveSwapRecord): Swap => {
       ),
       to: Leg.restore(
         Side.To,
-        { rail: Rail.Arkade, amount: payout, contract: ContractKind.Vhtlc, version: null },
+        { rail: Rail.Arkade, amount: payout, contract: ContractKind.Vhtlc, version },
         to,
         { funding: lockupOf(row), claim: [], refund },
         fillStarted ?? changed,

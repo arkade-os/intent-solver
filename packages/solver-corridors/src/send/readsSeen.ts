@@ -8,6 +8,8 @@ type Recorded = 'lockups' | 'refundDeadline' | 'coupledReceive' | 'failedReceive
 export type SendReadsSeen = { [K in Recorded]?: Awaited<ReturnType<SendReads[K]>> } & {
   /** Every output at the lockup address, when a read fetched them. */
   available?: readonly FundedOutput[]
+  /** With a decision to pay: whether the lockup was taken for this swap, or already belongs to another. */
+  ownsLockup?: boolean
   /** Whether a claim of this lockup still works after its batch expires. */
   claimsOutlastTheBatch: boolean
 }

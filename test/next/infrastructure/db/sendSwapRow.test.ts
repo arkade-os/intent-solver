@@ -94,6 +94,13 @@ describe('a send row read as a swap', () => {
     expect([swap.state, swap.to.state, swap.preimage]).toEqual(['filling', 'locking', null])
   })
 
+  it('carries the contract version of the lockup, and none for a row written before versions', () => {
+    const unified = swapFromSendRow(row({ contractVersion: 'unified-htlc-v1' }))
+    expect([unified.from.terms.version, unified.to.terms.version]).toEqual(['unified-htlc-v1', null])
+    expect(swapFromSendRow(row()).from.terms.version).toBeNull()
+    expect(swapFromSendRow(row({ contractVersion: null })).from.terms.version).toBeNull()
+  })
+
   it('ignores a preimage on a row whose state says the payment was never claimed', () => {
     expect(swapFromSendRow(row({ state: 'funded', ...FUNDED, preimage: SECRET })).preimage).toBeNull()
     expect(swapFromSendRow(row({ state: 'paying', ...SENT, preimage: SECRET })).preimage).toBeNull()

@@ -21,6 +21,8 @@ export const FillRefusal = {
   TooLittleTimeToSettle: 'settle_window_too_short',
   RefundOpensTooLate: 'refund_opens_too_late',
   RefundAloneOpensTooLate: 'refund_alone_opens_too_late',
+  /** The deposit already backs another swap. Learned last, when it is taken for this one. */
+  DepositTakenElsewhere: 'deposit_taken_elsewhere',
 } as const
 
 export type FillRefusal = ValueOf<typeof FillRefusal>

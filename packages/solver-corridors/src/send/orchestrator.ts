@@ -1195,11 +1195,13 @@ export class SendSwapService {
 
   private async plan(row: SendSwapRow, reads: TickReads): Promise<SendAction> {
     const { onPlanned } = this.deps
-    if (!onPlanned) return planSend(row, reads)
+    if (!onPlanned) return this.unlessLockupIsTaken(row, await planSend(row, reads))
     const recording = recordingReads(reads)
-    const next = await planSend(row, recording.reads)
+    const planned = await planSend(row, recording.reads)
+    const next = await this.unlessLockupIsTaken(row, planned)
     const seen = {
       ...recording.seen,
+      ...(planned.do === 'start_paying' ? { ownsLockup: next === planned } : {}),
       claimsOutlastTheBatch: this.claimsOutlastTheBatch(row),
       ...(reads.available ? { available: reads.available } : {}),
     }
@@ -1210,6 +1212,12 @@ export class SendSwapService {
     ])
     clearTimeout(deadline)
     return next
+  }
+
+  // The last gate before the payment: the lockup is taken for this swap alone, or the swap is refused.
+  private async unlessLockupIsTaken(row: SendSwapRow, next: SendAction): Promise<SendAction> {
+    if (next.do !== 'start_paying' || !this.deps.claimCollateral) return next
+    return (await this.deps.claimCollateral(row)) ? next : { do: 'fail', reason: COLLATERAL_ALREADY_ASSIGNED }
   }
 
   private async whenQuoted(row: SendSwapRow): Promise<boolean> {
@@ -1250,10 +1258,6 @@ export class SendSwapService {
       return false
     }
     if (next.do !== 'start_paying') return false
-    if (this.deps.claimCollateral && !(await this.deps.claimCollateral(row))) {
-      await store.fail(row.id, 'funded', COLLATERAL_ALREADY_ASSIGNED)
-      return false
-    }
 
     // Commit intent before the irreversible call. The idempotency key is
     // derived from the payment hash, so even a retry from a different process

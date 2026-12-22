@@ -230,7 +230,8 @@ describe('the Lightning send decision', () => {
       const row = rowOf(s)
       const old = await planSend(row as never, READS)
       const before = swapFromSendRow(row)
-      const looked = await look(before, LEGS, t(NOW), SEND_WINDOWS, async () => s.approved)
+      const gates = { approved: async () => s.approved, takeDeposit: async () => true }
+      const looked = await look(before, LEGS, t(NOW), SEND_WINDOWS, gates)
       const step = HANDED_OVER.includes(s.state) ? { do: 'hand_over' } : sendStep(before, looked)
       expect(step, JSON.stringify({ ...s, invoice: s.invoice.minFinalCltvBlocks })).toEqual(old)
       if (step.do === 'adopt_lockup') {

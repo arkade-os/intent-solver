@@ -125,9 +125,10 @@ export const createSendShadow = (deps: SendShadowDeps) => {
   const decide = async (row: SendSwapRow, seen: SendReadsSeen): Promise<SendStep> => {
     const { swap, toPay } = read(row)
     const legs = { from: lockup(row, seen), to: new ToLightning({ payInvoice: readOnly, getPayment: readOnly }, toPay) }
-    // Asking for approval is an action. A fill today's planner never asked about is let through, so it shows as a difference.
-    const approved = async (): Promise<boolean> => seen.approved ?? true
-    return sendStep(swap, await look(swap, legs, UnixSeconds.of(deps.now()), SEND_WINDOWS, approved))
+    // Asking for approval and taking the lockup are actions. A gate today's code never reached is let
+    // through, so a fill it did not get to shows as a difference.
+    const gates = { approved: async () => seen.approved ?? true, takeDeposit: async () => seen.ownsLockup ?? true }
+    return sendStep(swap, await look(swap, legs, UnixSeconds.of(deps.now()), SEND_WINDOWS, gates))
   }
 
   // Today these states decide and send in one step. The new model records what it sees in one pass and

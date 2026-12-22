@@ -1,6 +1,6 @@
 import type { UnixSeconds } from '../domain/shared/time.js'
 import { LegState, Shown, Side, type Observation } from '../domain/swap/leg.js'
-import { Do, next, type FillWindows, type Seen, type Step } from '../domain/swap/next.js'
+import { Do, FillRefusal, next, type FillWindows, type Seen, type Step } from '../domain/swap/next.js'
 import type { Swap } from '../domain/swap/swap.js'
 import { SwapState } from '../domain/swap/swap_state.js'
 import type { LegReader } from './legs/leg.js'
@@ -16,6 +16,16 @@ const NOTHING: Seen = { from: { state: Shown.Unknown }, to: { state: Shown.Unkno
 
 const isOver = (state: LegState): boolean => state === LegState.Claimed || state === LegState.Refunded
 
+/** Asked in this order once nothing else stops the fill, and only then. */
+export interface FillGates {
+  /** An operator may hold a fill back; the swap then waits. */
+  approved(swap: Swap): Promise<boolean>
+  /** Takes the deposit for this swap alone. False when another swap already has it: the fill is refused. */
+  takeDeposit(swap: Swap): Promise<boolean>
+}
+
+const NO_GATES: FillGates = { approved: async () => true, takeDeposit: async () => true }
+
 const moved = (before: Swap, after: Swap): boolean =>
   before.state !== after.state || before.from.state !== after.from.state || before.to.state !== after.to.state
 
@@ -28,8 +38,7 @@ export const look = async (
   legs: { readonly from: LegReader; readonly to: LegReader },
   now: UnixSeconds,
   windows: FillWindows,
-  /** Asked last, once nothing else stops the fill. */
-  mayFill: (swap: Swap) => Promise<boolean> = async () => true,
+  gates: FillGates = NO_GATES,
 ): Promise<Looked> => {
   if (SwapState.isTerminal(swap.state)) return { swap, step: WAIT, seen: NOTHING }
   const { from, to } = swap
@@ -46,5 +55,8 @@ export const look = async (
   const recorded = swap.record(Side.From, seen.from, now).record(Side.To, seen.to, now)
   if (moved(swap, recorded)) return { swap: recorded, step: WAIT, seen }
   const step = next(recorded, seen, now, windows)
-  return { swap: recorded, step: step.do === Do.Fill && !(await mayFill(recorded)) ? WAIT : step, seen }
+  if (step.do !== Do.Fill) return { swap: recorded, step, seen }
+  if (!(await gates.approved(recorded))) return { swap: recorded, step: WAIT, seen }
+  const ours = await gates.takeDeposit(recorded)
+  return { swap: recorded, step: ours ? step : { do: Do.Refuse, reason: FillRefusal.DepositTakenElsewhere }, seen }
 }

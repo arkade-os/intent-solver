@@ -5,7 +5,7 @@ import { Asset } from '../../domain/shared/asset.js'
 import { RfqId, SwapId } from '../../domain/shared/ids.js'
 import { UnixSeconds } from '../../domain/shared/time.js'
 import { Hashlock, Preimage } from '../../domain/swap/hashlock.js'
-import { ContractKind, Leg, LegState, Reference, Side } from '../../domain/swap/leg.js'
+import { ContractKind, ContractVersion, Leg, LegState, Reference, Side } from '../../domain/swap/leg.js'
 import { Quote } from '../../domain/swap/quote.js'
 import { Swap } from '../../domain/swap/swap.js'
 import { SwapOutcome } from '../../domain/swap/swap_state.js'
@@ -48,6 +48,8 @@ export interface SendSwapRecord {
   readonly refundArkTxid: string | null
   readonly failureReason: string | null
   readonly rfqId: string | null
+  /** Absent on rows written before contracts had versions. */
+  readonly contractVersion?: string | null
 }
 
 const legsAt = (row: SendSwapRecord, state: Lived): readonly [from: LegState, to: LegState] => {
@@ -83,6 +85,9 @@ const references = (...values: (string | null)[]): Reference[] =>
 
 const time = (seconds: number | null): UnixSeconds | null => (seconds === null ? null : UnixSeconds.of(seconds))
 
+const versionOf = (row: { contractVersion?: string | null }): ContractVersion | null =>
+  row.contractVersion ? ContractVersion.of(row.contractVersion) : null
+
 export const swapFromSendRow = (row: SendSwapRecord): Swap => {
   const failed = isFailed(row.state)
   // A `paid` row with a payment id is still waiting for the node to show the preimage. One found on such a
@@ -111,7 +116,7 @@ export const swapFromSendRow = (row: SendSwapRecord): Swap => {
           rail: Rail.Arkade,
           amount: Amount.of(BTC, BigInt(row.amountSats)),
           contract: ContractKind.Vhtlc,
-          version: null,
+          version: versionOf(row),
         },
         from,
         { funding: references(lockup), claim: references(row.claimArkTxid), refund: references(row.refundArkTxid) },

@@ -9,7 +9,8 @@ export const RECEIVE_FUNDING_LOST =
   'funding response lost; refund deadline reached with no lockup adopted — review for a stray lockup'
 
 // The words clients and logs already see.
-const REFUSED_TO_FUND: Record<FillRefusal, string> = {
+// A hold invoice is nobody else's deposit, so no word is needed for one taken elsewhere.
+const REFUSED_TO_FUND: Partial<Record<FillRefusal, string>> = {
   quote_expired: 'invoice_expired',
   deposit_not_locked: 'htlc_not_armed',
   settle_window_too_short: 'settle_window_too_short',
