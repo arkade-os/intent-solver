@@ -123,8 +123,8 @@ const unusableReason = (before: Swap, reason: string | null, observed: Decision[
         `lockup is untouched and refunds at ${to.depositRefundOpensAt}`
       )
     case HtlcUnusable.NoFundingOutpoint: {
-      const refunding = before.to.state === LegState.Refunding
-      const state = refunding ? OnchainSendRowState.RefundingOnchain : OnchainSendRowState.AwaitingClaim
+      const isRefunding = before.to.state === LegState.Refunding
+      const state = isRefunding ? OnchainSendRowState.RefundingOnchain : OnchainSendRowState.AwaitingClaim
       return `${state} state with no funding txid/vout`
     }
     case HtlcUnusable.SpentByAnother:

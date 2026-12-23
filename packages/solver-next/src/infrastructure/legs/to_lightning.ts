@@ -136,8 +136,8 @@ export class ToLightning implements ToLeg {
       return notAsked
     }
     if (own !== null) {
-      const unpaid = own.status === HoldStatus.Pending || own.status === HoldStatus.Cancelled
-      return unpaid
+      const isUnpaid = own.status === HoldStatus.Pending || own.status === HoldStatus.Cancelled
+      return isUnpaid
         ? Observation.unusableNotSent('self-payment failed terminally; our own node says it was never paid')
         : Observation.unusable(
             'lightning payment failed terminally; refund withheld — our own node may still collect against this hash',

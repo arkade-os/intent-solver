@@ -211,7 +211,9 @@ describe('refuse', () => {
 
   it('is turned down on a stuck swap whose payout went out after it stuck', () => {
     const after: Step[] = [filling, toLocked, filled]
-    for (const step of after) expect(() => run(onArkade(), stuck, step).refuse('y')).toThrow('may be out')
+    for (const step of after) {
+      expect(() => run(onArkade(), stuck, step).refuse('y')).toThrow('may be out')
+    }
     const paidAndClientRefunded = run(onArkade(), funded, filling, stuck, clientRefunded)
     expect(() => paidAndClientRefunded.refuse('y')).toThrow('may be out')
   })

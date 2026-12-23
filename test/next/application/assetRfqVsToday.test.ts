@@ -51,16 +51,25 @@ interface Situation {
 }
 
 const situations = function* (): Generator<Situation> {
-  for (const state of STATES)
-    for (const phase of PHASES)
-      for (const pair of PAIRS)
-        for (const deposit of DEPOSITS)
-          for (const recorded of RECORDED)
-            for (const quoteEndsIn of QUOTE_ENDS_IN)
-              for (const inventory of INVENTORY)
-                for (const approval of APPROVALS)
-                  for (const namesAFill of [false, true])
+  for (const state of STATES) {
+    for (const phase of PHASES) {
+      for (const pair of PAIRS) {
+        for (const deposit of DEPOSITS) {
+          for (const recorded of RECORDED) {
+            for (const quoteEndsIn of QUOTE_ENDS_IN) {
+              for (const inventory of INVENTORY) {
+                for (const approval of APPROVALS) {
+                  for (const namesAFill of [false, true]) {
                     yield { state, phase, pair, deposit, recorded, quoteEndsIn, inventory, approval, namesAFill }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
 }
 
 // Built once and pointed at one situation at a time.
@@ -265,7 +274,9 @@ describe('the asset swap decision', () => {
         "stuck -> nothing written",
       ]
     `)
-    for (const name of Object.keys(onPurpose)) expect(REGISTER).toContain(`| ${name} `)
+    for (const name of Object.keys(onPurpose)) {
+      expect(REGISTER).toContain(`| ${name} `)
+    }
     expect(onPurpose).toMatchInlineSnapshot(`
       {
         "a fill not yet submitted on a row that names a fill transaction is parked, not walked back": 972,

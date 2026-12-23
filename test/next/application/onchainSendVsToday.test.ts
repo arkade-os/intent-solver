@@ -539,7 +539,9 @@ describe('the onchain send decision', () => {
         "funding fund unconfirmed Ns after broadcast, past N: once it confirms, our refund opens only after the client can reclaim the Arkade lockup at refund_locktime N, so a client claim after that is paid twice",
       ]
     `)
-    for (const name of Object.keys(onPurpose)) expect(REGISTER).toContain(`| ${name} `)
+    for (const name of Object.keys(onPurpose)) {
+      expect(REGISTER).toContain(`| ${name} `)
+    }
     expect(onPurpose).toMatchInlineSnapshot(`
       {
         "a confirmed refund that anyone may send is recorded at once, not a pass later": 59,

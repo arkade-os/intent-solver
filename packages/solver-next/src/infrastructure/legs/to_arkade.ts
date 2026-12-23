@@ -106,7 +106,7 @@ export class ToArkade implements ToLeg {
       return isOpen ? Observation.refundable({ refundOpensAt }) : Observation.locked({ refundOpensAt })
     }
     if (lockup.status === LockupStatus.Refunded) {
-      return Observation.refunded(lockup.refundTx!)
+      return Observation.refunded(lockup.refundTx ?? undefined)
     }
     // Giving up stops the read that could still recover the swap, so it waits while the hold can still be settled.
     const isHoldOpen = from.refundOpensAt !== null && now.isBefore(from.refundOpensAt)
@@ -225,8 +225,8 @@ export class ToArkade implements ToLeg {
     if (revealed === null) {
       return null
     }
-    const opens = revealed.length === 32 && Preimage.opens(Preimage.of(hex.encode(revealed)), swap.hashlock)
-    if (!opens) {
+    const isOpening = revealed.length === 32 && Preimage.opens(Preimage.of(hex.encode(revealed)), swap.hashlock)
+    if (!isOpening) {
       throw new RuleViolated(`swap ${swap.id}: a claim revealed a preimage that does not open the hashlock`)
     }
     return Preimage.of(hex.encode(revealed))

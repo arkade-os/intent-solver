@@ -42,7 +42,9 @@ describe('Amount', () => {
 
 describe('Asset and ids', () => {
   it('refuse an empty string and keep the spelling they were given', () => {
-    for (const make of [Asset.of, SwapId.of, RfqId.of, RouteId.of]) expect(() => make('')).toThrow(InvalidValue)
+    for (const make of [Asset.of, SwapId.of, RfqId.of, RouteId.of]) {
+      expect(() => make('')).toThrow(InvalidValue)
+    }
     expect(Asset.of('BTC')).not.toBe(Asset.of('btc'))
   })
 })
@@ -60,8 +62,9 @@ describe('Endpoint', () => {
 describe('checkBps', () => {
   it('takes whole basis points from 0 to 9999, never the whole amount', () => {
     expect([checkBps('fee', 0), checkBps('fee', 9_999)]).toEqual([0, 9_999])
-    for (const bad of [-1, 1.5, 10_000, Number.NaN])
+    for (const bad of [-1, 1.5, 10_000, Number.NaN]) {
       expect(() => checkBps('fee', bad)).toThrow('fee must be 0..9999 bps')
+    }
   })
 })
 
@@ -85,7 +88,9 @@ describe('Timestamp and Duration', () => {
     expect(() => late.until(early)).toThrow(InvalidValue)
     expect(() => minute.minus(hour)).toThrow(InvalidValue)
     expect(() => early.minus(hour)).toThrow(InvalidValue)
-    for (const bad of [-1, 0.01, Number.NaN]) expect(() => minute.times(bad)).toThrow(InvalidValue)
+    for (const bad of [-1, 0.01, Number.NaN]) {
+      expect(() => minute.times(bad)).toThrow(InvalidValue)
+    }
   })
 
   it('moves by durations and picks the earliest', () => {

@@ -179,7 +179,9 @@ describe('closing an invoice', () => {
 
   it('never closes one we started filling against', async () => {
     const { invoice, closed } = saying('pending')
-    for (const swap of [filling(), toLocked(), filled()]) await invoice.cancelIfUnpaid(swap)
+    for (const swap of [filling(), toLocked(), filled()]) {
+      await invoice.cancelIfUnpaid(swap)
+    }
     expect(closed).toEqual([])
   })
 

@@ -10,10 +10,11 @@ const FINAL: readonly LegState[] = ['claimed', 'refunded']
 const reachable = (leg: { side: Side; contract: ContractKind }, from: LegState = 'pending'): Set<LegState> => {
   const seen = new Set<LegState>([from])
   for (const state of seen) {
-    for (const next of STATES)
+    for (const next of STATES) {
       if (Leg.canTransition(leg, state, next)) {
         seen.add(next)
       }
+    }
   }
   return seen
 }
@@ -57,7 +58,9 @@ describe('leg moves', () => {
 
   it('lets a hashlock contract on any rail reach every state', () => {
     for (const contract of [ContractKind.Vhtlc, ContractKind.OnchainHtlc, ContractKind.EvmHtlc]) {
-      for (const side of Object.values(Side)) expect(reachable({ side, contract }).size).toBe(STATES.length)
+      for (const side of Object.values(Side)) {
+        expect(reachable({ side, contract }).size).toBe(STATES.length)
+      }
     }
   })
 })
