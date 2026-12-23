@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { hex } from '@scure/base'
@@ -393,6 +394,8 @@ const situations = function* (seed: number, count: number): Generator<Situation>
   }
 }
 
+const REGISTER = readFileSync(new URL('../../../packages/solver-next/DIFFERENCES.md', import.meta.url), 'utf8')
+
 describe('the onchain send decision', () => {
   it('is the one production makes today, on 12,000 random rows read from the table', async () => {
     const said = new Set<string>()
@@ -508,6 +511,7 @@ describe('the onchain send decision', () => {
         "funding fund unconfirmed Ns after broadcast, past N: once it confirms, our refund opens only after the client can reclaim the Arkade lockup at refund_locktime N, so a client claim after that is paid twice",
       ]
     `)
+    for (const name of Object.keys(onPurpose)) expect(REGISTER).toContain(`| ${name} `)
     expect(onPurpose).toMatchInlineSnapshot(`
       {
         "a confirmed refund that anyone may send is recorded at once, not a pass later": 59,
