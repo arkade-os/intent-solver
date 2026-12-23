@@ -8,7 +8,7 @@ import {
   FactKind,
   Leg,
   LegState,
-  Shown,
+  ObservedState,
   Side,
   type LegFacts,
   type LegTerms,
@@ -43,17 +43,17 @@ const noted = (fact: FactKind, reference?: Reference): LegFacts =>
   reference === undefined ? {} : { [fact]: reference }
 
 const FACT_SEEN = {
-  [Shown.Pending]: FactKind.Funding,
-  [Shown.Locked]: FactKind.Funding,
-  [Shown.Claimed]: FactKind.Claim,
-  [Shown.Refunded]: FactKind.Refund,
+  [ObservedState.Pending]: FactKind.Funding,
+  [ObservedState.Locked]: FactKind.Funding,
+  [ObservedState.Claimed]: FactKind.Claim,
+  [ObservedState.Refunded]: FactKind.Refund,
 } as const
 
-type Readable = Exclude<Observation, { readonly state: typeof Shown.Unknown }>
-type OnRecord = Exclude<Readable, { readonly state: typeof Shown.Refundable }>
+type Readable = Exclude<Observation, { readonly state: typeof ObservedState.Unknown }>
+type OnRecord = Exclude<Readable, { readonly state: typeof ObservedState.Refundable }>
 
-const lockedOnRecordEvenIfRefundable = (shown: Readable): OnRecord =>
-  shown.state === Shown.Refundable ? { ...shown, state: Shown.Locked } : shown
+const lockedOnRecordEvenIfRefundable = (observation: Readable): OnRecord =>
+  observation.state === ObservedState.Refundable ? { ...observation, state: ObservedState.Locked } : observation
 
 export class Swap {
   private constructor(
@@ -167,27 +167,28 @@ export class Swap {
    * A leg never goes back: a rail behind us is lagging. A rail that contradicts the record sticks the swap
    * instead of throwing, since a throw would repeat on every pass.
    */
-  record(side: Side, shown: Observation, at: UnixSeconds): Swap {
-    if (shown.state === Shown.Unknown) return this
-    const seen = lockedOnRecordEvenIfRefundable(shown)
+  record(side: Side, observation: Observation, at: UnixSeconds): Swap {
+    if (observation.state === ObservedState.Unknown) return this
+    const seen = lockedOnRecordEvenIfRefundable(observation)
     const ourFillNeverLeft =
       'nothingWentOut' in seen && seen.nothingWentOut === true && side === Side.To && this.canAbortFill
     const withFillTakenBack = ourFillNeverLeft ? this.with({ to: this.to.moveTo(LegState.Pending, at) }) : this
-    if (seen.state === Shown.Unusable) return withFillTakenBack.endedOn(seen.reason)
+    if (seen.state === ObservedState.Unusable) return withFillTakenBack.endedOn(seen.reason)
     if (ourFillNeverLeft) return withFillTakenBack
     const leg = this[side]
     const facts = noted(FACT_SEEN[seen.state], seen.reference)
     const expiresAt = 'expiresAt' in seen ? (seen.expiresAt ?? leg.expiresAt) : leg.expiresAt
-    const refundBegunNotYetLanded = seen.state === Shown.Locked && leg.state === LegState.Refunding
-    if (seen.state === Shown.Pending || seen.state === leg.state || refundBegunNotYetLanded) {
+    const refundBegunNotYetLanded = seen.state === ObservedState.Locked && leg.state === LegState.Refunding
+    if (seen.state === ObservedState.Pending || seen.state === leg.state || refundBegunNotYetLanded) {
       const nothingNew = leg.knows(facts) && expiresAt === leg.expiresAt
       return nothingNew ? this : this.with({ [side]: leg.record(facts, expiresAt) })
     }
     const clientMayStillTopUp =
-      seen.state === Shown.Locked && side === Side.From && (seen.units ?? 0n) < leg.amount.units
+      seen.state === ObservedState.Locked && side === Side.From && (seen.units ?? 0n) < leg.amount.units
     if (clientMayStillTopUp) return this
     const railSaysTheOppositeEnding =
-      seen.state !== Shown.Locked && leg.state === (seen.state === Shown.Claimed ? LegState.Refunded : LegState.Claimed)
+      seen.state !== ObservedState.Locked &&
+      leg.state === (seen.state === ObservedState.Claimed ? LegState.Refunded : LegState.Claimed)
     if (railSaysTheOppositeEnding) {
       return this.stuckOn(`${side} leg is ${leg.state}, the rail says ${seen.state}`)
     }
@@ -195,7 +196,7 @@ export class Swap {
 
     let known: Swap = this
     const { binding } = this
-    if (seen.state === Shown.Claimed && binding.kind === BindingKind.Hashlock) {
+    if (seen.state === ObservedState.Claimed && binding.kind === BindingKind.Hashlock) {
       if (side === Side.From && binding.preimage === null) {
         return this.stuckOn('the from leg was collected and no preimage is known')
       }

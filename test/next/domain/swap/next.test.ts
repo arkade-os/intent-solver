@@ -1,7 +1,7 @@
 import { Binding } from '@arkade-os/solver-next/domain/swap/binding.js'
 import { describe, expect, it } from 'vitest'
 import type { Observation } from '@arkade-os/solver-next/domain/swap/leg.js'
-import { next, whatStopsTheFill, type FillWindows, type Seen } from '@arkade-os/solver-next/domain/swap/next.js'
+import { next, whatStopsTheFill, type FillWindows, type Observations } from '@arkade-os/solver-next/domain/swap/next.js'
 import { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
 import { quoted, SECRET, t } from '../support.js'
 
@@ -27,8 +27,8 @@ const filled = (): Swap =>
   funded()
     .startFill(t(1_200))
     .record('to', { state: 'locked', expiresAt: t(REFUND_OPENS_AT) }, t(1_300))
-const step = (swap: Swap, now: number, seen: Partial<Seen> = {}) =>
-  next(swap, { from: deposit(swap.from.expiresAt ?? undefined), to: ourRefund(), ...seen }, t(now), WINDOWS)
+const step = (swap: Swap, now: number, observed: Partial<Observations> = {}) =>
+  next(swap, { from: deposit(swap.from.expiresAt ?? undefined), to: ourRefund(), ...observed }, t(now), WINDOWS)
 
 describe('the next step of a swap, whatever its rails', () => {
   it('waits for the deposit, and refuses once the quote ran out with none', () => {

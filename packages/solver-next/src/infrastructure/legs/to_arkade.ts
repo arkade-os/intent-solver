@@ -3,7 +3,7 @@ import type { ValueOf } from '../../domain/shared/brand.js'
 import { RuleViolated } from '../../domain/shared/error.js'
 import { UnixSeconds } from '../../domain/shared/time.js'
 import { Preimage } from '../../domain/swap/hashlock.js'
-import { FactKind, LegState, Reference, Shown, type Observation } from '../../domain/swap/leg.js'
+import { FactKind, LegState, Reference, ObservedState, type Observation } from '../../domain/swap/leg.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import type {
   ArkadeLockups,
@@ -79,32 +79,32 @@ export class ToArkade implements ToLeg {
     const fillOnRecord = to.state !== LegState.Pending && to.state !== LegState.Locking
     if (fillOnRecord && !this.hasOutpointOnRecord(swap)) {
       const state = to.state === LegState.Refunding ? 'refunding' : 'funded'
-      return { state: Shown.Unusable, reason: `${state} state with no funded outpoint recorded` }
+      return { state: ObservedState.Unusable, reason: `${state} state with no funded outpoint recorded` }
     }
     const lockup = await this.read(swap)
     if (lockup.outpoint === null) {
       const { refundOpensAt, secondsToRefundAlone } = await this.refundTimes(swap)
       const refundAloneAfter = this.settings.acceptsNoRefundAlone ? undefined : secondsToRefundAlone
-      return { state: Shown.Pending, expiresAt: refundOpensAt, refundAloneAfter }
+      return { state: ObservedState.Pending, expiresAt: refundOpensAt, refundAloneAfter }
     }
     // A fill found before it was recorded is taken on first. What became of it is read on the next pass.
-    if (!fillOnRecord) return { state: Shown.Locked, reference: lockup.outpoint }
-    if (lockup.preimage !== null) return { state: Shown.Claimed, preimage: lockup.preimage }
+    if (!fillOnRecord) return { state: ObservedState.Locked, reference: lockup.outpoint }
+    if (lockup.preimage !== null) return { state: ObservedState.Claimed, preimage: lockup.preimage }
     const weStartedARefund = to.state === LegState.Refunding
     const stillOursToRefund = lockup.status === LockupStatus.Funded || lockup.status === LockupStatus.Unrolled
     if (!weStartedARefund || stillOursToRefund) {
       const { refundOpen, refundOpensAt } = await this.refundTimes(swap)
       // A refund begun is carried on: the server already let it start.
       const open = refundOpen || weStartedARefund
-      return { state: open ? Shown.Refundable : Shown.Locked, expiresAt: refundOpensAt }
+      return { state: open ? ObservedState.Refundable : ObservedState.Locked, expiresAt: refundOpensAt }
     }
-    if (lockup.status === LockupStatus.Refunded) return { state: Shown.Refunded, reference: lockup.refundTx! }
+    if (lockup.status === LockupStatus.Refunded) return { state: ObservedState.Refunded, reference: lockup.refundTx! }
     // Giving up stops the read that could still recover the swap, so it waits while the hold can still be settled.
     const holdStillOpen = from.expiresAt !== null && now < from.expiresAt
     const claimMayNotBeReadableYet = now - to.since < EMPTY_LOCKUP_GRACE
     return claimMayNotBeReadableYet || holdStillOpen
-      ? { state: Shown.Unknown }
-      : { state: Shown.Unusable, reason: RECEIVE_LOCKUP_GONE }
+      ? { state: ObservedState.Unknown }
+      : { state: ObservedState.Unusable, reason: RECEIVE_LOCKUP_GONE }
   }
 
   private async refundTimes(swap: Swap): Promise<RefundTimes> {

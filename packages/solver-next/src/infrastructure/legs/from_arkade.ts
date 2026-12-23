@@ -1,7 +1,7 @@
 import { RuleViolated } from '../../domain/shared/error.js'
 import { UnixSeconds } from '../../domain/shared/time.js'
 import type { ValueOf } from '../../domain/shared/brand.js'
-import { LegState, Shown, type Observation } from '../../domain/swap/leg.js'
+import { LegState, ObservedState, type Observation } from '../../domain/swap/leg.js'
 import {
   LockupDo,
   clientMayRefundAloneEarly,
@@ -75,11 +75,12 @@ export class FromArkade implements LegReader {
 
   /** Once the payment is claimed this leg is not read here yet. */
   async observe(swap: Swap, now: UnixSeconds): Promise<Observation> {
-    if (swap.to.state !== LegState.Pending && swap.to.state !== LegState.Locking) return { state: Shown.Unknown }
+    if (swap.to.state !== LegState.Pending && swap.to.state !== LegState.Locking)
+      return { state: ObservedState.Unknown }
     const contract = await this.contracts.contract(swap.id)
     if (swap.from.state === LegState.Pending) return this.funding(swap, contract, now)
 
-    const unusable = (reason: string): Observation => ({ state: Shown.Unusable, reason })
+    const unusable = (reason: string): Observation => ({ state: ObservedState.Unusable, reason })
     if (!this.arkade.claimKeyStillOurs(contract)) return unusable(SEND_KEY_ROTATED)
     const refundOpensAt = UnixSeconds.of(await this.arkade.refundOpensAt(contract))
     const quotedRefund = contract.quotedRefundOpensAt ?? refundOpensAt
@@ -91,7 +92,7 @@ export class FromArkade implements LegReader {
     const outputs = await this.cover(contract)
     const covered = this.settings.cover === Cover.PlainOutputsStillThere ? Math.min(locked, total(outputs)) : locked
     const expiresAt = this.deadlineOver(contract, outputs, refundOpensAt, now)
-    return { state: Shown.Locked, units: BigInt(covered), expiresAt }
+    return { state: ObservedState.Locked, units: BigInt(covered), expiresAt }
   }
 
   private async funding(swap: Swap, contract: ClientLockupContract, now: UnixSeconds): Promise<Observation> {
@@ -113,11 +114,11 @@ export class FromArkade implements LegReader {
     )
     if (step.do === LockupDo.Adopt) {
       const tooSoon = await this.expiresTooSoon(swap, contract, lockup)
-      return tooSoon ?? { state: Shown.Locked, units: BigInt(contract.amountSats) }
+      return tooSoon ?? { state: ObservedState.Locked, units: BigInt(contract.amountSats) }
     }
-    if (step.do === LockupDo.Wait) return { state: Shown.Pending }
+    if (step.do === LockupDo.Wait) return { state: ObservedState.Pending }
     const units = step.heldSats === null ? undefined : BigInt(step.heldSats)
-    return { state: Shown.Unusable, reason: step.reason, units }
+    return { state: ObservedState.Unusable, reason: step.reason, units }
   }
 
   private async expiresTooSoon(
@@ -133,7 +134,7 @@ export class FromArkade implements LegReader {
     )
     if (early.length === 0) return null
     return {
-      state: Shown.Unusable,
+      state: ObservedState.Unusable,
       reason: LOCKUP_EXPIRES_TOO_SOON,
       figures: { expiresAt: Math.min(...early), neededUntil: until },
       units: BigInt(lockup.heldSats),

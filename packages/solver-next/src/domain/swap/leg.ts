@@ -50,7 +50,7 @@ export const LEG_MOVES: Readonly<Record<LegState, readonly LegState[]>> = {
 }
 
 /** The states a rail can show a leg in. */
-export const Shown = {
+export const ObservedState = {
   Unknown: 'unknown',
   Unusable: 'unusable',
   Pending,
@@ -110,25 +110,25 @@ interface Held<S> {
  * the rail's own words; `units` is what sits there for its owner to take back.
  */
 export type Observation =
-  | { readonly state: typeof Shown.Unknown }
+  | { readonly state: typeof ObservedState.Unknown }
   | {
-      readonly state: typeof Shown.Unusable
+      readonly state: typeof ObservedState.Unusable
       readonly reason: string
       readonly figures?: Figures
       readonly units?: bigint
       /** The rail is certain that nothing of ours is out on this leg, whatever the swap has on record. */
       readonly nothingWentOut?: boolean
     }
-  | Held<typeof Shown.Pending>
-  | Held<typeof Shown.Locked>
-  | Held<typeof Shown.Refundable>
+  | Held<typeof ObservedState.Pending>
+  | Held<typeof ObservedState.Locked>
+  | Held<typeof ObservedState.Refundable>
   | {
-      readonly state: typeof Shown.Claimed
+      readonly state: typeof ObservedState.Claimed
       readonly preimage?: Preimage
       readonly reference?: Reference
       readonly warning?: Warning
     }
-  | { readonly state: typeof Shown.Refunded; readonly reference?: Reference }
+  | { readonly state: typeof ObservedState.Refunded; readonly reference?: Reference }
 
 export interface LegTerms {
   readonly rail: Rail

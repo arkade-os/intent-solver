@@ -1,5 +1,5 @@
 import type { UnixSeconds } from '../../domain/shared/time.js'
-import { LegState, Shown, type Observation } from '../../domain/swap/leg.js'
+import { LegState, ObservedState, type Observation } from '../../domain/swap/leg.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import { FillPhase, type Inventory, type Offers } from '../../ports/arkade.js'
 import type { LegReader } from '../../ports/leg.js'
@@ -20,18 +20,20 @@ export class ToPayment implements LegReader {
         const held = (await this.inventory.available()).get(payoutAssetId) ?? 0n
         if (held < payoutAmount) {
           const figures = { held: held.toString(), needed: payoutAmount.toString() }
-          return { state: Shown.Unusable, reason: INSUFFICIENT_INVENTORY, figures }
+          return { state: ObservedState.Unusable, reason: INSUFFICIENT_INVENTORY, figures }
         }
         const paidAndFinalInTheTransactionThatCollects = now
-        return { state: Shown.Pending, expiresAt: paidAndFinalInTheTransactionThatCollects }
+        return { state: ObservedState.Pending, expiresAt: paidAndFinalInTheTransactionThatCollects }
       }
       case LegState.Locking: {
         // Once submitting, only the chain could say whether the fill landed, and it is not asked.
         const nothingSentYet = fillPhase === FillPhase.Selecting
-        return nothingSentYet ? { state: Shown.Pending, nothingWentOut: true } : { state: Shown.Unknown }
+        return nothingSentYet
+          ? { state: ObservedState.Pending, nothingWentOut: true }
+          : { state: ObservedState.Unknown }
       }
       default:
-        return { state: Shown.Unknown }
+        return { state: ObservedState.Unknown }
     }
   }
 }

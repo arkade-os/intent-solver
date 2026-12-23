@@ -3,7 +3,14 @@ import { LOCKUP_EXPIRES_TOO_SOON, SEND_KEY_ROTATED } from '../legs/from_arkade.j
 import { LOCKUP_ARRIVED_LATE } from '../../domain/contract/client_lockup_rules.js'
 import { HtlcUnusable, HtlcWarning } from '../legs/to_onchain.js'
 import type { UnixSeconds } from '../../domain/shared/time.js'
-import { FactKind, LegState, Shown, type Figures, type Observation, type Warning } from '../../domain/swap/leg.js'
+import {
+  FactKind,
+  LegState,
+  ObservedState,
+  type Figures,
+  type Observation,
+  type Warning,
+} from '../../domain/swap/leg.js'
 import { CLAIMED_WITHOUT_PREIMAGE, Do, FillRefusal, warningOf } from '../../domain/swap/next.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import { OnchainSendRowState } from './onchain_send_row.js'
@@ -95,11 +102,11 @@ const alertOf = ({ code, figures: f = {} }: Warning): string => {
   }
 }
 
-const figuresOf = (seen: Observation): Figures => (seen.state === Shown.Unusable ? (seen.figures ?? {}) : {})
+const figuresOf = (seen: Observation): Figures => (seen.state === ObservedState.Unusable ? (seen.figures ?? {}) : {})
 
-const whyUnusable = (before: Swap, reason: string | null, seen: Looked['seen']): string | null => {
-  const from = figuresOf(seen.from)
-  const to = figuresOf(seen.to)
+const whyUnusable = (before: Swap, reason: string | null, observed: Looked['observed']): string | null => {
+  const from = figuresOf(observed.from)
+  const to = figuresOf(observed.to)
   switch (reason) {
     case SEND_KEY_ROTATED:
       return ONCHAIN_KEY_ROTATED
@@ -133,7 +140,7 @@ const whyUnusable = (before: Swap, reason: string | null, seen: Looked['seen']):
   }
 }
 
-const whyNotFilled = (before: Swap, reason: string, seen: Looked['seen']): string => {
+const whyNotFilled = (before: Swap, reason: string, observed: Looked['observed']): string => {
   switch (reason) {
     case FillRefusal.TooLittleTimeToSettle:
       return ONCHAIN_REFUND_WINDOW_CLOSING
@@ -142,7 +149,7 @@ const whyNotFilled = (before: Swap, reason: string, seen: Looked['seen']): strin
     case FillRefusal.DepositTakenElsewhere:
       return ONCHAIN_LOCKUP_TAKEN
     case FillRefusal.DepositNotLocked: {
-      const held = 'units' in seen.from ? (seen.from.units ?? 0n) : 0n
+      const held = 'units' in observed.from ? (observed.from.units ?? 0n) : 0n
       return `lockup holds ${held} of ${before.from.amount.units} sats at funding: unrolled, swept or spent`
     }
     case CLAIMED_WITHOUT_PREIMAGE:
@@ -152,10 +159,10 @@ const whyNotFilled = (before: Swap, reason: string, seen: Looked['seen']): strin
   }
 }
 
-const recorded = (before: Swap, { swap, seen }: Looked, now: UnixSeconds): OnchainSendStep | null => {
+const recorded = (before: Swap, { swap, observed }: Looked, now: UnixSeconds): OnchainSendStep | null => {
   if (swap.outcome !== before.outcome) {
-    const held = seen.from.state === Shown.Unusable ? seen.from.units : undefined
-    const fail = { do: OnchainSendDo.Fail, reason: whyUnusable(before, swap.outcomeReason, seen) }
+    const held = observed.from.state === ObservedState.Unusable ? observed.from.units : undefined
+    const fail = { do: OnchainSendDo.Fail, reason: whyUnusable(before, swap.outcomeReason, observed) }
     return held === undefined ? fail : { ...fail, lockupValue: Number(held) }
   }
   if (swap.from.state !== before.from.state) return { do: OnchainSendDo.AdoptLockup }
@@ -173,12 +180,15 @@ const recorded = (before: Swap, { swap, seen }: Looked, now: UnixSeconds): Oncha
       return { do: OnchainSendDo.AdoptFunding, txid, vout: Number(vout) }
     }
     case LegState.Claimed: {
-      const warning = warningOf(seen.to)
+      const warning = warningOf(observed.to)
       const claim = { do: OnchainSendDo.RecordClaim, preimage: swap.preimage ?? undefined }
       return warning === undefined ? claim : { ...claim, alert: alertOf(warning) }
     }
     case LegState.Refunded:
-      return { do: OnchainSendDo.RecordRefund, txid: (seen.to.state === Shown.Refunded && seen.to.reference) || null }
+      return {
+        do: OnchainSendDo.RecordRefund,
+        txid: (observed.to.state === ObservedState.Refunded && observed.to.reference) || null,
+      }
     default:
       throw new Error(`no word for a to leg recorded as ${to.state}`)
   }
@@ -186,7 +196,7 @@ const recorded = (before: Swap, { swap, seen }: Looked, now: UnixSeconds): Oncha
 
 /** One pass in the words of the `send_onchain_swap` planner: what the pass recorded, or else the step it chose. */
 export const onchainSendStep = (before: Swap, looked: Looked, now: UnixSeconds): OnchainSendStep => {
-  const { step, seen } = looked
+  const { step, observed } = looked
   const noted = recorded(before, looked, now)
   if (noted !== null) return noted
   switch (step.do) {
@@ -202,7 +212,7 @@ export const onchainSendStep = (before: Swap, looked: Looked, now: UnixSeconds):
       return { do: OnchainSendDo.Refund }
     case Do.Refuse:
     case Do.Stick:
-      return { do: OnchainSendDo.Fail, reason: whyNotFilled(before, step.reason, seen) }
+      return { do: OnchainSendDo.Fail, reason: whyNotFilled(before, step.reason, observed) }
   }
 }
 

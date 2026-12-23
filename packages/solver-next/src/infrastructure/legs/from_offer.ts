@@ -1,5 +1,5 @@
 import type { UnixSeconds } from '../../domain/shared/time.js'
-import { LegState, Reference, Shown, type Observation } from '../../domain/swap/leg.js'
+import { LegState, Reference, ObservedState, type Observation } from '../../domain/swap/leg.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import type { OfferDeposit, OfferDeposits, Offers } from '../../ports/arkade.js'
 import type { LegReader } from '../../ports/leg.js'
@@ -23,9 +23,9 @@ export class FromOffer implements LegReader {
 
   async observe(swap: Swap, now: UnixSeconds): Promise<Observation> {
     const noDepositOnRecord = swap.from.state === LegState.Pending
-    if (!noDepositOnRecord && swap.from.state !== LegState.Locked) return { state: Shown.Unknown }
+    if (!noDepositOnRecord && swap.from.state !== LegState.Locked) return { state: ObservedState.Unknown }
     const tooLateToTakeANewDeposit = noDepositOnRecord && swap.quote.expiredAt(now)
-    if (tooLateToTakeANewDeposit) return { state: Shown.Pending }
+    if (tooLateToTakeANewDeposit) return { state: ObservedState.Pending }
     const offer = await this.offers.offer(swap.id)
     const { depositAssetId: assetId, depositAmount: amount, deposit: recorded } = offer
     const betweenAssets = assetId !== null && offer.payoutAssetId !== null
@@ -35,11 +35,11 @@ export class FromOffer implements LegReader {
       !betweenAssets || ((noDepositOnRecord || isTheOneOnRecord(seen)) && holdsOnly(seen, assetId, amount))
     const deposit = await this.deposits.at(offer, accept)
     const held = deposit === null ? 0n : heldOf(deposit, assetId)
-    if (deposit === null || held <= 0n) return { state: Shown.Pending }
+    if (deposit === null || held <= 0n) return { state: ObservedState.Pending }
     // Left to the swap, a short deposit would wait for more. Today it is refused, so it is refused here.
-    if (noDepositOnRecord && held < amount) return { state: Shown.Unusable, reason: DEPOSIT_SHORT, units: held }
+    if (noDepositOnRecord && held < amount) return { state: ObservedState.Unusable, reason: DEPOSIT_SHORT, units: held }
     const reference = Reference.of(`${deposit.txid}:${deposit.vout}`)
     const clientCanTakeItBackFrom = now
-    return { state: Shown.Locked, units: held, expiresAt: clientCanTakeItBackFrom, reference }
+    return { state: ObservedState.Locked, units: held, expiresAt: clientCanTakeItBackFrom, reference }
   }
 }

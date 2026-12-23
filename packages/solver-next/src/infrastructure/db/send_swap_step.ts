@@ -1,7 +1,7 @@
 import type { Looked } from '../../application/look.js'
 import { Do, FillRefusal } from '../../domain/swap/next.js'
 import type { Swap } from '../../domain/swap/swap.js'
-import { Shown } from '../../domain/swap/leg.js'
+import { ObservedState } from '../../domain/swap/leg.js'
 
 // The words clients and logs already see. A lockup short of the amount is refused by its leg, in its own words.
 const REFUSED_TO_PAY: Partial<Record<FillRefusal, string>> = {
@@ -28,9 +28,9 @@ export interface SendStep {
 }
 
 /** One pass in the words of the `swap` planner, up to starting the payment. */
-export const sendStep = (before: Swap, { swap, step, seen }: Looked): SendStep => {
+export const sendStep = (before: Swap, { swap, step, observed }: Looked): SendStep => {
   if (swap.outcome !== before.outcome) {
-    const held = seen.from.state === Shown.Unusable ? seen.from.units : undefined
+    const held = observed.from.state === ObservedState.Unusable ? observed.from.units : undefined
     const fail = { do: SendDo.Fail, reason: swap.outcomeReason }
     return held === undefined ? fail : { ...fail, lockupValue: Number(held) }
   }

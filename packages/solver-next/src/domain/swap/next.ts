@@ -1,6 +1,6 @@
 import type { ValueOf } from '../shared/brand.js'
 import type { UnixSeconds } from '../shared/time.js'
-import { LegState, Shown, type Observation, type Warning } from './leg.js'
+import { LegState, ObservedState, type Observation, type Warning } from './leg.js'
 import type { Swap } from './swap.js'
 import { SwapState } from './swap_state.js'
 
@@ -35,7 +35,7 @@ export type Step =
   | { readonly do: typeof Do.Refuse | typeof Do.Stick; readonly reason: string }
 
 /** What the rails showed on this pass. A fill goes by this, never by what an earlier pass recorded. */
-export interface Seen {
+export interface Observations {
   readonly from: Observation
   readonly to: Observation
 }
@@ -51,8 +51,8 @@ const WAIT: Step = { do: Do.Wait }
 
 export const warningOf = (seen: Observation): Warning | undefined => ('warning' in seen ? seen.warning : undefined)
 
-export const waitingOn = (seen: Seen): Step => {
-  const warning = warningOf(seen.to) ?? warningOf(seen.from)
+export const waitingOn = (observed: Observations): Step => {
+  const warning = warningOf(observed.to) ?? warningOf(observed.from)
   return warning === undefined ? WAIT : { do: Do.Wait, warning }
 }
 
@@ -68,7 +68,7 @@ export const whatStopsTheFill = (
   windows: FillWindows,
 ): FillRefusal | null => {
   if (swap.quote.expiredAt(now)) return FillRefusal.QuoteExpired
-  const lockedInFull = deposit.state === Shown.Locked && (deposit.units ?? 0n) >= swap.from.amount.units
+  const lockedInFull = deposit.state === ObservedState.Locked && (deposit.units ?? 0n) >= swap.from.amount.units
   if (!lockedInFull || deposit.expiresAt === undefined) return FillRefusal.DepositNotLocked
   const { expiresAt } = deposit
   const { refundAloneAfter } = payout
@@ -81,10 +81,10 @@ export const whatStopsTheFill = (
 }
 
 /** The one decision, for every pair of rails. Record what the rails show first. */
-export const next = (swap: Swap, seen: Seen, now: UnixSeconds, windows: FillWindows): Step => {
+export const next = (swap: Swap, observed: Observations, now: UnixSeconds, windows: FillWindows): Step => {
   if (SwapState.isTerminal(swap.state)) return WAIT
   const { from, to } = swap
-  const waiting = waitingOn(seen)
+  const waiting = waitingOn(observed)
   const pastExpiry = to.expiresAt !== null && now >= to.expiresAt
 
   // Order matters: getting paid comes before taking ours back.
@@ -96,16 +96,16 @@ export const next = (swap: Swap, seen: Seen, now: UnixSeconds, windows: FillWind
     return { do: Do.Stick, reason: CLAIMED_WITHOUT_PREIMAGE }
   }
   const payoutStillOurs = to.state === LegState.Locked || to.state === LegState.Refunding
-  if (payoutStillOurs && seen.to.state === Shown.Refundable) return { do: Do.Refund }
+  if (payoutStillOurs && observed.to.state === ObservedState.Refundable) return { do: Do.Refund }
 
-  const payout = seen.to
+  const payout = observed.to
   const stops =
-    payout.state === Shown.Pending && payout.expiresAt !== undefined
-      ? whatStopsTheFill(swap, seen.from, { ...payout, expiresAt: payout.expiresAt }, now, windows)
+    payout.state === ObservedState.Pending && payout.expiresAt !== undefined
+      ? whatStopsTheFill(swap, observed.from, { ...payout, expiresAt: payout.expiresAt }, now, windows)
       : undefined
   if (to.state === LegState.Locking) {
     // Stuck, never refused: the first send may be out.
-    if (payout.state === Shown.Pending && payout.mayResend && stops !== undefined) {
+    if (payout.state === ObservedState.Pending && payout.mayResend && stops !== undefined) {
       return stops === null ? { do: Do.Fill } : { do: Do.Stick, reason: stops }
     }
     return pastExpiry ? { do: Do.Stick, reason: FILL_NEVER_SEEN } : waiting

@@ -1,6 +1,6 @@
 import { RuleViolated } from '../../domain/shared/error.js'
 import { UnixSeconds } from '../../domain/shared/time.js'
-import { LegState, Shown, type Observation } from '../../domain/swap/leg.js'
+import { LegState, ObservedState, type Observation } from '../../domain/swap/leg.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import { HoldStatus, type HoldInvoiceNode } from '../../ports/lightning.js'
 import type { FromLeg } from '../../ports/leg.js'
@@ -25,10 +25,10 @@ export class FromLightning implements FromLeg {
   async observe(swap: Swap): Promise<Observation> {
     // Once the fill starts the hold ends by our own settle, which the settle call confirms.
     const fillStarted = swap.to.state !== LegState.Pending
-    if (fillStarted) return { state: Shown.Unknown }
+    if (fillStarted) return { state: ObservedState.Unknown }
     const { status, htlcExpiresAt } = await this.read(swap)
-    if (status !== HoldStatus.Armed) return { state: Shown.Unknown }
-    return { state: Shown.Locked, units: swap.from.amount.units, expiresAt: htlcExpiresAt ?? undefined }
+    if (status !== HoldStatus.Armed) return { state: ObservedState.Unknown }
+    return { state: ObservedState.Locked, units: swap.from.amount.units, expiresAt: htlcExpiresAt ?? undefined }
   }
 
   /** Only `armed` may be filled against. */
