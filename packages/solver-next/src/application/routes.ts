@@ -2,9 +2,6 @@ import { Duration } from '../domain/shared/time.js'
 import type { FillWindows } from '../domain/swap/next_step.js'
 import { DEPOSIT_REFUND_MARGIN, MIN_FUNDING_WINDOW } from '../domain/contract/onchain_htlc.js'
 
-/** A window refuses only with less left than itself; today's rule also refuses with exactly that much. */
-const inclusive = (window: Duration): Duration => window.plus(Duration.seconds(1))
-
 /** The client's hold invoice (`FromLightning`) against our lockup on Arkade (`ToArkade`). */
 export const RECEIVE_WINDOWS: FillWindows = {
   timeToSettle: Duration.minutes(90),
@@ -21,7 +18,8 @@ export const SEND_WINDOWS: FillWindows = {
 
 /** The client's lockup on Arkade (`FromArkade`) against our HTLC on Bitcoin (`ToOnchain`). */
 export const ONCHAIN_SEND_WINDOWS: FillWindows = {
-  timeToSettle: inclusive(MIN_FUNDING_WINDOW),
+  // One second more: today's rule also refuses with exactly the window left.
+  timeToSettle: MIN_FUNDING_WINDOW.plus(Duration.seconds(1)),
   refundMargin: DEPOSIT_REFUND_MARGIN,
   unilateralMargin: Duration.ZERO, // our Bitcoin refund needs no cosigner
 }
