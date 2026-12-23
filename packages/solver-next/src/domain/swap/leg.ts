@@ -49,7 +49,7 @@ export const LEG_MOVES: Readonly<Record<LegState, readonly LegState[]>> = {
   [Refunded]: [],
 }
 
-/** The states a rail can show a leg in. The last four are leg states; the first two are not. */
+/** The states a rail can show a leg in. */
 export const Shown = {
   Unknown: 'unknown',
   Unusable: 'unusable',
@@ -139,9 +139,9 @@ export interface LegTerms {
 
 // A payment we send is `locking` while in flight: it never waits locked, and never refunds.
 const STATES_NEVER_ENTERED: Partial<Record<ContractKind, Partial<Record<Side, readonly LegState[]>>>> = {
-  lightning: { to: [Locked, Refunding, Refunded] },
-  offer: { from: [Refunding, Refunded], to: [Refunding, Refunded] },
-  payment: { to: [Locked, Refunding, Refunded] },
+  [ContractKind.Lightning]: { [Side.To]: [Locked, Refunding, Refunded] },
+  [ContractKind.Offer]: { [Side.From]: [Refunding, Refunded], [Side.To]: [Refunding, Refunded] },
+  [ContractKind.Payment]: { [Side.To]: [Locked, Refunding, Refunded] },
 }
 
 const NO_FACTS: FactHistory = { funding: [], claim: [], refund: [] }

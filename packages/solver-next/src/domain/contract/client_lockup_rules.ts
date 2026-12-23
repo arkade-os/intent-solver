@@ -5,7 +5,6 @@ const MINUTE = 60
 
 export const LONGEST_WAIT_FOR_THE_LOCKUP = 15 * MINUTE
 
-/** The lockup must be funded by this moment, and an invoice, where there is one, must still have life left. */
 export const lockupDeadline = (
   quotedAt: number,
   invoiceExpiresAt: number | null,
@@ -52,7 +51,6 @@ const whyTooLate = (rules: LockupRules, claimable: number, now: number): string 
   return claimable > 0 ? `lockup timeout with partial ${claimable} sats` : 'lockup timeout'
 }
 
-/** Only a lockup of exactly the amount is adopted. More than the amount is refused at once: it is never paid against. */
 export const whatToDoWithTheLockup = (seen: ClientLockupSeen, rules: LockupRules, now: UnixSeconds): LockupStep => {
   const { heldSats, spendableSats } = seen
   const { amountSats, maxOutputs } = rules
@@ -63,11 +61,14 @@ export const whatToDoWithTheLockup = (seen: ClientLockupSeen, rules: LockupRules
   })
   const claimable = spendableSats.reduce((sum, sats) => sum + sats, 0)
 
-  if (claimable > amountSats) return refuse(`overfunded lockup: ${claimable} > ${amountSats} sats`)
-  if (claimable === amountSats && spendableSats.length > maxOutputs) {
+  const overfunded = claimable > amountSats
+  const inTooManyOutputs = claimable === amountSats && spendableSats.length > maxOutputs
+  const coveredOnlyByWhatAClaimCannotSpend = claimable < amountSats && heldSats >= amountSats
+  if (overfunded) return refuse(`overfunded lockup: ${claimable} > ${amountSats} sats`)
+  if (inTooManyOutputs) {
     return refuse(`lockup funded in ${spendableSats.length} outputs, over ${maxOutputs}`)
   }
-  if (claimable < amountSats && heldSats >= amountSats) {
+  if (coveredOnlyByWhatAClaimCannotSpend) {
     return refuse(`lockup funded on an asset vtxo a claim cannot spend: ${heldSats} held, ${claimable} spendable`)
   }
   const tooLate = now >= lockupDeadline(rules.quotedAt, rules.invoiceExpiresAt, rules.longestWait)

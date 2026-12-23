@@ -34,7 +34,7 @@ export const refundOpensAt = (terms: RefundTerms, fundingConfirmedAt: number | n
   return fundingConfirmedAt + terms.refundDelay + SPARE_AFTER_THE_REFUND_DELAY
 }
 
-/** The last moment a claim answering this swap could still need the deposit: our refund opens, confirms, and a late claim is answered. */
+/** The last moment a claim answering this swap could still need the deposit. */
 export const depositNeededUntil = (terms: RefundTerms): number =>
   refundOpensAsQuoted(terms) + REFUND_TIMELOCK_LAG + TIME_FOR_OUR_REFUND_TO_CONFIRM + TIME_TO_COLLECT_THE_DEPOSIT
 

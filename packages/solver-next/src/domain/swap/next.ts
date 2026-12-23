@@ -21,7 +21,6 @@ export const FillRefusal = {
   TooLittleTimeToSettle: 'settle_window_too_short',
   RefundOpensTooLate: 'refund_opens_too_late',
   RefundAloneOpensTooLate: 'refund_alone_opens_too_late',
-  /** The deposit already backs another swap. Learned last, when it is taken for this one. */
   DepositTakenElsewhere: 'deposit_taken_elsewhere',
 } as const
 
@@ -52,15 +51,14 @@ const WAIT: Step = { do: Do.Wait }
 
 export const warningOf = (seen: Observation): Warning | undefined => ('warning' in seen ? seen.warning : undefined)
 
-/** Nothing to do on this pass. What a leg warned about is passed on, ours first. */
 export const waitingOn = (seen: Seen): Step => {
   const warning = warningOf(seen.to) ?? warningOf(seen.from)
   return warning === undefined ? WAIT : { do: Do.Wait, warning }
 }
 
 /**
- * Why the `to` leg must not be filled right now. Once filled, the client can claim it until our refund opens,
- * and only then do we hold the preimage: the deposit must still be ours to settle after that.
+ * Once filled, the client can claim the `to` leg until our refund opens, and only then do we hold the preimage:
+ * the deposit must still be ours to settle after that.
  */
 export const whatStopsTheFill = (
   swap: Swap,
@@ -70,8 +68,8 @@ export const whatStopsTheFill = (
   windows: FillWindows,
 ): FillRefusal | null => {
   if (swap.quote.expiredAt(now)) return FillRefusal.QuoteExpired
-  const locked = deposit.state === Shown.Locked && (deposit.units ?? 0n) >= swap.from.amount.units
-  if (!locked || deposit.expiresAt === undefined) return FillRefusal.DepositNotLocked
+  const lockedInFull = deposit.state === Shown.Locked && (deposit.units ?? 0n) >= swap.from.amount.units
+  if (!lockedInFull || deposit.expiresAt === undefined) return FillRefusal.DepositNotLocked
   const { expiresAt } = deposit
   const { refundAloneAfter } = payout
   if (expiresAt < now + windows.timeToSettle) return FillRefusal.TooLittleTimeToSettle
@@ -89,15 +87,16 @@ export const next = (swap: Swap, seen: Seen, now: UnixSeconds, windows: FillWind
   const waiting = waitingOn(seen)
   const pastExpiry = to.expiresAt !== null && now >= to.expiresAt
 
-  // Getting paid comes first, then taking ours back, and that only while the rail shows it there to take.
-  if (swap.preimage !== null && (from.state === LegState.Locked || from.state === LegState.Claiming))
-    return { do: Do.Settle }
+  // Order matters: getting paid comes before taking ours back.
+  const depositIsOursToCollect =
+    swap.preimage !== null && (from.state === LegState.Locked || from.state === LegState.Claiming)
+  if (depositIsOursToCollect) return { do: Do.Settle }
   // Only a stored swap can say this, and nothing here can ever collect for it.
   if (to.state === LegState.Claimed && swap.awaitsPreimage) {
     return { do: Do.Stick, reason: CLAIMED_WITHOUT_PREIMAGE }
   }
-  const ours = to.state === LegState.Locked || to.state === LegState.Refunding
-  if (ours && seen.to.state === Shown.Refundable) return { do: Do.Refund }
+  const payoutStillOurs = to.state === LegState.Locked || to.state === LegState.Refunding
+  if (payoutStillOurs && seen.to.state === Shown.Refundable) return { do: Do.Refund }
 
   const payout = seen.to
   const stops =
@@ -105,7 +104,7 @@ export const next = (swap: Swap, seen: Seen, now: UnixSeconds, windows: FillWind
       ? whatStopsTheFill(swap, seen.from, { ...payout, expiresAt: payout.expiresAt }, now, windows)
       : undefined
   if (to.state === LegState.Locking) {
-    // A fill is sent twice only where its rail says that is safe. It cannot be refused: the first may be out.
+    // Stuck, never refused: the first send may be out.
     if (payout.state === Shown.Pending && payout.mayResend && stops !== undefined) {
       return stops === null ? { do: Do.Fill } : { do: Do.Stick, reason: stops }
     }

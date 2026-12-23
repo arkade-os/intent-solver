@@ -41,8 +41,7 @@ const DERIVED = {
   filled: { pairs: [[Locked, Claimed]], exposed: true, terminal: false },
   settling: { pairs: [[Claiming, Claimed]], exposed: true, terminal: false },
   settled: { pairs: [[Claimed, Claimed]], exposed: false, terminal: true },
-  // Either side is unwinding and our payout is not back yet. A `from` that fails back while
-  // `to` is still locked belongs here: the only safe move left is to refund `to`.
+  // A `from` that fails back while `to` is still locked belongs here: the only safe move left is to refund `to`.
   refunding: {
     pairs: [
       [Locked, Refunding],

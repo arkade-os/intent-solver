@@ -25,7 +25,6 @@ const hintBlocks = (blocks: HtlcBlocks): number =>
 const mostBlocksTheHtlcCouldTake = (blocks: HtlcBlocks): number =>
   blocks.finalHop + hintBlocks(blocks) + blocks.routeBudget
 
-/** The cap sent with the payment: its HTLC must be over well before the client's refund opens. */
 export const blocksThePaymentMayTake = (blocks: HtlcBlocks, refundOpensAt: number, now: number): number =>
   Math.min(
     mostBlocksTheHtlcCouldTake(blocks),

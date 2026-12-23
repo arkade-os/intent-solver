@@ -49,7 +49,11 @@ const FACT_SEEN = {
   [Shown.Refunded]: FactKind.Refund,
 } as const
 
-type OnRecord = Exclude<Observation, { readonly state: typeof Shown.Refundable }>
+type Readable = Exclude<Observation, { readonly state: typeof Shown.Unknown }>
+type OnRecord = Exclude<Readable, { readonly state: typeof Shown.Refundable }>
+
+const lockedOnRecordEvenIfRefundable = (shown: Readable): OnRecord =>
+  shown.state === Shown.Refundable ? { ...shown, state: Shown.Locked } : shown
 
 export class Swap {
   private constructor(
@@ -66,8 +70,8 @@ export class Swap {
   ) {}
 
   static quote(args: NewSwap): Swap {
-    const offer = args.from.contract === ContractKind.Offer || args.to.contract === ContractKind.Offer
-    if (offer !== (args.binding.kind === BindingKind.Atomic)) {
+    const hasAnOfferLeg = args.from.contract === ContractKind.Offer || args.to.contract === ContractKind.Offer
+    if (hasAnOfferLeg !== (args.binding.kind === BindingKind.Atomic)) {
       throw new InvalidValue(`swap ${args.id}: an offer is atomic, and nothing else is`)
     }
     if (args.quote.expiredAt(args.at)) throw new RuleViolated(`swap ${args.id}: quote expired at creation`)
@@ -122,8 +126,8 @@ export class Swap {
   /** The payer deposits elsewhere than quoted: the one our hold invoice names turned out to be our own client. */
   depositComesFrom(terms: LegTerms, at: UnixSeconds): Swap {
     if (!this.nothingMovedYet) throw this.illegal('the deposit can only change before anything has moved')
-    const offer = terms.contract === ContractKind.Offer
-    if (offer !== (this.binding.kind === BindingKind.Atomic)) {
+    const depositIsAnOffer = terms.contract === ContractKind.Offer
+    if (depositIsAnOffer !== (this.binding.kind === BindingKind.Atomic)) {
       throw this.againstRule('an offer is atomic, and nothing else is')
     }
     return this.with({ from: Leg.open(Side.From, terms, at) })
@@ -134,12 +138,11 @@ export class Swap {
     return this.move(Side.To, LegState.Locking, at, noted(FactKind.Funding, funding))
   }
 
-  /** A Lightning payment can fail for good; a signed transaction can still land. */
   get canAbortFill(): boolean {
     const { to } = this
-    return (
-      to.state === LegState.Locking && (to.contract === ContractKind.Lightning || to.fact(FactKind.Funding) === null)
-    )
+    const canFailForGood = to.contract === ContractKind.Lightning
+    const noTransactionThatCouldStillLand = to.fact(FactKind.Funding) === null
+    return to.state === LegState.Locking && (canFailForGood || noTransactionThatCouldStillLand)
   }
 
   abortFill(at: UnixSeconds): Swap {
@@ -161,34 +164,31 @@ export class Swap {
   }
 
   /**
-   * Takes in what a rail shows. A leg never goes back: a rail behind us is lagging. A rail that contradicts
-   * the record sticks the swap instead of throwing, since a throw would repeat on every pass.
+   * A leg never goes back: a rail behind us is lagging. A rail that contradicts the record sticks the swap
+   * instead of throwing, since a throw would repeat on every pass.
    */
   record(side: Side, shown: Observation, at: UnixSeconds): Swap {
     if (shown.state === Shown.Unknown) return this
-    // Whether a refund is open is for the decision. On the record the value is locked either way.
-    const seen: OnRecord = shown.state === Shown.Refundable ? { ...shown, state: Shown.Locked } : shown
-    // A fill we started and the rail is certain never left is taken back before anything else is judged.
-    const neverLeft = 'nothingWentOut' in seen && seen.nothingWentOut === true && side === Side.To && this.canAbortFill
-    const takenBack = neverLeft ? this.with({ to: this.to.moveTo(LegState.Pending, at) }) : this
-    if (seen.state === Shown.Unusable) return takenBack.endedOn(seen.reason)
-    if (neverLeft) return takenBack
+    const seen = lockedOnRecordEvenIfRefundable(shown)
+    const ourFillNeverLeft =
+      'nothingWentOut' in seen && seen.nothingWentOut === true && side === Side.To && this.canAbortFill
+    const withFillTakenBack = ourFillNeverLeft ? this.with({ to: this.to.moveTo(LegState.Pending, at) }) : this
+    if (seen.state === Shown.Unusable) return withFillTakenBack.endedOn(seen.reason)
+    if (ourFillNeverLeft) return withFillTakenBack
     const leg = this[side]
     const facts = noted(FACT_SEEN[seen.state], seen.reference)
     const expiresAt = 'expiresAt' in seen ? (seen.expiresAt ?? leg.expiresAt) : leg.expiresAt
-    // A refund begun and not yet landed still shows locked: nothing moved, but when it opens may now be known.
-    const stillThere = seen.state === Shown.Locked && leg.state === LegState.Refunding
-    if (seen.state === Shown.Pending || seen.state === leg.state || stillThere) {
+    const refundBegunNotYetLanded = seen.state === Shown.Locked && leg.state === LegState.Refunding
+    if (seen.state === Shown.Pending || seen.state === leg.state || refundBegunNotYetLanded) {
       const nothingNew = leg.knows(facts) && expiresAt === leg.expiresAt
       return nothingNew ? this : this.with({ [side]: leg.record(facts, expiresAt) })
     }
-    // A client who locked less than agreed has not paid yet: they may still top up, or take it back.
-    const short = seen.state === Shown.Locked && side === Side.From && (seen.units ?? 0n) < leg.amount.units
-    if (short) return this
-    if (
-      seen.state !== Shown.Locked &&
-      leg.state === (seen.state === Shown.Claimed ? LegState.Refunded : LegState.Claimed)
-    ) {
+    const clientMayStillTopUp =
+      seen.state === Shown.Locked && side === Side.From && (seen.units ?? 0n) < leg.amount.units
+    if (clientMayStillTopUp) return this
+    const railSaysTheOppositeEnding =
+      seen.state !== Shown.Locked && leg.state === (seen.state === Shown.Claimed ? LegState.Refunded : LegState.Claimed)
+    if (railSaysTheOppositeEnding) {
       return this.stuckOn(`${side} leg is ${leg.state}, the rail says ${seen.state}`)
     }
     if (!leg.canMoveTo(seen.state)) return this
@@ -208,7 +208,7 @@ export class Swap {
       }
     }
     const legs = { from: this.from.state, to: this.to.state, [side]: seen.state }
-    return known.with({ ...this.judged(legs), [side]: leg.moveTo(seen.state, at, facts, expiresAt) })
+    return known.with({ ...this.endWhereLegsNameNoState(legs), [side]: leg.moveTo(seen.state, at, facts, expiresAt) })
   }
 
   // `stick` throws on a swap that already ended, and what a rail shows must never throw.
@@ -250,18 +250,17 @@ export class Swap {
     return this.with({ outcome: null, outcomeReason: null })
   }
 
-  // `refused` and `lost` are final. A stuck swap may be judged again. The same outcome twice changes nothing.
   private fail(outcome: SwapOutcome, reason: string): Swap {
     const current = this.outcome
     if (current === outcome) return this
-    if (current !== null && current !== SwapOutcome.Stuck) throw this.illegal(`already ${current}`)
+    const endedForGood = current !== null && current !== SwapOutcome.Stuck
+    if (endedForGood) throw this.illegal(`already ${current}`)
     const legs = this.legsState
     if (current === null && legs !== null && SwapState.isTerminal(legs)) throw this.illegal(`already ${legs}`)
     return this.with({ outcome, outcomeReason: reason })
   }
 
-  // What a pair of legs that names no swap state means for us.
-  private judged(legs: { from: LegState; to: LegState }): Partial<SwapProps> {
+  private endWhereLegsNameNoState(legs: { from: LegState; to: LegState }): Partial<SwapProps> {
     if (this.outcome !== null || SwapState.derive(legs.from, legs.to) !== null) return {}
     const { from, to } = legs
     const end = (outcome: SwapOutcome, outcomeReason: string) => ({ outcome, outcomeReason })
@@ -296,10 +295,10 @@ export class Swap {
     if (collects && this.awaitsPreimage) {
       return this.againstRule('the from leg cannot be collected before the preimage is known')
     }
-    // A failed swap still records what the rails do; only a live one must keep its legs coherent.
     const [from, to] = side === Side.From ? [state, this.to.state] : [this.from.state, state]
-    const makesSense = this.outcome !== null || SwapState.derive(from, to) !== null
-    return makesSense ? null : this.againstRule(`legs ${from}/${to} make no sense; fail the swap`)
+    const stillLive = this.outcome === null
+    const incoherent = stillLive && SwapState.derive(from, to) === null
+    return incoherent ? this.againstRule(`legs ${from}/${to} make no sense; fail the swap`) : null
   }
 
   private with(changes: Partial<SwapProps>): Swap {
