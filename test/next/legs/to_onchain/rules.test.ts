@@ -4,6 +4,8 @@ import { FUNDING_STUCK_ALERT_SECONDS } from '@arkade-os/solver-core/core/onchain
 import * as rules from '@arkade-os/solver-next/legs/to_onchain/rules.js'
 import { LONGEST_WAIT_FOR_THE_LOCKUP } from '@arkade-os/solver-next/legs/from_arkade/rules.js'
 import { ONCHAIN_SEND_WINDOWS } from '@arkade-os/solver-next/legs/routes.js'
+import { Seconds } from '@arkade-os/solver-next/domain/shared/time.js'
+import { t } from '../../domain/support.js'
 
 const NOW = 1_800_000_000
 const DELAY = 34 * 512
@@ -48,7 +50,7 @@ describe('the rules of an onchain send against production', () => {
     expect(rules.refundOpensAt(plain, null)).toBe(NOW + today.HTLC_REFUND_MTP_MARGIN)
     const delayed = rules.refundTerms(NOW, DELAY)
     expect(rules.refundOpensAt(delayed, null)).toBeNull()
-    expect(rules.refundOpensAt(delayed, NOW + 7)).toBe(today.unifiedRefundArmsAt(NOW + 7, DELAY))
+    expect(rules.refundOpensAt(delayed, t(NOW + 7))).toBe(today.unifiedRefundArmsAt(NOW + 7, DELAY))
   })
 
   it('reads a delay of zero as no delay', () => {
@@ -59,6 +61,8 @@ describe('the rules of an onchain send against production', () => {
   it.each([undefined, NOW + 30_000])('gives a late funding the deadlines production gives it (batch: %s)', (batch) => {
     const refundLocktime = NOW + 40_000
     const { bumpBy, noReturn } = today.unifiedFillDeadlines({ refundLocktime, htlcRefundDelay: DELAY }, batch)
-    expect(rules.lateFundingDeadlines(DELAY, refundLocktime, batch ?? null)).toEqual({ confirmBy: bumpBy, noReturn })
+    expect(
+      rules.lateFundingDeadlines(Seconds.of(DELAY), t(refundLocktime), batch === undefined ? null : t(batch)),
+    ).toEqual({ confirmBy: bumpBy, noReturn })
   })
 })

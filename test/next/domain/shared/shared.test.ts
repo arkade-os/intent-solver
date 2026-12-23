@@ -5,7 +5,7 @@ import { checkBps } from '@arkade-os/solver-next/domain/shared/bps.js'
 import { Endpoint, Rail } from '@arkade-os/solver-next/domain/shared/endpoint.js'
 import { DomainError, ErrorCode, InvalidValue } from '@arkade-os/solver-next/domain/shared/error.js'
 import { RfqId, RouteId, SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
-import { UnixSeconds } from '@arkade-os/solver-next/domain/shared/time.js'
+import { Seconds, UnixSeconds } from '@arkade-os/solver-next/domain/shared/time.js'
 
 const BTC = Asset.of('BTC')
 const USDT = Asset.of('usdt')
@@ -71,6 +71,14 @@ describe('UnixSeconds', () => {
     for (const bad of [-1, 1.5, Number.NaN, Number.MAX_SAFE_INTEGER + 1]) {
       expect(() => UnixSeconds.of(bad)).toThrow(InvalidValue)
     }
+  })
+
+  it('moves by durations and picks the earliest', () => {
+    const at = UnixSeconds.of(1_000)
+    const [minute, hour] = [Seconds.of(60), Seconds.of(3_600)]
+    expect(UnixSeconds.after(at, minute, hour)).toBe(4_660)
+    expect(UnixSeconds.before(UnixSeconds.of(5_000), minute, hour)).toBe(1_340)
+    expect(UnixSeconds.earliest(UnixSeconds.of(5_000), at)).toBe(1_000)
   })
 })
 

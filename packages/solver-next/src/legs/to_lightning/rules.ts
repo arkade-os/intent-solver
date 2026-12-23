@@ -16,7 +16,7 @@ export const shortestRouteBlocks = (blocks: HtlcBlocks): number => blocks.finalH
 
 const mostBlocksTheHtlcCouldTake = (blocks: HtlcBlocks): number => shortestRouteBlocks(blocks) + blocks.routeBudget
 
-export const blocksThePaymentMayTake = (blocks: HtlcBlocks, refundOpensAt: number, now: number): number =>
+export const blocksThePaymentMayTake = (blocks: HtlcBlocks, refundOpensAt: UnixSeconds, now: UnixSeconds): number =>
   Math.min(
     mostBlocksTheHtlcCouldTake(blocks),
     Math.floor((refundOpensAt - now - SPARE_TIME_BEFORE_THE_REFUND) / SECONDS_PER_BLOCK),

@@ -19,6 +19,7 @@ import {
   tooSoonToBelieveNoRecord,
 } from '@arkade-os/solver-next/legs/to_lightning/rules.js'
 import type { HtlcBlocks } from '@arkade-os/solver-next/ports/lightning.js'
+import { Seconds } from '@arkade-os/solver-next/domain/shared/time.js'
 import { t } from '../../domain/support.js'
 
 const MINUTE = 60
@@ -106,7 +107,7 @@ describe('the Lightning send rules against production', () => {
       same(routingFeeCapSats(amountSats), maxRoutingFeeSats(amountSats), `fee cap ${i}`)
 
       const quotedAt = after(-pick([0, MINUTE, 14 * MINUTE, 15 * MINUTE, 16 * MINUTE, HOUR]))
-      const longestWait = pick([15 * MINUTE, 15 * MINUTE, 5 * MINUTE, 2 * HOUR])
+      const longestWait = Seconds.of(pick([15 * MINUTE, 15 * MINUTE, 5 * MINUTE, 2 * HOUR]))
       same(
         lockupDeadline(quotedAt, invoiceExpiresAt, longestWait),
         lockupDeadlineFor(quotedAt, invoiceExpiresAt, longestWait),
@@ -114,7 +115,7 @@ describe('the Lightning send rules against production', () => {
       )
       const rawDelay = pick([512, 1_024, 4_096, 86_400 + 512, 144, 12])
       same(
-        clientMayRefundAloneEarly(rawDelaySeconds(rawDelay), refundOpensAt, quotedAt),
+        clientMayRefundAloneEarly(Seconds.of(rawDelaySeconds(rawDelay)), refundOpensAt, quotedAt),
         !refundWithoutReceiverDelayCovers(rawDelay, refundOpensAt, quotedAt),
         `refund alone ${i}`,
       )

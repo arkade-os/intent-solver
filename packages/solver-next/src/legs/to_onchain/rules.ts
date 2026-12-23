@@ -1,4 +1,4 @@
-import { Seconds } from '../../domain/shared/time.js'
+import { Seconds, UnixSeconds } from '../../domain/shared/time.js'
 import { SECONDS_PER_BLOCK } from '../shared/timing.js'
 
 const MINUTE = 60
@@ -23,55 +23,62 @@ export const RefundKind = {
 } as const
 
 export type RefundTerms =
-  | { readonly kind: typeof RefundKind.Fixed; readonly refundNotBefore: number }
-  | { readonly kind: typeof RefundKind.Delayed; readonly refundNotBefore: number; readonly refundDelay: number }
+  | { readonly kind: typeof RefundKind.Fixed; readonly refundNotBefore: UnixSeconds }
+  | { readonly kind: typeof RefundKind.Delayed; readonly refundNotBefore: UnixSeconds; readonly refundDelay: Seconds }
 
-// A delay of zero waits for nothing, so it is the fixed kind.
-export const refundTerms = (refundNotBefore: number, refundDelay: number | null): RefundTerms =>
-  refundDelay ? { kind: RefundKind.Delayed, refundNotBefore, refundDelay } : { kind: RefundKind.Fixed, refundNotBefore }
+// A delay of zero waits for nothing, so it is the fixed kind. A row's or a port's numbers enter here as they are.
+export const refundTerms = (notBefore: number, delay: number | null): RefundTerms => {
+  const refundNotBefore = notBefore as UnixSeconds
+  return delay
+    ? { kind: RefundKind.Delayed, refundNotBefore, refundDelay: delay as Seconds }
+    : { kind: RefundKind.Fixed, refundNotBefore }
+}
 
-/** How long before `refundNotBefore` a funding must go out for the client to see it confirmed and still claim. */
-export const timeTheClaimNeeds = (confirmations: number): number =>
-  confirmations * SECONDS_PER_BLOCK + TIME_THE_CLIENT_NEEDS_TO_CLAIM
+export const timeTheClaimNeeds = (confirmations: number): Seconds =>
+  (confirmations * SECONDS_PER_BLOCK + TIME_THE_CLIENT_NEEDS_TO_CLAIM) as Seconds
 
-/** When our refund opens for a funding that confirmed in time. The quote was sized on it. */
-export const refundOpensAsQuoted = (terms: RefundTerms): number => {
+export const refundOpensAsQuoted = (terms: RefundTerms): UnixSeconds => {
   switch (terms.kind) {
     case RefundKind.Fixed:
       return terms.refundNotBefore
     case RefundKind.Delayed:
-      return terms.refundNotBefore + terms.refundDelay
+      return UnixSeconds.after(terms.refundNotBefore, terms.refundDelay)
   }
 }
 
-/** When our refund can be sent. Null where it counts from a confirmation nobody has seen yet. */
-export const refundOpensAt = (terms: RefundTerms, fundingConfirmedAt: number | null): number | null => {
+export const refundOpensAt = (terms: RefundTerms, fundingConfirmedAt: UnixSeconds | null): UnixSeconds | null => {
   switch (terms.kind) {
     case RefundKind.Fixed:
-      return terms.refundNotBefore + REFUND_TIMELOCK_LAG
+      return UnixSeconds.after(terms.refundNotBefore, REFUND_TIMELOCK_LAG)
     case RefundKind.Delayed:
       if (fundingConfirmedAt === null) return null
-      return fundingConfirmedAt + terms.refundDelay + SPARE_AFTER_THE_REFUND_DELAY
+      return UnixSeconds.after(fundingConfirmedAt, terms.refundDelay, SPARE_AFTER_THE_REFUND_DELAY)
   }
 }
 
 /** The last moment a claim answering this swap could still need the deposit. */
-export const depositNeededUntil = (terms: RefundTerms): number =>
-  refundOpensAsQuoted(terms) + REFUND_TIMELOCK_LAG + TIME_FOR_OUR_REFUND_TO_CONFIRM + TIME_TO_COLLECT_THE_DEPOSIT
+export const depositNeededUntil = (terms: RefundTerms): UnixSeconds =>
+  UnixSeconds.after(
+    refundOpensAsQuoted(terms),
+    REFUND_TIMELOCK_LAG,
+    TIME_FOR_OUR_REFUND_TO_CONFIRM,
+    TIME_TO_COLLECT_THE_DEPOSIT,
+  )
 
 /**
  * For a funding still unconfirmed. `confirmBy`: the last confirmation that leaves our refund room to confirm
  * before the deposit must be collected. `noReturn`: past it our refund opens only after the client's does.
  */
 export const lateFundingDeadlines = (
-  refundDelay: number,
-  depositRefundOpensAt: number,
-  depositBatchExpiresAt: number | null,
-): { confirmBy: number; noReturn: number } => ({
-  confirmBy:
-    Math.min(depositRefundOpensAt, depositBatchExpiresAt ?? depositRefundOpensAt) -
-    TIME_TO_COLLECT_THE_DEPOSIT -
-    refundDelay -
+  refundDelay: Seconds,
+  depositRefundOpensAt: UnixSeconds,
+  depositBatchExpiresAt: UnixSeconds | null,
+): { confirmBy: UnixSeconds; noReturn: UnixSeconds } => ({
+  confirmBy: UnixSeconds.before(
+    UnixSeconds.earliest(depositRefundOpensAt, depositBatchExpiresAt ?? depositRefundOpensAt),
+    TIME_TO_COLLECT_THE_DEPOSIT,
+    refundDelay,
     LEAST_TIME_FOR_OUR_REFUND_TO_CONFIRM,
-  noReturn: depositRefundOpensAt - refundDelay,
+  ),
+  noReturn: UnixSeconds.before(depositRefundOpensAt, refundDelay),
 })

@@ -137,7 +137,10 @@ export const swapFromOnchainSendRow = (row: OnchainSendSwapRecord): Swap => {
   const startedAt = to === LegState.Locking ? time(row.fundStartedAt) : null
   const fundedAndOurs = to === LegState.Locked || to === LegState.Refunding
   const refundOpens = fundedAndOurs
-    ? refundOpensAt(refundTerms(row.htlcLocktime, row.htlcRefundDelay ?? null), row.fundingConfirmedAt ?? null)
+    ? refundOpensAt(
+        refundTerms(row.htlcLocktime, row.htlcRefundDelay ?? null),
+        (row.fundingConfirmedAt ?? null) as UnixSeconds | null,
+      )
     : null
   return Swap.restore(
     {

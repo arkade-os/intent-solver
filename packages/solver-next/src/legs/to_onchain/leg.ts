@@ -22,7 +22,6 @@ import {
   refundOpensAt,
   refundTerms,
   timeTheClaimNeeds,
-  type RefundTerms,
 } from './rules.js'
 
 export const HtlcUnusable = {
@@ -48,7 +47,14 @@ const unusable = (reason: string, figures: Figures = {}): Observation => ({
 const fundingReference = (funding: NonNullable<PayoutHtlc['funding']>): Reference =>
   Reference.of(funding.vout === null ? funding.txid : `${funding.txid}:${funding.vout}`)
 
-const termsOf = (htlc: PayoutHtlc): RefundTerms => refundTerms(htlc.refundNotBefore, htlc.refundDelay)
+// The port's numbers become times as they are. What the leg hands on is checked where it leaves.
+const timesOf = (htlc: PayoutHtlc) => ({
+  terms: refundTerms(htlc.refundNotBefore, htlc.refundDelay),
+  fundingConfirmedAt: htlc.fundingConfirmedAt as UnixSeconds | null,
+  depositRefundOpensAt: htlc.depositRefundOpensAt as UnixSeconds,
+  depositBatchExpiresAt: htlc.depositBatchExpiresAt as UnixSeconds | null,
+})
+type HtlcTimes = ReturnType<typeof timesOf>
 
 const revealed = (swap: Swap, spend: HtlcSpend): Preimage | null => {
   if (spend.preimage?.length !== 32) return null
@@ -79,7 +85,7 @@ export class ToOnchain implements LegReader {
   }
 
   async depositNeededUntil(swap: Swap): Promise<UnixSeconds> {
-    return UnixSeconds.of(depositNeededUntil(termsOf(await this.htlcs.htlc(swap.id))))
+    return UnixSeconds.of(depositNeededUntil(timesOf(await this.htlcs.htlc(swap.id)).terms))
   }
 
   private unfunded(htlc: PayoutHtlc, now: UnixSeconds): Observation {
@@ -95,7 +101,7 @@ export class ToOnchain implements LegReader {
         depositRefundOpensAt,
       })
     }
-    return { state: ObservedState.Pending, refundOpensAt: UnixSeconds.of(refundOpensAsQuoted(termsOf(htlc))) }
+    return { state: ObservedState.Pending, refundOpensAt: UnixSeconds.of(refundOpensAsQuoted(timesOf(htlc).terms)) }
   }
 
   private async funding(htlc: PayoutHtlc, now: UnixSeconds): Promise<Observation> {
@@ -132,11 +138,12 @@ export class ToOnchain implements LegReader {
   }
 
   private async unclaimed(swap: Swap, htlc: PayoutHtlc, now: UnixSeconds): Promise<Observation> {
-    const terms = termsOf(htlc)
-    const known = refundOpensAt(terms, htlc.fundingConfirmedAt)
+    const times = timesOf(htlc)
+    const { terms } = times
+    const known = refundOpensAt(terms, times.fundingConfirmedAt)
     if (known !== null && now >= known) return { state: ObservedState.Refundable, refundOpensAt: UnixSeconds.of(known) }
     const state = ObservedState.Locked
-    const stuck = fundingStuck(htlc, terms, now)
+    const stuck = fundingStuck(htlc, times, now)
     if (known !== null && (terms.kind === RefundKind.Delayed || stuck === null))
       return { state, refundOpensAt: UnixSeconds.of(known) }
 
@@ -153,8 +160,9 @@ const referenceTo = (txid: string | null): { reference?: Reference } =>
 const warned = (warning: Warning | null): { warning?: Warning } => (warning === null ? {} : { warning })
 
 // A funding nothing confirmed blocks every later spend, and only a person can raise its fee.
-const fundingStuck = (htlc: PayoutHtlc, terms: RefundTerms, now: UnixSeconds): Warning | null => {
-  const { funding, fundingStartedAt, depositRefundOpensAt, depositBatchExpiresAt } = htlc
+const fundingStuck = (htlc: PayoutHtlc, times: HtlcTimes, now: UnixSeconds): Warning | null => {
+  const { funding, fundingStartedAt } = htlc
+  const { terms, depositRefundOpensAt, depositBatchExpiresAt } = times
   if (funding === null || fundingStartedAt === null) return null
   const unconfirmedFor = now - fundingStartedAt
   if (unconfirmedFor < FUNDING_UNCONFIRMED_TOO_LONG) return null

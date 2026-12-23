@@ -1,4 +1,4 @@
-import { Seconds, type UnixSeconds } from '../../domain/shared/time.js'
+import { Seconds, UnixSeconds } from '../../domain/shared/time.js'
 import { SHORTEST_INVOICE_LIFE_LEFT } from '../shared/timing.js'
 
 const MINUTE = 60
@@ -6,13 +6,14 @@ const MINUTE = 60
 export const LONGEST_WAIT_FOR_THE_LOCKUP = Seconds.of(15 * MINUTE)
 
 export const lockupDeadline = (
-  quotedAt: number,
-  invoiceExpiresAt: number | null,
-  longestWait: number = LONGEST_WAIT_FOR_THE_LOCKUP,
-): number =>
-  invoiceExpiresAt === null
-    ? quotedAt + longestWait
-    : Math.min(quotedAt + longestWait, invoiceExpiresAt - SHORTEST_INVOICE_LIFE_LEFT)
+  quotedAt: UnixSeconds,
+  invoiceExpiresAt: UnixSeconds | null,
+  longestWait: Seconds = LONGEST_WAIT_FOR_THE_LOCKUP,
+): UnixSeconds => {
+  const waitedOut = UnixSeconds.after(quotedAt, longestWait)
+  if (invoiceExpiresAt === null) return waitedOut
+  return UnixSeconds.earliest(waitedOut, UnixSeconds.before(invoiceExpiresAt, SHORTEST_INVOICE_LIFE_LEFT))
+}
 
 export interface ClientLockupSeen {
   /** Everything at the lockup address, spendable by a claim or not. */
@@ -26,7 +27,7 @@ export interface LockupRules {
   readonly quotedAt: UnixSeconds
   /** Null where the quote has no invoice to outlive. */
   readonly invoiceExpiresAt: UnixSeconds | null
-  readonly longestWait: number
+  readonly longestWait: Seconds
 }
 
 export const LockupStepKind = {
@@ -44,7 +45,7 @@ export type LockupStep =
 export const LOCKUP_ARRIVED_LATE = 'lockup arrived after the funding deadline'
 
 // The words are what clients and logs already see.
-const whyTooLate = (rules: LockupRules, claimable: number, now: number): string => {
+const whyTooLate = (rules: LockupRules, claimable: number, now: UnixSeconds): string => {
   if (rules.invoiceExpiresAt !== null && now >= rules.invoiceExpiresAt)
     return 'invoice expired before funding completed'
   if (claimable >= rules.amountSats) return LOCKUP_ARRIVED_LATE
@@ -78,7 +79,7 @@ export const whatToDoWithTheLockup = (seen: ClientLockupSeen, rules: LockupRules
 
 /** True is the problem: with the Arkade server gone, the client could refund before the refund we quoted. */
 export const clientMayRefundAloneEarly = (
-  secondsToRefundAlone: number,
-  refundOpensAt: number,
-  quotedAt: number,
+  secondsToRefundAlone: Seconds,
+  refundOpensAt: UnixSeconds,
+  quotedAt: UnixSeconds,
 ): boolean => secondsToRefundAlone < refundOpensAt - quotedAt

@@ -1,5 +1,5 @@
 import { RuleViolated } from '../../domain/shared/error.js'
-import { UnixSeconds } from '../../domain/shared/time.js'
+import { UnixSeconds, type Seconds } from '../../domain/shared/time.js'
 import type { ValueOf } from '../../domain/shared/brand.js'
 import { LegState, ObservedState, type Observation } from '../../domain/swap/leg.js'
 import { LockupStepKind, clientMayRefundAloneEarly, whatToDoWithTheLockup, type ClientLockupSeen } from './rules.js'
@@ -78,8 +78,10 @@ export class FromArkade implements LegReader {
     const unusable = (reason: string): Observation => ({ state: ObservedState.Unusable, reason })
     if (!this.arkade.claimKeyStillOurs(contract)) return unusable(SEND_KEY_ROTATED)
     const refundOpensAt = UnixSeconds.of(await this.arkade.refundOpensAt(contract))
-    const quotedRefund = contract.quotedRefundOpensAt ?? refundOpensAt
-    if (clientMayRefundAloneEarly(this.arkade.secondsToRefundAlone(contract), quotedRefund, contract.quotedAt)) {
+    // The port's numbers become times as they are.
+    const quotedRefund = (contract.quotedRefundOpensAt ?? refundOpensAt) as UnixSeconds
+    const aloneAfter = this.arkade.secondsToRefundAlone(contract) as Seconds
+    if (clientMayRefundAloneEarly(aloneAfter, quotedRefund, contract.quotedAt as UnixSeconds)) {
       return unusable(SEND_REFUND_ALONE_TOO_EARLY)
     }
     const locked = contract.lockedSats ?? 0
@@ -103,7 +105,7 @@ export class FromArkade implements LegReader {
         maxOutputs: this.settings.maxLockupOutputs,
         quotedAt: UnixSeconds.of(contract.quotedAt),
         invoiceExpiresAt: validUntil,
-        longestWait: this.settings.longestWaitForTheLockup,
+        longestWait: this.settings.longestWaitForTheLockup as Seconds,
       },
       now,
     )
