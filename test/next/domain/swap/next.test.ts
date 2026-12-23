@@ -140,7 +140,6 @@ describe('the next step of a swap, whatever its rails', () => {
     expect(step(filling, 1_300)).toEqual({ do: 'wait' })
     const again = { to: { ...ourRefund(), mayResend: true } }
     expect(step(filling, 1_300, again)).toEqual({ do: 'fill' })
-    // The first one may be out, so a fill that no longer fits is left to a person.
     expect(step(funded(REFUND_OPENS_AT + 99).startFill(t(1_200)), 1_300, again)).toEqual({
       do: 'stick',
       reason: 'refund_opens_too_late',

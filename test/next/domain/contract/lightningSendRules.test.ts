@@ -43,9 +43,11 @@ const rules = (override: Partial<LockupRules> = {}): LockupRules => ({
   ...override,
 })
 
+const wholeLockup = () => ({ heldSats: 10_000, spendableSats: [10_000] })
+
 describe('the client lockup of a Lightning send', () => {
   it('is adopted when exactly the amount is spendable, and waited for while less is', () => {
-    expect(whatToDoWithTheLockup({ heldSats: 10_000, spendableSats: [10_000] }, rules(), NOW)).toEqual({ do: 'adopt' })
+    expect(whatToDoWithTheLockup(wholeLockup(), rules(), NOW)).toEqual({ do: 'adopt' })
     expect(whatToDoWithTheLockup({ heldSats: 4_000, spendableSats: [4_000] }, rules(), NOW)).toEqual({ do: 'wait' })
     expect(whatToDoWithTheLockup({ heldSats: 0, spendableSats: [] }, rules(), NOW)).toEqual({ do: 'wait' })
   })
@@ -68,7 +70,7 @@ describe('the client lockup of a Lightning send', () => {
 
   it('waits the longest wait and no less for a quote with no invoice to outlive', () => {
     const open = rules({ invoiceExpiresAt: null, quotedAt: after(-15 * MINUTE + 1) })
-    const whole = { heldSats: 10_000, spendableSats: [10_000] }
+    const whole = wholeLockup()
     expect(whatToDoWithTheLockup(whole, open, NOW)).toEqual({ do: 'adopt' })
     expect(whatToDoWithTheLockup(whole, { ...open, quotedAt: after(-15 * MINUTE) }, NOW)).toMatchObject({
       reason: 'lockup arrived after the funding deadline',
@@ -86,11 +88,11 @@ describe('the client lockup of a Lightning send', () => {
       reason: 'lockup timeout with partial 4000 sats',
       heldSats: 4_000,
     })
-    expect(whatToDoWithTheLockup({ heldSats: 10_000, spendableSats: [10_000] }, late, NOW)).toMatchObject({
+    expect(whatToDoWithTheLockup(wholeLockup(), late, NOW)).toMatchObject({
       reason: 'lockup arrived after the funding deadline',
     })
     const expired = rules({ invoiceExpiresAt: NOW })
-    expect(whatToDoWithTheLockup({ heldSats: 10_000, spendableSats: [10_000] }, expired, NOW)).toMatchObject({
+    expect(whatToDoWithTheLockup(wholeLockup(), expired, NOW)).toMatchObject({
       reason: 'invoice expired before funding completed',
     })
   })

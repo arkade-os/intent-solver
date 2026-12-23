@@ -34,7 +34,6 @@ const filling = (hashlock: Hashlock = HASH): Swap =>
     .startFill(t(1_002))
 const sent = (): Swap => filling().record('to', { state: 'pending', reference: ref('pay-1') }, t(1_002))
 
-/** A node that answers what it is told to and remembers what it was asked. */
 const nodeSaying = (answers: { payment?: Partial<PaymentResult> | Error; htlc?: SendHtlcState | null | Error }) => {
   const asked: string[] = []
   const orders: PayInvoiceParams[] = []

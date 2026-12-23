@@ -27,7 +27,6 @@ const filling = (): Swap =>
 const toLocked = (): Swap => filling().record('to', { state: 'locked', reference: ref('lockup:0') }, t(1_003))
 const filled = (): Swap => toLocked().record('to', { state: 'claimed', preimage: SECRET }, t(1_004))
 
-/** A node that answers what it is told to and remembers what it was asked to close. */
 const nodeSaying = (answer: HoldState | Error, cancel?: () => Promise<void>) => {
   const closed: string[] = []
   const node: HoldInvoiceNode = {

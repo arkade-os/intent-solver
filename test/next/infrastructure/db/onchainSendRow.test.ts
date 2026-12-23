@@ -104,7 +104,6 @@ describe('an onchain send row read as a swap', () => {
 
   it('keeps the preimage only on a row that says the HTLC was claimed', () => {
     expect(swapFromOnchainSendRow(row({ state: 'claiming', ...CLAIMED })).preimage).toBe(SECRET)
-    // Unlike a Lightning send: the secret is the client's, so holding it does not show they were paid.
     const typedIn = swapFromOnchainSendRow(row({ state: 'funded', ...LOCKED, preimage: SECRET }))
     expect([typedIn.preimage, typedIn.to.state]).toEqual([null, 'pending'])
     const wrong = swapFromOnchainSendRow(row({ state: 'claiming', ...FUNDED, preimage: 'ab'.repeat(32) }))
