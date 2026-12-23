@@ -356,3 +356,28 @@ describe('any sequence of steps', () => {
     ])
   })
 })
+
+describe('a payer who is our own client', () => {
+  const overLightning = (): Swap => quoted({ from: leg('lightning'), to: leg('vhtlc') })
+  const onArkade = leg('vhtlc')
+
+  it('deposits on Arkade instead, and the swap is then one of two Arkade legs on the same hash', () => {
+    const swap = overLightning().depositComesFrom(onArkade, t(2))
+    expect([swap.from.contract, swap.to.contract, swap.hashlock]).toEqual(['vhtlc', 'vhtlc', HASH])
+    expect(swap.state).toBe('quoted')
+    const settled = run(swap, funded, filling, seen('to', { state: 'locked' }, 4), filled, (s) => s.startSettle(t(5)))
+    expect(settled.record('from', { state: 'claimed' }, t(6)).state).toBe('settled')
+  })
+
+  it.each([
+    ['the deposit is there', funded],
+    ['our fill has started', (s: Swap) => run(s, funded, filling)],
+    ['the swap has ended', seen('from', { state: 'unusable', reason: 'why' }, 2)],
+  ])('cannot change the deposit once %s', (_, step) => {
+    expect(() => step(overLightning()).depositComesFrom(onArkade, t(9))).toThrow(IllegalTransition)
+  })
+
+  it('cannot turn a hashlocked swap into an offer', () => {
+    expect(() => overLightning().depositComesFrom(leg('offer'), t(2))).toThrow(RuleViolated)
+  })
+})

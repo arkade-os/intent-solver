@@ -114,6 +114,21 @@ export class Swap {
     return SwapState.isExposed(this.state)
   }
 
+  get nothingMovedYet(): boolean {
+    const untouched = (leg: Leg): boolean => leg.state === LegState.Pending && leg.fact(FactKind.Funding) === null
+    return this.outcome === null && untouched(this.from) && untouched(this.to)
+  }
+
+  /** The payer deposits elsewhere than quoted: the one our hold invoice names turned out to be our own client. */
+  depositComesFrom(terms: LegTerms, at: UnixSeconds): Swap {
+    if (!this.nothingMovedYet) throw this.illegal('the deposit can only change before anything has moved')
+    const offer = terms.contract === ContractKind.Offer
+    if (offer !== (this.binding.kind === BindingKind.Atomic)) {
+      throw this.againstRule('an offer is atomic, and nothing else is')
+    }
+    return this.with({ from: Leg.open(Side.From, terms, at) })
+  }
+
   /** Call this before sending on the rail, so a crash in between still leaves the payout on record. */
   startFill(at: UnixSeconds, funding?: Reference): Swap {
     return this.move(Side.To, LegState.Locking, at, noted(FactKind.Funding, funding))
