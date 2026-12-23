@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { ToPayment } from '@arkade-os/solver-next/legs/to_payment/leg.js'
+import { ToPayment } from '@arkade-os/solver-next/infrastructure/legs/to_payment.js'
 import { swapFromAssetRfqRow } from '@arkade-os/solver-next/infrastructure/db/asset_rfq_row.js'
 import type { FillPhase, Offer } from '@arkade-os/solver-next/ports/arkade.js'
 import { t } from '../../domain/support.js'

@@ -17,7 +17,7 @@ import type { OnchainSendSwapRow } from '@arkade-os/solver-corridors/db/onchainS
 import { providerKeyCurrent } from '@arkade-os/solver-corridors/legs/arkadeLockup.js'
 import type { OnchainSendReadsSeen } from '@arkade-os/solver-corridors/send/onchainReadsSeen.js'
 import { decide } from '@arkade-os/solver-next/application/decide.js'
-import { ONCHAIN_SEND_WINDOWS } from '@arkade-os/solver-next/legs/routes.js'
+import { ONCHAIN_SEND_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
 import { UnixSeconds } from '@arkade-os/solver-next/domain/shared/time.js'
 import {
   OnchainSendRowState,
@@ -34,8 +34,12 @@ import {
   onchainSendStep,
   type OnchainSendStep,
 } from '@arkade-os/solver-next/infrastructure/db/onchain_send_step.js'
-import { Cover, FromArkade, SEND_REFUND_ALONE_TOO_EARLY } from '@arkade-os/solver-next/legs/from_arkade/leg.js'
-import { ToOnchain } from '@arkade-os/solver-next/legs/to_onchain/leg.js'
+import {
+  Cover,
+  FromArkade,
+  SEND_REFUND_ALONE_TOO_EARLY,
+} from '@arkade-os/solver-next/infrastructure/legs/from_arkade.js'
+import { ToOnchain } from '@arkade-os/solver-next/infrastructure/legs/to_onchain.js'
 import type { ClientLockupContract, FundedOutput } from '@arkade-os/solver-next/ports/arkade.js'
 import type { HtlcSpend, PayoutHtlc } from '@arkade-os/solver-next/ports/onchain.js'
 import { shadowReport } from './shadowReport.js'

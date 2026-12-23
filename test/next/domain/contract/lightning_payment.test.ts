@@ -12,15 +12,15 @@ import {
   clientMayRefundAloneEarly,
   lockupDeadline,
   whatToDoWithTheLockup,
-} from '@arkade-os/solver-next/legs/from_arkade/rules.js'
+} from '@arkade-os/solver-next/domain/contract/arkade_lockup.js'
 import {
   blocksThePaymentMayTake,
   routingFeeCapSats,
   tooSoonToBelieveNoRecord,
-} from '@arkade-os/solver-next/legs/to_lightning/rules.js'
-import type { HtlcBlocks } from '@arkade-os/solver-next/ports/lightning.js'
+} from '@arkade-os/solver-next/domain/contract/lightning_payment.js'
+import type { HtlcBlocks } from '@arkade-os/solver-next/domain/contract/lightning_payment.js'
 import { Seconds } from '@arkade-os/solver-next/domain/shared/time.js'
-import { t } from '../../domain/support.js'
+import { t } from '../support.js'
 
 const MINUTE = 60
 const HOUR = 60 * MINUTE

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { whatToDoWithTheLockup, type LockupRules } from '@arkade-os/solver-next/legs/from_arkade/rules.js'
+import { whatToDoWithTheLockup, type LockupRules } from '@arkade-os/solver-next/domain/contract/arkade_lockup.js'
 import { Seconds } from '@arkade-os/solver-next/domain/shared/time.js'
-import { t } from '../../domain/support.js'
+import { t } from '../support.js'
 
 const MINUTE = 60
 const NOW = t(1_800_000_000)

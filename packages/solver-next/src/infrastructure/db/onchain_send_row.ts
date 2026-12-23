@@ -1,4 +1,4 @@
-import { refundOpensAt, refundTerms } from '../../legs/to_onchain/rules.js'
+import { refundOpensAt, refundTerms } from '../../domain/contract/onchain_htlc.js'
 import type { ValueOf } from '../../domain/shared/brand.js'
 import { Rail } from '../../domain/shared/endpoint.js'
 import { Amount } from '../../domain/shared/amount.js'

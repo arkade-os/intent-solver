@@ -1,6 +1,5 @@
-import { Seconds, type UnixSeconds } from '../../domain/shared/time.js'
-import type { HtlcBlocks } from '../../ports/lightning.js'
-import { SECONDS_PER_BLOCK } from '../shared/timing.js'
+import { Seconds, type UnixSeconds } from '../shared/time.js'
+import { SECONDS_PER_BLOCK } from './timing.js'
 
 const MINUTE = 60
 const HOUR = 60 * MINUTE
@@ -8,6 +7,16 @@ const HOUR = 60 * MINUTE
 export const SPARE_TIME_BEFORE_THE_REFUND = Seconds.of(2 * HOUR)
 export const SMALLEST_ROUTING_FEE_CAP_SATS = 25
 export const SECONDS_A_NEW_PAYMENT_MAY_BE_MISSING = Seconds.of(60)
+
+/** How many blocks the payment's HTLC can take, as the invoice asks and the node allows. */
+export interface HtlcBlocks {
+  readonly finalHop: number
+  readonly worstRouteHint: number
+  readonly bestRouteHint: number
+  readonly routeBudget: number
+  /** A node that cannot cap the route is judged by the worst hint, and by the whole budget. */
+  readonly nodeCapsTheRoute: boolean
+}
 
 const hintBlocks = (blocks: HtlcBlocks): number =>
   blocks.nodeCapsTheRoute ? blocks.bestRouteHint : blocks.worstRouteHint

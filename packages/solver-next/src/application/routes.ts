@@ -1,6 +1,6 @@
 import { Seconds } from '../domain/shared/time.js'
 import type { FillWindows } from '../domain/swap/next_step.js'
-import { DEPOSIT_OUTLASTS_OUR_REFUND_BY, SHORTEST_TIME_LEFT_TO_FUND } from './to_onchain/rules.js'
+import { DEPOSIT_OUTLASTS_OUR_REFUND_BY, SHORTEST_TIME_LEFT_TO_FUND } from '../domain/contract/onchain_htlc.js'
 
 const MINUTE = 60
 

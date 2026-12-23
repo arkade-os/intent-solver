@@ -2,7 +2,12 @@ import { RuleViolated } from '../../domain/shared/error.js'
 import { UnixSeconds, type Seconds } from '../../domain/shared/time.js'
 import type { ValueOf } from '../../domain/shared/brand.js'
 import { LegState, ObservedState, type Observation } from '../../domain/swap/leg.js'
-import { LockupStepKind, clientMayRefundAloneEarly, whatToDoWithTheLockup, type ClientLockupSeen } from './rules.js'
+import {
+  LockupStepKind,
+  clientMayRefundAloneEarly,
+  whatToDoWithTheLockup,
+  type ClientLockupSeen,
+} from '../../domain/contract/arkade_lockup.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import type {
   ClientLockupContract,

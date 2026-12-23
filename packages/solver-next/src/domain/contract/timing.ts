@@ -1,4 +1,4 @@
-import { Seconds } from '../../domain/shared/time.js'
+import { Seconds } from '../shared/time.js'
 
 const MINUTE = 60
 

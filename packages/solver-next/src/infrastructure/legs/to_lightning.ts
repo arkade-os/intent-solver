@@ -3,8 +3,13 @@ import { RuleViolated } from '../../domain/shared/error.js'
 import type { Seconds, UnixSeconds } from '../../domain/shared/time.js'
 import { Preimage } from '../../domain/swap/hashlock.js'
 import { FactKind, LegState, Reference, ObservedState, type Observation } from '../../domain/swap/leg.js'
-import { SECONDS_PER_BLOCK, SHORTEST_INVOICE_LIFE_LEFT } from '../shared/timing.js'
-import { blocksThePaymentMayTake, routingFeeCapSats, shortestRouteBlocks, tooSoonToBelieveNoRecord } from './rules.js'
+import { SECONDS_PER_BLOCK, SHORTEST_INVOICE_LIFE_LEFT } from '../../domain/contract/timing.js'
+import {
+  blocksThePaymentMayTake,
+  routingFeeCapSats,
+  shortestRouteBlocks,
+  tooSoonToBelieveNoRecord,
+} from '../../domain/contract/lightning_payment.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import {
   HoldStatus,

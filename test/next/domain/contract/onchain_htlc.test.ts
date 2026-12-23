@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import * as today from '@arkade-os/solver-core/core/onchainSend.js'
 import { FUNDING_STUCK_ALERT_SECONDS } from '@arkade-os/solver-core/core/onchainSendPlan.js'
-import * as rules from '@arkade-os/solver-next/legs/to_onchain/rules.js'
-import { LONGEST_WAIT_FOR_THE_LOCKUP } from '@arkade-os/solver-next/legs/from_arkade/rules.js'
-import { ONCHAIN_SEND_WINDOWS } from '@arkade-os/solver-next/legs/routes.js'
+import * as rules from '@arkade-os/solver-next/domain/contract/onchain_htlc.js'
+import { LONGEST_WAIT_FOR_THE_LOCKUP } from '@arkade-os/solver-next/domain/contract/arkade_lockup.js'
+import { ONCHAIN_SEND_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
 import { Seconds } from '@arkade-os/solver-next/domain/shared/time.js'
-import { t } from '../../domain/support.js'
+import { t } from '../support.js'
 
 const NOW = 1_800_000_000
 const DELAY = 34 * 512

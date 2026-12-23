@@ -1,5 +1,5 @@
-import { Seconds, UnixSeconds } from '../../domain/shared/time.js'
-import { SECONDS_PER_BLOCK } from '../shared/timing.js'
+import { Seconds, UnixSeconds } from '../shared/time.js'
+import { SECONDS_PER_BLOCK } from './timing.js'
 
 const MINUTE = 60
 const HOUR = 60 * MINUTE

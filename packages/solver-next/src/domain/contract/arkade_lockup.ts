@@ -1,5 +1,5 @@
-import { Seconds, UnixSeconds } from '../../domain/shared/time.js'
-import { SHORTEST_INVOICE_LIFE_LEFT } from '../shared/timing.js'
+import { Seconds, UnixSeconds } from '../shared/time.js'
+import { SHORTEST_INVOICE_LIFE_LEFT } from './timing.js'
 
 const MINUTE = 60
 

@@ -1,3 +1,4 @@
+import type { HtlcBlocks } from '../domain/contract/lightning_payment.js'
 import type { ValueOf } from '../domain/shared/brand.js'
 import type { Swap } from '../domain/swap/swap.js'
 
@@ -82,16 +83,6 @@ export interface PayingNode {
   walletFingerprint?(): Promise<string>
   /** The invoice on this hash when this node issued it, else null. A node that cannot say leaves the method out. */
   getOwnInvoiceState?(paymentHash: string): Promise<HoldState | null>
-}
-
-/** How many blocks the payment's HTLC can take, as the invoice asks and the node allows. */
-export interface HtlcBlocks {
-  readonly finalHop: number
-  readonly worstRouteHint: number
-  readonly bestRouteHint: number
-  readonly routeBudget: number
-  /** A node that cannot cap the route is judged by the worst hint, and by the whole budget. */
-  readonly nodeCapsTheRoute: boolean
 }
 
 export interface InvoiceToPay {

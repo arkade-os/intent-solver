@@ -22,7 +22,7 @@ import {
   refundOpensAt,
   refundTerms,
   timeTheClaimNeeds,
-} from './rules.js'
+} from '../../domain/contract/onchain_htlc.js'
 
 export const HtlcUnusable = {
   ClaimWindowTooShort: 'claim_window_too_short',

@@ -7,7 +7,7 @@ import {
   SEND_LOCKUP_INSUFFICIENT,
   SEND_REFUND_ALONE_TOO_EARLY,
   type ClientLockupSettings,
-} from '@arkade-os/solver-next/legs/from_arkade/leg.js'
+} from '@arkade-os/solver-next/infrastructure/legs/from_arkade.js'
 import { Quote } from '@arkade-os/solver-next/domain/swap/quote.js'
 import type { ClientLockupContract, ClientLockupOutput, ClientLockups } from '@arkade-os/solver-next/ports/arkade.js'
 import { btc, quoted, SECRET, t } from '../../domain/support.js'
