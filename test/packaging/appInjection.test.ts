@@ -148,6 +148,7 @@ const solverConfig = (): Config => {
     latencyDiagnostics: false,
     receiveShadow: false,
     sendShadow: false,
+    onchainSendShadow: false,
     evmChain: null,
     configPaths: new Map(),
     lightningRailBlock: null,

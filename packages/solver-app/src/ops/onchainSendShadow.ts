@@ -1,0 +1,311 @@
+import type { SwapNetwork } from '@arkade-os/solver-core/core/networks.js'
+import {
+  ARKADE_CLAIM_WINDOW_SECONDS,
+  DEFAULT_ONCHAIN_LOCKUP_TIMEOUT,
+  HTLC_REFUND_MTP_MARGIN,
+  evaluateOnchainSendFunding,
+} from '@arkade-os/solver-core/core/onchainSend.js'
+import {
+  lockupShortfall,
+  onchainFundingRefusal,
+  planOnchainSend,
+  type OnchainSendAction,
+  type OnchainSendReads,
+} from '@arkade-os/solver-core/core/onchainSendPlan.js'
+import { rawDelaySeconds } from '@arkade-os/solver-core/core/timelocks.js'
+import type { OnchainSendSwapRow } from '@arkade-os/solver-corridors/db/onchainSwaps.js'
+import { providerKeyCurrent } from '@arkade-os/solver-corridors/legs/arkadeLockup.js'
+import type { OnchainSendReadsSeen } from '@arkade-os/solver-corridors/send/onchainReadsSeen.js'
+import { look } from '@arkade-os/solver-next/application/look.js'
+import { ONCHAIN_SEND_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
+import { UnixSeconds } from '@arkade-os/solver-next/domain/shared/time.js'
+import {
+  OnchainSendRowState,
+  swapFromOnchainSendRow,
+} from '@arkade-os/solver-next/infrastructure/db/onchain_send_row.js'
+import {
+  ONCHAIN_CLAIMING_NO_PREIMAGE,
+  ONCHAIN_LOCKUP_ENDS_TOO_SOON,
+  ONCHAIN_REFUND_WINDOW_CLOSING,
+  OnchainSendDo,
+  OnchainSendWay,
+  asOneFillAndRefund,
+  onchainSendStep,
+  type OnchainSendStep,
+} from '@arkade-os/solver-next/infrastructure/db/onchain_send_step.js'
+import {
+  Cover,
+  FromArkade,
+  SEND_REFUND_ALONE_TOO_EARLY,
+} from '@arkade-os/solver-next/infrastructure/legs/from_arkade.js'
+import { ToOnchain } from '@arkade-os/solver-next/infrastructure/legs/to_onchain.js'
+import type { ClientLockupContract, FundedOutput } from '@arkade-os/solver-next/ports/arkade.js'
+import type { HtlcSpend, PayoutHtlc } from '@arkade-os/solver-next/ports/onchain.js'
+import { shadowReport } from './shadowReport.js'
+
+export interface OnchainSendShadowDeps {
+  readonly providerPubkey: () => string
+  readonly network: SwapNetwork
+  readonly maxLockupOutputs: number
+  readonly now: () => number
+  readonly log: (line: string) => void
+}
+
+/** Batches on regtest expire sooner than any claim deadline, so nothing there is weighed against them. */
+const NO_BATCH_DEADLINES: SwapNetwork = 'regtest'
+
+class NotRead extends Error {}
+
+const notRead = (what: string): never => {
+  throw new NotRead(`today's planner did not read ${what}`)
+}
+
+/** A check that needs a read today's planner did not make recognises nothing. */
+const unlessNotRead = async <T>(check: () => Promise<T>): Promise<T | null> => {
+  try {
+    return await check()
+  } catch (error) {
+    if (error instanceof NotRead) return null
+    throw error
+  }
+}
+
+const adopted = (row: OnchainSendSwapRow): boolean =>
+  row.state !== OnchainSendRowState.Quoted && row.state !== OnchainSendRowState.Refused
+
+const contractOf = (row: OnchainSendSwapRow): ClientLockupContract => ({
+  id: row.id,
+  pkScript: row.pkScript,
+  amountSats: row.amountSats,
+  // A row adopted before the value was kept locked the amount: only that is ever adopted.
+  lockedSats: adopted(row) ? (row.onchainLockupValue ?? row.amountSats) : null,
+  adopted: adopted(row) && row.lockupOutpoints !== null ? (JSON.parse(row.lockupOutpoints) as FundedOutput[]) : null,
+  quotedAt: row.createdAt,
+  quotedRefundOpensAt: row.refundLocktime,
+  refundLocktime: row.refundLocktime,
+  refundWithoutReceiverDelay: row.refundWithoutReceiverDelay,
+})
+
+const batchExpiry = (row: OnchainSendSwapRow, network: SwapNetwork): number | null => {
+  if (network === NO_BATCH_DEADLINES || row.lockupOutpoints === null) return null
+  const expiries = (JSON.parse(row.lockupOutpoints) as { expiresAt?: number }[]).flatMap((output) =>
+    output.expiresAt === undefined ? [] : [output.expiresAt],
+  )
+  return expiries.length > 0 ? Math.min(...expiries) : null
+}
+
+const refundSent = (row: OnchainSendSwapRow): boolean =>
+  row.onchainRefundTxid !== null || row.onchainRefundPriorTxids.length > 0
+
+const htlcOf = (row: OnchainSendSwapRow, network: SwapNetwork): PayoutHtlc => ({
+  id: row.id,
+  payoutSats: row.payoutSats,
+  refundNotBefore: row.htlcLocktime,
+  refundDelay: row.htlcRefundDelay ?? null,
+  confirmationsToClaim: row.minConfirmations,
+  funding: row.fundingTxid === null ? null : { txid: row.fundingTxid, vout: row.fundingVout },
+  fundingSigned: row.fundingTx !== null,
+  fundingStartedAt: row.fundStartedAt,
+  fundingConfirmedAt: row.fundingConfirmedAt ?? null,
+  refundSent: refundSent(row),
+  depositRefundOpensAt: row.refundLocktime,
+  depositBatchExpiresAt: batchExpiry(row, network),
+})
+
+type Spend = NonNullable<OnchainSendReadsSeen['spend']>
+const spendOf = ({ preimage, covenantRefund, registeredRefund }: Spend): HtlcSpend => ({
+  preimage,
+  ...(covenantRefund ? { refundToUs: covenantRefund } : {}),
+  ...(registeredRefund ? { refundedOffchain: registeredRefund } : {}),
+})
+
+const plainSats = (outputs: readonly { value: number; assets?: readonly unknown[] }[]): number =>
+  outputs.reduce((sum, output) => (output.assets?.length ? sum : sum + output.value), 0)
+
+const FILLS: readonly string[] = [
+  OnchainSendWay.EnterFunding,
+  OnchainSendWay.SubmitFunding,
+  OnchainSendWay.PublishRecorded,
+]
+/** The differences this shadow recognises, under their names in `packages/solver-next/DIFFERENCES.md`. */
+export const OnPurpose = {
+  RefundAloneEarly: 'the client could refund alone before the quoted refund: refused as a Lightning send is',
+  LockupChanged: 'the lockup is no longer the outputs adopted: nothing is funded against it',
+  BatchExpiresTooSoon: 'the batch of the lockup expires too soon: weighed at funding too, not only at adoption',
+  RefundsTooClose: 'the client refund opens under 4h after ours: the order of the timelocks is checked at funding too',
+  ResendParked: 'a funding sent again after the gates closed is parked: the orchestrator does that after the planner',
+  RefundRecordedAtOnce: 'a confirmed refund that anyone may send is recorded at once, not a pass later',
+  RefundWaitsAsLater:
+    'an unconfirmed refund that anyone may send, before ours is due: waits as today does one pass later',
+  RefundNotOpen: 'a refund not open yet is not sent: it is not final',
+  LateClaimWarned: 'a late claim found while refunding is warned too',
+  ClaimingNoPreimage: 'claiming without a preimage fails, as the orchestrator fails it',
+} as const
+
+const DETAILS = ['alert', 'lockupValue', 'txid', 'vout', 'preimage', 'at'] as const
+const CLAIM_RACE = 'claim race'
+
+/**
+ * Asks the new model what it would do with a `send_onchain_swap` row and logs where that differs from what
+ * today's planner decided. It answers the new model only from what today's planner read on this tick, and
+ * reads nothing itself. It holds no way to fund, claim, refund or write.
+ */
+export const createOnchainSendShadow = (deps: OnchainSendShadowDeps) => {
+  const report = shadowReport('onchain_send_shadow', deps.log)
+
+  const keyStillOurs = (row: OnchainSendSwapRow, seen: OnchainSendReadsSeen): boolean =>
+    seen.providerKeyCurrent ?? providerKeyCurrent(row.providerPubkey, deps.providerPubkey())
+
+  const legsOver = (row: OnchainSendSwapRow, seen: OnchainSendReadsSeen) => {
+    const to = new ToOnchain(
+      { htlc: async () => htlcOf(row, deps.network) },
+      {
+        outputsAt: async () => seen.payoutOutputs ?? notRead('the payout address'),
+        spendOf: async () => {
+          if (seen.spend === undefined) return notRead('the spend of the HTLC')
+          return seen.spend === null ? null : spendOf(seen.spend)
+        },
+        fundingOutcome: async () => seen.fundingOutcome ?? notRead('the funding'),
+        refundOutcome: async () => seen.refundOutcome ?? notRead('our refunds'),
+      },
+    )
+    const from = new FromArkade(
+      { contract: async () => contractOf(row) },
+      {
+        available: async () => [...(seen.available ?? notRead('the lockup'))],
+        claimKeyStillOurs: () => keyStillOurs(row, seen),
+        claimsOutlastTheBatch: () => deps.network === NO_BATCH_DEADLINES,
+        refundOpensAt: async () => row.refundLocktime,
+        secondsToRefundAlone: () => rawDelaySeconds(row.refundWithoutReceiverDelay),
+      },
+      {
+        maxLockupOutputs: deps.maxLockupOutputs,
+        longestWaitForTheLockup: DEFAULT_ONCHAIN_LOCKUP_TIMEOUT,
+        quoteMustExpire: false,
+        cover: Cover.PlainOutputsStillThere,
+        neededUntil: (swap) => to.depositNeededUntil(swap),
+      },
+    )
+    return { from, to }
+  }
+
+  // Today's planner over the same answers, for a difference that is today's own step one pass later.
+  const todayOver = (row: OnchainSendSwapRow, seen: OnchainSendReadsSeen, now: number): OnchainSendReads => ({
+    now: () => now,
+    providerKeyCurrent: () => keyStillOurs(row, seen),
+    checksLockupExpiry: () => deps.network !== NO_BATCH_DEADLINES,
+    maxLockupOutputs: () => deps.maxLockupOutputs,
+    lockups: async () => seen.lockups ?? notRead('the lockup'),
+    approved: async () => seen.approved ?? notRead('the approval'),
+    lockupHeld: async () => seen.lockupHeld ?? notRead('the lockup'),
+    payoutOutputs: async () => seen.payoutOutputs ?? notRead('the payout address'),
+    spend: async () => (seen.spend === undefined ? notRead('the spend of the HTLC') : seen.spend),
+    fundingOutcome: async () => seen.fundingOutcome ?? notRead('the funding'),
+    refundOutcome: async () => seen.refundOutcome ?? notRead('our refunds'),
+    lockupExpiresAt: () => batchExpiry(row, deps.network) ?? undefined,
+  })
+
+  /** The listed difference this one is, recognised as `onchainSendVsToday.test.ts` recognises each, or null. */
+  const differsOnPurpose = async (
+    row: OnchainSendSwapRow,
+    old: OnchainSendAction,
+    seen: OnchainSendReadsSeen,
+    ours: OnchainSendStep,
+    now: number,
+  ): Promise<string | null> => {
+    const { state } = row
+    const why = ours.reason ?? null
+    const failed = ours.do === OnchainSendDo.Fail
+    const fundingAsked = state === OnchainSendRowState.Funded || state === OnchainSendRowState.FundingOnchain
+    const claimWindow = evaluateOnchainSendFunding({ ...row, refundLocktime: Infinity, now })
+    const tooLittleToClaim = claimWindow.fund
+      ? null
+      : claimWindow.reason.replace(/refunds at \S+$/, `refunds at ${row.refundLocktime}`)
+    // A lockup another swap took is refused after the planner chose to fund: the planner's step is still a fill.
+    const fill = FILLS.includes(old.do) || seen.ownsLockup !== undefined
+
+    if (fundingAsked && why === SEND_REFUND_ALONE_TOO_EARLY) {
+      const early = rawDelaySeconds(row.refundWithoutReceiverDelay) < row.refundLocktime - row.createdAt
+      if (early) return OnPurpose.RefundAloneEarly
+    }
+    if (fundingAsked && fill && failed) {
+      const { from } = legsOver(row, seen)
+      const deadline = await unlessNotRead(() =>
+        from.payDeadline(swapFromOnchainSendRow(row), UnixSeconds.of(row.refundLocktime), UnixSeconds.of(now)),
+      )
+      if (deadline !== null) {
+        const byBatch = deadline < row.refundLocktime && deadline !== now
+        const windowClosing = why === ONCHAIN_REFUND_WINDOW_CLOSING
+        const endsTooSoon = why === ONCHAIN_LOCKUP_ENDS_TOO_SOON
+        if (windowClosing && deadline === now) return OnPurpose.LockupChanged
+        if ((windowClosing || endsTooSoon) && byBatch) return OnPurpose.BatchExpiresTooSoon
+        const tooClose = row.htlcLocktime + (row.htlcRefundDelay ?? 0) + ONCHAIN_SEND_WINDOWS.spareAfterRefundOpens
+        if (endsTooSoon && row.refundLocktime < tooClose) return OnPurpose.RefundsTooClose
+      }
+    }
+    if (state === OnchainSendRowState.FundingOnchain && FILLS.includes(old.do) && failed && why !== null) {
+      const shortfall = seen.available ? lockupShortfall(row, plainSats(seen.available)) : null
+      const gate = { providerKeyCurrent: keyStillOurs(row, seen), nowSeconds: now }
+      const today = onchainFundingRefusal(row, gate) ?? shortfall
+      if (today !== null && [today, tooLittleToClaim, shortfall].includes(why)) return OnPurpose.ResendParked
+    }
+    if (state === OnchainSendRowState.AwaitingClaim && old.do === OnchainSendWay.StartRefund) {
+      const anyoneMaySend = seen.spend?.covenantRefund
+      if (anyoneMaySend?.confirmed) {
+        const recorded = ours.do === OnchainSendDo.RecordRefund && ours.txid === anyoneMaySend.txid
+        if (recorded) return OnPurpose.RefundRecordedAtOnce
+      } else if (anyoneMaySend) {
+        const refunding = { ...row, state: OnchainSendRowState.RefundingOnchain }
+        const later = await unlessNotRead(() => planOnchainSend(refunding, todayOver(row, seen, now)))
+        if (later !== null && JSON.stringify(ours) === JSON.stringify(later)) return OnPurpose.RefundWaitsAsLater
+      }
+    }
+    if (state === OnchainSendRowState.RefundingOnchain) {
+      const notOpen = !row.htlcRefundDelay && now < row.htlcLocktime + HTLC_REFUND_MTP_MARGIN
+      if (notOpen && old.do === OnchainSendWay.PushRefund && ours.do === OnchainSendDo.Wait)
+        return OnPurpose.RefundNotOpen
+      if (old.do === OnchainSendDo.RecordClaim && ours.do === OnchainSendDo.RecordClaim) {
+        const sameClaim = ours.preimage === old.preimage && ours.alert?.startsWith(CLAIM_RACE)
+        if (sameClaim && row.refundLocktime - now < ARKADE_CLAIM_WINDOW_SECONDS) return OnPurpose.LateClaimWarned
+      }
+    }
+    if (state === OnchainSendRowState.Claiming && old.do === OnchainSendDo.ClaimLockup) {
+      const noPreimage = why === ONCHAIN_CLAIMING_NO_PREIMAGE && swapFromOnchainSendRow(row).preimage === null
+      if (noPreimage) return OnPurpose.ClaimingNoPreimage
+    }
+    return null
+  }
+
+  return {
+    counts: report.counts,
+    onPurposeBy: report.onPurposeBy,
+
+    /** Never throws: a shadow that fails is counted, and today's code goes on as if it were not there. */
+    async compare(row: OnchainSendSwapRow, old: OnchainSendAction, seen: OnchainSendReadsSeen): Promise<void> {
+      try {
+        const now = seen.now ?? deps.now()
+        const before = swapFromOnchainSendRow(row)
+        const gates = {
+          approved: async () => seen.approved ?? notRead('the approval'),
+          // Taking the lockup is an action, and it follows a decision to fund. Where today's code did not
+          // get that far it is let through, so a fill only the model reaches shows as a difference.
+          takeDeposit: async () => seen.ownsLockup ?? true,
+        }
+        const at = UnixSeconds.of(now)
+        const looked = await look(before, legsOver(row, seen), at, ONCHAIN_SEND_WINDOWS, gates)
+        const ours = onchainSendStep(before, looked, at)
+        const said: OnchainSendStep = asOneFillAndRefund(old)
+        const other = DETAILS.filter((detail) => said[detail] !== ours[detail])
+        const sameWords = said.do === ours.do && (said.reason ?? null) === (ours.reason ?? null)
+        const same = sameWords && other.length === 0
+        const listed = same ? null : await differsOnPurpose(row, old, seen, ours, now)
+        if (listed !== null) return report.onPurpose(listed)
+        const next = sameWords && !same ? `${ours.do} (other ${other.join(', ')})` : ours.do
+        report.compared(row, { do: said.do, reason: said.reason }, { do: next, reason: ours.reason })
+      } catch (error) {
+        if (error instanceof NotRead) return report.skipped()
+        report.failed(row, error)
+      }
+    },
+  }
+}

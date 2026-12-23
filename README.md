@@ -456,6 +456,10 @@ domain model (`packages/solver-next`) would make. It only reads, changes no deci
 Set `diagnostics.sendShadow` to `true` for the same on every Lightning send decision, logged as
 `send_shadow_diff` and `send_shadow`. Once the payment is started it compares where each step left the row.
 
+Set `diagnostics.onchainSendShadow` to `true` for the same on every onchain send decision the planner makes,
+logged as `onchain_send_shadow_diff` and `onchain_send_shadow`. A decision the planner made without a read
+the model needs is counted as skipped.
+
 **Resolve failed send** uses the wallet's own evidence and the configured public
 Arkade and Bitcoin endpoints. The obsolete
 `rails.arkade.rebalanceRecovery.readMacaroon` and `rails.arkade.rebalanceRecovery.adminUrl`

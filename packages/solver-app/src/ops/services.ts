@@ -119,6 +119,7 @@ import { createRfqRefusalTail, type RfqRefusalRecorder } from '../admin/rfqRefus
 import { ReceiveSwapService } from '@arkade-os/solver-corridors/receive/orchestrator.js'
 import { driveCoupledPeers } from '@arkade-os/solver-corridors/coupledHandoff.js'
 import { receiveArkadeOpsFromContext } from '@arkade-os/solver-corridors/receive/arkadeOps.js'
+import { createOnchainSendShadow } from './onchainSendShadow.js'
 import { createReceiveShadow } from './receiveShadow.js'
 import { createSendShadow } from './sendShadow.js'
 import { json, log, messageOf, nowSeconds } from '@arkade-os/solver-core/util/poll.js'
@@ -1224,6 +1225,15 @@ export const createServices = async (
       signer: { sign: (tx, inputIndexes) => arkade.identity.sign(tx, inputIndexes) },
       refundDestinationScript: onchainRefundDestinationScript,
       approvalGate: gateFor('arkade:BTC->onchain:BTC'),
+      onPlanned: config.onchainSendShadow
+        ? createOnchainSendShadow({
+            providerPubkey: () => arkadeOps.providerPubkey,
+            network: config.network,
+            maxLockupOutputs: MAX_LOCKUP_SPEND_INPUTS,
+            now: nowSeconds,
+            log,
+          }).compare
+        : undefined,
       peerStores: [store, receiveStore, ...evmSendPeers],
       feeRate: onchainFeeRate ?? undefined,
       float: onchainFloat && {

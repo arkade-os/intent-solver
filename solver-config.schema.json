@@ -661,6 +661,9 @@
         },
         "sendShadow": {
           "type": "boolean"
+        },
+        "onchainSendShadow": {
+          "type": "boolean"
         }
       },
       "additionalProperties": false

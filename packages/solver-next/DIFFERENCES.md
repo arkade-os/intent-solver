@@ -47,7 +47,9 @@ by `packages/solver-app/src/ops/sendShadow.ts`.
 ## Onchain send
 
 Pinned by `test/next/application/onchainSendVsToday.test.ts`. The names are the
-test's own.
+test's own. On live rows `packages/solver-app/src/ops/onchainSendShadow.ts`
+counts the ones it can recognise under the same names; the rest it cannot meet,
+because the planner decides them without a read the model needs.
 
 ### The planner says one thing and the orchestrator then does another
 
