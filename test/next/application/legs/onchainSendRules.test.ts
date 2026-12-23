@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import * as today from '@arkade-os/solver-core/core/onchainSend.js'
 import { FUNDING_STUCK_ALERT_SECONDS } from '@arkade-os/solver-core/core/onchainSendPlan.js'
 import * as rules from '@arkade-os/solver-next/application/legs/onchain_send_rules.js'
-import { LONGEST_WAIT_FOR_THE_LOCKUP } from '@arkade-os/solver-next/application/legs/lightning_send_rules.js'
+import { LONGEST_WAIT_FOR_THE_LOCKUP } from '@arkade-os/solver-next/application/legs/client_lockup_rules.js'
 import { ONCHAIN_SEND_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
 
 const NOW = 1_800_000_000

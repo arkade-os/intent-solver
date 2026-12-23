@@ -1,6 +1,6 @@
 import type { Looked } from '../../application/look.js'
 import { LOCKUP_EXPIRES_TOO_SOON, SEND_KEY_ROTATED } from '../../application/legs/from_arkade.js'
-import { LOCKUP_ARRIVED_LATE } from '../../application/legs/lightning_send_rules.js'
+import { LOCKUP_ARRIVED_LATE } from '../../application/legs/client_lockup_rules.js'
 import { HtlcUnusable, HtlcWarning } from '../../application/legs/to_onchain.js'
 import type { UnixSeconds } from '../../domain/shared/time.js'
 import { FactKind, LegState, Shown, type Figures, type Observation, type Warning } from '../../domain/swap/leg.js'

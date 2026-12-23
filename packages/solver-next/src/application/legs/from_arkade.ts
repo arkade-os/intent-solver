@@ -1,12 +1,13 @@
+import { RuleViolated } from '../../domain/shared/error.js'
 import { UnixSeconds } from '../../domain/shared/time.js'
+import type { ValueOf } from '../../domain/shared/brand.js'
 import { LegState, Shown, type Observation } from '../../domain/swap/leg.js'
 import {
-  LONGEST_WAIT_FOR_THE_LOCKUP,
   LockupDo,
   clientMayRefundAloneEarly,
   whatToDoWithTheLockup,
   type ClientLockupSeen,
-} from './lightning_send_rules.js'
+} from './client_lockup_rules.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import type {
   ClientLockupContract,
@@ -28,16 +29,24 @@ export const SEND_LOCKUP_INSUFFICIENT = 'refused to pay: lockup_insufficient'
 /** A code: it comes with `expiresAt` and `neededUntil`, and each route words it. */
 export const LOCKUP_EXPIRES_TOO_SOON = 'lockup_expires_too_soon'
 
+/** What still covers the payout once the lockup is adopted. */
+export const Cover = {
+  /** As Lightning send counts today: what was adopted, by everything at the address. */
+  AllAtTheAddress: 'all_at_the_address',
+  /** Only sats a claim can spend, and no more than is still there. */
+  PlainOutputsStillThere: 'plain_outputs_still_there',
+} as const
+export type Cover = ValueOf<typeof Cover>
+
+/** Every route states each of these: none has a default. */
 export interface ClientLockupSettings {
   readonly maxLockupOutputs: number
-  readonly longestWaitForTheLockup?: number
-  /** The last moment a claim could still need the lockup. An output whose batch expires sooner is not adopted. */
-  /**
-   * Whether value on an output that carries assets, which a claim cannot spend, is left out of what covers the
-   * payout. Off, a lockup adopted before its outputs were kept is covered by everything at its address.
-   */
-  readonly onlyPlainOutputsCover?: boolean
-  readonly neededUntil?: (swap: Swap) => Promise<UnixSeconds>
+  readonly longestWaitForTheLockup: number
+  /** True where the quote lives no longer than an invoice. */
+  readonly quoteMustExpire: boolean
+  readonly cover: Cover
+  /** The last moment a claim could still need the lockup; null where adoption does not weigh the batch. */
+  readonly neededUntil: ((swap: Swap) => Promise<UnixSeconds>) | null
 }
 
 const total = (outputs: readonly { value: number }[]): number => outputs.reduce((sum, output) => sum + output.value, 0)
@@ -63,7 +72,7 @@ export class FromArkade implements LegReader {
   constructor(
     private readonly contracts: ClientLockupContracts,
     private readonly arkade: ClientLockups,
-    private readonly settings: ClientLockupSettings = { maxLockupOutputs: 1 },
+    private readonly settings: ClientLockupSettings,
   ) {}
 
   /** Once the payment is claimed this leg is not read here yet. */
@@ -81,12 +90,17 @@ export class FromArkade implements LegReader {
     }
     const locked = contract.lockedSats ?? 0
     if (!(locked >= contract.amountSats)) return unusable(SEND_LOCKUP_INSUFFICIENT)
-    // No more than is still there, so that a lockup the client emptied is not taken for a full one.
-    const units = BigInt(Math.min(locked, total(await this.cover(contract))))
-    return { state: Shown.Locked, units, expiresAt: await this.payDeadline(swap, refundOpensAt, now) }
+    const outputs = await this.cover(contract)
+    const stillThere = this.settings.cover === Cover.PlainOutputsStillThere ? Math.min(locked, total(outputs)) : locked
+    const expiresAt = this.deadlineOver(contract, outputs, refundOpensAt, now)
+    return { state: Shown.Locked, units: BigInt(stillThere), expiresAt }
   }
 
   private async funding(swap: Swap, contract: ClientLockupContract, now: UnixSeconds): Promise<Observation> {
+    const { validUntil } = swap.quote
+    if (validUntil === null && this.settings.quoteMustExpire) {
+      throw new RuleViolated(`swap ${swap.id}: a quote paid from a lockup must expire`)
+    }
     const lockup = await this.read(swap)
     const step = whatToDoWithTheLockup(
       lockup,
@@ -94,8 +108,8 @@ export class FromArkade implements LegReader {
         amountSats: contract.amountSats,
         maxOutputs: this.settings.maxLockupOutputs,
         quotedAt: UnixSeconds.of(contract.quotedAt),
-        invoiceExpiresAt: swap.quote.validUntil,
-        longestWait: this.settings.longestWaitForTheLockup ?? LONGEST_WAIT_FOR_THE_LOCKUP,
+        invoiceExpiresAt: validUntil,
+        longestWait: this.settings.longestWaitForTheLockup,
       },
       now,
     )
@@ -114,7 +128,7 @@ export class FromArkade implements LegReader {
     lockup: ClientLockup,
   ): Promise<Observation | null> {
     const { neededUntil } = this.settings
-    if (neededUntil === undefined || this.arkade.claimsOutlastTheBatch(contract)) return null
+    if (neededUntil === null || this.arkade.claimsOutlastTheBatch(contract)) return null
     const until = await neededUntil(swap)
     const early = lockup.spendable.flatMap(({ expiresAt }) =>
       expiresAt !== undefined && expiresAt < until ? [expiresAt] : [],
@@ -141,7 +155,15 @@ export class FromArkade implements LegReader {
    */
   async payDeadline(swap: Swap, refundOpensAt: UnixSeconds, now: UnixSeconds): Promise<UnixSeconds> {
     const contract = await this.contracts.contract(swap.id)
-    const outputs = await this.cover(contract)
+    return this.deadlineOver(contract, await this.cover(contract), refundOpensAt, now)
+  }
+
+  private deadlineOver(
+    contract: ClientLockupContract,
+    outputs: readonly ClientLockupOutput[],
+    refundOpensAt: UnixSeconds,
+    now: UnixSeconds,
+  ): UnixSeconds {
     if (!stillThere(contract, outputs)) return now
     if (this.arkade.claimsOutlastTheBatch(contract)) return refundOpensAt
 
@@ -160,6 +182,7 @@ export class FromArkade implements LegReader {
 
   private async cover(contract: ClientLockupContract): Promise<ClientLockupOutput[]> {
     const outputs = await this.arkade.available(contract)
-    return this.settings.onlyPlainOutputsCover ? outputs.filter((output) => !output.assets?.length) : outputs
+    if (this.settings.cover === Cover.AllAtTheAddress) return outputs
+    return outputs.filter((output) => !output.assets?.length)
   }
 }

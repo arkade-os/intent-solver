@@ -6,8 +6,6 @@ import { Shown } from '../../domain/swap/leg.js'
 // The words clients and logs already see. A lockup short of the amount is refused by its leg, in its own words.
 const REFUSED_TO_PAY: Partial<Record<FillRefusal, string>> = {
   quote_expired: 'invoice_expired',
-  // A lockup with less in it than was adopted is named as today's code names it: by the window it no longer fits.
-  deposit_not_locked: 'claim_window_too_short',
   settle_window_too_short: 'claim_window_too_short',
   refund_opens_too_late: 'cltv_budget_too_short',
   refund_alone_opens_too_late: 'uncapped_route_deadline_too_short',

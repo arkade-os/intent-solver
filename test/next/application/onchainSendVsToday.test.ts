@@ -188,7 +188,8 @@ const FROM = new FromArkade(
   {
     maxLockupOutputs: 4,
     longestWaitForTheLockup: 15 * MINUTE,
-    onlyPlainOutputsCover: true,
+    quoteMustExpire: false,
+    cover: 'plain_outputs_still_there',
     neededUntil: (swap) => TO.depositNeededUntil(swap),
   },
 )

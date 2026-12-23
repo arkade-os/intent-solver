@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import { SendSwapService } from '@arkade-os/solver-corridors/send/orchestrator.js'
 import {
+  Cover,
   FromArkade,
   SEND_KEY_ROTATED,
   SEND_LOCKUP_INSUFFICIENT,
   SEND_REFUND_ALONE_TOO_EARLY,
+  type ClientLockupSettings,
 } from '@arkade-os/solver-next/application/legs/from_arkade.js'
 import { Quote } from '@arkade-os/solver-next/domain/swap/quote.js'
 import type { ClientLockupContract, ClientLockupOutput, ClientLockups } from '@arkade-os/solver-next/ports/arkade.js'
@@ -39,11 +41,20 @@ const ARKADE: ClientLockups = {
   refundOpensAt: async () => REFUND_OPENS_AT,
   secondsToRefundAlone: () => 4_096,
 }
+const LIGHTNING: ClientLockupSettings = {
+  maxLockupOutputs: 1,
+  longestWaitForTheLockup: 900,
+  quoteMustExpire: true,
+  cover: Cover.AllAtTheAddress,
+  neededUntil: null,
+}
+const PLAIN: ClientLockupSettings = { ...LIGHTNING, quoteMustExpire: false, cover: Cover.PlainOutputsStillThere }
 const legOn = (
   outputs: ClientLockupOutput[],
   contract = CONTRACT,
   claimsOutlastTheBatch = false,
   keyStillOurs = true,
+  settings = LIGHTNING,
 ) => {
   const arkade: ClientLockups = {
     ...ARKADE,
@@ -51,7 +62,7 @@ const legOn = (
     claimKeyStillOurs: () => keyStillOurs,
     claimsOutlastTheBatch: () => claimsOutlastTheBatch,
   }
-  return new FromArkade({ contract: async () => contract }, arkade)
+  return new FromArkade({ contract: async () => contract }, arkade, settings)
 }
 const adopted = (...outputs: ClientLockupOutput[]): ClientLockupContract => ({
   ...CONTRACT,
@@ -143,31 +154,32 @@ describe('a client lockup: what it shows the swap', () => {
     })
   })
 
-  it('shows no more than is still there once adopted, so that an emptied lockup is not taken for a full one', async () => {
-    expect(await legOn([output('a', 4_000)], taken).observe(funded, t(NOW))).toMatchObject({ units: 4_000n })
-    expect(await legOn([], taken).observe(funded, t(NOW))).toEqual({ state: 'locked', units: 0n, expiresAt: NOW })
+  it('shows no more than is still there, where the route counts only what a claim can spend', async () => {
+    const leg = (outputs: ClientLockupOutput[], settings: ClientLockupSettings) =>
+      legOn(outputs, taken, false, true, settings).observe(funded, t(NOW))
+    expect(await leg([output('a', 4_000)], PLAIN)).toMatchObject({ units: 4_000n })
+    expect(await leg([], PLAIN)).toEqual({ state: 'locked', units: 0n, expiresAt: NOW })
+    expect(await leg([output('a', 4_000)], LIGHTNING)).toMatchObject({ units: 10_000n, expiresAt: NOW })
   })
 
   it('counts value on an output that carries assets as cover only where the route lets it', async () => {
     const withAssets = [output('a', 10_000, { assets: [{}] })]
     const legacy = { ...taken, adopted: null }
-    const leg = (onlyPlainOutputsCover: boolean) =>
-      new FromArkade(
-        { contract: async () => legacy },
-        { ...ARKADE, available: async () => withAssets },
-        { maxLockupOutputs: 1, onlyPlainOutputsCover },
-      )
-    expect(await leg(false).observe(funded, t(NOW))).toMatchObject({ units: 10_000n, expiresAt: REFUND_OPENS_AT })
-    expect(await leg(true).observe(funded, t(NOW))).toMatchObject({ units: 0n, expiresAt: NOW })
+    const leg = (settings: ClientLockupSettings) =>
+      new FromArkade({ contract: async () => legacy }, { ...ARKADE, available: async () => withAssets }, settings)
+    expect(await leg(LIGHTNING).observe(funded, t(NOW))).toMatchObject({ units: 10_000n, expiresAt: REFUND_OPENS_AT })
+    expect(await leg(PLAIN).observe(funded, t(NOW))).toMatchObject({ units: 0n, expiresAt: NOW })
   })
 
-  it('waits only the longest wait for a lockup whose quote never expires', async () => {
+  it('waits only the longest wait where the quote need not expire, and refuses such a quote where it must', async () => {
     const open = quoted({ at: t(NOW), quote: Quote.of(null, { fee: btc(10n), spreadBps: 0 }) })
-    expect(await legOn([whole]).observe(open, t(NOW + 899))).toEqual({ state: 'locked', units: 10_000n })
-    expect(await legOn([whole]).observe(open, t(NOW + 900))).toMatchObject({
+    const leg = (settings: ClientLockupSettings) => legOn([whole], CONTRACT, false, true, settings)
+    expect(await leg(PLAIN).observe(open, t(NOW + 899))).toEqual({ state: 'locked', units: 10_000n })
+    expect(await leg(PLAIN).observe(open, t(NOW + 900))).toMatchObject({
       state: 'unusable',
       reason: 'lockup arrived after the funding deadline',
     })
+    await expect(leg(LIGHTNING).observe(open, t(NOW))).rejects.toThrow('must expire')
   })
 
   it('does not adopt an output whose batch expires before a claim could last need it', async () => {
@@ -176,7 +188,7 @@ describe('a client lockup: what it shows the swap', () => {
       new FromArkade(
         { contract: async () => CONTRACT },
         { ...ARKADE, available: async () => outputs, claimsOutlastTheBatch: () => claimsOutlastTheBatch },
-        { maxLockupOutputs: 4, neededUntil: async () => until },
+        { ...PLAIN, maxLockupOutputs: 4, neededUntil: async () => until },
       )
     const lasting = output('a', 6_000, { expiresAt: until })
     const early = [lasting, output('b', 3_000, { expiresAt: until - 1 }), output('c', 1_000, { expiresAt: until - 9 })]

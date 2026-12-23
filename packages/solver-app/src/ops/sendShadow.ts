@@ -3,7 +3,7 @@ import { rawDelaySeconds } from '@arkade-os/solver-core/core/timelocks.js'
 import { decodeInvoice } from '@arkade-os/solver-core/invoice/decode.js'
 import type { SendSwapRow } from '@arkade-os/solver-corridors/db/swaps.js'
 import { THREW, type SendReadsSeen, type SendStepSeen } from '@arkade-os/solver-corridors/send/readsSeen.js'
-import { FromArkade } from '@arkade-os/solver-next/application/legs/from_arkade.js'
+import { Cover, FromArkade } from '@arkade-os/solver-next/application/legs/from_arkade.js'
 import { ToLightning } from '@arkade-os/solver-next/application/legs/to_lightning.js'
 import { look } from '@arkade-os/solver-next/application/look.js'
 import { SEND_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
@@ -122,7 +122,13 @@ export const createSendShadow = (deps: SendShadowDeps) => {
         refundOpensAt: async () => seen.refundDeadline ?? notRead('the refund deadline')(),
         secondsToRefundAlone: () => rawDelaySeconds(row.refundWithoutReceiverDelay),
       },
-      { maxLockupOutputs: deps.maxLockupOutputs, longestWaitForTheLockup: deps.lockupTimeout },
+      {
+        maxLockupOutputs: deps.maxLockupOutputs,
+        longestWaitForTheLockup: deps.lockupTimeout,
+        quoteMustExpire: true,
+        cover: Cover.AllAtTheAddress,
+        neededUntil: null,
+      },
     )
 
   // Deliberate difference: a row holding the preimage that opens its hash is claimed by the new model in a

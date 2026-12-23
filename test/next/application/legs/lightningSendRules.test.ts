@@ -9,14 +9,16 @@ import {
 import { planPolledPayment, planSend, type SendReads } from '@arkade-os/solver-core/core/sendPlan.js'
 import { rawDelaySeconds } from '@arkade-os/solver-core/core/timelocks.js'
 import {
-  blocksThePaymentMayTake,
   clientMayRefundAloneEarly,
   lockupDeadline,
+  whatToDoWithTheLockup,
+  type LockupRules,
+} from '@arkade-os/solver-next/application/legs/client_lockup_rules.js'
+import {
+  blocksThePaymentMayTake,
   routingFeeCapSats,
   tooSoonToBelieveNoRecord,
-  whatToDoWithTheLockup,
   type HtlcBlocks,
-  type LockupRules,
 } from '@arkade-os/solver-next/application/legs/lightning_send_rules.js'
 import { t } from '../../domain/support.js'
 

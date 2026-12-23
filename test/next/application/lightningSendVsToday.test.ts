@@ -165,7 +165,13 @@ const LEGS = {
       refundOpensAt: async () => s.refundOpensAt,
       secondsToRefundAlone: () => rawDelaySeconds(s.rawRefundAloneDelay),
     },
-    { maxLockupOutputs: 4, longestWaitForTheLockup: 15 * MINUTE },
+    {
+      maxLockupOutputs: 4,
+      longestWaitForTheLockup: 15 * MINUTE,
+      quoteMustExpire: true,
+      cover: 'all_at_the_address',
+      neededUntil: null,
+    },
   ),
   to: new ToLightning(
     { payInvoice: notCalled, getPayment: async (id) => ({ id, status: 'pending' }) },
