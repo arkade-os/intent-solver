@@ -1,5 +1,5 @@
 import type { Looked } from '../../application/look.js'
-import { CLAIMED_WITHOUT_PREIMAGE, Do, FILL_NEVER_SEEN, FillRefusal } from '../../domain/swap/next.js'
+import { CLAIMED_WITHOUT_PREIMAGE, StepKind, FILL_NEVER_SEEN, FillRefusal } from '../../domain/swap/next.js'
 import { LegState } from '../../domain/swap/leg.js'
 import type { Swap } from '../../domain/swap/swap.js'
 
@@ -19,7 +19,7 @@ const REFUSED_TO_FUND: Partial<Record<FillRefusal, string>> = {
 }
 
 /** The steps of the `receive_swap` planner, as it names them. */
-export const ReceiveDo = {
+export const ReceiveStepKind = {
   Wait: 'wait',
   Arm: 'arm',
   Fund: 'fund',
@@ -35,40 +35,46 @@ export const ReceiveDo = {
 } as const
 
 const RECORDED_AS: Partial<Record<LegState, string>> = {
-  [LegState.Locked]: ReceiveDo.Adopt,
-  [LegState.Claimed]: ReceiveDo.RecordClaim,
-  [LegState.Refunded]: ReceiveDo.RecordRefund,
+  [LegState.Locked]: ReceiveStepKind.Adopt,
+  [LegState.Claimed]: ReceiveStepKind.RecordClaim,
+  [LegState.Refunded]: ReceiveStepKind.RecordRefund,
 }
 
 export interface ReceiveStep {
-  readonly do: string
+  readonly kind: string
   readonly reason?: string
 }
 
 /** One pass in the words of the `receive_swap` planner: what the pass recorded, or else the step it chose. */
 export const receiveStep = (before: Swap, { swap, step }: Looked): ReceiveStep => {
-  if (swap.outcome !== before.outcome) return { do: ReceiveDo.Fail, reason: swap.outcomeReason ?? undefined }
-  if (swap.from.state !== before.from.state) return { do: ReceiveDo.Arm }
+  if (swap.outcome !== before.outcome) return { kind: ReceiveStepKind.Fail, reason: swap.outcomeReason ?? undefined }
+  if (swap.from.state !== before.from.state) return { kind: ReceiveStepKind.Arm }
   if (swap.to.state !== before.to.state) {
     const recorded = RECORDED_AS[swap.to.state]
     if (recorded === undefined) throw new Error(`no word for a to leg recorded as ${swap.to.state}`)
-    return { do: recorded }
+    return { kind: recorded }
   }
-  switch (step.do) {
-    case Do.Fill:
-      return { do: ReceiveDo.Fund }
-    case Do.Refuse:
+  switch (step.kind) {
+    case StepKind.Fill:
+      return { kind: ReceiveStepKind.Fund }
+    case StepKind.Refuse:
       return swap.from.state === LegState.Pending
-        ? { do: ReceiveDo.Fail, reason: RECEIVE_INVOICE_NEVER_ARMED }
-        : { do: ReceiveDo.Fail, reason: `refused to fund: ${REFUSED_TO_FUND[step.reason as FillRefusal]}` }
-    case Do.Stick:
-      if (step.reason === CLAIMED_WITHOUT_PREIMAGE) return { do: ReceiveDo.Fail, reason: RECEIVE_CLAIMED_NO_PREIMAGE }
-      return { do: ReceiveDo.Stuck, reason: step.reason === FILL_NEVER_SEEN ? RECEIVE_FUNDING_LOST : step.reason }
+        ? { kind: ReceiveStepKind.Fail, reason: RECEIVE_INVOICE_NEVER_ARMED }
+        : { kind: ReceiveStepKind.Fail, reason: `refused to fund: ${REFUSED_TO_FUND[step.reason as FillRefusal]}` }
+    case StepKind.Stick:
+      if (step.reason === CLAIMED_WITHOUT_PREIMAGE)
+        return { kind: ReceiveStepKind.Fail, reason: RECEIVE_CLAIMED_NO_PREIMAGE }
+      return {
+        kind: ReceiveStepKind.Stuck,
+        reason: step.reason === FILL_NEVER_SEEN ? RECEIVE_FUNDING_LOST : step.reason,
+      }
     default:
-      return { do: step.do }
+      return { kind: step.kind }
   }
 }
 
 /** The planner names a refund by how it is carried out. To the rule it is one step, and the leg carries it out. */
-export const asOneRefund = (old: ReceiveStep): ReceiveStep =>
-  old.do === ReceiveDo.StartRefund || old.do === ReceiveDo.RefundUnrolled ? { do: ReceiveDo.Refund } : old
+export const asOneRefund = ({ do: kind, ...rest }: { readonly do: string; readonly reason?: string }): ReceiveStep =>
+  kind === ReceiveStepKind.StartRefund || kind === ReceiveStepKind.RefundUnrolled
+    ? { kind: ReceiveStepKind.Refund }
+    : { kind, ...rest }

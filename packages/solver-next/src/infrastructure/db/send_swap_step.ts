@@ -1,5 +1,5 @@
 import type { Looked } from '../../application/look.js'
-import { Do, FillRefusal } from '../../domain/swap/next.js'
+import { StepKind, FillRefusal } from '../../domain/swap/next.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import { ObservedState } from '../../domain/swap/leg.js'
 
@@ -14,14 +14,14 @@ const REFUSED_TO_PAY: Partial<Record<FillRefusal, string>> = {
 export const SEND_LOCKUP_TAKEN = 'lockup already assigned to another swap'
 
 /** The steps of the `swap` planner, as it names them. */
-export const SendDo = {
+export const SendStepKind = {
   AdoptLockup: 'adopt_lockup',
   StartPaying: 'start_paying',
   Fail: 'fail',
 } as const
 
 export interface SendStep {
-  readonly do: string
+  readonly kind: string
   readonly reason?: string | null
   /** With `fail`: what the client has at the lockup to take back. */
   readonly lockupValue?: number
@@ -31,12 +31,12 @@ export interface SendStep {
 export const sendStep = (before: Swap, { swap, step, observed }: Looked): SendStep => {
   if (swap.outcome !== before.outcome) {
     const held = observed.from.state === ObservedState.Unusable ? observed.from.units : undefined
-    const fail = { do: SendDo.Fail, reason: swap.outcomeReason }
+    const fail = { kind: SendStepKind.Fail, reason: swap.outcomeReason }
     return held === undefined ? fail : { ...fail, lockupValue: Number(held) }
   }
-  if (swap.from.state !== before.from.state) return { do: SendDo.AdoptLockup }
-  if (step.do === Do.Fill) return { do: SendDo.StartPaying }
-  if (step.do !== Do.Refuse) return { do: step.do }
-  if (step.reason === FillRefusal.DepositTakenElsewhere) return { do: SendDo.Fail, reason: SEND_LOCKUP_TAKEN }
-  return { do: SendDo.Fail, reason: `refused to pay: ${REFUSED_TO_PAY[step.reason as FillRefusal]}` }
+  if (swap.from.state !== before.from.state) return { kind: SendStepKind.AdoptLockup }
+  if (step.kind === StepKind.Fill) return { kind: SendStepKind.StartPaying }
+  if (step.kind !== StepKind.Refuse) return { kind: step.kind }
+  if (step.reason === FillRefusal.DepositTakenElsewhere) return { kind: SendStepKind.Fail, reason: SEND_LOCKUP_TAKEN }
+  return { kind: SendStepKind.Fail, reason: `refused to pay: ${REFUSED_TO_PAY[step.reason as FillRefusal]}` }
 }

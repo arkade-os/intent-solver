@@ -1,6 +1,6 @@
 import type { Looked } from '../../application/look.js'
 import { FactKind, LegState } from '../../domain/swap/leg.js'
-import { Do, FILL_NEVER_SEEN, FillRefusal } from '../../domain/swap/next.js'
+import { StepKind, FILL_NEVER_SEEN, FillRefusal } from '../../domain/swap/next.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import { SwapOutcome } from '../../domain/swap/swap_state.js'
 import { DEPOSIT_SHORT } from '../legs/from_offer.js'
@@ -42,12 +42,12 @@ export const assetRfqStep = (before: Swap, { swap, step }: Looked): AssetRfqStep
   // The only move a pass records on the payout.
   const fillThatNeverLeftWasTakenBack = swap.to.state !== before.to.state
   if (fillThatNeverLeftWasTakenBack) return { state: AssetRfqRowState.Funded }
-  switch (step.do) {
-    case Do.Fill:
+  switch (step.kind) {
+    case StepKind.Fill:
       return { state: AssetRfqRowState.Filling, deposit }
-    case Do.Refuse:
+    case StepKind.Refuse:
       return failed(before, AssetRfqRowState.Refused, step.reason)
-    case Do.Stick:
+    case StepKind.Stick:
       return failed(before, AssetRfqRowState.Stuck, step.reason)
     default:
       return { state: null }

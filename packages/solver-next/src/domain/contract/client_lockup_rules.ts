@@ -29,17 +29,17 @@ export interface LockupRules {
   readonly longestWait: number
 }
 
-export const LockupDo = {
+export const LockupStepKind = {
   Adopt: 'adopt',
   Wait: 'wait',
   Refuse: 'refuse',
 } as const
 
 export type LockupStep =
-  | { readonly do: typeof LockupDo.Adopt }
-  | { readonly do: typeof LockupDo.Wait }
+  | { readonly kind: typeof LockupStepKind.Adopt }
+  | { readonly kind: typeof LockupStepKind.Wait }
   /** `heldSats` is what the client has to take back. Null when nothing is there. */
-  | { readonly do: typeof LockupDo.Refuse; readonly reason: string; readonly heldSats: number | null }
+  | { readonly kind: typeof LockupStepKind.Refuse; readonly reason: string; readonly heldSats: number | null }
 
 export const LOCKUP_ARRIVED_LATE = 'lockup arrived after the funding deadline'
 
@@ -55,7 +55,7 @@ export const whatToDoWithTheLockup = (seen: ClientLockupSeen, rules: LockupRules
   const { heldSats, spendableSats } = seen
   const { amountSats, maxOutputs } = rules
   const refuse = (reason: string): LockupStep => ({
-    do: LockupDo.Refuse,
+    kind: LockupStepKind.Refuse,
     reason,
     heldSats: heldSats > 0 ? heldSats : null,
   })
@@ -73,7 +73,7 @@ export const whatToDoWithTheLockup = (seen: ClientLockupSeen, rules: LockupRules
   }
   const tooLate = now >= lockupDeadline(rules.quotedAt, rules.invoiceExpiresAt, rules.longestWait)
   if (tooLate) return refuse(whyTooLate(rules, claimable, now))
-  return claimable === amountSats ? { do: LockupDo.Adopt } : { do: LockupDo.Wait }
+  return claimable === amountSats ? { kind: LockupStepKind.Adopt } : { kind: LockupStepKind.Wait }
 }
 
 /** True is the problem: with the Arkade server gone, the client could refund before the refund we quoted. */

@@ -20,24 +20,24 @@ describe('the last gates before a fill', () => {
   const stepWith = async (g?: FillGates) => (asked.splice(0), (await look(funded, legs, t(1_200), WINDOWS, g)).step)
 
   it('fills when nothing holds it back, and asks no gate when none is given', async () => {
-    expect(await stepWith()).toEqual({ do: 'fill' })
-    expect(await stepWith(gates(true, true))).toEqual({ do: 'fill' })
+    expect(await stepWith()).toEqual({ kind: 'fill' })
+    expect(await stepWith(gates(true, true))).toEqual({ kind: 'fill' })
     expect(asked).toEqual(['approved', 'takeDeposit'])
   })
 
   it('waits while an operator holds the fill, without taking the deposit', async () => {
-    expect(await stepWith(gates(false, true))).toEqual({ do: 'wait' })
+    expect(await stepWith(gates(false, true))).toEqual({ kind: 'wait' })
     expect(asked).toEqual(['approved'])
   })
 
   it('refuses when the deposit already backs another swap', async () => {
-    expect(await stepWith(gates(true, false))).toEqual({ do: 'refuse', reason: 'deposit_taken_elsewhere' })
+    expect(await stepWith(gates(true, false))).toEqual({ kind: 'refuse', reason: 'deposit_taken_elsewhere' })
   })
 
   it('asks no gate when the fill is already stopped', async () => {
     asked.splice(0)
     const late = (await look(funded, legs, t(3_500), WINDOWS, gates(true, false))).step
-    expect(late.do).toBe('refuse')
+    expect(late.kind).toBe('refuse')
     expect(asked).toEqual([])
   })
 })
@@ -47,6 +47,6 @@ describe('a pass that records something new', () => {
     const warning = { code: 'late', figures: { secondsLeft: 5 } }
     const found = { from: legs.from, to: { observe: async (): Promise<Observation> => ({ state: 'locked', warning }) } }
     const looked = await look(funded, found, t(1_200), WINDOWS)
-    expect([looked.swap.to.state, looked.step]).toEqual(['locked', { do: 'wait', warning }])
+    expect([looked.swap.to.state, looked.step]).toEqual(['locked', { kind: 'wait', warning }])
   })
 })

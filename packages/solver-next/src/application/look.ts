@@ -1,7 +1,7 @@
 import type { UnixSeconds } from '../domain/shared/time.js'
 import { LegState, ObservedState, Side, type Observation } from '../domain/swap/leg.js'
 import {
-  Do,
+  StepKind,
   FillRefusal,
   next,
   waitingOn,
@@ -20,7 +20,7 @@ export interface Looked {
   readonly observed: Observations
 }
 
-const WAIT: Step = { do: Do.Wait }
+const WAIT: Step = { kind: StepKind.Wait }
 const NOTHING: Observations = { from: { state: ObservedState.Unknown }, to: { state: ObservedState.Unknown } }
 
 const isOver = (state: LegState): boolean => state === LegState.Claimed || state === LegState.Refunded
@@ -58,12 +58,12 @@ export const look = async (
   const recorded = swap.record(Side.From, observed.from, now).record(Side.To, observed.to, now)
   if (moved(swap, recorded)) return { swap: recorded, step: waitingOn(observed), observed }
   const step = next(recorded, observed, now, windows)
-  if (step.do !== Do.Fill) return { swap: recorded, step, observed }
+  if (step.kind !== StepKind.Fill) return { swap: recorded, step, observed }
   if (!(await gates.approved(recorded))) return { swap: recorded, step: WAIT, observed }
   const depositIsOurs = await gates.takeDeposit(recorded)
   return {
     swap: recorded,
-    step: depositIsOurs ? step : { do: Do.Refuse, reason: FillRefusal.DepositTakenElsewhere },
+    step: depositIsOurs ? step : { kind: StepKind.Refuse, reason: FillRefusal.DepositTakenElsewhere },
     observed,
   }
 }

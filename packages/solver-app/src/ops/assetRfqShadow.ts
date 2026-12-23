@@ -138,7 +138,7 @@ export const createAssetRfqShadow = (deps: AssetRfqShadowDeps) => {
 
     /** Never throws: a shadow that fails is counted, and today's code goes on as if it were not there. */
     async compare(row: AssetRfqSwapRow, old: AssetRfqDecided, seen: AssetRfqReadsSeen): Promise<void> {
-      const saidWords = { do: old.to ?? LEFT_ALONE, reason: old.reason }
+      const saidWords = { kind: old.to ?? LEFT_ALONE, reason: old.reason }
       try {
         noteAFillTheModelRefusedAsShort(row, old)
         const now = seen.now ?? deps.nowWhereTheTickReadNoClock()
@@ -160,13 +160,13 @@ export const createAssetRfqShadow = (deps: AssetRfqShadowDeps) => {
         if (listed !== null) return report.onPurpose(listed)
         const state = ours.state ?? LEFT_ALONE
         const next = sameWords && !same ? `${state} (other deposit)` : state
-        report.compared(row, saidWords, { do: next, reason: ours.reason })
+        report.compared(row, saidWords, { kind: next, reason: ours.reason })
       } catch (error) {
         if (error instanceof NotRead) return report.skipped()
         const todayRefused = old.to === AssetRfqMove.Refused || old.to === AssetRfqMove.Stuck
         const modelWouldFillOrHold = error instanceof ApprovalNotAsked
         if (modelWouldFillOrHold && todayRefused) {
-          return report.compared(row, saidWords, { do: FILL_UNLESS_HELD })
+          return report.compared(row, saidWords, { kind: FILL_UNLESS_HELD })
         }
         if (modelWouldFillOrHold) return report.skipped()
         report.failed(row, error)

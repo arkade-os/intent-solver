@@ -47,14 +47,14 @@ const wholeLockup = () => ({ heldSats: 10_000, spendableSats: [10_000] })
 
 describe('the client lockup of a Lightning send', () => {
   it('is adopted when exactly the amount is spendable, and waited for while less is', () => {
-    expect(whatToDoWithTheLockup(wholeLockup(), rules(), NOW)).toEqual({ do: 'adopt' })
-    expect(whatToDoWithTheLockup({ heldSats: 4_000, spendableSats: [4_000] }, rules(), NOW)).toEqual({ do: 'wait' })
-    expect(whatToDoWithTheLockup({ heldSats: 0, spendableSats: [] }, rules(), NOW)).toEqual({ do: 'wait' })
+    expect(whatToDoWithTheLockup(wholeLockup(), rules(), NOW)).toEqual({ kind: 'adopt' })
+    expect(whatToDoWithTheLockup({ heldSats: 4_000, spendableSats: [4_000] }, rules(), NOW)).toEqual({ kind: 'wait' })
+    expect(whatToDoWithTheLockup({ heldSats: 0, spendableSats: [] }, rules(), NOW)).toEqual({ kind: 'wait' })
   })
 
   it('is refused at once when it holds more than the amount, saying what the client has to take back', () => {
     expect(whatToDoWithTheLockup({ heldSats: 10_001, spendableSats: [10_001] }, rules(), NOW)).toEqual({
-      do: 'refuse',
+      kind: 'refuse',
       reason: 'overfunded lockup: 10001 > 10000 sats',
       heldSats: 10_001,
     })
@@ -71,7 +71,7 @@ describe('the client lockup of a Lightning send', () => {
   it('waits the longest wait and no less for a quote with no invoice to outlive', () => {
     const open = rules({ invoiceExpiresAt: null, quotedAt: after(-15 * MINUTE + 1) })
     const whole = wholeLockup()
-    expect(whatToDoWithTheLockup(whole, open, NOW)).toEqual({ do: 'adopt' })
+    expect(whatToDoWithTheLockup(whole, open, NOW)).toEqual({ kind: 'adopt' })
     expect(whatToDoWithTheLockup(whole, { ...open, quotedAt: after(-15 * MINUTE) }, NOW)).toMatchObject({
       reason: 'lockup arrived after the funding deadline',
     })
@@ -80,7 +80,7 @@ describe('the client lockup of a Lightning send', () => {
   it('is refused once the wait is over, in words that say what arrived', () => {
     const late = rules({ quotedAt: after(-15 * MINUTE) })
     expect(whatToDoWithTheLockup({ heldSats: 0, spendableSats: [] }, late, NOW)).toEqual({
-      do: 'refuse',
+      kind: 'refuse',
       reason: 'lockup timeout',
       heldSats: null,
     })
@@ -200,10 +200,10 @@ describe('the Lightning send rules against production', () => {
         )
         const expected =
           old.do === 'fail'
-            ? { do: 'refuse', reason: old.reason, heldSats: old.lockupValue ?? null }
-            : { do: old.do === 'adopt_lockup' ? 'adopt' : 'wait' }
+            ? { kind: 'refuse', reason: old.reason, heldSats: old.lockupValue ?? null }
+            : { kind: old.do === 'adopt_lockup' ? 'adopt' : 'wait' }
         same(step, expected, `lockup ${i}`)
-        reached.add(step.do === 'refuse' ? step.reason.replace(/\d+/g, 'N') : step.do)
+        reached.add(step.kind === 'refuse' ? step.reason.replace(/\d+/g, 'N') : step.kind)
       }
 
       const sentAt = pick([null, after(-59), after(-60), after(-1), after(-HOUR)])

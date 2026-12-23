@@ -4,7 +4,7 @@ import { LegState, ObservedState, type Observation, type Warning } from './leg.j
 import type { Swap } from './swap.js'
 import { SwapState } from './swap_state.js'
 
-export const Do = {
+export const StepKind = {
   Wait: 'wait',
   Fill: 'fill',
   Settle: 'settle',
@@ -13,7 +13,7 @@ export const Do = {
   Stick: 'stick',
 } as const
 
-export type Do = ValueOf<typeof Do>
+export type StepKind = ValueOf<typeof StepKind>
 
 export const FillRefusal = {
   QuoteExpired: 'quote_expired',
@@ -30,9 +30,9 @@ export const FILL_NEVER_SEEN = 'the fill was started and never seen on its rail'
 export const CLAIMED_WITHOUT_PREIMAGE = 'the payout is claimed and no preimage is known'
 
 export type Step =
-  | { readonly do: typeof Do.Wait; readonly warning?: Warning }
-  | { readonly do: typeof Do.Fill | typeof Do.Settle | typeof Do.Refund }
-  | { readonly do: typeof Do.Refuse | typeof Do.Stick; readonly reason: string }
+  | { readonly kind: typeof StepKind.Wait; readonly warning?: Warning }
+  | { readonly kind: typeof StepKind.Fill | typeof StepKind.Settle | typeof StepKind.Refund }
+  | { readonly kind: typeof StepKind.Refuse | typeof StepKind.Stick; readonly reason: string }
 
 /** What the rails showed on this pass. A fill goes by this, never by what an earlier pass recorded. */
 export interface Observations {
@@ -47,13 +47,13 @@ export interface FillWindows {
   readonly spareAfterRefundAlone: number
 }
 
-const WAIT: Step = { do: Do.Wait }
+const WAIT: Step = { kind: StepKind.Wait }
 
 export const warningOf = (seen: Observation): Warning | undefined => ('warning' in seen ? seen.warning : undefined)
 
 export const waitingOn = (observed: Observations): Step => {
   const warning = warningOf(observed.to) ?? warningOf(observed.from)
-  return warning === undefined ? WAIT : { do: Do.Wait, warning }
+  return warning === undefined ? WAIT : { kind: StepKind.Wait, warning }
 }
 
 /**
@@ -90,13 +90,13 @@ export const next = (swap: Swap, observed: Observations, now: UnixSeconds, windo
   // Order matters: getting paid comes before taking ours back.
   const depositIsOursToCollect =
     swap.preimage !== null && (from.state === LegState.Locked || from.state === LegState.Claiming)
-  if (depositIsOursToCollect) return { do: Do.Settle }
+  if (depositIsOursToCollect) return { kind: StepKind.Settle }
   // Only a stored swap can say this, and nothing here can ever collect for it.
   if (to.state === LegState.Claimed && swap.awaitsPreimage) {
-    return { do: Do.Stick, reason: CLAIMED_WITHOUT_PREIMAGE }
+    return { kind: StepKind.Stick, reason: CLAIMED_WITHOUT_PREIMAGE }
   }
   const payoutStillOurs = to.state === LegState.Locked || to.state === LegState.Refunding
-  if (payoutStillOurs && observed.to.state === ObservedState.Refundable) return { do: Do.Refund }
+  if (payoutStillOurs && observed.to.state === ObservedState.Refundable) return { kind: StepKind.Refund }
 
   const payout = observed.to
   const stops =
@@ -106,15 +106,15 @@ export const next = (swap: Swap, observed: Observations, now: UnixSeconds, windo
   if (to.state === LegState.Locking) {
     // Stuck, never refused: the first send may be out.
     if (payout.state === ObservedState.Pending && payout.mayResend && stops !== undefined) {
-      return stops === null ? { do: Do.Fill } : { do: Do.Stick, reason: stops }
+      return stops === null ? { kind: StepKind.Fill } : { kind: StepKind.Stick, reason: stops }
     }
-    return pastExpiry ? { do: Do.Stick, reason: FILL_NEVER_SEEN } : waiting
+    return pastExpiry ? { kind: StepKind.Stick, reason: FILL_NEVER_SEEN } : waiting
   }
   if (to.state === LegState.Pending && from.state === LegState.Locked) {
     if (stops === undefined) return waiting
-    return stops === null ? { do: Do.Fill } : { do: Do.Refuse, reason: stops }
+    return stops === null ? { kind: StepKind.Fill } : { kind: StepKind.Refuse, reason: stops }
   }
   if (from.state === LegState.Pending && swap.quote.expiredAt(now))
-    return { do: Do.Refuse, reason: FillRefusal.QuoteExpired }
+    return { kind: StepKind.Refuse, reason: FillRefusal.QuoteExpired }
   return waiting
 }

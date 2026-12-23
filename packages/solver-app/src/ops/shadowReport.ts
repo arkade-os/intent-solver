@@ -16,7 +16,7 @@ interface Row {
 }
 
 interface Said {
-  readonly do: string
+  readonly kind: string
   readonly reason?: string | null
 }
 
@@ -49,13 +49,13 @@ export const shadowReport = (name: string, log: (line: string) => void) => {
     compared(row: Row, old: Said, next: Said, note?: string | null): void {
       const oldReason = old.reason ?? undefined
       const nextReason = next.reason ?? undefined
-      if (old.do === next.do && oldReason === nextReason) {
+      if (old.kind === next.kind && oldReason === nextReason) {
         counts.same += 1
         return counted('compared')
       }
       counts.different += 1
       // A row that keeps differing the same way is logged once, not on every tick.
-      const difference = `${row.id} ${row.state} ${old.do} ${next.do}`
+      const difference = `${row.id} ${row.state} ${old.kind} ${next.kind}`
       if (logged.has(difference)) return counted('compared')
       if (logged.size >= DIFFS_REMEMBERED) logged.clear()
       logged.add(difference)
@@ -63,8 +63,8 @@ export const shadowReport = (name: string, log: (line: string) => void) => {
         `${name}_diff ${json({
           swapId: row.id,
           state: row.state,
-          old: old.do,
-          next: next.do,
+          old: old.kind,
+          next: next.kind,
           ...(oldReason === undefined ? {} : { oldReason }),
           ...(nextReason === undefined ? {} : { nextReason }),
           ...(note ? { note } : {}),

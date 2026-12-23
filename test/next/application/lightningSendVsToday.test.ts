@@ -238,20 +238,21 @@ describe('the Lightning send decision', () => {
       const before = swapFromSendRow(row)
       const gates = { approved: async () => s.approved, takeDeposit: async () => true }
       const looked = await look(before, LEGS, t(NOW), SEND_WINDOWS, gates)
-      const step = HANDED_OVER.includes(s.state) ? { do: 'hand_over' } : sendStep(before, looked)
+      const step = HANDED_OVER.includes(s.state) ? { kind: 'hand_over' } : sendStep(before, looked)
       // On purpose: a funded row holding its preimage is claimed, where today's planner goes by the state.
       if (s.state === 'funded' && s.handEdited === 'preimage') {
-        expect(step).toEqual({ do: 'settle' })
+        expect(step).toEqual({ kind: 'settle' })
         continue
       }
-      expect(step, JSON.stringify({ ...s, invoice: s.invoice.minFinalCltvBlocks })).toEqual(old)
-      if (step.do === 'adopt_lockup') {
+      const { do: kind, ...details } = old
+      expect(step, JSON.stringify({ ...s, invoice: s.invoice.minFinalCltvBlocks })).toEqual({ kind, ...details })
+      if (step.kind === 'adopt_lockup') {
         expect((await LEGS.from.read(before)).spendable).toEqual(outputs.filter((o) => !('assets' in o)))
       }
       reached.add(
-        step.do === 'fail'
+        step.kind === 'fail'
           ? (step as { reason: string }).reason.replace(/\d+/g, 'N')
-          : `${s.state === 'quoted' || s.state === 'funded' ? s.state : 'later'}:${step.do}`,
+          : `${s.state === 'quoted' || s.state === 'funded' ? s.state : 'later'}:${step.kind}`,
       )
     }
     expect([...reached].sort()).toMatchInlineSnapshot(`

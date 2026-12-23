@@ -125,7 +125,7 @@ export const createReceiveShadow = (deps: ReceiveShadowDeps) => {
       try {
         if (await coupled(row, old, seen)) return report.skipped()
         const reason = 'reason' in old ? old.reason : undefined
-        report.compared(row, { do: asOneRefund(old).do, reason }, await decide(row, seen))
+        report.compared(row, { kind: asOneRefund(old).kind, reason }, await decide(row, seen))
       } catch (error) {
         report.failed(row, error)
       }

@@ -159,7 +159,7 @@ const today = (row: ReceivePlanRow): Promise<{ do: string; reason?: string }> =>
 // Where the new decision differs from today's on purpose. Each is safer, and takes one tick less.
 const intended = (s: Situation, old: { do: string }, step: ReceiveStep): string | null => {
   const claimReadable = preimageOn(s, s.history.some(isRecorded) ? s.history : [...s.history, RECORDED])
-  if (s.state === 'funded' && old.do === 'start_refund' && step.do === 'record_claim' && claimReadable) {
+  if (s.state === 'funded' && old.do === 'start_refund' && step.kind === 'record_claim' && claimReadable) {
     return 'refund open and our output still there: today starts the refund and reads the claim a tick later'
   }
   const ourOutput = s.history.find(isRecorded)
@@ -229,8 +229,8 @@ describe('the Lightning receive decision', () => {
       const old = asOneRefund(said)
       const before = swapFromReceiveRow(row)
       const ours = receiveStep(before, await look(before, legs(), t(s.now), RECEIVE_WINDOWS))
-      counts[old.do] = (counts[old.do] ?? 0) + 1
-      const same = old.do === ours.do && (old.reason ?? null) === (ours.reason ?? null)
+      counts[old.kind] = (counts[old.kind] ?? 0) + 1
+      const same = old.kind === ours.kind && (old.reason ?? null) === (ours.reason ?? null)
       const why = same ? null : intended(s, said, ours)
       if (why !== null) onPurpose.add(why)
       if (!same && why === null) {

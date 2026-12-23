@@ -8,7 +8,7 @@ import { ToLightning } from '@arkade-os/solver-next/infrastructure/legs/to_light
 import { look } from '@arkade-os/solver-next/application/look.js'
 import { SEND_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
 import { UnixSeconds } from '@arkade-os/solver-next/domain/shared/time.js'
-import { Do } from '@arkade-os/solver-next/domain/swap/next.js'
+import { StepKind } from '@arkade-os/solver-next/domain/swap/next.js'
 import { ReceiveRowState } from '@arkade-os/solver-next/infrastructure/db/receive_swap_row.js'
 import { SendRowState, swapFromSendRow } from '@arkade-os/solver-next/infrastructure/db/send_swap_row.js'
 import { sendStep, type SendStep } from '@arkade-os/solver-next/infrastructure/db/send_swap_step.js'
@@ -170,10 +170,10 @@ export const createSendShadow = (deps: SendShadowDeps) => {
     for (let pass = 0; pass < 3; pass++) {
       const looked = await look(swap, legs, UnixSeconds.of(deps.now()), SEND_WINDOWS)
       if (looked.swap.outcome !== null) return looked.swap.outcome
-      if (looked.step.do === Do.Settle) return After.Claiming
-      if (looked.step.do === Do.Fill) return After.Resent
-      if (looked.step.do === Do.Stick) return After.Stuck
-      if (looked.step.do === Do.Refuse) return After.Refused
+      if (looked.step.kind === StepKind.Settle) return After.Claiming
+      if (looked.step.kind === StepKind.Fill) return After.Resent
+      if (looked.step.kind === StepKind.Stick) return After.Stuck
+      if (looked.step.kind === StepKind.Refuse) return After.Refused
       if (looked.swap === swap) break
       swap = looked.swap
     }
@@ -194,8 +194,8 @@ export const createSendShadow = (deps: SendShadowDeps) => {
         const reason = 'reason' in old ? old.reason : undefined
         report.compared(
           row,
-          { do: old.do, reason },
-          sameValue ? next : { ...next, do: `${next.do} (other lockup value)` },
+          { kind: old.do, reason },
+          sameValue ? next : { ...next, kind: `${next.kind} (other lockup value)` },
         )
       } catch (error) {
         report.failed(row, error)
@@ -209,7 +209,7 @@ export const createSendShadow = (deps: SendShadowDeps) => {
         if (before.state === SendRowState.Paying && before.idempotencyKey === null) return report.skipped()
         if (claimsOnItsPreimage(before)) return report.onPurpose()
         const next = await stateAfter(before, seen)
-        report.compared(before, { do: afterPayment(after, seen) }, { do: next }, after.failureReason)
+        report.compared(before, { kind: afterPayment(after, seen) }, { kind: next }, after.failureReason)
       } catch (error) {
         report.failed(before, error)
       }

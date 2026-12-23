@@ -3,7 +3,7 @@ import { UnixSeconds } from '../../domain/shared/time.js'
 import type { ValueOf } from '../../domain/shared/brand.js'
 import { LegState, ObservedState, type Observation } from '../../domain/swap/leg.js'
 import {
-  LockupDo,
+  LockupStepKind,
   clientMayRefundAloneEarly,
   whatToDoWithTheLockup,
   type ClientLockupSeen,
@@ -112,11 +112,11 @@ export class FromArkade implements LegReader {
       },
       now,
     )
-    if (step.do === LockupDo.Adopt) {
+    if (step.kind === LockupStepKind.Adopt) {
       const tooSoon = await this.expiresTooSoon(swap, contract, lockup)
       return tooSoon ?? { state: ObservedState.Locked, units: BigInt(contract.amountSats) }
     }
-    if (step.do === LockupDo.Wait) return { state: ObservedState.Pending }
+    if (step.kind === LockupStepKind.Wait) return { state: ObservedState.Pending }
     const units = step.heldSats === null ? undefined : BigInt(step.heldSats)
     return { state: ObservedState.Unusable, reason: step.reason, units }
   }

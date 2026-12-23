@@ -27,9 +27,10 @@ import {
   ONCHAIN_CLAIMING_NO_PREIMAGE,
   ONCHAIN_LOCKUP_ENDS_TOO_SOON,
   ONCHAIN_REFUND_WINDOW_CLOSING,
-  OnchainSendDo,
+  OnchainSendStepKind,
   OnchainSendWay,
   asOneFillAndRefund,
+  asStep,
   onchainSendStep,
   type OnchainSendStep,
 } from '@arkade-os/solver-next/infrastructure/db/onchain_send_step.js'
@@ -215,7 +216,7 @@ export const createOnchainSendShadow = (deps: OnchainSendShadowDeps) => {
   ): Promise<string | null> => {
     const { state } = row
     const why = ours.reason ?? null
-    const failed = ours.do === OnchainSendDo.Fail
+    const failed = ours.kind === OnchainSendStepKind.Fail
     const fundingAsked = state === OnchainSendRowState.Funded || state === OnchainSendRowState.FundingOnchain
     const claimWindow = evaluateOnchainSendFunding({ ...row, refundLocktime: Infinity, now })
     const tooLittleToClaim = claimWindow.fund
@@ -252,24 +253,25 @@ export const createOnchainSendShadow = (deps: OnchainSendShadowDeps) => {
     if (state === OnchainSendRowState.AwaitingClaim && old.do === OnchainSendWay.StartRefund) {
       const anyoneMaySend = seen.spend?.covenantRefund
       if (anyoneMaySend?.confirmed) {
-        const recorded = ours.do === OnchainSendDo.RecordRefund && ours.txid === anyoneMaySend.txid
+        const recorded = ours.kind === OnchainSendStepKind.RecordRefund && ours.txid === anyoneMaySend.txid
         if (recorded) return OnPurpose.RefundRecordedAtOnce
       } else if (anyoneMaySend) {
         const refunding = { ...row, state: OnchainSendRowState.RefundingOnchain }
         const later = await unlessNotRead(() => planOnchainSend(refunding, todayOver(row, seen, now)))
-        if (later !== null && JSON.stringify(ours) === JSON.stringify(later)) return OnPurpose.RefundWaitsAsLater
+        if (later !== null && JSON.stringify(ours) === JSON.stringify(asStep(later)))
+          return OnPurpose.RefundWaitsAsLater
       }
     }
     if (state === OnchainSendRowState.RefundingOnchain) {
       const notOpen = !row.htlcRefundDelay && now < row.htlcLocktime + HTLC_REFUND_MTP_MARGIN
-      if (notOpen && old.do === OnchainSendWay.PushRefund && ours.do === OnchainSendDo.Wait)
+      if (notOpen && old.do === OnchainSendWay.PushRefund && ours.kind === OnchainSendStepKind.Wait)
         return OnPurpose.RefundNotOpen
-      if (old.do === OnchainSendDo.RecordClaim && ours.do === OnchainSendDo.RecordClaim) {
+      if (old.do === OnchainSendStepKind.RecordClaim && ours.kind === OnchainSendStepKind.RecordClaim) {
         const sameClaim = ours.preimage === old.preimage && ours.alert?.startsWith(CLAIM_RACE)
         if (sameClaim && row.refundLocktime - now < ARKADE_CLAIM_WINDOW_SECONDS) return OnPurpose.LateClaimWarned
       }
     }
-    if (state === OnchainSendRowState.Claiming && old.do === OnchainSendDo.ClaimLockup) {
+    if (state === OnchainSendRowState.Claiming && old.do === OnchainSendStepKind.ClaimLockup) {
       const noPreimage = why === ONCHAIN_CLAIMING_NO_PREIMAGE && swapFromOnchainSendRow(row).preimage === null
       if (noPreimage) return OnPurpose.ClaimingNoPreimage
     }
@@ -296,12 +298,12 @@ export const createOnchainSendShadow = (deps: OnchainSendShadowDeps) => {
         const ours = onchainSendStep(before, looked, at)
         const said: OnchainSendStep = asOneFillAndRefund(old)
         const other = DETAILS.filter((detail) => said[detail] !== ours[detail])
-        const sameWords = said.do === ours.do && (said.reason ?? null) === (ours.reason ?? null)
+        const sameWords = said.kind === ours.kind && (said.reason ?? null) === (ours.reason ?? null)
         const same = sameWords && other.length === 0
         const listed = same ? null : await differsOnPurpose(row, old, seen, ours, now)
         if (listed !== null) return report.onPurpose(listed)
-        const next = sameWords && !same ? `${ours.do} (other ${other.join(', ')})` : ours.do
-        report.compared(row, { do: said.do, reason: said.reason }, { do: next, reason: ours.reason })
+        const next = sameWords && !same ? `${ours.kind} (other ${other.join(', ')})` : ours.kind
+        report.compared(row, { kind: said.kind, reason: said.reason }, { kind: next, reason: ours.reason })
       } catch (error) {
         if (error instanceof NotRead) return report.skipped()
         report.failed(row, error)

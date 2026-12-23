@@ -26,6 +26,7 @@ import {
   ONCHAIN_LOCKUP_ENDS_TOO_SOON,
   ONCHAIN_REFUND_WINDOW_CLOSING,
   asOneFillAndRefund,
+  asStep,
   onchainSendStep,
   type OnchainSendStep,
 } from '@arkade-os/solver-next/infrastructure/db/onchain_send_step.js'
@@ -220,14 +221,14 @@ const intended = async (s: Situation, old: Old, ours: OnchainSendStep): Promise<
     const early = rawDelaySeconds(s.rawRefundAloneDelay) < s.refundLocktime - s.createdAt
     if (early) return 'the client could refund alone before the quoted refund: refused as a Lightning send is'
   }
-  if (s.state === 'funded' && reasonOf(old) === ONCHAIN_REFUND_WINDOW_CLOSING && ours.do === 'fail') {
+  if (s.state === 'funded' && reasonOf(old) === ONCHAIN_REFUND_WINDOW_CLOSING && ours.kind === 'fail') {
     if (why === tooLittleToClaim) return 'both windows closed: named by the HTLC, whose refusal is recorded first'
     if (why === shortfall) return 'short lockup with the refund window closed: named by the lockup'
   }
   if (s.state === 'funded' && old.do === 'wait' && !s.approved && why !== null && why === shortfall) {
     return 'short lockup on a held swap: refused without waiting for the approval'
   }
-  if (fundingAsked && fillOrHeld && ours.do === 'fail') {
+  if (fundingAsked && fillOrHeld && ours.kind === 'fail') {
     const deadline = await FROM.payDeadline(before, t(s.refundLocktime), t(NOW))
     const byBatch = deadline < s.refundLocktime && deadline !== NOW
     if (why === ONCHAIN_REFUND_WINDOW_CLOSING && deadline === NOW) {
@@ -241,27 +242,27 @@ const intended = async (s: Situation, old: Old, ours: OnchainSendStep): Promise<
     }
   }
   if (s.state === 'funding_onchain' && isFill(old)) {
-    if (ours.do === 'wait' && !s.approved) return 'a held swap is not sent again either'
+    if (ours.kind === 'wait' && !s.approved) return 'a held swap is not sent again either'
     const today = onchainFundingRefusal(row, { providerKeyCurrent: s.keyStillOurs, nowSeconds: NOW }) ?? shortfall
     const parked = [today, tooLittleToClaim, shortfall].includes(why)
-    if (ours.do === 'fail' && today !== null && parked) {
+    if (ours.kind === 'fail' && today !== null && parked) {
       return 'a funding sent again after the gates closed is parked: the orchestrator does that after the planner'
     }
   }
   if (s.state === 'awaiting_claim' && old.do === 'start_refund' && s.spend?.refundToUs) {
     const { txid, confirmed } = s.spend.refundToUs
-    if (confirmed && ours.do === 'record_refund' && ours.txid === txid) {
+    if (confirmed && ours.kind === 'record_refund' && ours.txid === txid) {
       return 'a confirmed refund that anyone may send is recorded at once, not a pass later'
     }
     const next = await planOnchainSend({ ...row, state: 'refunding_onchain' }, READS)
-    if (!confirmed && JSON.stringify(ours) === JSON.stringify(next)) {
+    if (!confirmed && JSON.stringify(ours) === JSON.stringify(asStep(next))) {
       return 'an unconfirmed refund that anyone may send, before ours is due: waits as today does one pass later'
     }
   }
   if (s.state === 'refunding_onchain' && !s.refundDelay && NOW < s.htlcLocktime + 90 * MINUTE) {
-    if (old.do === 'push_refund' && ours.do === 'wait') return 'a refund not open yet is not sent: it is not final'
+    if (old.do === 'push_refund' && ours.kind === 'wait') return 'a refund not open yet is not sent: it is not final'
   }
-  if (s.state === 'refunding_onchain' && old.do === 'record_claim' && ours.do === 'record_claim') {
+  if (s.state === 'refunding_onchain' && old.do === 'record_claim' && ours.kind === 'record_claim') {
     const sameClaim = ours.preimage === old.preimage && ours.alert?.startsWith('claim race')
     if (sameClaim && s.refundLocktime - NOW < 90 * MINUTE) return 'a late claim found while refunding is warned too'
   }
@@ -415,8 +416,8 @@ describe('the onchain send decision', () => {
       const ours = onchainSendStep(before, await look(before, LEGS, t(NOW), ONCHAIN_SEND_WINDOWS, gates), t(NOW))
 
       said.add(today.do)
-      reached.add(`${s.state}:${ours.do}`)
-      if (ours.do === 'fail') refusals.add(String(ours.reason).replace(/\d+/g, 'N'))
+      reached.add(`${s.state}:${ours.kind}`)
+      if (ours.kind === 'fail') refusals.add(String(ours.reason).replace(/\d+/g, 'N'))
       if (ours.alert !== undefined) alerts.add(ours.alert.replace(/-?\d+/g, 'N'))
 
       const same = JSON.stringify(ours) === JSON.stringify({ ...old })
@@ -543,6 +544,6 @@ describe('the onchain send decision', () => {
     expect(await planOnchainSend(rowOf(s), READS)).toEqual({ do: 'enter_funding' })
     const gates = { approved: async () => true, takeDeposit: async () => false }
     const looked = await look(before, LEGS, t(NOW), ONCHAIN_SEND_WINDOWS, gates)
-    expect(onchainSendStep(before, looked, t(NOW))).toEqual({ do: 'fail', reason: COLLATERAL_ALREADY_ASSIGNED })
+    expect(onchainSendStep(before, looked, t(NOW))).toEqual({ kind: 'fail', reason: COLLATERAL_ALREADY_ASSIGNED })
   })
 })

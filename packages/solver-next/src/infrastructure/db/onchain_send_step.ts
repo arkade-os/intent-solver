@@ -11,12 +11,12 @@ import {
   type Observation,
   type Warning,
 } from '../../domain/swap/leg.js'
-import { CLAIMED_WITHOUT_PREIMAGE, Do, FillRefusal, warningOf } from '../../domain/swap/next.js'
+import { CLAIMED_WITHOUT_PREIMAGE, StepKind, FillRefusal, warningOf } from '../../domain/swap/next.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import { OnchainSendRowState } from './onchain_send_row.js'
 
 /** The steps of the `send_onchain_swap` planner, as it names them. A fill and a refund go by one word each. */
-export const OnchainSendDo = {
+export const OnchainSendStepKind = {
   Wait: 'wait',
   AdoptLockup: 'adopt_lockup',
   Fill: 'fill',
@@ -54,7 +54,7 @@ const REFUNDS: readonly string[] = [
 ]
 
 export interface OnchainSendStep {
-  readonly do: string
+  readonly kind: string
   readonly reason?: string | null
   readonly alert?: string
   /** With `fail`: what the client has at the lockup to take back. */
@@ -162,31 +162,32 @@ const whyNotFilled = (before: Swap, reason: string, observed: Looked['observed']
 const recorded = (before: Swap, { swap, observed }: Looked, now: UnixSeconds): OnchainSendStep | null => {
   if (swap.outcome !== before.outcome) {
     const held = observed.from.state === ObservedState.Unusable ? observed.from.units : undefined
-    const fail = { do: OnchainSendDo.Fail, reason: whyUnusable(before, swap.outcomeReason, observed) }
+    const fail = { kind: OnchainSendStepKind.Fail, reason: whyUnusable(before, swap.outcomeReason, observed) }
     return held === undefined ? fail : { ...fail, lockupValue: Number(held) }
   }
-  if (swap.from.state !== before.from.state) return { do: OnchainSendDo.AdoptLockup }
+  if (swap.from.state !== before.from.state) return { kind: OnchainSendStepKind.AdoptLockup }
   const { to } = swap
   if (to.state === before.to.state) {
     const fundedAndOurs = to.state === LegState.Locked || to.state === LegState.Refunding
     const firstSeenConfirmed = fundedAndOurs && before.to.expiresAt === null && to.expiresAt !== null
-    return firstSeenConfirmed ? { do: OnchainSendDo.RecordFillConfirmed, at: now } : null
+    return firstSeenConfirmed ? { kind: OnchainSendStepKind.RecordFillConfirmed, at: now } : null
   }
   switch (to.state) {
     case LegState.Locked: {
       const funding = to.fact(FactKind.Funding)
-      if (funding === null || funding === before.to.fact(FactKind.Funding)) return { do: OnchainSendDo.RecordFunded }
+      if (funding === null || funding === before.to.fact(FactKind.Funding))
+        return { kind: OnchainSendStepKind.RecordFunded }
       const [txid, vout] = funding.split(':')
-      return { do: OnchainSendDo.AdoptFunding, txid, vout: Number(vout) }
+      return { kind: OnchainSendStepKind.AdoptFunding, txid, vout: Number(vout) }
     }
     case LegState.Claimed: {
       const warning = warningOf(observed.to)
-      const claim = { do: OnchainSendDo.RecordClaim, preimage: swap.preimage ?? undefined }
+      const claim = { kind: OnchainSendStepKind.RecordClaim, preimage: swap.preimage ?? undefined }
       return warning === undefined ? claim : { ...claim, alert: alertOf(warning) }
     }
     case LegState.Refunded:
       return {
-        do: OnchainSendDo.RecordRefund,
+        kind: OnchainSendStepKind.RecordRefund,
         txid: (observed.to.state === ObservedState.Refunded && observed.to.reference) || null,
       }
     default:
@@ -199,25 +200,27 @@ export const onchainSendStep = (before: Swap, looked: Looked, now: UnixSeconds):
   const { step, observed } = looked
   const noted = recorded(before, looked, now)
   if (noted !== null) return noted
-  switch (step.do) {
-    case Do.Wait:
+  switch (step.kind) {
+    case StepKind.Wait:
       return step.warning === undefined
-        ? { do: OnchainSendDo.Wait }
-        : { do: OnchainSendDo.Wait, alert: alertOf(step.warning) }
-    case Do.Fill:
-      return { do: OnchainSendDo.Fill }
-    case Do.Settle:
-      return { do: OnchainSendDo.ClaimLockup }
-    case Do.Refund:
-      return { do: OnchainSendDo.Refund }
-    case Do.Refuse:
-    case Do.Stick:
-      return { do: OnchainSendDo.Fail, reason: whyNotFilled(before, step.reason, observed) }
+        ? { kind: OnchainSendStepKind.Wait }
+        : { kind: OnchainSendStepKind.Wait, alert: alertOf(step.warning) }
+    case StepKind.Fill:
+      return { kind: OnchainSendStepKind.Fill }
+    case StepKind.Settle:
+      return { kind: OnchainSendStepKind.ClaimLockup }
+    case StepKind.Refund:
+      return { kind: OnchainSendStepKind.Refund }
+    case StepKind.Refuse:
+    case StepKind.Stick:
+      return { kind: OnchainSendStepKind.Fail, reason: whyNotFilled(before, step.reason, observed) }
   }
 }
 
+export const asStep = ({ do: kind, ...details }: { readonly do: string }): OnchainSendStep => ({ kind, ...details })
+
 /** The planner names a fill and a refund by how each is carried out. To the rule each is one step. */
-export const asOneFillAndRefund = (old: { readonly do: string }): { readonly do: string } => {
-  if (FILLS.includes(old.do)) return { do: OnchainSendDo.Fill }
-  return REFUNDS.includes(old.do) ? { do: OnchainSendDo.Refund } : old
+export const asOneFillAndRefund = (old: { readonly do: string }): OnchainSendStep => {
+  if (FILLS.includes(old.do)) return { kind: OnchainSendStepKind.Fill }
+  return REFUNDS.includes(old.do) ? { kind: OnchainSendStepKind.Refund } : asStep(old)
 }
