@@ -23,6 +23,8 @@
  * minus its 2-byte prefix", and `user` is the cancel path's signer). They come
  * from the client because they ARE the client — the covenant pins the fill's
  * output to that script, which is what makes the swap trustless for it.
+ * On a recycle_receiver RFQ that script is the Taxi's receive covenant,
+ * paying the payee; a purchase keeps the client's own script.
  */
 
 import { z } from 'zod'
@@ -31,7 +33,12 @@ import { MAX_PAIR_LENGTH } from '@arkade-os/solver-core/core/marketKey.js'
 import { EMULATOR_PUBKEY } from '@arkade-os/solver-core/core/rfqProtocol.js'
 import type { AssetLeg } from '@arkade-os/solver-core/core/assetRfq.js'
 import type { AssetRfqSwapRow } from '../db/assetRfqSwaps.js'
+import { carrierTermsToJson } from '../db/carrierTerms.js'
 import { type RfqState } from './payloads.js'
+
+/** `recycle_receiver` names the payee's own Taxi, priced at zero. */
+export type AssetRfqCarrierChoice =
+  { mode: 'purchase' } | { mode: 'recycle_receiver'; quoteId: string; taxiUrl: string; taxiKey: string }
 
 const RFQ_ID = z
   .string()
@@ -60,6 +67,20 @@ const PK_SCRIPT_HEX = z
   .string()
   .length(68)
   .regex(/^[0-9a-f]{68}$/)
+
+const CARRIER_QUOTE_ID = z.string().min(1).max(128)
+
+const AssetRfqCarrierField = z.discriminatedUnion('mode', [
+  z.object({ mode: z.literal('purchase') }).strict(),
+  z
+    .object({
+      mode: z.literal('recycle_receiver'),
+      quote_id: CARRIER_QUOTE_ID,
+      taxi_url: z.string().min(1).max(512),
+      taxi_key: XONLY_HEX,
+    })
+    .strict(),
+])
 
 /**
  * The directed request. Strict at BOTH levels per § 1 — "a directed request
@@ -90,10 +111,28 @@ export const AssetRfqRequest = z
         /** The client's x-only key: the `cancel` path's `user` signer. */
         maker_public_key: XONLY_HEX,
         emulator_pubkey: EMULATOR_PUBKEY,
+        carrier: AssetRfqCarrierField.optional(),
       })
       .strict(),
   })
   .strict()
+
+export const assetRfqCarrierChoice = (profile: {
+  carrier?: z.infer<typeof AssetRfqCarrierField>
+}): AssetRfqCarrierChoice | undefined => {
+  const choice = profile.carrier
+  if (choice === undefined) return undefined
+  switch (choice.mode) {
+    case 'purchase':
+      return { mode: 'purchase' }
+    case 'recycle_receiver':
+      return { mode: 'recycle_receiver', quoteId: choice.quote_id, taxiUrl: choice.taxi_url, taxiKey: choice.taxi_key }
+    default: {
+      const unhandled: never = choice
+      throw new Error(`carrier field names an unhandled mode '${JSON.stringify(unhandled)}'`)
+    }
+  }
+}
 
 /** The § 2 pair string for two legs, `null` being BTC as everywhere else. */
 export const assetRfqPairFor = (from: AssetLeg, to: AssetLeg): string =>
@@ -116,7 +155,7 @@ export const assetRfqPairFor = (from: AssetLeg, to: AssetLeg): string =>
 export const assetRfqQuotePayload = (
   row: AssetRfqSwapRow,
   rfqId: string,
-  carrierSats = 0n,
+  carrierSats: bigint,
 ): Record<string, unknown> => ({
   v: 1,
   type: 'rfq_quote',
@@ -136,6 +175,15 @@ export const assetRfqQuotePayload = (
   profile: {
     offer_address: row.offerAddress,
     offer_pk_script: row.offerPkScript,
+    // The terms the amounts were netted against, for the client to check.
+    ...(row.carrierTerms === null
+      ? {}
+      : {
+          carrier: {
+            ...carrierTermsToJson(row.carrierTerms),
+            expires_at: Math.min(row.carrierTerms.expiresAt, row.validUntil),
+          },
+        }),
   },
 })
 
@@ -162,8 +210,9 @@ export const assetRfqStateFromRow = (row: AssetRfqSwapRow): RfqState => {
       return 'filling'
     case 'filled':
       return 'settled'
+    // Recovery proves a fill yet keeps the row stuck while a later negotiation holds its script.
     case 'stuck':
-      return 'stuck'
+      return row.fillTxid !== null ? 'settled' : 'stuck'
     // Both a declined quote and one that lapsed unfunded. § 8 folds expiry into
     // `refused` for the send leg the same way, distinguished by the reason —
     // and here nothing was ever exposed in either case.

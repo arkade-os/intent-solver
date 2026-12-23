@@ -40,6 +40,7 @@ import { rfqRefusalPayload } from '../wire/payloads.js'
 import { parseRfq } from './rfq.js'
 import {
   AssetRfqRequest,
+  assetRfqCarrierChoice,
   assetRfqPairFor,
   assetRfqQuotePayload,
   assetRfqStatusPayload,
@@ -47,6 +48,7 @@ import {
 import {
   EXPOSED,
   NON_TERMINAL,
+  OPERATOR_PARK,
   type AssetRfqSwapRow,
   type AssetRfqSwapState,
   type AssetRfqSwapStore,
@@ -205,7 +207,27 @@ export const assetRfqCorridor = (
   quote: (payload, options) => respondToAssetRfqRequest(service, descriptor.pair, payload, options),
   tick: (id) => service.tick(id),
   tickAll: async () => (await service.tickAll()).length,
-  park: (id, reason) => parkVia(store, { live: NON_TERMINAL, parked: ASSET_RFQ_PARKED }, id, reason),
+  // Wrapped rather than prefixed before the call, so `parkVia` still validates the operator's raw text.
+  park: async (id, reason) => {
+    let recorded = false
+    const parked = await parkVia(
+      {
+        get: (swapId) => store.get(swapId),
+        fail: async (swapId, from, why) => {
+          recorded = await store.failByOperator(swapId, from, why)
+          return recorded
+        },
+      },
+      { live: NON_TERMINAL, parked: ASSET_RFQ_PARKED },
+      id,
+      reason,
+    )
+    // A sweep that parked it first left no marker, so a no-send journal proof can still reopen the row.
+    if (parked.state === 'stuck' && !recorded && !(await store.get(id)).failureReason?.startsWith(OPERATOR_PARK)) {
+      throw new Error(`swap ${id} went stuck on its own before the park was recorded, so it is not operator-parked`)
+    }
+    return parked
+  },
 })
 
 /**
@@ -246,6 +268,7 @@ export const respondToAssetRfqRequest = async (
     emulatorPubkey: request.profile.emulator_pubkey,
     requesterKey: options?.requesterKey,
     contractVersion: options?.contractVersion,
+    ...(request.profile.carrier === undefined ? {} : { carrier: assetRfqCarrierChoice(request.profile) }),
   })
   if (outcome.accepted) {
     // Off the OUTCOME, not the service: the serialiser wraps `quote` alone, and nothing revalidates this

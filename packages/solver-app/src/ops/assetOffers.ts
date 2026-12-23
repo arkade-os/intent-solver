@@ -58,7 +58,12 @@ import {
   offerContractVersionOf,
   type OfferContractVersion,
 } from '@arkade-os/solver-core/core/offerContract.js'
-import { OfferFillStore, type OfferFillRow } from '@arkade-os/solver-corridors/db/offerFills.js'
+import {
+  OfferFillStore,
+  RETRIES_EXHAUSTED,
+  type DirectFillParentProof,
+  type OfferFillRow,
+} from '@arkade-os/solver-corridors/db/offerFills.js'
 
 /** An unordered market. `null` is BTC, matching how the packet omits the field. */
 export interface AssetMarket {
@@ -155,6 +160,7 @@ export interface AssetOfferDeps {
   rfqOwnsLegacyScript?: (offerPkScript: string) => Promise<boolean>
   /** This solver's x-only key, hex. A directed packet naming another taker is skipped. */
   solverPubkey: string
+  unsentDirectFill?: (proof: DirectFillParentProof) => Promise<boolean>
   onError?: (id: string, error: unknown) => void
   /**
    * A fill put back for a later sweep because the float was pinned or short.
@@ -206,6 +212,13 @@ const termsOf = (row: OfferFillRow): OfferFillInput => ({
   wantAmount: row.wantAmount,
   offerAssetId: row.offerAssetId,
   offerAmount: row.offerAmount,
+})
+
+const directFillProofOf = (row: OfferFillRow): DirectFillParentProof => ({
+  id: row.id,
+  depositTxid: row.offerTxid,
+  depositVout: row.offerVout,
+  offerPkScript: row.offerPkScript,
 })
 
 /** Only `fill_txid` records a submission of ours, so this cannot see an earlier
@@ -496,6 +509,8 @@ export class AssetOfferService {
         await this.deps.store.fail(row.id, 'fillable', `price_out_of_tolerance; ${amountsOf(terms)}`)
         continue
       }
+      // A WAIT, not a retry: `prepare` refuses while the journal owes this row its latch. Unreadable defers too.
+      if (await this.journalOwes(row)) continue
       // AFTER the price decision, BEFORE the CAS. The solver pays the WANT leg.
       // A hold needs no deadline here: the row stays `fillable` and nothing is spent.
       if (!(await askApprovalFor(this.deps.approvalGate, row.id, { assetId: row.wantAssetId, amount: row.wantAmount })))
@@ -533,12 +548,24 @@ export class AssetOfferService {
         const parked = await this.deps.store.fail(
           row.id,
           'filling',
-          unsent ? `${reason}; ${MAX_FILL_DEFERRALS} retries exhausted` : reason,
+          unsent ? `${reason}; ${MAX_FILL_DEFERRALS}${RETRIES_EXHAUSTED}` : reason,
         )
         if (parked) this.deps.onError?.(row.id, error)
       }
     }
     return filled
+  }
+
+  /** An injected probe or reporter may throw synchronously, which would otherwise abandon the whole sweep. */
+  private async journalOwes(row: OfferFillRow): Promise<boolean> {
+    try {
+      return (await this.deps.unsentDirectFill?.(directFillProofOf(row))) ?? false
+    } catch (error) {
+      try {
+        this.deps.onError?.(row.id, error)
+      } catch {}
+      return true
+    }
   }
 
   /**
@@ -550,9 +577,11 @@ export class AssetOfferService {
       await this.deps.store.revertUnsubmitted(row.id)
       return
     }
+    // Deferred: a `stuck` park would be needless while the journal may still prove this fill unsent.
+    if (await this.journalOwes(row)) return
     const error = new Error('fill outcome unknown after restart; check the offer address')
-    this.deps.onError?.(row.id, error)
-    await this.deps.store.fail(row.id, 'filling', error.message)
+    const parked = await this.deps.store.fail(row.id, 'filling', error.message)
+    if (parked) this.deps.onError?.(row.id, error)
   }
 
   async close(): Promise<void> {

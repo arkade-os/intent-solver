@@ -16,8 +16,12 @@
  */
 
 import { describe, it, expect } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { valueImports } from '../support/importScan.js'
 import {
   AssetRfqRequest,
+  assetRfqCarrierChoice,
   assetRfqQuotePayload,
   assetRfqStatusPayload,
   assetRfqStateFromRow,
@@ -93,6 +97,48 @@ describe('AssetRfqRequest', () => {
   it('is strict at both levels, so a misspelled covenant field cannot be ignored', () => {
     expect(AssetRfqRequest.safeParse(request({}, { maker_pubkey: XONLY })).success).toBe(false)
   })
+
+  it('leaves the profile alone when no carrier is named', () => {
+    expect(AssetRfqRequest.parse(request()).profile).not.toHaveProperty('carrier')
+  })
+
+  it.each([
+    [{ mode: 'purchase' }, { mode: 'purchase' }],
+    [
+      { mode: 'recycle_receiver', quote_id: 'q-1', taxi_url: 'https://taxi.example', taxi_key: XONLY },
+      { mode: 'recycle_receiver', quoteId: 'q-1', taxiUrl: 'https://taxi.example', taxiKey: XONLY },
+    ],
+  ])('accepts the %o carrier and reads it in the internal spelling', (carrier, internal) => {
+    const parsed = AssetRfqRequest.parse(request({}, { carrier }))
+    expect(assetRfqCarrierChoice(parsed.profile)).toEqual(internal)
+  })
+
+  it.each([
+    ['an unknown mode', { mode: 'fronted' }],
+    ['purchase with a quote id, which authorizes no such quote', { mode: 'purchase', quote_id: 'q-1' }],
+    ['the sender-paid recycle this solver no longer serves', { mode: 'recycle', quote_id: 'q-1' }],
+    ['an unknown field beside the mode', { mode: 'purchase', price: '1' }],
+    ['a bare string in place of the union', 'purchase'],
+    ['recycle_receiver naming no taxi url', { mode: 'recycle_receiver', quote_id: 'q-1', taxi_key: XONLY }],
+    [
+      'recycle_receiver naming no quote',
+      { mode: 'recycle_receiver', taxi_url: 'https://taxi.example', taxi_key: XONLY },
+    ],
+    [
+      'recycle_receiver naming an empty quote',
+      { mode: 'recycle_receiver', quote_id: '', taxi_url: 'https://taxi.example', taxi_key: XONLY },
+    ],
+    [
+      'recycle_receiver naming an over-long quote',
+      { mode: 'recycle_receiver', quote_id: 'q'.repeat(129), taxi_url: 'https://taxi.example', taxi_key: XONLY },
+    ],
+    [
+      'recycle_receiver naming an upper-case taxi key',
+      { mode: 'recycle_receiver', quote_id: 'q-1', taxi_url: 'https://taxi.example', taxi_key: XONLY.toUpperCase() },
+    ],
+  ])('refuses %s', (_why, carrier) => {
+    expect(AssetRfqRequest.safeParse(request({}, { carrier })).success).toBe(false)
+  })
 })
 
 const row = (over: Partial<AssetRfqSwapRow> = {}): AssetRfqSwapRow => ({
@@ -128,6 +174,7 @@ const row = (over: Partial<AssetRfqSwapRow> = {}): AssetRfqSwapRow => ({
   quoteGivesBase: null,
   fillPriceMantissa: null,
   fillPriceScale: null,
+  carrierTerms: null,
   contractVersion: null,
   emulatorPubkey: null,
   ...over,
@@ -135,7 +182,7 @@ const row = (over: Partial<AssetRfqSwapRow> = {}): AssetRfqSwapRow => ({
 
 describe('assetRfqQuotePayload', () => {
   it('resolves both amounts as canonical decimal strings', () => {
-    const quote = assetRfqQuotePayload(row(), RFQ_ID)
+    const quote = assetRfqQuotePayload(row(), RFQ_ID, 0n)
     expect(quote).toMatchObject({
       v: 1,
       type: 'rfq_quote',
@@ -155,14 +202,14 @@ describe('assetRfqQuotePayload', () => {
    * describing nothing.
    */
   it('carries no refund_locktime, because this class has no timelock at all', () => {
-    expect(assetRfqQuotePayload(row(), RFQ_ID)).not.toHaveProperty('refund_locktime')
+    expect(assetRfqQuotePayload(row(), RFQ_ID, 0n)).not.toHaveProperty('refund_locktime')
   })
 
   it('publishes the offer address and script as the compare-only derivation', () => {
     // § 6: any contract identifier the solver sends is compare-only. The client
     // derives the same covenant from the quote's own amounts plus its own two
     // profile fields, and funds only its own derivation.
-    const quote = assetRfqQuotePayload(row(), RFQ_ID) as { profile: Record<string, unknown> }
+    const quote = assetRfqQuotePayload(row(), RFQ_ID, 0n) as { profile: Record<string, unknown> }
     expect(quote.profile).toMatchObject({
       offer_address: 'ark1qoffer',
       offer_pk_script: `5120${'d'.repeat(64)}`,
@@ -170,7 +217,59 @@ describe('assetRfqQuotePayload', () => {
   })
 
   it('echoes the pair it was quoted on', () => {
-    expect(assetRfqQuotePayload(row(), RFQ_ID)).toMatchObject({ pair: `arkade:BTC->arkade:${ASSET_A}` })
+    expect(assetRfqQuotePayload(row(), RFQ_ID, 0n)).toMatchObject({ pair: `arkade:BTC->arkade:${ASSET_A}` })
+  })
+
+  it('echoes a carrier as decimal strings, expiring no later than the quote', () => {
+    const terms = {
+      mode: 'recycle_receiver' as const,
+      quoteId: 'q-1',
+      physicalSats: 330n,
+      loanSats: 330n,
+      receiptSats: 0n,
+      serviceFareSats: 0n,
+      pricedSats: 0n,
+      expiresAt: 5_000,
+      taxiUrl: 'https://taxi.example',
+      taxiKey: XONLY,
+    }
+    const quote = assetRfqQuotePayload(row({ carrierTerms: terms }), RFQ_ID, 0n) as { profile: Record<string, unknown> }
+    expect(quote.profile.carrier).toEqual({
+      mode: 'recycle_receiver',
+      quote_id: 'q-1',
+      physical_sats: '330',
+      loan_sats: '330',
+      receipt_sats: '0',
+      service_fare_sats: '0',
+      priced_sats: '0',
+      expires_at: 2_000,
+      taxi_url: 'https://taxi.example',
+      taxi_key: XONLY,
+    })
+  })
+
+  it('echoes the Taxi expiry when the Taxi quote lapses before the row', () => {
+    const terms = {
+      mode: 'recycle_receiver' as const,
+      quoteId: 'q-1',
+      physicalSats: 330n,
+      loanSats: 330n,
+      receiptSats: 0n,
+      serviceFareSats: 0n,
+      pricedSats: 0n,
+      expiresAt: 1_500,
+      taxiUrl: 'https://taxi.example',
+      taxiKey: XONLY,
+    }
+    const quote = assetRfqQuotePayload(row({ carrierTerms: terms }), RFQ_ID, 0n) as {
+      profile: { carrier: { expires_at: number } }
+    }
+    expect(quote.profile.carrier.expires_at).toBe(1_500)
+  })
+
+  it('carries no carrier on a legacy quote, so its profile is unchanged', () => {
+    const quote = assetRfqQuotePayload(row(), RFQ_ID, 0n) as { profile: Record<string, unknown> }
+    expect(Object.keys(quote.profile)).toEqual(['offer_address', 'offer_pk_script'])
   })
 })
 
@@ -195,6 +294,10 @@ describe('assetRfqStateFromRow — the § 8 vocabulary', () => {
    */
   it('treats a confirmed fill as settled rather than as collection in progress', () => {
     expect(assetRfqStateFromRow(row({ state: 'filled' }))).toBe('settled')
+  })
+
+  it('reports a stuck row that carries a proven fill as settled', () => {
+    expect(assetRfqStateFromRow(row({ state: 'stuck', fillTxid: 'ff'.repeat(32) }))).toBe('settled')
   })
 })
 
@@ -234,5 +337,18 @@ describe('assetRfqPairFor', () => {
   it('spells a BTC leg as the ticker and an asset leg as its id', () => {
     expect(assetRfqPairFor(null, ASSET_A)).toBe(`arkade:BTC->arkade:${ASSET_A}`)
     expect(assetRfqPairFor(ASSET_A, null)).toBe(`arkade:${ASSET_A}->arkade:BTC`)
+  })
+})
+
+describe('the RFQ wire module', () => {
+  const source = (path: string) =>
+    readFileSync(fileURLToPath(new URL(`../../packages/solver-corridors/src/${path}`, import.meta.url)), 'utf8')
+
+  it('value-imports no store, so parsing an RFQ loads no SQLite binding', () => {
+    const fromDb = valueImports(source('wire/assetRfqPayloads.ts')).filter((specifier) =>
+      /^(?:\.\.|@arkade-os\/solver-corridors)\/db\//.test(specifier),
+    )
+    expect(fromDb).toEqual(['../db/carrierTerms.js'])
+    expect(valueImports(source('db/carrierTerms.ts'))).toEqual([])
   })
 })

@@ -189,6 +189,7 @@ export const onchainSendEconomics = (row: OnchainSendSwapRow): SwapEconomics =>
 export const assetRfqEconomics = (row: AssetRfqSwapRow, descriptor: CorridorDescriptor): SwapEconomics =>
   economicsOf({
     ...common(descriptor, row),
+    lost: row.state === LOST && row.fillTxid === null,
     // The deposit outpoint is exact evidence: until one is observed at the
     // offer script, the quoted `fromAmount` is terms and not an intake.
     inbound: {

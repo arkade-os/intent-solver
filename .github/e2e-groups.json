@@ -1,15 +1,28 @@
 [
   {
     "name": "asset",
-    "why": "The only group that mints an asset. An asset coin in the shared float changes what every later sats-only spend can select, so nothing that measures the sats float runs beside it.",
-    "profiles": "emulator",
+    "why": "Mints an asset and runs arkade-regtest's Nostr relay for the two-party RFQ, as the taxi group also does. An asset coin in the shared float changes what every later sats-only spend can select, so nothing that measures the sats float runs beside it.",
+    "profiles": "emulator,nostr",
     "files": [
       "assetRfqCorridor.e2e.test.ts",
       "assetOffer.e2e.test.ts",
       "assetLockup.e2e.test.ts",
       "assetDustLockup.e2e.test.ts",
-      "assetRfqRelay.e2e.test.ts"
+      "assetRfqRelay.e2e.test.ts",
+      "assetRfqCarrierConflict.e2e.test.ts"
     ],
+    "mintAsset": true,
+    "lnd": false,
+    "evmChain": false,
+    "arkdTimelocks": "seconds"
+  },
+  {
+    "name": "taxi",
+    "why": "Checks a lost fill reply and receiver recycle on the fee-free Taxi profile. The solver still needs the emulator for legacy contracts.",
+    "profiles": "emulator,nostr,taxi",
+    "files": ["assetRfqTaxi.e2e.test.ts"],
+    "regtestRef": "827ca2e7b2dd7324a34b8085555fb106a0d5cf15",
+    "taxiRef": "28cfd0d0847689877752111fd82c82e8cc9d9e12",
     "mintAsset": true,
     "lnd": false,
     "evmChain": false,

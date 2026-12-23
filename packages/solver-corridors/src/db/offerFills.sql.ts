@@ -56,6 +56,8 @@ export const insertIntent = `INSERT INTO offer_fill (
 
 export const byId = `SELECT * FROM offer_fill WHERE id = ?`
 
+export const tableInfo = `PRAGMA table_info(offer_fill)`
+
 export const liveByOutpoint = `SELECT * FROM offer_fill WHERE offer_txid = ? AND offer_vout = ? AND state IN ('fillable', 'filling', 'filled')`
 
 export const byRfqId = `SELECT * FROM offer_fill WHERE rfq_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1`
@@ -74,5 +76,14 @@ export const loseRejectedSubmit = `UPDATE offer_fill SET state = 'lost', fill_ph
 
 export const markSubmitting = `UPDATE offer_fill SET fill_phase = 'submitting', updated_at = ?
        WHERE id = ? AND state = 'filling' AND fill_phase = 'selecting'`
+
+export const repairStuckDirectFill = `UPDATE offer_fill SET state = 'fillable', fill_phase = NULL,
+       failure_reason = NULL, updated_at = ?
+       WHERE id = ? AND state = 'stuck' AND fill_txid IS NULL
+       AND offer_txid = ? AND offer_vout = ? AND offer_pk_script = ?`
+
+export const resolveDirectFill = `UPDATE offer_fill SET state = ?, updated_at = ?, fill_txid = ?, failure_reason = ?
+       WHERE id = ? AND state = ? AND offer_txid = ? AND offer_vout = ? AND offer_pk_script = ?
+       AND fill_txid IS ? AND failure_reason IS ?`
 
 export const recordEvent = `INSERT INTO offer_fill_event (fill_id, at, from_state, to_state, detail) VALUES (?, ?, ?, ?, ?)`

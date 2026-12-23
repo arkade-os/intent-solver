@@ -96,6 +96,7 @@ const CONFIG_KEYS = [
   'WALLET_MNEMONIC',
   'ARKADE_OPERATOR_URL',
   'EMULATOR_URL',
+  'TAXI_URL',
   'SWAP_NETWORK',
   'MAX_EXPOSED_SATS',
   'MAX_SWAP_SATS',
@@ -123,6 +124,7 @@ const CONFIG_KEYS = [
   // console market row those tests do not write.
   'ASSET_MARKETS',
   'ASSET_QUOTE_VALIDITY_SECONDS',
+  'ASSET_CARRIER_FUNDING_WINDOW_SECONDS',
   'ASSET_USDA_TO_BTC_ENABLED',
   'ASSET_USDA_FROM_BTC_ENABLED',
   'ASSET_USDA_APPROVAL_THRESHOLD',
@@ -171,6 +173,93 @@ describe('configFromKnobs — ALLOW_UNDRAINED_ONCHAIN_RECEIVE', () => {
     expect(configFromKnobs(process.env).allowUndrainedOnchainReceive).toBe(true)
     process.env.ALLOW_UNDRAINED_ONCHAIN_RECEIVE = 'yes'
     expect(configFromKnobs(process.env).allowUndrainedOnchainReceive).toBe(false)
+  })
+})
+
+describe('loadConfig — TAXI_URL', () => {
+  it('is undefined when unset', () => {
+    expect(configFromKnobs(process.env).taxiUrl).toBeUndefined()
+  })
+
+  it('reads a set-but-empty value as unset rather than as an empty base URL', () => {
+    process.env.TAXI_URL = '   '
+    expect(configFromKnobs(process.env).taxiUrl).toBeUndefined()
+  })
+
+  it('accepts https on mainnet', () => {
+    process.env.SWAP_NETWORK = 'bitcoin'
+    process.env.TAXI_URL = 'https://operator.example.com'
+    expect(configFromKnobs(process.env).taxiUrl).toBe('https://operator.example.com')
+  })
+
+  it('accepts http to loopback on mainnet — nothing reaches a wire', () => {
+    process.env.SWAP_NETWORK = 'bitcoin'
+    for (const url of ['http://localhost:7271', 'http://127.0.0.1:7271', 'http://[::1]:7271']) {
+      process.env.TAXI_URL = url
+      expect(configFromKnobs(process.env).taxiUrl).toBe(url)
+    }
+  })
+
+  it('refuses http to a remote host on mainnet', () => {
+    process.env.SWAP_NETWORK = 'bitcoin'
+    process.env.TAXI_URL = 'http://operator.example.com'
+    expect(() => configFromKnobs(process.env)).toThrow('TAXI_URL must use https on mainnet')
+  })
+
+  it('accepts http to a container host off mainnet — the regtest stack has no TLS', () => {
+    process.env.TAXI_URL = 'http://operator:7071'
+    expect(configFromKnobs(process.env).taxiUrl).toBe('http://operator:7071')
+  })
+
+  it('refuses a value that is not a URL rather than failing at first use', () => {
+    process.env.TAXI_URL = 'not-a-url'
+    expect(() => configFromKnobs(process.env)).toThrow('TAXI_URL must be an absolute URL')
+  })
+
+  it('refuses a host that merely starts with 127. — it is a name, not the loopback range', () => {
+    process.env.SWAP_NETWORK = 'bitcoin'
+    process.env.TAXI_URL = 'http://127.evil.com'
+    expect(() => configFromKnobs(process.env)).toThrow('TAXI_URL must use https on mainnet')
+  })
+
+  it('refuses a scheme that is neither http nor https, on any network', () => {
+    process.env.TAXI_URL = 'ftp://operator.example.com'
+    expect(() => configFromKnobs(process.env)).toThrow('TAXI_URL must be http or https')
+  })
+
+  it.each([
+    'https://operator.example.com/?a=1',
+    'https://operator.example.com/#ops',
+    'https://operator.example.com/?',
+    'https://operator.example.com#',
+  ])('refuses %s, since the Taxi client appends its paths to the raw base', (url) => {
+    process.env.TAXI_URL = url
+    expect(() => configFromKnobs(process.env)).toThrow('TAXI_URL must not carry a query or fragment')
+  })
+
+  it('keeps a base path', () => {
+    process.env.TAXI_URL = 'https://operator.example.com/taxi'
+    expect(configFromKnobs(process.env).taxiUrl).toBe('https://operator.example.com/taxi')
+  })
+
+  it.each([
+    'https://admin:s3cret@operator.example.com',
+    'https://admin@operator.example.com',
+    'https://:s3cret@operator.example.com/taxi',
+  ])('refuses %s, which fetch would refuse at first use, without repeating either field', (url) => {
+    process.env.TAXI_URL = url
+    expect(() => configFromKnobs(process.env)).toThrow(new Error('TAXI_URL must not carry credentials'))
+  })
+
+  it.each([
+    [
+      'https://admin:s3cret@operator example.com',
+      'TAXI_URL must be an absolute URL, like https://operator.example.com',
+    ],
+    ['admin:s3cret@operator.example.com', 'TAXI_URL must be http or https'],
+  ])('refuses the malformed %s without repeating any of it', (url, refusal) => {
+    process.env.TAXI_URL = url
+    expect(() => configFromKnobs(process.env)).toThrow(new Error(refusal))
   })
 })
 
@@ -1072,6 +1161,24 @@ describe('ASSET_MARKETS', () => {
     expect(() => configFromKnobs(process.env)).toThrow(/ASSET_QUOTE_VALIDITY_SECONDS/)
     process.env.ASSET_QUOTE_VALIDITY_SECONDS = '901'
     expect(() => configFromKnobs(process.env)).toThrow(/ASSET_QUOTE_VALIDITY_SECONDS/)
+  })
+})
+
+describe('ASSET_CARRIER_FUNDING_WINDOW_SECONDS', () => {
+  it('defaults to a window a wallet can actually fund', () => {
+    expect(configFromKnobs(process.env).assetCarrierFundingWindowSeconds).toBe(60)
+  })
+
+  it('takes an operator window inside the permitted range', () => {
+    process.env.ASSET_CARRIER_FUNDING_WINDOW_SECONDS = '120'
+    expect(configFromKnobs(process.env).assetCarrierFundingWindowSeconds).toBe(120)
+  })
+
+  it('refuses a window below the floor, and one no Taxi quote could cover', () => {
+    process.env.ASSET_CARRIER_FUNDING_WINDOW_SECONDS = '9'
+    expect(() => configFromKnobs(process.env)).toThrow(/ASSET_CARRIER_FUNDING_WINDOW_SECONDS/)
+    process.env.ASSET_CARRIER_FUNDING_WINDOW_SECONDS = '841'
+    expect(() => configFromKnobs(process.env)).toThrow(/ASSET_CARRIER_FUNDING_WINDOW_SECONDS/)
   })
 })
 
