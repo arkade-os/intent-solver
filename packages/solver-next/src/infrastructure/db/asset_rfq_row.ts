@@ -74,6 +74,12 @@ const references = (...values: (string | null)[]): Reference[] =>
 const amount = (assetId: string | null, units: bigint): Amount =>
   Amount.of(assetId === null ? BTC : Asset.of(assetId), units)
 
+/** Today's quote is still filled at `validUntil` itself; the model's no longer is. */
+const firstSecondNoLongerFilled = (validUntil: number): number => validUntil + 1
+
+/** The row has no revision column. Every write moves `updated_at` forward. */
+const updatedAtServingAsRevision = (row: { readonly updatedAt: number }): number => row.updatedAt
+
 export const swapFromAssetRfqRow = (row: AssetRfqSwapRecord): Swap => {
   const [from, to] = legsAt(row)
   const outcome = OUTCOMES[row.state] ?? null
@@ -85,8 +91,7 @@ export const swapFromAssetRfqRow = (row: AssetRfqSwapRecord): Swap => {
     {
       id: SwapId.of(row.id),
       rfqId: RfqId.of(row.rfqId),
-      // One second more: today's quote is still filled at `validUntil` itself, the model's no longer is.
-      quote: Quote.of(UnixSeconds.of(row.validUntil + 1), {
+      quote: Quote.of(UnixSeconds.of(firstSecondNoLongerFilled(row.validUntil)), {
         fee: amount(row.fromAssetId, row.fromFlatFee ?? 0n),
         spreadBps: 0,
       }),
@@ -116,7 +121,6 @@ export const swapFromAssetRfqRow = (row: AssetRfqSwapRecord): Swap => {
       outcome,
       outcomeReason: outcome === null ? null : row.failureReason,
     },
-    // The row has no revision column. Every write moves `updated_at` forward, so it serves as one.
-    row.updatedAt,
+    updatedAtServingAsRevision(row),
   )
 }

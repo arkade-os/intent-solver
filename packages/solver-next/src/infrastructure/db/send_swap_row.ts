@@ -71,7 +71,7 @@ const legsAt = (row: SendSwapRecord, state: Lived): readonly [from: LegState, to
   }
 }
 
-// A failed row forgets the state it failed from. This is the furthest one its columns still prove.
+// A failed row forgets the state it failed from.
 const lastProven = (row: SendSwapRecord): Lived => {
   if (row.paymentId !== null || row.payAttemptedAt !== null) return SendRowState.Paying
   return row.lockupTxid !== null ? SendRowState.Funded : SendRowState.Quoted
@@ -85,7 +85,7 @@ const references = (...values: (string | null)[]): Reference[] =>
 
 const time = (seconds: number | null): UnixSeconds | null => (seconds === null ? null : UnixSeconds.of(seconds))
 
-// A row can hold any text: an operator may have typed it. One that is not this swap's preimage is treated as absent.
+// A row can hold any text: an operator may have typed it.
 const preimageThatOpens = (hashlock: Hashlock, text: string | null): Preimage | null => {
   const hex = text?.toLowerCase() ?? ''
   if (!/^[0-9a-f]{64}$/.test(hex)) return null
@@ -95,6 +95,9 @@ const preimageThatOpens = (hashlock: Hashlock, text: string | null): Preimage | 
 
 const versionOf = (row: { contractVersion?: string | null }): ContractVersion | null =>
   row.contractVersion ? ContractVersion.of(row.contractVersion) : null
+
+/** The row has no revision column. Every write moves `updated_at` forward. */
+const updatedAtServingAsRevision = (row: { readonly updatedAt: number }): number => row.updatedAt
 
 export const swapFromSendRow = (row: SendSwapRecord): Swap => {
   const failed = isFailed(row.state)
@@ -147,7 +150,6 @@ export const swapFromSendRow = (row: SendSwapRecord): Swap => {
       outcome: failed ? (row.state === SendRowState.Refused ? SwapOutcome.Refused : SwapOutcome.Stuck) : null,
       outcomeReason: failed ? row.failureReason : null,
     },
-    // The row has no revision column. Every write moves `updated_at` forward, so it serves as one.
-    row.updatedAt,
+    updatedAtServingAsRevision(row),
   )
 }

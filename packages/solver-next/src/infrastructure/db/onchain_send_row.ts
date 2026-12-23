@@ -81,13 +81,14 @@ const legsAt = (row: OnchainSendSwapRecord, state: Lived): readonly [from: LegSt
       return [LegState.Claimed, LegState.Claimed]
     case OnchainSendRowState.RefundingOnchain:
       return [LegState.Locked, LegState.Refunding]
-    case OnchainSendRowState.Refunded:
-      // Our refund landed. The client's lockup stays theirs to take back, and the row says once it went.
-      return [row.refundArkTxid === null ? LegState.Locked : LegState.Refunded, LegState.Refunded]
+    case OnchainSendRowState.Refunded: {
+      const clientTookTheLockupBack = row.refundArkTxid !== null
+      return [clientTookTheLockupBack ? LegState.Refunded : LegState.Locked, LegState.Refunded]
+    }
   }
 }
 
-// A failed row forgets the state it failed from. This is the furthest one its columns still prove.
+// A failed row forgets the state it failed from.
 const lastProven = (row: OnchainSendSwapRecord): Lived => {
   if (row.onchainRefundTxid !== null || row.onchainRefundPriorTxids.length > 0) {
     return OnchainSendRowState.RefundingOnchain
@@ -106,9 +107,15 @@ const references = (...values: (string | null)[]): Reference[] =>
 const outpoint = (txid: string | null, vout: number | null): string | null =>
   txid === null || vout === null ? txid : `${txid}:${vout}`
 
+/** How long the lockup may take to arrive is the deposit leg's rule; once it is there nothing expires. */
+const NO_QUOTE_EXPIRY = null
+
+/** The row has no revision column. Every write moves `updated_at` forward. */
+const updatedAtServingAsRevision = (row: { readonly updatedAt: number }): number => row.updatedAt
+
 const time = (seconds: number | null): UnixSeconds | null => (seconds === null ? null : UnixSeconds.of(seconds))
 
-// A row can hold any text: an operator may have typed it. One that is not this swap's preimage is treated as absent.
+// A row can hold any text: an operator may have typed it.
 const preimageThatOpens = (hashlock: Hashlock, text: string | null): Preimage | null => {
   const hex = text?.toLowerCase() ?? ''
   if (!/^[0-9a-f]{64}$/.test(hex)) return null
@@ -139,8 +146,7 @@ export const swapFromOnchainSendRow = (row: OnchainSendSwapRecord): Swap => {
     {
       id: SwapId.of(row.id),
       rfqId: row.rfqId === null ? null : RfqId.of(row.rfqId),
-      // Nothing expires once the lockup is there: how long it may take to arrive is the deposit leg's rule.
-      quote: Quote.of(null, {
+      quote: Quote.of(NO_QUOTE_EXPIRY, {
         fee: Amount.of(BTC, BigInt(Math.max(0, row.amountSats - row.payoutSats))),
         spreadBps: 0,
       }),
@@ -182,7 +188,6 @@ export const swapFromOnchainSendRow = (row: OnchainSendSwapRecord): Swap => {
       outcome: failed ? (row.state === OnchainSendRowState.Refused ? SwapOutcome.Refused : SwapOutcome.Stuck) : null,
       outcomeReason: failed ? row.failureReason : null,
     },
-    // The row has no revision column. Every write moves `updated_at` forward, so it serves as one.
-    row.updatedAt,
+    updatedAtServingAsRevision(row),
   )
 }

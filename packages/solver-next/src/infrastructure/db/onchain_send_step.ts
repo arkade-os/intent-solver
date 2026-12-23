@@ -97,7 +97,6 @@ const alertOf = ({ code, figures: f = {} }: Warning): string => {
 
 const figuresOf = (seen: Observation): Figures => (seen.state === Shown.Unusable ? (seen.figures ?? {}) : {})
 
-// What a leg said in a code, or in the words another route uses, put in the words this table's rows carry.
 const whyUnusable = (before: Swap, reason: string | null, seen: Looked['seen']): string | null => {
   const from = figuresOf(seen.from)
   const to = figuresOf(seen.to)

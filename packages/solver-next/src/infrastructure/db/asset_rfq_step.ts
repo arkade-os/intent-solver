@@ -39,8 +39,9 @@ export const assetRfqStep = (before: Swap, { swap, step }: Looked): AssetRfqStep
     return failed(before, state, swap.outcomeReason)
   }
   if (swap.from.state !== before.from.state) return { state: AssetRfqRowState.Funded, deposit }
-  // The only move a pass records on the payout: a fill that never left is taken back.
-  if (swap.to.state !== before.to.state) return { state: AssetRfqRowState.Funded }
+  // The only move a pass records on the payout.
+  const fillThatNeverLeftWasTakenBack = swap.to.state !== before.to.state
+  if (fillThatNeverLeftWasTakenBack) return { state: AssetRfqRowState.Funded }
   switch (step.do) {
     case Do.Fill:
       return { state: AssetRfqRowState.Filling, deposit }

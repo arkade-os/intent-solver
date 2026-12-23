@@ -55,9 +55,10 @@ const legsAt = (row: ReceiveSwapRecord, state: Lived): readonly [from: LegState,
   switch (state) {
     case ReceiveRowState.Quoted:
       return [LegState.Pending, LegState.Pending]
-    case ReceiveRowState.Armed:
-      // The fund lease is the row's only trace of a fill that may be in flight.
-      return [LegState.Locked, row.fundStartedAt === null ? LegState.Pending : LegState.Locking]
+    case ReceiveRowState.Armed: {
+      const fundLeaseSaysAFillMayBeInFlight = row.fundStartedAt !== null
+      return [LegState.Locked, fundLeaseSaysAFillMayBeInFlight ? LegState.Locking : LegState.Pending]
+    }
     case ReceiveRowState.Funded:
       return [LegState.Locked, LegState.Locked]
     case ReceiveRowState.Claimed:
@@ -72,7 +73,7 @@ const legsAt = (row: ReceiveSwapRecord, state: Lived): readonly [from: LegState,
   }
 }
 
-// A failed row forgets the state it failed from. This is the furthest one its columns still prove.
+// A failed row forgets the state it failed from.
 const lastProven = (row: ReceiveSwapRecord): Lived => {
   if (row.preimage) return ReceiveRowState.Claimed
   if (row.arkadeLockupTxid !== null) return ReceiveRowState.Funded
@@ -91,6 +92,9 @@ const lockupOf = (row: ReceiveSwapRecord): Reference[] => {
 
 const time = (seconds: number | null): UnixSeconds | null => (seconds === null ? null : UnixSeconds.of(seconds))
 
+/** The row has no revision column. Every write moves `updated_at` forward. */
+const updatedAtServingAsRevision = (row: { readonly updatedAt: number }): number => row.updatedAt
+
 export const swapFromReceiveRow = (row: ReceiveSwapRecord): Swap => {
   const failed = isFailed(row.state)
   const [from, to] = legsAt(row, isFailed(row.state) ? lastProven(row) : row.state)
@@ -107,12 +111,12 @@ export const swapFromReceiveRow = (row: ReceiveSwapRecord): Swap => {
       id: SwapId.of(row.id),
       rfqId: row.rfqId === null ? null : RfqId.of(row.rfqId),
       quote: Quote.of(UnixSeconds.of(row.invoiceExpiresAt), { fee, spreadBps: 0 }),
+      // An empty preimage is how a row without one has been seen to say so. A row edited by hand can hold one
+      // in a state that never had it; today's planner goes by the state, and so does the swap.
       binding: Binding.hashlock(
         Hashlock.of(row.paymentHash),
         to === LegState.Claimed && row.preimage ? Preimage.of(row.preimage) : null,
       ),
-      // An empty string is how a row without one has been seen to say so. A row edited by hand can hold one
-      // in a state that never had it; today's planner goes by the state, and so does the swap.
       from: Leg.restore(
         Side.From,
         { rail: Rail.Lightning, amount, contract: ContractKind.Lightning, version: null },
@@ -131,7 +135,6 @@ export const swapFromReceiveRow = (row: ReceiveSwapRecord): Swap => {
       outcome: failed ? (row.state === ReceiveRowState.Refused ? SwapOutcome.Refused : SwapOutcome.Stuck) : null,
       outcomeReason: failed ? row.failureReason : null,
     },
-    // The row has no revision column. Every write moves `updated_at` forward, so it serves as one.
-    row.updatedAt,
+    updatedAtServingAsRevision(row),
   )
 }

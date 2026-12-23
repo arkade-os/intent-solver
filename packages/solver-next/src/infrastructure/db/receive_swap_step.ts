@@ -1,5 +1,5 @@
 import type { Looked } from '../../application/look.js'
-import { CLAIMED_WITHOUT_PREIMAGE, Do, FILL_NEVER_SEEN, type FillRefusal } from '../../domain/swap/next.js'
+import { CLAIMED_WITHOUT_PREIMAGE, Do, FILL_NEVER_SEEN, FillRefusal } from '../../domain/swap/next.js'
 import { LegState } from '../../domain/swap/leg.js'
 import type { Swap } from '../../domain/swap/swap.js'
 
@@ -11,11 +11,11 @@ export const RECEIVE_FUNDING_LOST =
 // The words clients and logs already see.
 // A hold invoice is nobody else's deposit, so no word is needed for one taken elsewhere.
 const REFUSED_TO_FUND: Partial<Record<FillRefusal, string>> = {
-  quote_expired: 'invoice_expired',
-  deposit_not_locked: 'htlc_not_armed',
-  settle_window_too_short: 'settle_window_too_short',
-  refund_opens_too_late: 'refund_deadline_too_late',
-  refund_alone_opens_too_late: 'unilateral_recourse_after_htlc',
+  [FillRefusal.QuoteExpired]: 'invoice_expired',
+  [FillRefusal.DepositNotLocked]: 'htlc_not_armed',
+  [FillRefusal.TooLittleTimeToSettle]: 'settle_window_too_short',
+  [FillRefusal.RefundOpensTooLate]: 'refund_deadline_too_late',
+  [FillRefusal.RefundAloneOpensTooLate]: 'unilateral_recourse_after_htlc',
 }
 
 /** The steps of the `receive_swap` planner, as it names them. */

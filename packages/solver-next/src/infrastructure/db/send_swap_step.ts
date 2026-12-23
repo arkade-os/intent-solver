@@ -5,10 +5,10 @@ import { Shown } from '../../domain/swap/leg.js'
 
 // The words clients and logs already see. A lockup short of the amount is refused by its leg, in its own words.
 const REFUSED_TO_PAY: Partial<Record<FillRefusal, string>> = {
-  quote_expired: 'invoice_expired',
-  settle_window_too_short: 'claim_window_too_short',
-  refund_opens_too_late: 'cltv_budget_too_short',
-  refund_alone_opens_too_late: 'uncapped_route_deadline_too_short',
+  [FillRefusal.QuoteExpired]: 'invoice_expired',
+  [FillRefusal.TooLittleTimeToSettle]: 'claim_window_too_short',
+  [FillRefusal.RefundOpensTooLate]: 'cltv_budget_too_short',
+  [FillRefusal.RefundAloneOpensTooLate]: 'uncapped_route_deadline_too_short',
 }
 
 export const SEND_LOCKUP_TAKEN = 'lockup already assigned to another swap'
