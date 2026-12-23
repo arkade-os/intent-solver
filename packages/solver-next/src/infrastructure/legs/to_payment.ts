@@ -23,7 +23,7 @@ export class ToPayment implements LegReader {
           return { state: ObservedState.Unusable, reason: INSUFFICIENT_INVENTORY, figures }
         }
         const paidAndFinalInTheTransactionThatCollects = now
-        return { state: ObservedState.Pending, expiresAt: paidAndFinalInTheTransactionThatCollects }
+        return { state: ObservedState.Pending, refundOpensAt: paidAndFinalInTheTransactionThatCollects }
       }
       case LegState.Locking: {
         // Once submitting, only the chain could say whether the fill landed, and it is not asked.

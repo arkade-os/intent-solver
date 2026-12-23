@@ -40,6 +40,6 @@ export class FromOffer implements LegReader {
     if (noDepositOnRecord && held < amount) return { state: ObservedState.Unusable, reason: DEPOSIT_SHORT, units: held }
     const reference = Reference.of(`${deposit.txid}:${deposit.vout}`)
     const clientCanTakeItBackFrom = now
-    return { state: ObservedState.Locked, units: held, expiresAt: clientCanTakeItBackFrom, reference }
+    return { state: ObservedState.Locked, units: held, refundOpensAt: clientCanTakeItBackFrom, reference }
   }
 }

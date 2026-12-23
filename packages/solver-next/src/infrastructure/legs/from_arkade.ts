@@ -91,8 +91,8 @@ export class FromArkade implements LegReader {
     if (!(locked >= contract.amountSats)) return unusable(SEND_LOCKUP_INSUFFICIENT)
     const outputs = await this.cover(contract)
     const covered = this.settings.cover === Cover.PlainOutputsStillThere ? Math.min(locked, total(outputs)) : locked
-    const expiresAt = this.deadlineOver(contract, outputs, refundOpensAt, now)
-    return { state: ObservedState.Locked, units: BigInt(covered), expiresAt }
+    const oursUntil = this.deadlineOver(contract, outputs, refundOpensAt, now)
+    return { state: ObservedState.Locked, units: BigInt(covered), refundOpensAt: oursUntil }
   }
 
   private async funding(swap: Swap, contract: ClientLockupContract, now: UnixSeconds): Promise<Observation> {

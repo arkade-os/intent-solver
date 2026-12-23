@@ -89,11 +89,11 @@ describe('an onchain send row read as a swap', () => {
 
   it('knows when the client can take the lockup back, and when a funding was started', () => {
     const swap = swapFromOnchainSendRow(row({ state: 'funding_onchain', ...STARTED }))
-    expect([swap.from.expiresAt, swap.to.since, swap.to.expiresAt]).toEqual([90_000, 1_100, null])
+    expect([swap.from.refundOpensAt, swap.to.since, swap.to.refundOpensAt]).toEqual([90_000, 1_100, null])
   })
 
   it('knows when our refund opens only once the HTLC is funded', () => {
-    const opens = (override: Partial<OnchainSendSwapRecord>) => swapFromOnchainSendRow(row(override)).to.expiresAt
+    const opens = (override: Partial<OnchainSendSwapRecord>) => swapFromOnchainSendRow(row(override)).to.refundOpensAt
     expect(opens({ state: 'funded', ...LOCKED })).toBeNull()
     expect(opens({ state: 'awaiting_claim', ...FUNDED })).toBe(HTLC_LOCKTIME + 90 * MINUTE)
     expect(opens({ state: 'refunding_onchain', ...FUNDED })).toBe(HTLC_LOCKTIME + 90 * MINUTE)

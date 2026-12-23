@@ -85,7 +85,7 @@ export class ToArkade implements ToLeg {
     if (lockup.outpoint === null) {
       const { refundOpensAt, secondsToRefundAlone } = await this.refundTimes(swap)
       const refundAloneAfter = this.settings.acceptsNoRefundAlone ? undefined : secondsToRefundAlone
-      return { state: ObservedState.Pending, expiresAt: refundOpensAt, refundAloneAfter }
+      return { state: ObservedState.Pending, refundOpensAt, refundAloneAfter }
     }
     // A fill found before it was recorded is taken on first. What became of it is read on the next pass.
     if (!fillOnRecord) return { state: ObservedState.Locked, reference: lockup.outpoint }
@@ -96,11 +96,11 @@ export class ToArkade implements ToLeg {
       const { refundOpen, refundOpensAt } = await this.refundTimes(swap)
       // A refund begun is carried on: the server already let it start.
       const open = refundOpen || weStartedARefund
-      return { state: open ? ObservedState.Refundable : ObservedState.Locked, expiresAt: refundOpensAt }
+      return { state: open ? ObservedState.Refundable : ObservedState.Locked, refundOpensAt }
     }
     if (lockup.status === LockupStatus.Refunded) return { state: ObservedState.Refunded, reference: lockup.refundTx! }
     // Giving up stops the read that could still recover the swap, so it waits while the hold can still be settled.
-    const holdStillOpen = from.expiresAt !== null && now < from.expiresAt
+    const holdStillOpen = from.refundOpensAt !== null && now < from.refundOpensAt
     const claimMayNotBeReadableYet = now - to.since < EMPTY_LOCKUP_GRACE
     return claimMayNotBeReadableYet || holdStillOpen
       ? { state: ObservedState.Unknown }

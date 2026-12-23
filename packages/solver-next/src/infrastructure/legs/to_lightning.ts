@@ -94,7 +94,7 @@ export class ToLightning implements ToLeg {
     const longestHtlcAnUncappedRouteMayGet = finalHop + hint + routeBudget
     return {
       state: ObservedState.Pending,
-      expiresAt: (now + shortestHtlcThatPaysTheInvoice * SECONDS_PER_BLOCK) as UnixSeconds,
+      refundOpensAt: (now + shortestHtlcThatPaysTheInvoice * SECONDS_PER_BLOCK) as UnixSeconds,
       refundAloneAfter: nodeCapsTheRoute ? undefined : longestHtlcAnUncappedRouteMayGet * SECONDS_PER_BLOCK,
     }
   }
@@ -181,7 +181,7 @@ export class ToLightning implements ToLeg {
   }
 
   async fill(swap: Swap, now: UnixSeconds): Promise<Reference> {
-    const deadline = swap.from.expiresAt
+    const deadline = swap.from.refundOpensAt
     if (deadline === null) throw new RuleViolated(`swap ${swap.id}: the deposit has no deadline to pay within`)
     const { invoice, blocks, quotedRoutingFeeSats } = await this.invoices.of(swap)
     const maxCltvBlocks = blocksThePaymentMayTake(blocks, deadline, now)

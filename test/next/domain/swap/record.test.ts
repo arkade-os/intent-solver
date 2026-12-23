@@ -6,14 +6,18 @@ import { btc, quoted, ref, SECRET, t } from '../support.js'
 
 const WRONG = Preimage.of('22'.repeat(32))
 const FULL = 10_000n
-const locked = (units = FULL, expiresAt = 9_000): Observation => ({ state: 'locked', units, expiresAt: t(expiresAt) })
+const locked = (units = FULL, refundOpensAt = 9_000): Observation => ({
+  state: 'locked',
+  units,
+  refundOpensAt: t(refundOpensAt),
+})
 const states = (swap: Swap): string => `${swap.from.state}/${swap.to.state}/${swap.state}`
 
 const funded = (): Swap => quoted().record('from', locked(), t(1_100))
 const filled = (): Swap =>
   funded()
     .startFill(t(1_200))
-    .record('to', { state: 'locked', expiresAt: t(5_000) }, t(1_300))
+    .record('to', { state: 'locked', refundOpensAt: t(5_000) }, t(1_300))
 
 describe('recording what a rail shows', () => {
   it('walks a swap from quoted to settled on observations alone, apart from the acts we start', () => {
@@ -39,10 +43,10 @@ describe('recording what a rail shows', () => {
   })
 
   it('keeps the newest expiry a rail shows, also on a leg that has not moved', () => {
-    expect(funded().record('from', locked(FULL, 8_000), t(1_200)).from.expiresAt).toBe(8_000)
-    const pending = quoted().record('to', { state: 'pending', expiresAt: t(5_000) }, t(1_100))
+    expect(funded().record('from', locked(FULL, 8_000), t(1_200)).from.refundOpensAt).toBe(8_000)
+    const pending = quoted().record('to', { state: 'pending', refundOpensAt: t(5_000) }, t(1_100))
     expect(pending.to.state).toBe('pending')
-    expect(pending.to.expiresAt).toBe(5_000)
+    expect(pending.to.refundOpensAt).toBe(5_000)
   })
 
   it('never moves a leg back when the rail lags behind the record', () => {

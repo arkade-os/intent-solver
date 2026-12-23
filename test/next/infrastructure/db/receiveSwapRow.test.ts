@@ -58,7 +58,7 @@ describe('a receive_swap row read as a swap', () => {
     const swap = swapFromReceiveRow(row({ state: 'refunded', ...FUNDED, refundArkTxid: 'back', rfqId: 'rfq-7' }))
     expect([swap.id, swap.rfqId, swap.hashlock, swap.version]).toEqual(['swap-1', 'rfq-7', HASH, 1_000])
     expect([swap.from.amount.units, swap.to.amount.units, swap.quote.pricing.fee.units]).toEqual([5_000n, 4_950n, 50n])
-    expect([swap.quote.validUntil, swap.from.expiresAt, swap.to.since]).toEqual([2_000, 9_000, 1_000])
+    expect([swap.quote.validUntil, swap.from.refundOpensAt, swap.to.since]).toEqual([2_000, 9_000, 1_000])
     expect([swap.to.fact('funding'), swap.to.fact('refund')]).toEqual(['pay:2', 'back'])
   })
 

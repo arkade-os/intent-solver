@@ -63,18 +63,19 @@ export const waitingOn = (observed: Observations): Step => {
 export const whatStopsTheFill = (
   swap: Swap,
   deposit: Observation,
-  payout: { readonly expiresAt: UnixSeconds; readonly refundAloneAfter?: number },
+  payout: { readonly refundOpensAt: UnixSeconds; readonly refundAloneAfter?: number },
   now: UnixSeconds,
   windows: FillWindows,
 ): FillRefusal | null => {
   if (swap.quote.expiredAt(now)) return FillRefusal.QuoteExpired
   const lockedInFull = deposit.state === ObservedState.Locked && (deposit.units ?? 0n) >= swap.from.amount.units
-  if (!lockedInFull || deposit.expiresAt === undefined) return FillRefusal.DepositNotLocked
-  const { expiresAt } = deposit
+  if (!lockedInFull || deposit.refundOpensAt === undefined) return FillRefusal.DepositNotLocked
+  const depositRefundOpensAt = deposit.refundOpensAt
   const { refundAloneAfter } = payout
-  if (expiresAt < now + windows.timeToSettle) return FillRefusal.TooLittleTimeToSettle
-  if (expiresAt < payout.expiresAt + windows.spareAfterRefundOpens) return FillRefusal.RefundOpensTooLate
-  if (refundAloneAfter !== undefined && expiresAt < now + refundAloneAfter + windows.spareAfterRefundAlone) {
+  if (depositRefundOpensAt < now + windows.timeToSettle) return FillRefusal.TooLittleTimeToSettle
+  if (depositRefundOpensAt < payout.refundOpensAt + windows.spareAfterRefundOpens) return FillRefusal.RefundOpensTooLate
+  const aloneOpensAt = refundAloneAfter === undefined ? undefined : now + refundAloneAfter
+  if (aloneOpensAt !== undefined && depositRefundOpensAt < aloneOpensAt + windows.spareAfterRefundAlone) {
     return FillRefusal.RefundAloneOpensTooLate
   }
   return null
@@ -85,7 +86,7 @@ export const nextStep = (swap: Swap, observed: Observations, now: UnixSeconds, w
   if (SwapState.isTerminal(swap.state)) return WAIT
   const { from, to } = swap
   const waiting = waitingOn(observed)
-  const pastExpiry = to.expiresAt !== null && now >= to.expiresAt
+  const pastExpiry = to.refundOpensAt !== null && now >= to.refundOpensAt
 
   // Order matters: getting paid comes before taking ours back.
   const depositIsOursToCollect =
@@ -100,8 +101,8 @@ export const nextStep = (swap: Swap, observed: Observations, now: UnixSeconds, w
 
   const payout = observed.to
   const stops =
-    payout.state === ObservedState.Pending && payout.expiresAt !== undefined
-      ? whatStopsTheFill(swap, observed.from, { ...payout, expiresAt: payout.expiresAt }, now, windows)
+    payout.state === ObservedState.Pending && payout.refundOpensAt !== undefined
+      ? whatStopsTheFill(swap, observed.from, { ...payout, refundOpensAt: payout.refundOpensAt }, now, windows)
       : undefined
   if (to.state === LegState.Locking) {
     // Stuck, never refused: the first send may be out.

@@ -58,7 +58,7 @@ const see = async (
 
 describe('a payment not yet made', () => {
   it('is pending while we hold the payout, and needs the deposit no later than now', async () => {
-    expect((await see('funded', new Map([[ASSET, PAYOUT]]))).seen).toEqual({ state: 'pending', expiresAt: NOW })
+    expect((await see('funded', new Map([[ASSET, PAYOUT]]))).seen).toEqual({ state: 'pending', refundOpensAt: NOW })
   })
 
   it('is unusable while we hold less, of that asset and no other', async () => {

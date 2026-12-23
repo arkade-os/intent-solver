@@ -30,7 +30,11 @@ const filling = (hashlock: Hashlock = HASH): Swap =>
     from: { rail: 'arkade', amount: btc(10_000n), contract: 'vhtlc', version: null },
     to: { rail: 'lightning', amount: btc(9_990n), contract: 'lightning', version: null },
   })
-    .record('from', { state: 'locked', units: 10_000n, reference: ref('lockup:0'), expiresAt: t(100_000) }, t(1_001))
+    .record(
+      'from',
+      { state: 'locked', units: 10_000n, reference: ref('lockup:0'), refundOpensAt: t(100_000) },
+      t(1_001),
+    )
     .startFill(t(1_002))
 const sent = (): Swap => filling().record('to', { state: 'pending', reference: ref('pay-1') }, t(1_002))
 
@@ -113,7 +117,7 @@ describe('paying', () => {
   it('sends nothing when the deposit ends too soon for any route to fit', async () => {
     const { leg, orders } = nodeSaying({})
     const soon = t(1_002 + 2 * 3_600 + (40 + 18) * 600 + 599)
-    const short = filling().record('from', { state: 'locked', units: 10_000n, expiresAt: soon }, t(1_002))
+    const short = filling().record('from', { state: 'locked', units: 10_000n, refundOpensAt: soon }, t(1_002))
     await expect(leg.fill(short, t(1_002))).rejects.toThrow(RuleViolated)
     expect(orders).toEqual([])
   })
@@ -201,7 +205,7 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
   it('is pending, with the shortest HTLC the invoice can be paid with as the time our money could be out', async () => {
     expect(await legWith().observe(funded(), t(1_500))).toEqual({
       state: 'pending',
-      expiresAt: 1_500 + (40 + 18 + 1) * 600,
+      refundOpensAt: 1_500 + (40 + 18 + 1) * 600,
       refundAloneAfter: undefined,
     })
   })
@@ -209,7 +213,7 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
   it('counts the worst route hint and the whole route budget for a node that cannot cap the route', async () => {
     expect(await legWith({ ...BLOCKS, nodeCapsTheRoute: false }).observe(funded(), t(1_500))).toEqual({
       state: 'pending',
-      expiresAt: 1_500 + (40 + 144 + 1) * 600,
+      refundOpensAt: 1_500 + (40 + 144 + 1) * 600,
       refundAloneAfter: (40 + 144 + 432) * 600,
     })
   })
@@ -233,7 +237,7 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
   it('may be sent again when the node cannot be asked about it by its hash', async () => {
     expect(await legWith().observe(filling(), t(1_500))).toEqual({
       state: 'pending',
-      expiresAt: 1_500 + (40 + 18 + 1) * 600,
+      refundOpensAt: 1_500 + (40 + 18 + 1) * 600,
       refundAloneAfter: undefined,
       mayResend: true,
     })

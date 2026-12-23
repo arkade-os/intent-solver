@@ -14,26 +14,26 @@ const WINDOWS: FillWindows = { timeToSettle: 600, spareAfterRefundOpens: 100, sp
 const REFUND_OPENS_AT = 3_000
 const DEPOSIT_EXPIRES_AT = 4_000
 
-const deposit = (expiresAt = DEPOSIT_EXPIRES_AT): Observation => ({
+const deposit = (refundOpensAt = DEPOSIT_EXPIRES_AT): Observation => ({
   state: 'locked',
   units: 10_000n,
-  expiresAt: t(expiresAt),
+  refundOpensAt: t(refundOpensAt),
 })
 const ourRefund = (at = REFUND_OPENS_AT, refundAloneAfter?: number): Observation => ({
   state: 'pending',
-  expiresAt: t(at),
+  refundOpensAt: t(at),
   refundAloneAfter,
 })
 const OUT: Observation = { state: 'locked' }
 
-const funded = (expiresAt?: number): Swap =>
-  quoted().record('from', deposit(expiresAt), t(1_100)).record('to', ourRefund(), t(1_100))
+const funded = (refundOpensAt?: number): Swap =>
+  quoted().record('from', deposit(refundOpensAt), t(1_100)).record('to', ourRefund(), t(1_100))
 const filled = (): Swap =>
   funded()
     .startFill(t(1_200))
-    .record('to', { state: 'locked', expiresAt: t(REFUND_OPENS_AT) }, t(1_300))
+    .record('to', { state: 'locked', refundOpensAt: t(REFUND_OPENS_AT) }, t(1_300))
 const step = (swap: Swap, now: number, observed: Partial<Observations> = {}) =>
-  nextStep(swap, { from: deposit(swap.from.expiresAt ?? undefined), to: ourRefund(), ...observed }, t(now), WINDOWS)
+  nextStep(swap, { from: deposit(swap.from.refundOpensAt ?? undefined), to: ourRefund(), ...observed }, t(now), WINDOWS)
 
 describe('the next step of a swap, whatever its rails', () => {
   it('waits for the deposit, and refuses once the quote ran out with none', () => {
@@ -59,7 +59,7 @@ describe('the next step of a swap, whatever its rails', () => {
     expect(step(funded(), 1_200, { from: { state: 'unknown' } })).toEqual(refused)
     expect(step(funded(), 1_200, { from: { state: 'locked', units: 10_000n } })).toEqual(refused)
     expect(
-      step(funded(), 1_200, { from: { state: 'locked', units: 9_999n, expiresAt: t(DEPOSIT_EXPIRES_AT) } }),
+      step(funded(), 1_200, { from: { state: 'locked', units: 9_999n, refundOpensAt: t(DEPOSIT_EXPIRES_AT) } }),
     ).toEqual(refused)
   })
 
@@ -80,13 +80,13 @@ describe('the next step of a swap, whatever its rails', () => {
     ['quote_expired', DEPOSIT_EXPIRES_AT, 2_000],
     ['settle_window_too_short', 1_799, 1_200],
     ['refund_opens_too_late', REFUND_OPENS_AT + 99, 1_200],
-  ])('refuses to fill: %s', (reason, expiresAt, now) => {
-    expect(step(funded(expiresAt), now)).toEqual({ kind: 'refuse', reason })
+  ])('refuses to fill: %s', (reason, refundOpensAt, now) => {
+    expect(step(funded(refundOpensAt), now)).toEqual({ kind: 'refuse', reason })
   })
 
   it('fills on the exact edge of both windows', () => {
     const stops = (refundOpensAt: number, now: number) =>
-      whatStopsTheFill(funded(), deposit(1_800), { expiresAt: t(refundOpensAt) }, t(now), WINDOWS)
+      whatStopsTheFill(funded(), deposit(1_800), { refundOpensAt: t(refundOpensAt) }, t(now), WINDOWS)
     expect(stops(1_700, 1_200)).toBeNull()
     expect(stops(1_701, 1_200)).toBe('refund_opens_too_late')
     expect(stops(1_700, 1_201)).toBe('settle_window_too_short')

@@ -28,7 +28,7 @@ export class FromLightning implements FromLeg {
     if (fillStarted) return { state: ObservedState.Unknown }
     const { status, htlcExpiresAt } = await this.read(swap)
     if (status !== HoldStatus.Armed) return { state: ObservedState.Unknown }
-    return { state: ObservedState.Locked, units: swap.from.amount.units, expiresAt: htlcExpiresAt ?? undefined }
+    return { state: ObservedState.Locked, units: swap.from.amount.units, refundOpensAt: htlcExpiresAt ?? undefined }
   }
 
   /** Only `armed` may be filled against. */

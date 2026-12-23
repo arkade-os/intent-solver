@@ -22,7 +22,11 @@ const unfilled = (): Swap =>
   })
 const filling = (): Swap =>
   unfilled()
-    .record('from', { state: 'locked', units: 5_000n, reference: ref(HASH), expiresAt: t(HTLC_EXPIRES_AT) }, t(1_001))
+    .record(
+      'from',
+      { state: 'locked', units: 5_000n, reference: ref(HASH), refundOpensAt: t(HTLC_EXPIRES_AT) },
+      t(1_001),
+    )
     .startFill(t(1_002))
 const toLocked = (): Swap => filling().record('to', { state: 'locked', reference: ref('lockup:0') }, t(1_003))
 const filled = (): Swap => toLocked().record('to', { state: 'claimed', preimage: SECRET }, t(1_004))
@@ -211,7 +215,7 @@ describe('a hold invoice: what it shows the swap', () => {
     expect(await saying('armed', HTLC_EXPIRES_AT).invoice.observe(unfilled())).toEqual({
       state: 'locked',
       units: 5_000n,
-      expiresAt: HTLC_EXPIRES_AT,
+      refundOpensAt: HTLC_EXPIRES_AT,
     })
   })
 
@@ -219,7 +223,7 @@ describe('a hold invoice: what it shows the swap', () => {
     expect(await saying('armed').invoice.observe(unfilled())).toStrictEqual({
       state: 'locked',
       units: 5_000n,
-      expiresAt: undefined,
+      refundOpensAt: undefined,
     })
   })
 

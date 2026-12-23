@@ -67,7 +67,7 @@ const see = async (state: Parameters<typeof swapIn>[0], offer: Offer, deposit: O
   return { seen: await leg.observe(swapIn(state, offer), t(now)), asked }
 }
 
-const locked = (units: bigint, at = NOW) => ({ state: 'locked', units, expiresAt: at, reference: 'dep:1' })
+const locked = (units: bigint, at = NOW) => ({ state: 'locked', units, refundOpensAt: at, reference: 'dep:1' })
 
 describe('a deposit awaited at an offer', () => {
   it('is pending while nothing of the asset is there', async () => {

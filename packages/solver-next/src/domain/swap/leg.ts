@@ -93,7 +93,7 @@ interface Held<S> {
   readonly state: S
   readonly units?: bigint
   /** When whoever put the value up can take it back. An estimate where the contract counts blocks. */
-  readonly expiresAt?: UnixSeconds
+  readonly refundOpensAt?: UnixSeconds
   /** Seconds after funding until they can take it back with nobody's help. Absent when that is not asked for. */
   readonly refundAloneAfter?: number
   readonly reference?: Reference
@@ -105,7 +105,7 @@ interface Held<S> {
 }
 
 /**
- * What a rail says about a leg. `locked`: it cannot be undone before `expiresAt`. `claimed` and `refunded` only
+ * What a rail says about a leg. `locked`: it cannot be undone before `refundOpensAt`. `claimed` and `refunded` only
  * once final. `unknown` whenever the rail cannot say for sure. `unusable`: the leg cannot be used as agreed, in
  * the rail's own words; `units` is what sits there for its owner to take back.
  */
@@ -162,7 +162,7 @@ export class Leg {
     readonly state: LegState,
     readonly facts: FactHistory,
     readonly since: UnixSeconds,
-    readonly expiresAt: UnixSeconds | null,
+    readonly refundOpensAt: UnixSeconds | null,
   ) {}
 
   static open(side: Side, terms: LegTerms, at: UnixSeconds): Leg {
@@ -176,9 +176,9 @@ export class Leg {
     state: LegState,
     facts: FactHistory,
     since: UnixSeconds,
-    expiresAt: UnixSeconds | null = null,
+    refundOpensAt: UnixSeconds | null = null,
   ): Leg {
-    return new Leg(side, terms, state, facts, since, expiresAt)
+    return new Leg(side, terms, state, facts, since, refundOpensAt)
   }
 
   get rail(): Rail {
@@ -210,13 +210,13 @@ export class Leg {
     return Leg.canTransition(this, this.state, state)
   }
 
-  moveTo(state: LegState, at: UnixSeconds, facts: LegFacts = {}, expiresAt: UnixSeconds | null = null): Leg {
+  moveTo(state: LegState, at: UnixSeconds, facts: LegFacts = {}, refundOpensAt: UnixSeconds | null = null): Leg {
     if (!this.canMoveTo(state)) throw new IllegalTransition(`${this.side} leg cannot go ${this.state} -> ${state}`)
-    const expires = expiresAt ?? this.expiresAt
-    return new Leg(this.side, this.terms, state, withFacts(this.facts, facts), at, expires)
+    const opensAt = refundOpensAt ?? this.refundOpensAt
+    return new Leg(this.side, this.terms, state, withFacts(this.facts, facts), at, opensAt)
   }
 
-  record(facts: LegFacts, expiresAt: UnixSeconds | null = this.expiresAt): Leg {
-    return new Leg(this.side, this.terms, this.state, withFacts(this.facts, facts), this.since, expiresAt)
+  record(facts: LegFacts, refundOpensAt: UnixSeconds | null = this.refundOpensAt): Leg {
+    return new Leg(this.side, this.terms, this.state, withFacts(this.facts, facts), this.since, refundOpensAt)
   }
 }

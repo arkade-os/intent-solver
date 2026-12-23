@@ -72,14 +72,19 @@ describe('Leg', () => {
     const leg = open()
     const locked = leg.moveTo('locked', t(2), { funding: ref('txid') }, t(900))
     expect([leg.state, leg.since, leg.fact('funding')]).toEqual(['pending', 1, null])
-    expect([locked.state, locked.since, locked.fact('funding'), locked.expiresAt]).toEqual(['locked', 2, 'txid', 900])
+    expect([locked.state, locked.since, locked.fact('funding'), locked.refundOpensAt]).toEqual([
+      'locked',
+      2,
+      'txid',
+      900,
+    ])
     expect(() => leg.moveTo('refunded', t(2))).toThrow(IllegalTransition)
     expect(() => leg.moveTo('refunded', t(2))).toThrow('from leg cannot go pending -> refunded')
   })
 
   it('keeps the lock expiry it was shown through later moves', () => {
     const refunding = open().moveTo('locked', t(2), {}, t(900)).moveTo('refunding', t(3))
-    expect(refunding.expiresAt).toBe(900)
+    expect(refunding.refundOpensAt).toBe(900)
   })
 
   it('keeps every version of a reference, the last one current, without repeating it', () => {
@@ -94,6 +99,11 @@ describe('Leg', () => {
 
   it('restores what was stored without checking it again', () => {
     const stored = Leg.restore('to', terms, 'refunded', { funding: [ref('a')], claim: [], refund: [ref('b')] }, t(7))
-    expect([stored.state, stored.since, stored.expiresAt, stored.fact('refund')]).toEqual(['refunded', 7, null, 'b'])
+    expect([stored.state, stored.since, stored.refundOpensAt, stored.fact('refund')]).toEqual([
+      'refunded',
+      7,
+      null,
+      'b',
+    ])
   })
 })

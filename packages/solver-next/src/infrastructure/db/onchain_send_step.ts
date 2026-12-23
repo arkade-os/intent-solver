@@ -169,7 +169,7 @@ const recorded = (before: Swap, { swap, observed }: Decision, now: UnixSeconds):
   const { to } = swap
   if (to.state === before.to.state) {
     const fundedAndOurs = to.state === LegState.Locked || to.state === LegState.Refunding
-    const firstSeenConfirmed = fundedAndOurs && before.to.expiresAt === null && to.expiresAt !== null
+    const firstSeenConfirmed = fundedAndOurs && before.to.refundOpensAt === null && to.refundOpensAt !== null
     return firstSeenConfirmed ? { kind: OnchainSendStepKind.RecordFillConfirmed, at: now } : null
   }
   switch (to.state) {

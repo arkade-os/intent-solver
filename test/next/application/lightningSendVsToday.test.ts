@@ -340,7 +340,7 @@ describe('the Lightning send decision', () => {
       s = { ...s, state: 'funded', invoice, handEdited: 'no' }
       const funded = swapFromSendRow(rowOf(s)).record(
         'from',
-        { state: 'locked', units: BigInt(AMOUNT), expiresAt: t(payDeadline) },
+        { state: 'locked', units: BigInt(AMOUNT), refundOpensAt: t(payDeadline) },
         t(NOW),
       )
       await leg.fill(funded, t(NOW))

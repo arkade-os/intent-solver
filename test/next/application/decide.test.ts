@@ -6,8 +6,8 @@ import type { FillWindows } from '@arkade-os/solver-next/domain/swap/next_step.j
 import { quoted, t } from '../domain/support.js'
 
 const WINDOWS: FillWindows = { timeToSettle: 600, spareAfterRefundOpens: 100, spareAfterRefundAlone: 200 }
-const DEPOSIT: Observation = { state: 'locked', units: 10_000n, expiresAt: t(4_000) }
-const PAYOUT: Observation = { state: 'pending', expiresAt: t(3_000) }
+const DEPOSIT: Observation = { state: 'locked', units: 10_000n, refundOpensAt: t(4_000) }
+const PAYOUT: Observation = { state: 'pending', refundOpensAt: t(3_000) }
 const legs = { from: { observe: async () => DEPOSIT }, to: { observe: async () => PAYOUT } }
 const funded = quoted().record('from', DEPOSIT, t(1_100))
 

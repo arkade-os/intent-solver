@@ -177,11 +177,11 @@ export class Swap {
     if (ourFillNeverLeft) return withFillTakenBack
     const leg = this[side]
     const facts = noted(FACT_SEEN[seen.state], seen.reference)
-    const expiresAt = 'expiresAt' in seen ? (seen.expiresAt ?? leg.expiresAt) : leg.expiresAt
+    const refundOpensAt = 'refundOpensAt' in seen ? (seen.refundOpensAt ?? leg.refundOpensAt) : leg.refundOpensAt
     const refundBegunNotYetLanded = seen.state === ObservedState.Locked && leg.state === LegState.Refunding
     if (seen.state === ObservedState.Pending || seen.state === leg.state || refundBegunNotYetLanded) {
-      const nothingNew = leg.knows(facts) && expiresAt === leg.expiresAt
-      return nothingNew ? this : this.with({ [side]: leg.record(facts, expiresAt) })
+      const nothingNew = leg.knows(facts) && refundOpensAt === leg.refundOpensAt
+      return nothingNew ? this : this.with({ [side]: leg.record(facts, refundOpensAt) })
     }
     const clientMayStillTopUp =
       seen.state === ObservedState.Locked && side === Side.From && (seen.units ?? 0n) < leg.amount.units
@@ -209,7 +209,10 @@ export class Swap {
       }
     }
     const legs = { from: this.from.state, to: this.to.state, [side]: seen.state }
-    return known.with({ ...this.endWhereLegsNameNoState(legs), [side]: leg.moveTo(seen.state, at, facts, expiresAt) })
+    return known.with({
+      ...this.endWhereLegsNameNoState(legs),
+      [side]: leg.moveTo(seen.state, at, facts, refundOpensAt),
+    })
   }
 
   // `stick` throws on a swap that already ended, and what a rail shows must never throw.

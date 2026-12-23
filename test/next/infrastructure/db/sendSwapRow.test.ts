@@ -62,7 +62,7 @@ describe('a send row read as a swap', () => {
       'pay-1',
     ])
     expect([swap.hashlock, swap.preimage, swap.rfqId, swap.version]).toEqual([HASH, SECRET, 'rfq-9', 1_000])
-    expect(swap.from.expiresAt).toBe(90_000)
+    expect(swap.from.refundOpensAt).toBe(90_000)
     expect(swapFromSendRow(row({ state: 'paying', ...SENT })).to.since).toBe(1_100)
   })
 

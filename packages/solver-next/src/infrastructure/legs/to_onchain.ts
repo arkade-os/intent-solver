@@ -90,7 +90,7 @@ export class ToOnchain implements LegReader {
         depositRefundOpensAt,
       })
     }
-    return { state: ObservedState.Pending, expiresAt: UnixSeconds.of(refundOpensAsQuoted(htlc)) }
+    return { state: ObservedState.Pending, refundOpensAt: UnixSeconds.of(refundOpensAsQuoted(htlc)) }
   }
 
   private async funding(htlc: PayoutHtlc, now: UnixSeconds): Promise<Observation> {
@@ -128,15 +128,15 @@ export class ToOnchain implements LegReader {
 
   private async unclaimed(swap: Swap, htlc: PayoutHtlc, now: UnixSeconds): Promise<Observation> {
     const known = refundOpensAt(htlc, htlc.fundingConfirmedAt)
-    if (known !== null && now >= known) return { state: ObservedState.Refundable, expiresAt: UnixSeconds.of(known) }
+    if (known !== null && now >= known) return { state: ObservedState.Refundable, refundOpensAt: UnixSeconds.of(known) }
     const state = ObservedState.Locked
     const stuck = fundingStuck(htlc, now)
-    if (known !== null && (htlc.refundDelay || stuck === null)) return { state, expiresAt: UnixSeconds.of(known) }
+    if (known !== null && (htlc.refundDelay || stuck === null)) return { state, refundOpensAt: UnixSeconds.of(known) }
 
     const confirmed = (await this.chain.fundingOutcome(htlc)) === TxOutcome.Confirmed
     const opensAt = known ?? (confirmed ? refundOpensAt(htlc, now) : null)
-    const expires = opensAt === null ? {} : { expiresAt: UnixSeconds.of(opensAt) }
-    return { state, ...expires, ...warned(confirmed ? null : stuck) }
+    const opens = opensAt === null ? {} : { refundOpensAt: UnixSeconds.of(opensAt) }
+    return { state, ...opens, ...warned(confirmed ? null : stuck) }
   }
 }
 
