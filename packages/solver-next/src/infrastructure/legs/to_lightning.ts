@@ -30,7 +30,7 @@ export const PaymentStatus = {
 
 export type PaymentStatus = ValueOf<typeof PaymentStatus>
 
-export interface Payment {
+export interface PaymentSeen {
   readonly status: PaymentStatus
   /** A paid payment can be without one for a while. Nothing can be collected until it is here. */
   readonly preimage: Preimage | null
@@ -39,7 +39,7 @@ export interface Payment {
   readonly hasNoRecord: boolean
 }
 
-const payment = (status: PaymentStatus, known: Partial<Payment> = {}): Payment => ({
+const seenAs = (status: PaymentStatus, known: Partial<PaymentSeen> = {}): PaymentSeen => ({
   status,
   preimage: null,
   feePaidSats: null,
@@ -102,17 +102,17 @@ export class ToLightning implements ToLeg {
     if (node?.other) {
       return Observation.unusable(`refused to re-submit: ${node.other} — reconcile before retry`)
     }
-    const payment = await this.read(swap)
-    if (payment.status === PaymentStatus.Paid && payment.preimage !== null) {
-      return Observation.claimed({ preimage: payment.preimage })
+    const seen = await this.read(swap)
+    if (seen.status === PaymentStatus.Paid && seen.preimage !== null) {
+      return Observation.claimed({ preimage: seen.preimage })
     }
     if (node?.isUnconfirmed) {
       throw new RuleViolated(`swap ${swap.id}: not re-submitting: cannot read which Lightning node is answering`)
     }
-    return this.observeUnpaid(swap, now, payment)
+    return this.observeUnpaid(swap, now, seen)
   }
 
-  private async observeUnpaid(swap: Swap, now: Timestamp, { status, hasNoRecord }: Payment): Promise<Observation> {
+  private async observeUnpaid(swap: Swap, now: Timestamp, { status, hasNoRecord }: PaymentSeen): Promise<Observation> {
     const isWithinGrace = isWithinLookupGrace(swap.to.since, now)
     if (status === PaymentStatus.NotSent) {
       return isWithinGrace ? Observation.unknown() : Observation.pendingNotSent()
@@ -181,7 +181,7 @@ export class ToLightning implements ToLeg {
     return { other, isUnconfirmed: Boolean(started.wallet && !answering.wallet) }
   }
 
-  async read(swap: Swap): Promise<Payment> {
+  async read(swap: Swap): Promise<PaymentSeen> {
     const hash = swap.hashlock
     const id = swap.to.fact(FactKind.Funding)
     if (id !== null) {
@@ -189,20 +189,20 @@ export class ToLightning implements ToLeg {
     }
     // A crash between paying and recording the id leaves only the hash to ask by.
     if (!this.node.getSendHtlcState) {
-      return payment(PaymentStatus.Unknown)
+      return seenAs(PaymentStatus.Unknown)
     }
     const htlc = await this.node.getSendHtlcState(hash)
     switch (htlc?.status) {
       case undefined:
-        return payment(PaymentStatus.NotSent)
+        return seenAs(PaymentStatus.NotSent)
       case SendHtlcStatus.Committed:
-        return payment(PaymentStatus.InFlight)
+        return seenAs(PaymentStatus.InFlight)
       case SendHtlcStatus.Settled:
-        return payment(PaymentStatus.Paid, { preimage: this.verifiedPreimage(swap, htlc.preimage) })
+        return seenAs(PaymentStatus.Paid, { preimage: this.verifiedPreimage(swap, htlc.preimage) })
       case SendHtlcStatus.Returned:
-        return payment(PaymentStatus.Failed)
+        return seenAs(PaymentStatus.Failed)
       default:
-        return payment(PaymentStatus.Unknown)
+        return seenAs(PaymentStatus.Unknown)
     }
   }
 
@@ -235,19 +235,19 @@ export class ToLightning implements ToLeg {
     return null
   }
 
-  private toPayment(swap: Swap, seen: PaymentResult): Payment {
+  private toPayment(swap: Swap, seen: PaymentResult): PaymentSeen {
     switch (seen.status) {
       case PaymentResultStatus.Succeeded:
-        return payment(PaymentStatus.Paid, {
+        return seenAs(PaymentStatus.Paid, {
           preimage: this.verifiedPreimage(swap, seen.preimage),
           feePaidSats: seen.feePaidSats ?? null,
         })
       case PaymentResultStatus.Pending:
-        return payment(PaymentStatus.InFlight)
+        return seenAs(PaymentStatus.InFlight)
       case PaymentResultStatus.Failed:
-        return payment(PaymentStatus.Failed, { hasNoRecord: seen.evidence === PaymentEvidence.NoRecord })
+        return seenAs(PaymentStatus.Failed, { hasNoRecord: seen.evidence === PaymentEvidence.NoRecord })
       default:
-        return payment(PaymentStatus.Unknown)
+        return seenAs(PaymentStatus.Unknown)
     }
   }
 
