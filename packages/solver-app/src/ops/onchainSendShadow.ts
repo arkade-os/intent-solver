@@ -16,7 +16,7 @@ import { rawDelaySeconds } from '@arkade-os/solver-core/core/timelocks.js'
 import type { OnchainSendSwapRow } from '@arkade-os/solver-corridors/db/onchainSwaps.js'
 import { providerKeyCurrent } from '@arkade-os/solver-corridors/legs/arkadeLockup.js'
 import type { OnchainSendReadsSeen } from '@arkade-os/solver-corridors/send/onchainReadsSeen.js'
-import { SwapService } from '@arkade-os/solver-next/application/decide.js'
+import { SwapService } from '@arkade-os/solver-next/application/swap_service.js'
 import { ONCHAIN_SEND_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
 import { Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
 import {

@@ -6,7 +6,7 @@ import {
   type AssetRfqReadsSeen,
 } from '@arkade-os/solver-corridors/asset/assetRfqReadsSeen.js'
 import type { AssetRfqSwapRow } from '@arkade-os/solver-corridors/db/assetRfqSwaps.js'
-import { SwapService } from '@arkade-os/solver-next/application/decide.js'
+import { SwapService } from '@arkade-os/solver-next/application/swap_service.js'
 import { ASSET_RFQ_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
 import { Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
 import { AssetRfqRowState, swapFromAssetRfqRow } from '@arkade-os/solver-next/infrastructure/db/asset_rfq_row.js'

@@ -7,7 +7,7 @@ import { FromArkade } from '@arkade-os/solver-next/infrastructure/legs/from_arka
 import { ToLightning } from '@arkade-os/solver-next/infrastructure/legs/to_lightning.js'
 import { SEND_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
 import { sendStep } from '@arkade-os/solver-next/infrastructure/db/send_swap_step.js'
-import { SwapService } from '@arkade-os/solver-next/application/decide.js'
+import { SwapService } from '@arkade-os/solver-next/application/swap_service.js'
 import { swapFromSendRow, type SendSwapRecord } from '@arkade-os/solver-next/infrastructure/db/send_swap_row.js'
 import type { ClientLockupContract, ClientLockupOutput } from '@arkade-os/solver-next/ports/arkade.js'
 import { forgeInvoiceWithPreimage } from '@arkade-os/solver-rails-fake/ln/fake/bolt11.js'

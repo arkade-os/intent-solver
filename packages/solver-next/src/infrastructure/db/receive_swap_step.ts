@@ -1,4 +1,4 @@
-import type { Decision } from '../../application/decide.js'
+import type { Decision } from '../../application/swap_service.js'
 import { StepKind, HaltReason, FillRefusal } from '../../domain/swap/next_step.js'
 import { LegState } from '../../domain/swap/leg.js'
 import type { Swap } from '../../domain/swap/swap.js'

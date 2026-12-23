@@ -1,4 +1,4 @@
-import type { Decision } from '../../application/decide.js'
+import type { Decision } from '../../application/swap_service.js'
 import { LockupUnusable } from '../legs/from_arkade.js'
 import { LockupRefusal } from '../../domain/contract/arkade_lockup.js'
 import { HtlcUnusable, HtlcWarning } from '../legs/to_onchain.js'

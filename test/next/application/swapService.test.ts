@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { SwapService } from '@arkade-os/solver-next/application/decide.js'
+import { SwapService } from '@arkade-os/solver-next/application/swap_service.js'
 import { Duration } from '@arkade-os/solver-next/domain/shared/time.js'
 import type { FillGates } from '@arkade-os/solver-next/ports/gates.js'
 import type { Observation } from '@arkade-os/solver-next/domain/swap/leg.js'
