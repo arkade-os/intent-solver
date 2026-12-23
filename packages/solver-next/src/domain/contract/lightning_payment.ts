@@ -1,6 +1,6 @@
 import { checkBps } from '../shared/bps.js'
 import { Duration, type Timestamp } from '../shared/time.js'
-import { durationToBlocks, durationToBlocksRoundedUp } from './timing.js'
+import { durationToBlocks } from './timing.js'
 
 export const REFUND_SAFETY_MARGIN = Duration.hours(2)
 export const MIN_FEE_LIMIT_SATS = 25
@@ -38,13 +38,13 @@ export class LightningPayment {
     return this.minCltvDelta() + this.blocks.routeCltvBudget
   }
 
+  /** Zero once the refund opens inside the safety margin: no route fits. */
   cltvLimit(refundOpensAt: Timestamp, now: Timestamp): number {
     const marginStartsAt = now.plus(REFUND_SAFETY_MARGIN)
-    // Negative once the refund opens inside the margin: the caller compares it with the route's minimum.
-    const blocksLeft = refundOpensAt.isBefore(marginStartsAt)
-      ? -durationToBlocksRoundedUp(refundOpensAt.until(marginStartsAt))
-      : durationToBlocks(marginStartsAt.until(refundOpensAt))
-    return Math.min(this.maxCltvDelta(), blocksLeft)
+    if (refundOpensAt.isBefore(marginStartsAt)) {
+      return 0
+    }
+    return Math.min(this.maxCltvDelta(), durationToBlocks(marginStartsAt.until(refundOpensAt)))
   }
 }
 

@@ -97,7 +97,7 @@ describe('the Lightning send rules against production', () => {
       const refundOpensAt = after(around(next() < 0.7 ? untilRefund : 400 * HOUR))
       const invoiceExpiresAt = after(around(pick([0, 2 * MINUTE, 17 * MINUTE, HOUR, HOUR])))
       const cap = payableCltvBlocks(cltv, refundOpensAt, NOW)
-      same(LightningPayment.of(blocks).cltvLimit(t(refundOpensAt), t(NOW)), cap, `cap ${i}`)
+      same(LightningPayment.of(blocks).cltvLimit(t(refundOpensAt), t(NOW)), Math.max(0, cap), `cap ${i}`)
 
       const amountSats = pick([10_000, 1, 4_999, 5_001, 123_457, 1_000_000])
       same(feeLimitSats(amountSats), maxRoutingFeeSats(amountSats), `fee cap ${i}`)
