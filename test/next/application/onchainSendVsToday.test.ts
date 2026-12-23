@@ -13,10 +13,10 @@ import {
 } from '@arkade-os/solver-core/core/onchainSendPlan.js'
 import { COLLATERAL_ALREADY_ASSIGNED } from '@arkade-os/solver-core/core/sendCollateral.js'
 import { rawDelaySeconds } from '@arkade-os/solver-core/core/timelocks.js'
-import { FromArkade, SEND_REFUND_ALONE_TOO_EARLY } from '@arkade-os/solver-next/infrastructure/legs/from_arkade.js'
-import { ToOnchain } from '@arkade-os/solver-next/infrastructure/legs/to_onchain.js'
+import { FromArkade, SEND_REFUND_ALONE_TOO_EARLY } from '@arkade-os/solver-next/legs/from_arkade/leg.js'
+import { ToOnchain } from '@arkade-os/solver-next/legs/to_onchain/leg.js'
 import { decide } from '@arkade-os/solver-next/application/decide.js'
-import { ONCHAIN_SEND_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
+import { ONCHAIN_SEND_WINDOWS } from '@arkade-os/solver-next/legs/routes.js'
 import {
   swapFromOnchainSendRow,
   type OnchainSendSwapRecord,

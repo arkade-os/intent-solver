@@ -3,7 +3,7 @@ import { FactKind, LegState } from '../../domain/swap/leg.js'
 import { StepKind, FILL_NEVER_SEEN, FillRefusal } from '../../domain/swap/next_step.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import { SwapOutcome } from '../../domain/swap/swap_state.js'
-import { DEPOSIT_SHORT } from '../legs/from_offer.js'
+import { DEPOSIT_SHORT } from '../../legs/from_offer/leg.js'
 import { AssetRfqRowState } from './asset_rfq_row.js'
 
 export const ASSET_QUOTE_EXPIRED_UNFUNDED = 'quote expired before the deposit was observed'

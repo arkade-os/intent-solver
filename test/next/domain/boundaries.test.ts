@@ -51,12 +51,13 @@ describe('domain boundaries', () => {
 
 const SRC = DOMAIN.replace(/domain\/$/, '')
 // Inwards only, as arkd lays its core out: the domain knows nobody, ports know the domain, the application
-// knows both, and only infrastructure knows itself.
+// knows both. A leg brings its own rules and is known by nobody in the core; the row mappings name their legs.
 const MAY_IMPORT: Record<string, readonly string[]> = {
   domain: ['domain'],
   ports: ['domain', 'ports'],
   application: ['domain', 'ports', 'application'],
-  infrastructure: ['domain', 'ports', 'infrastructure'],
+  legs: ['domain', 'ports', 'legs'],
+  infrastructure: ['domain', 'ports', 'legs', 'infrastructure'],
 }
 // The wording files put a decision in the legacy planners' words, for the comparison with today's code only.
 const KNOWN = [
@@ -64,6 +65,7 @@ const KNOWN = [
   'infrastructure/db/onchain_send_step.ts imports application',
   'infrastructure/db/receive_swap_step.ts imports application',
   'infrastructure/db/send_swap_step.ts imports application',
+  'ports/lightning.ts imports legs',
 ]
 
 describe('layer boundaries', () => {

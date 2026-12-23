@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import * as today from '@arkade-os/solver-core/core/onchainSend.js'
 import { FUNDING_STUCK_ALERT_SECONDS } from '@arkade-os/solver-core/core/onchainSendPlan.js'
-import * as rules from '@arkade-os/solver-next/domain/contract/onchain_send_rules.js'
-import { LONGEST_WAIT_FOR_THE_LOCKUP } from '@arkade-os/solver-next/domain/contract/client_lockup_rules.js'
-import { ONCHAIN_SEND_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
+import * as rules from '@arkade-os/solver-next/legs/to_onchain/rules.js'
+import { LONGEST_WAIT_FOR_THE_LOCKUP } from '@arkade-os/solver-next/legs/from_arkade/rules.js'
+import { ONCHAIN_SEND_WINDOWS } from '@arkade-os/solver-next/legs/routes.js'
 
 const NOW = 1_800_000_000
 const DELAY = 34 * 512

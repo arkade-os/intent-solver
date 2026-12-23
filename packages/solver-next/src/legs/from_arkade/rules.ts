@@ -1,5 +1,5 @@
-import { Seconds, type UnixSeconds } from '../shared/time.js'
-import { SHORTEST_INVOICE_LIFE_LEFT } from './lightning_send_rules.js'
+import { Seconds, type UnixSeconds } from '../../domain/shared/time.js'
+import { SHORTEST_INVOICE_LIFE_LEFT } from '../shared/timing.js'
 
 const MINUTE = 60
 

@@ -1,7 +1,7 @@
 import type { Decision } from '../../application/decide.js'
-import { LOCKUP_EXPIRES_TOO_SOON, SEND_KEY_ROTATED } from '../legs/from_arkade.js'
-import { LOCKUP_ARRIVED_LATE } from '../../domain/contract/client_lockup_rules.js'
-import { HtlcUnusable, HtlcWarning } from '../legs/to_onchain.js'
+import { LOCKUP_EXPIRES_TOO_SOON, SEND_KEY_ROTATED } from '../../legs/from_arkade/leg.js'
+import { LOCKUP_ARRIVED_LATE } from '../../legs/from_arkade/rules.js'
+import { HtlcUnusable, HtlcWarning } from '../../legs/to_onchain/leg.js'
 import type { UnixSeconds } from '../../domain/shared/time.js'
 import {
   FactKind,

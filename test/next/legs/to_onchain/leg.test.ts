@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { ToOnchain } from '@arkade-os/solver-next/infrastructure/legs/to_onchain.js'
+import { ToOnchain } from '@arkade-os/solver-next/legs/to_onchain/leg.js'
 import { hex } from '@scure/base'
 import type { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
 import type { HtlcSpend, PayoutChain, PayoutHtlc, TxOutcome } from '@arkade-os/solver-next/ports/onchain.js'

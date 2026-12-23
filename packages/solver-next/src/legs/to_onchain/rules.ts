@@ -1,5 +1,5 @@
-import { Seconds } from '../shared/time.js'
-import { SECONDS_PER_BLOCK } from './lightning_send_rules.js'
+import { Seconds } from '../../domain/shared/time.js'
+import { SECONDS_PER_BLOCK } from '../shared/timing.js'
 
 const MINUTE = 60
 const HOUR = 60 * MINUTE

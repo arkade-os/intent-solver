@@ -1,4 +1,4 @@
-import type { HtlcBlocks } from '../domain/contract/lightning_send_rules.js'
+import type { HtlcBlocks } from '../legs/to_lightning/rules.js'
 import type { ValueOf } from '../domain/shared/brand.js'
 import type { Swap } from '../domain/swap/swap.js'
 
