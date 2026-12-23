@@ -8,8 +8,8 @@ import { quoted, t } from '../domain/support.js'
 
 const WINDOWS: FillWindows = {
   timeToSettle: Duration.seconds(600),
-  spareAfterRefundOpens: Duration.seconds(100),
-  spareAfterRefundAlone: Duration.seconds(200),
+  refundMargin: Duration.seconds(100),
+  unilateralMargin: Duration.seconds(200),
 }
 const DEPOSIT: Observation = { state: 'locked', units: 10_000n, refundOpensAt: t(4_000) }
 const PAYOUT: Observation = { state: 'pending', refundOpensAt: t(3_000) }
@@ -19,7 +19,7 @@ const funded = quoted().record('from', DEPOSIT, t(1_100))
 describe('the last gates before a fill', () => {
   const asked: string[] = []
   const gates = (approved: boolean, ours: boolean): FillGates => ({
-    approved: async () => (asked.push('approved'), approved),
+    isApproved: async () => (asked.push('approved'), approved),
     takeDeposit: async () => (asked.push('takeDeposit'), ours),
   })
   const stepWith = async (g?: FillGates) => (asked.splice(0), (await decide(funded, legs, t(1_200), WINDOWS, g)).step)

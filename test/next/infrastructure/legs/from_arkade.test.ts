@@ -34,31 +34,31 @@ const output = (txid: string, value: number, more: Partial<ClientLockupOutput> =
 
 const ARKADE: ClientLockups = {
   available: async () => [],
-  claimKeyStillOurs: () => true,
-  claimsOutlastTheBatch: () => false,
+  isClaimKeyCurrent: () => true,
+  canClaimExpiredBatch: () => false,
   refundOpensAt: async () => REFUND_OPENS_AT,
-  secondsToRefundAlone: () => 4_096,
+  unilateralRefundDelay: () => 4_096,
 }
 const LIGHTNING: ClientLockupSettings = {
   maxLockupOutputs: 1,
-  longestWaitForTheLockup: 900,
-  quoteMustExpire: true,
-  cover: Cover.AllAtTheAddress,
+  maxLockupWait: 900,
+  isExpiryRequired: true,
+  cover: Cover.AllOutputs,
   neededUntil: null,
 }
-const PLAIN: ClientLockupSettings = { ...LIGHTNING, quoteMustExpire: false, cover: Cover.PlainOutputsStillThere }
+const PLAIN: ClientLockupSettings = { ...LIGHTNING, isExpiryRequired: false, cover: Cover.PlainOutputs }
 const legOn = (
   outputs: ClientLockupOutput[],
   contract = CONTRACT,
-  claimsOutlastTheBatch = false,
+  canClaimExpiredBatch = false,
   keyStillOurs = true,
   settings = LIGHTNING,
 ) => {
   const arkade: ClientLockups = {
     ...ARKADE,
     available: async () => outputs,
-    claimKeyStillOurs: () => keyStillOurs,
-    claimsOutlastTheBatch: () => claimsOutlastTheBatch,
+    isClaimKeyCurrent: () => keyStillOurs,
+    canClaimExpiredBatch: () => canClaimExpiredBatch,
   }
   return new FromArkade({ contract: async () => contract }, arkade, settings)
 }
@@ -194,10 +194,10 @@ describe('a client lockup: what it shows the swap', () => {
 
   it('does not adopt an output whose batch expires before a claim could last need it', async () => {
     const until = NOW + 50_000
-    const leg = (outputs: ClientLockupOutput[], claimsOutlastTheBatch = false) =>
+    const leg = (outputs: ClientLockupOutput[], canClaimExpiredBatch = false) =>
       new FromArkade(
         { contract: async () => CONTRACT },
-        { ...ARKADE, available: async () => outputs, claimsOutlastTheBatch: () => claimsOutlastTheBatch },
+        { ...ARKADE, available: async () => outputs, canClaimExpiredBatch: () => canClaimExpiredBatch },
         { ...PLAIN, maxLockupOutputs: 4, neededUntil: async () => t(until) },
       )
     const lasting = output('a', 6_000, { expiresAt: until })
@@ -268,12 +268,12 @@ describe('the pay deadline against production', () => {
       const expected = await today.payDeadline.call(service, row, REFUND_OPENS_AT)
 
       const contract = { ...CONTRACT, lockedSats, adopted: lockupOutpoints }
-      const claimsOutlastTheBatch = network === 'regtest' || (batchReady && lockupOutpoints !== null)
+      const canClaimExpiredBatch = network === 'regtest' || (batchReady && lockupOutpoints !== null)
       const reachable =
         batchReady && lockupOutpoints !== null
           ? [...outputs, ...swept.filter((late) => !outputs.some((seen) => seen.txid === late.txid))]
           : outputs
-      const deadline = await legOn(reachable, contract, claimsOutlastTheBatch).payDeadline(
+      const deadline = await legOn(reachable, contract, canClaimExpiredBatch).payDeadline(
         SWAP,
         t(REFUND_OPENS_AT),
         t(NOW),

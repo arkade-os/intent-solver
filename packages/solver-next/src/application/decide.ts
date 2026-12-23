@@ -21,13 +21,13 @@ export interface Decision {
 }
 
 const WAIT: Step = { kind: StepKind.Wait }
-const NOTHING: Observations = { from: { state: ObservedState.Unknown }, to: { state: ObservedState.Unknown } }
+const UNOBSERVED: Observations = { from: { state: ObservedState.Unknown }, to: { state: ObservedState.Unknown } }
 
 const isOver = (state: LegState): boolean => state === LegState.Claimed || state === LegState.Refunded
 
-const NO_GATES: FillGates = { approved: async () => true, takeDeposit: async () => true }
+const NO_GATES: FillGates = { isApproved: async () => true, takeDeposit: async () => true }
 
-const moved = (before: Swap, after: Swap): boolean =>
+const hasMoved = (before: Swap, after: Swap): boolean =>
   before.state !== after.state || before.from.state !== after.from.state || before.to.state !== after.to.state
 
 /**
@@ -41,29 +41,28 @@ export const decide = async (
   windows: FillWindows,
   gates: FillGates = NO_GATES,
 ): Promise<Decision> => {
-  if (SwapState.isTerminal(swap.state)) return { swap, step: WAIT, observed: NOTHING }
+  if (SwapState.isTerminal(swap.state)) return { swap, step: WAIT, observed: UNOBSERVED }
   const { from, to } = swap
   const UNREAD: Observation = { state: ObservedState.Unknown }
   // We never fill first.
-  const payoutCouldBeOurs = to.state !== LegState.Pending || from.state === LegState.Locked
-  const payout = !isOver(to.state) && payoutCouldBeOurs ? await legs.to.observe(swap, now) : UNREAD
-  const fillFoundBeforeItWasRecorded =
+  const canPayoutBeOut = to.state !== LegState.Pending || from.state === LegState.Locked
+  const payout = !isOver(to.state) && canPayoutBeOut ? await legs.to.observe(swap, now) : UNREAD
+  const isFillUnrecorded =
     to.state === LegState.Pending && (payout.state === ObservedState.Locked || payout.state === ObservedState.Claimed)
-  const fillInFlight = to.state === LegState.Locking
-  const fillMayBeSentAgain = payout.state === ObservedState.Pending && payout.mayResend === true
-  const depositStillMatters =
-    !isOver(from.state) && !fillFoundBeforeItWasRecorded && (!fillInFlight || fillMayBeSentAgain)
-  const deposit = depositStillMatters ? await legs.from.observe(swap, now) : UNREAD
+  const isFillInFlight = to.state === LegState.Locking
+  const canResendFill = payout.state === ObservedState.Pending && payout.canResend === true
+  const isDepositNeeded = !isOver(from.state) && !isFillUnrecorded && (!isFillInFlight || canResendFill)
+  const deposit = isDepositNeeded ? await legs.from.observe(swap, now) : UNREAD
   const observed: Observations = { from: deposit, to: payout }
   const recorded = swap.record(Side.From, observed.from, now).record(Side.To, observed.to, now)
-  if (moved(swap, recorded)) return { swap: recorded, step: waitingOn(observed), observed }
+  if (hasMoved(swap, recorded)) return { swap: recorded, step: waitingOn(observed), observed }
   const step = nextStep(recorded, observed, now, windows)
   if (step.kind !== StepKind.Fill) return { swap: recorded, step, observed }
-  if (!(await gates.approved(recorded))) return { swap: recorded, step: WAIT, observed }
-  const depositIsOurs = await gates.takeDeposit(recorded)
+  if (!(await gates.isApproved(recorded))) return { swap: recorded, step: WAIT, observed }
+  const isDepositTaken = await gates.takeDeposit(recorded)
   return {
     swap: recorded,
-    step: depositIsOurs ? step : { kind: StepKind.Refuse, reason: FillRefusal.DepositTakenElsewhere },
+    step: isDepositTaken ? step : { kind: StepKind.Refuse, reason: FillRefusal.DepositTakenElsewhere },
     observed,
   }
 }

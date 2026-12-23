@@ -23,7 +23,7 @@ import {
 } from '@arkade-os/solver-next/infrastructure/db/onchain_send_row.js'
 import {
   OnchainSendFailure,
-  asOneFillAndRefund,
+  collapseWays,
   asStep,
   onchainSendStep,
   type OnchainSendStep,
@@ -159,10 +159,10 @@ const htlcOf = (s: Situation): PayoutHtlc => ({
   refundDelay: s.refundDelay,
   confirmationsToClaim: s.confirmations,
   funding: s.funding,
-  fundingSigned: s.fundingTx !== null,
+  isFundingSigned: s.fundingTx !== null,
   fundingStartedAt: s.fundStartedAt,
   fundingConfirmedAt: s.fundingConfirmedAt,
-  refundSent: s.refundTxids.length > 0,
+  isRefundSent: s.refundTxids.length > 0,
   depositRefundOpensAt: s.refundLocktime,
   depositBatchExpiresAt: batchExpiry(s) ?? null,
 })
@@ -180,15 +180,15 @@ const FROM = new FromArkade(
   { contract: async () => contractOf(s) },
   {
     available: async () => s.outputs,
-    claimKeyStillOurs: () => s.keyStillOurs,
-    claimsOutlastTheBatch: () => s.network === 'regtest',
+    isClaimKeyCurrent: () => s.keyStillOurs,
+    canClaimExpiredBatch: () => s.network === 'regtest',
     refundOpensAt: async () => s.refundLocktime,
-    secondsToRefundAlone: () => rawDelaySeconds(s.rawRefundAloneDelay),
+    unilateralRefundDelay: () => rawDelaySeconds(s.rawRefundAloneDelay),
   },
   {
     maxLockupOutputs: 4,
-    longestWaitForTheLockup: 15 * MINUTE,
-    quoteMustExpire: false,
+    maxLockupWait: 15 * MINUTE,
+    isExpiryRequired: false,
     cover: 'plain_outputs_still_there',
     neededUntil: (swap) => TO.depositNeededUntil(swap),
   },
@@ -411,9 +411,9 @@ describe('the onchain send decision', () => {
       rows += 1
       const row = rowOf(s)
       const today = await planOnchainSend(row, READS)
-      const old = asOneFillAndRefund(today)
+      const old = collapseWays(today)
       const before = swapFromOnchainSendRow(row)
-      const gates = { approved: async () => s.approved, takeDeposit: async () => true }
+      const gates = { isApproved: async () => s.approved, takeDeposit: async () => true }
       const ours = onchainSendStep(before, await decide(before, LEGS, t(NOW), ONCHAIN_SEND_WINDOWS, gates), t(NOW))
 
       said.add(today.do)
@@ -543,7 +543,7 @@ describe('the onchain send decision', () => {
     s.outputs = s.adopted
     const before = swapFromOnchainSendRow(rowOf(s))
     expect(await planOnchainSend(rowOf(s), READS)).toEqual({ do: 'enter_funding' })
-    const gates = { approved: async () => true, takeDeposit: async () => false }
+    const gates = { isApproved: async () => true, takeDeposit: async () => false }
     const decision = await decide(before, LEGS, t(NOW), ONCHAIN_SEND_WINDOWS, gates)
     expect(onchainSendStep(before, decision, t(NOW))).toEqual({ kind: 'fail', reason: COLLATERAL_ALREADY_ASSIGNED })
   })

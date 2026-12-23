@@ -222,7 +222,7 @@ describe('the asset swap decision', () => {
       rows += 1
       const row = await rowOf(s, rows)
       const before = swapFromAssetRfqRow(row)
-      const gates = { approved: async () => s.approval !== 'withheld', takeDeposit: async () => true }
+      const gates = { isApproved: async () => s.approval !== 'withheld', takeDeposit: async () => true }
       // Ours first: it changes nothing, and today's tick writes the row both read.
       const ours = assetRfqStep(before, await decide(before, LEGS, t(NOW), ASSET_RFQ_WINDOWS, gates))
       const old = await today(row)

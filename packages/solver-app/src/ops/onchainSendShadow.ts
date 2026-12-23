@@ -27,7 +27,7 @@ import {
   OnchainSendFailure,
   OnchainSendStepKind,
   OnchainSendWay,
-  asOneFillAndRefund,
+  collapseWays,
   asStep,
   onchainSendStep,
   type OnchainSendStep,
@@ -99,10 +99,10 @@ const htlcOf = (row: OnchainSendSwapRow, network: SwapNetwork): PayoutHtlc => ({
   refundDelay: row.htlcRefundDelay ?? null,
   confirmationsToClaim: row.minConfirmations,
   funding: row.fundingTxid === null ? null : { txid: row.fundingTxid, vout: row.fundingVout },
-  fundingSigned: row.fundingTx !== null,
+  isFundingSigned: row.fundingTx !== null,
   fundingStartedAt: row.fundStartedAt,
   fundingConfirmedAt: row.fundingConfirmedAt ?? null,
-  refundSent: refundSent(row),
+  isRefundSent: refundSent(row),
   depositRefundOpensAt: row.refundLocktime,
   depositBatchExpiresAt: batchExpiry(row, network),
 })
@@ -168,16 +168,16 @@ export const createOnchainSendShadow = (deps: OnchainSendShadowDeps) => {
       { contract: async () => contractOf(row) },
       {
         available: async () => [...(seen.available ?? notRead('the lockup'))],
-        claimKeyStillOurs: () => keyStillOurs(row, seen),
-        claimsOutlastTheBatch: () => deps.network === NO_BATCH_DEADLINES,
+        isClaimKeyCurrent: () => keyStillOurs(row, seen),
+        canClaimExpiredBatch: () => deps.network === NO_BATCH_DEADLINES,
         refundOpensAt: async () => row.refundLocktime,
-        secondsToRefundAlone: () => rawDelaySeconds(row.refundWithoutReceiverDelay),
+        unilateralRefundDelay: () => rawDelaySeconds(row.refundWithoutReceiverDelay),
       },
       {
         maxLockupOutputs: deps.maxLockupOutputs,
-        longestWaitForTheLockup: DEFAULT_ONCHAIN_LOCKUP_TIMEOUT,
-        quoteMustExpire: false,
-        cover: Cover.PlainOutputsStillThere,
+        maxLockupWait: DEFAULT_ONCHAIN_LOCKUP_TIMEOUT,
+        isExpiryRequired: false,
+        cover: Cover.PlainOutputs,
         neededUntil: (swap) => to.depositNeededUntil(swap),
       },
     )
@@ -236,8 +236,7 @@ export const createOnchainSendShadow = (deps: OnchainSendShadowDeps) => {
         const endsTooSoon = why === OnchainSendFailure.LockupEndsTooSoon
         if (windowClosing && deadline === now) return OnPurpose.LockupChanged
         if ((windowClosing || endsTooSoon) && byBatch) return OnPurpose.BatchExpiresTooSoon
-        const tooClose =
-          row.htlcLocktime + (row.htlcRefundDelay ?? 0) + ONCHAIN_SEND_WINDOWS.spareAfterRefundOpens.toSeconds()
+        const tooClose = row.htlcLocktime + (row.htlcRefundDelay ?? 0) + ONCHAIN_SEND_WINDOWS.refundMargin.toSeconds()
         if (endsTooSoon && row.refundLocktime < tooClose) return OnPurpose.RefundsTooClose
       }
     }
@@ -285,7 +284,7 @@ export const createOnchainSendShadow = (deps: OnchainSendShadowDeps) => {
         const now = seen.now ?? deps.now()
         const before = swapFromOnchainSendRow(row)
         const gates = {
-          approved: async () => seen.approved ?? notRead('the approval'),
+          isApproved: async () => seen.approved ?? notRead('the approval'),
           // Taking the lockup is an action, and it follows a decision to fund. Where today's code did not
           // get that far it is let through, so a fill only the model reaches shows as a difference.
           takeDeposit: async () => seen.ownsLockup ?? true,
@@ -293,7 +292,7 @@ export const createOnchainSendShadow = (deps: OnchainSendShadowDeps) => {
         const at = Timestamp.ofUnixSeconds(now)
         const decision = await decide(before, legsOver(row, seen), at, ONCHAIN_SEND_WINDOWS, gates)
         const ours = onchainSendStep(before, decision, at)
-        const said: OnchainSendStep = asOneFillAndRefund(old)
+        const said: OnchainSendStep = collapseWays(old)
         const other = DETAILS.filter((detail) => said[detail] !== ours[detail])
         const sameWords = said.kind === ours.kind && (said.reason ?? null) === (ours.reason ?? null)
         const same = sameWords && other.length === 0

@@ -75,9 +75,9 @@ const arkade = (): ArkadeLockups => ({
   fund: () => world.fund(),
   refund: (_contract, outputs) => (world.refunded.push(outputs.map((o) => `${o.txid}:${o.vout}`)), world.refund()),
   finalizePendingRefund: async () => world.lostRefund,
-  refundOpen: async () => world.refundOpen,
+  isRefundOpen: async () => world.refundOpen,
   refundOpensAt: async () => CONTRACT.refundLocktime,
-  secondsToRefundAlone: () => 1_536,
+  unilateralRefundDelay: () => 1_536,
 })
 
 const armed = (): Swap =>
@@ -289,7 +289,7 @@ describe('our lockup on Arkade: its state', () => {
       { contract: async () => CONTRACT },
       {
         ...arkade(),
-        refundOpen: async () => {
+        isRefundOpen: async () => {
           throw new Error('no chain tip')
         },
       },
@@ -401,9 +401,9 @@ describe('our lockup on Arkade: what it shows the swap', () => {
     expect(await lockup.observe(armed(), t(2_000))).toEqual({
       state: 'pending',
       refundOpensAt: t(9_000),
-      refundAloneAfter: Duration.seconds(1_536),
+      unilateralRefundAfter: Duration.seconds(1_536),
     })
-    const lenient = new ToArkade({ contract: async () => CONTRACT }, arkade(), { acceptsNoRefundAlone: true })
+    const lenient = new ToArkade({ contract: async () => CONTRACT }, arkade(), { isUnilateralRefundIgnored: true })
     expect(await lenient.observe(armed(), t(2_000))).toEqual({ state: 'pending', refundOpensAt: t(9_000) })
   })
 

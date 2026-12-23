@@ -45,7 +45,7 @@ describe('an asset swap row read as a swap', () => {
     expect(read({ state: 'stuck', ...DEPOSITED })).toEqual(['stuck', 'locked', 'locking'])
     const stuck = swapFromAssetRfqRow(row({ state: 'stuck', failureReason: 'unknown' }))
     expect(stuck.outcomeReason).toBe('unknown')
-    expect(stuck.exposed).toBe(false)
+    expect(stuck.isExposed).toBe(false)
   })
 
   it('binds the legs atomically: an offer on one side, a plain payment on the other, and no hashlock', () => {

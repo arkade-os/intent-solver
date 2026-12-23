@@ -80,7 +80,7 @@ describe('a payment begun and not on record as made', () => {
 
   it('is certain never to have left while its inputs were still being chosen', async () => {
     expect(await see('filling', HELD, 'selecting')).toEqual({
-      seen: { state: 'pending', nothingWentOut: true },
+      seen: { state: 'pending', wasNotSent: true },
       asked: 0,
     })
   })

@@ -21,11 +21,11 @@ export interface PayoutHtlc {
   /** Null until a funding is on record. `vout` can be missing on a funding recorded by its transaction alone. */
   readonly funding: { readonly txid: string; readonly vout: number | null } | null
   /** A signed funding is on record: it is sent again as it is, never signed anew. */
-  readonly fundingSigned: boolean
+  readonly isFundingSigned: boolean
   readonly fundingStartedAt: number | null
   /** When the funding was first seen confirmed. Kept only where `refundDelay` counts from it. */
   readonly fundingConfirmedAt: number | null
-  readonly refundSent: boolean
+  readonly isRefundSent: boolean
   /** Unix seconds: when the client can take the deposit back. */
   readonly depositRefundOpensAt: number
   /** Unix seconds: the earliest batch expiry of the deposit we adopted. Null when none is known or none applies. */

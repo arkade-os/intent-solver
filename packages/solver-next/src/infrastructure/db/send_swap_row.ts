@@ -72,7 +72,7 @@ const legsAt = (row: SendSwapRecord, state: Lived): readonly [from: LegState, to
 }
 
 // A failed row forgets the state it failed from.
-const lastProven = (row: SendSwapRecord): Lived => {
+const lastProvenState = (row: SendSwapRecord): Lived => {
   if (row.paymentId !== null || row.payAttemptedAt !== null) return SendRowState.Paying
   return row.lockupTxid !== null ? SendRowState.Funded : SendRowState.Quoted
 }
@@ -86,7 +86,7 @@ const references = (...values: (string | null)[]): Reference[] =>
 const time = (seconds: number | null): Timestamp | null => (seconds === null ? null : Timestamp.ofUnixSeconds(seconds))
 
 // A row can hold any text: an operator may have typed it.
-const preimageThatOpens = (hashlock: Hashlock, text: string | null): Preimage | null => {
+const validPreimage = (hashlock: Hashlock, text: string | null): Preimage | null => {
   const hex = text?.toLowerCase() ?? ''
   if (!/^[0-9a-f]{64}$/.test(hex)) return null
   const preimage = Preimage.of(hex)
@@ -97,19 +97,19 @@ const versionOf = (row: { contractVersion?: string | null }): ContractVersion | 
   row.contractVersion ? ContractVersion.of(row.contractVersion) : null
 
 /** The row has no revision column. Every write moves `updated_at` forward. */
-const updatedAtServingAsRevision = (row: { readonly updatedAt: number }): number => row.updatedAt
+const revisionOf = (row: { readonly updatedAt: number }): number => row.updatedAt
 
 export const swapFromSendRow = (row: SendSwapRecord): Swap => {
-  const failed = isFailed(row.state)
+  const hasFailed = isFailed(row.state)
   const hashlock = Hashlock.of(row.paymentHash)
-  const preimage = preimageThatOpens(hashlock, row.preimage)
-  const [from, written] = legsAt(row, failed ? lastProven(row) : row.state)
+  const preimage = validPreimage(hashlock, row.preimage)
+  const [from, written] = legsAt(row, hasFailed ? lastProvenState(row) : row.state)
   // A preimage that opens the hashlock means whoever the invoice pays has been paid, so the lockup is ours to
   // claim whatever the state says.
-  const paidFor = preimage !== null && from === LegState.Locked
-  const to = paidFor ? LegState.Claimed : written
+  const isPaid = preimage !== null && from === LegState.Locked
+  const to = isPaid ? LegState.Claimed : written
   // The row keeps one timestamp for both legs; only the payment attempt has its own.
-  const changed = Timestamp.ofUnixSeconds(row.updatedAt)
+  const updatedAt = Timestamp.ofUnixSeconds(row.updatedAt)
   const sentAt = to === LegState.Locking ? time(row.payAttemptedAt) : null
   const lockup =
     row.lockupTxid === null || row.lockupVout === null ? row.lockupTxid : `${row.lockupTxid}:${row.lockupVout}`
@@ -132,7 +132,7 @@ export const swapFromSendRow = (row: SendSwapRecord): Swap => {
         },
         from,
         { funding: references(lockup), claim: references(row.claimArkTxid), refund: references(row.refundArkTxid) },
-        changed,
+        updatedAt,
         time(row.quotedRefundDeadline),
       ),
       to: Leg.restore(
@@ -145,11 +145,11 @@ export const swapFromSendRow = (row: SendSwapRecord): Swap => {
         },
         to,
         { funding: references(row.paymentId), claim: [], refund: [] },
-        sentAt ?? changed,
+        sentAt ?? updatedAt,
       ),
-      outcome: failed ? (row.state === SendRowState.Refused ? SwapOutcome.Refused : SwapOutcome.Stuck) : null,
-      outcomeReason: failed ? row.failureReason : null,
+      outcome: hasFailed ? (row.state === SendRowState.Refused ? SwapOutcome.Refused : SwapOutcome.Stuck) : null,
+      outcomeReason: hasFailed ? row.failureReason : null,
     },
-    updatedAtServingAsRevision(row),
+    revisionOf(row),
   )
 }

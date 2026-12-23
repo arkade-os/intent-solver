@@ -95,12 +95,12 @@ interface Held<S> {
   /** When whoever put the value up can take it back. An estimate where the contract counts blocks. */
   readonly refundOpensAt?: Timestamp
   /** From funding until they can take it back with nobody's help. Absent when that is not asked for. */
-  readonly refundAloneAfter?: Duration
+  readonly unilateralRefundAfter?: Duration
   readonly reference?: Reference
   /** With `pending`: the rail is certain a fill we started never left. */
-  readonly nothingWentOut?: boolean
+  readonly wasNotSent?: boolean
   /** With `pending`: the rail cannot say whether a fill we started left, and sending it again is safe. */
-  readonly mayResend?: boolean
+  readonly canResend?: boolean
   readonly warning?: Warning
 }
 
@@ -117,7 +117,7 @@ export type Observation =
       readonly figures?: Figures
       readonly units?: bigint
       /** The rail is certain that nothing of ours is out on this leg, whatever the swap has on record. */
-      readonly nothingWentOut?: boolean
+      readonly wasNotSent?: boolean
     }
   | Held<typeof ObservedState.Pending>
   | Held<typeof ObservedState.Locked>
@@ -138,7 +138,7 @@ export interface LegTerms {
 }
 
 // A payment we send is `locking` while in flight: it never waits locked, and never refunds.
-const STATES_NEVER_ENTERED: Partial<Record<ContractKind, Partial<Record<Side, readonly LegState[]>>>> = {
+const UNREACHABLE_STATES: Partial<Record<ContractKind, Partial<Record<Side, readonly LegState[]>>>> = {
   [ContractKind.Lightning]: { [Side.To]: [Locked, Refunding, Refunded] },
   [ContractKind.Offer]: { [Side.From]: [Refunding, Refunded], [Side.To]: [Refunding, Refunded] },
   [ContractKind.Payment]: { [Side.To]: [Locked, Refunding, Refunded] },
@@ -197,10 +197,10 @@ export class Leg {
 
   static canTransition(leg: { side: Side; contract: ContractKind }, from: LegState, to: LegState): boolean {
     const moves: readonly LegState[] = LEG_MOVES[from]
-    return moves.includes(to) && !STATES_NEVER_ENTERED[leg.contract]?.[leg.side]?.includes(to)
+    return moves.includes(to) && !UNREACHABLE_STATES[leg.contract]?.[leg.side]?.includes(to)
   }
 
-  knows(facts: LegFacts): boolean {
+  hasFacts(facts: LegFacts): boolean {
     return (Object.keys(facts) as FactKind[]).every(
       (kind) => facts[kind] === undefined || facts[kind] === this.fact(kind),
     )

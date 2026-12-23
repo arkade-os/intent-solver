@@ -48,11 +48,11 @@ interface Situation {
   adopted: { txid: string; vout: number; value: number }[] | null
   keyStillOurs: boolean
   approved: boolean
-  nodeCapsTheRoute: boolean
+  isRouteCapped: boolean
   routeBudget: number
   batchReady: boolean
   network: string
-  longestWait: number
+  maxWait: number
 }
 
 // Built once and pointed at one situation at a time.
@@ -113,13 +113,13 @@ const rowOf = (s: Situation) => {
 
 const READS = {
   now: () => NOW,
-  lockupTimeout: () => s.longestWait,
+  lockupTimeout: () => s.maxWait,
   maxLockupOutputs: () => 4,
   providerKeyCurrent: () => s.keyStillOurs,
   invoiceProbe: () => 'own',
   backendName: () => undefined,
   routeCltvBudgetBlocks: () => s.routeBudget,
-  enforcesRouteCltv: () => s.nodeCapsTheRoute,
+  enforcesRouteCltv: () => s.isRouteCapped,
   hintDenylist: () => new Set<string>(),
   lockups: async () => ({
     held: s.outputs.reduce((sum, o) => sum + o.value, 0),
@@ -152,7 +152,7 @@ const blocksOf = (s: Situation): HtlcBlocks => ({
   worstRouteHint: s.invoice.worstRouteHintCltvBlocks,
   bestRouteHint: s.invoice.bestRouteHintCltvBlocks,
   routeBudget: s.routeBudget,
-  nodeCapsTheRoute: s.nodeCapsTheRoute,
+  isRouteCapped: s.isRouteCapped,
 })
 
 const LEGS = {
@@ -160,15 +160,15 @@ const LEGS = {
     { contract: async () => contractOf(s) },
     {
       available: async () => s.outputs,
-      claimKeyStillOurs: () => s.keyStillOurs,
-      claimsOutlastTheBatch: (contract) => s.network === 'regtest' || (s.batchReady && contract.adopted !== null),
+      isClaimKeyCurrent: () => s.keyStillOurs,
+      canClaimExpiredBatch: (contract) => s.network === 'regtest' || (s.batchReady && contract.adopted !== null),
       refundOpensAt: async () => s.refundOpensAt,
-      secondsToRefundAlone: () => rawDelaySeconds(s.rawRefundAloneDelay),
+      unilateralRefundDelay: () => rawDelaySeconds(s.rawRefundAloneDelay),
     },
     {
       maxLockupOutputs: 4,
-      longestWaitForTheLockup: 15 * MINUTE,
-      quoteMustExpire: true,
+      maxLockupWait: 15 * MINUTE,
+      isExpiryRequired: true,
       cover: 'all_at_the_address',
       neededUntil: null,
     },
@@ -226,17 +226,17 @@ describe('the Lightning send decision', () => {
         adopted: next() < 0.8 && taken.length > 0 ? taken : null,
         keyStillOurs: next() < 0.95,
         approved: next() < 0.9,
-        nodeCapsTheRoute: next() < 0.5,
+        isRouteCapped: next() < 0.5,
         routeBudget,
         batchReady: next() < 0.3,
         network: pick(['regtest', 'mutinynet', 'bitcoin']),
-        longestWait: 15 * MINUTE,
+        maxWait: 15 * MINUTE,
         handEdited: next() < 0.9 ? 'no' : pick(['preimage', 'no_preimage'] as const),
       }
       const row = rowOf(s)
       const old = await planSend(row as never, READS)
       const before = swapFromSendRow(row)
-      const gates = { approved: async () => s.approved, takeDeposit: async () => true }
+      const gates = { isApproved: async () => s.approved, takeDeposit: async () => true }
       const decision = await decide(before, LEGS, t(NOW), SEND_WINDOWS, gates)
       const step = HANDED_OVER.includes(s.state) ? { kind: 'hand_over' } : sendStep(before, decision)
       // On purpose: a funded row holding its preimage is claimed, where today's planner goes by the state.
@@ -291,7 +291,7 @@ describe('the Lightning send decision', () => {
     for (let i = 0; i < 3_000; i++) {
       const invoice = pick(INVOICES)
       const routeBudget = pick([432, 432, 100])
-      const nodeCapsTheRoute = next() < 0.5
+      const isRouteCapped = next() < 0.5
       const payDeadline = NOW + pick([3, 10, 80, 100, 400]) * HOUR + pick([-1, 0, 1, 599, 600])
       const quotedRoutingFeeSats = pick([null, null, 7, 120])
       const old = await planPayment(
@@ -310,7 +310,7 @@ describe('the Lightning send decision', () => {
           refundDeadline: async () => payDeadline,
           hintDenylist: () => new Set<string>(),
           routeCltvBudgetBlocks: () => routeBudget,
-          enforcesRouteCltv: () => nodeCapsTheRoute,
+          enforcesRouteCltv: () => isRouteCapped,
           payDeadline: async () => payDeadline,
         },
       )
@@ -332,7 +332,7 @@ describe('the Lightning send decision', () => {
               worstRouteHint: invoice.worstRouteHintCltvBlocks,
               bestRouteHint: invoice.bestRouteHintCltvBlocks,
               routeBudget,
-              nodeCapsTheRoute,
+              isRouteCapped,
             },
           }),
         },

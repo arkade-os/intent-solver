@@ -63,7 +63,7 @@ const toLocked = seen('to', { state: 'locked' }, 3)
 const settled = seen('from', { state: 'claimed' }, 6)
 const refunded = seen('to', { state: 'refunded' }, 5)
 const clientRefunded = seen('from', { state: 'refunded' }, 6)
-const stuck: Step = (swap) => swap.stick('x')
+const stuck: Step = (swap) => swap.halt('x')
 const onArkade = (): Swap => quoted({ to: leg('vhtlc') })
 
 describe('Swap.quote', () => {
@@ -100,7 +100,7 @@ describe('a swap', () => {
       return next
     }, start)
     expect(states).toEqual(['quoted>funded', 'funded>filling', 'filling>filled', 'filled>settling', 'settling>settled'])
-    expect([start.state, end.preimage, end.exposed]).toEqual(['quoted', SECRET, false])
+    expect([start.state, end.preimage, end.isExposed]).toEqual(['quoted', SECRET, false])
   })
 
   it('moves the leg each act names and files the reference under the right fact', () => {
@@ -170,7 +170,7 @@ describe('a failed swap', () => {
     const refused = funded(quoted()).refuse('quote_expired')
     expect([refused.state, refused.outcome, refused.outcomeReason]).toEqual(['refused', 'refused', 'quote_expired'])
     const out = run(onArkade(), funded, toLocked)
-    expect([out.exposed, stuck(out).exposed]).toEqual([true, false])
+    expect([out.isExposed, stuck(out).isExposed]).toEqual([true, false])
   })
 
   it('is the same swap when told its outcome again', () => {
@@ -181,10 +181,10 @@ describe('a failed swap', () => {
   it('may be judged again only while stuck', () => {
     const lost = run(quoted(), funded, filling, stuck).markLost('y')
     expect(lost.state).toBe('lost')
-    expect(() => lost.stick('z')).toThrow('already lost')
-    expect(() => funded(quoted()).refuse('x').stick('z')).toThrow('already refused')
+    expect(() => lost.halt('z')).toThrow('already lost')
+    expect(() => funded(quoted()).refuse('x').halt('z')).toThrow('already refused')
     const done = settled(run(quoted(), funded, filling, filled).startSettle(t(5)))
-    expect(() => done.stick('z')).toThrow('already settled')
+    expect(() => done.halt('z')).toThrow('already settled')
   })
 
   it('still records what the rails do, so the client lock of a refused swap can go back', () => {
@@ -248,7 +248,7 @@ describe('a restored swap whose legs disagree', () => {
       'legs claimed/pending contradict each other',
       4,
     ])
-    expect(swap.stick('operator').outcomeReason).toBe('operator')
+    expect(swap.halt('operator').outcomeReason).toBe('operator')
   })
 
   it('is not refused while its payout may be out, and its fill is not aborted into another contradiction', () => {
@@ -291,7 +291,7 @@ const MOVES: Move[] = [
   { name: 'startClientRefund', step: (s) => s.startClientRefund(t(9)) },
   { name: 'refuse', step: (s) => s.refuse('r') },
   { name: 'markLost', step: (s) => s.markLost('l') },
-  { name: 'stick', step: (s) => s.stick('s') },
+  { name: 'halt', step: (s) => s.halt('s') },
   { name: 'rearm', step: (s) => s.rearm() },
 ]
 
@@ -362,7 +362,7 @@ describe('a payer who is our own client', () => {
   const onArkade = leg('vhtlc')
 
   it('deposits on Arkade instead, and the swap is then one of two Arkade legs on the same hash', () => {
-    const swap = overLightning().depositComesFrom(onArkade, t(2))
+    const swap = overLightning().replaceDeposit(onArkade, t(2))
     expect([swap.from.contract, swap.to.contract, swap.hashlock]).toEqual(['vhtlc', 'vhtlc', HASH])
     expect(swap.state).toBe('quoted')
     const settled = run(swap, funded, filling, seen('to', { state: 'locked' }, 4), filled, (s) => s.startSettle(t(5)))
@@ -374,10 +374,10 @@ describe('a payer who is our own client', () => {
     ['our fill has started', (s: Swap) => run(s, funded, filling)],
     ['the swap has ended', seen('from', { state: 'unusable', reason: 'why' }, 2)],
   ])('cannot change the deposit once %s', (_, step) => {
-    expect(() => step(overLightning()).depositComesFrom(onArkade, t(9))).toThrow(IllegalTransition)
+    expect(() => step(overLightning()).replaceDeposit(onArkade, t(9))).toThrow(IllegalTransition)
   })
 
   it('cannot turn a hashlocked swap into an offer', () => {
-    expect(() => overLightning().depositComesFrom(leg('offer'), t(2))).toThrow(RuleViolated)
+    expect(() => overLightning().replaceDeposit(leg('offer'), t(2))).toThrow(RuleViolated)
   })
 })

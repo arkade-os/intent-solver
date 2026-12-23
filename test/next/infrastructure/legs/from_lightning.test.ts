@@ -93,7 +93,7 @@ describe('a hold invoice on our Lightning node', () => {
   })
 
   it('closes an invoice nobody paid', async () => {
-    await invoice.closeIfNotPaid(unfilled())
+    await invoice.cancelIfUnpaid(unfilled())
     expect((await node.getHoldState(HASH)).status).toBe('cancelled')
   })
 })
@@ -158,7 +158,7 @@ describe('the state of a hold', () => {
     const { invoice, closed } = saying('pending')
     await expect(invoice.read(offer)).rejects.toThrow('it has no hashlock')
     await expect(invoice.settle(offer)).rejects.toThrow('it has no hashlock')
-    await expect(invoice.closeIfNotPaid(offer)).rejects.toThrow('it has no hashlock')
+    await expect(invoice.cancelIfUnpaid(offer)).rejects.toThrow('it has no hashlock')
     expect(closed).toEqual([])
   })
 })
@@ -167,17 +167,17 @@ describe('closing an invoice', () => {
   it('closes only one the node calls pending', async () => {
     for (const status of ['armed', 'settled', 'cancelled', 'unknown'] as const) {
       const { invoice, closed } = saying(status)
-      await invoice.closeIfNotPaid(unfilled())
+      await invoice.cancelIfUnpaid(unfilled())
       expect(closed, status).toEqual([])
     }
     const { invoice, closed } = saying('pending')
-    await invoice.closeIfNotPaid(unfilled())
+    await invoice.cancelIfUnpaid(unfilled())
     expect(closed).toEqual([HASH])
   })
 
   it('never closes one we started filling against', async () => {
     const { invoice, closed } = saying('pending')
-    for (const swap of [filling(), toLocked(), filled()]) await invoice.closeIfNotPaid(swap)
+    for (const swap of [filling(), toLocked(), filled()]) await invoice.cancelIfUnpaid(swap)
     expect(closed).toEqual([])
   })
 
@@ -187,16 +187,16 @@ describe('closing an invoice', () => {
       await new Promise((resolve) => setTimeout(resolve, 5))
       finished = true
     })
-    await invoice.closeIfNotPaid(unfilled())
+    await invoice.cancelIfUnpaid(unfilled())
     expect(finished).toBe(true)
   })
 
   it('never stops the swap: a node that is down, or refuses, is ignored', async () => {
-    await expect(nodeSaying(DOWN).invoice.closeIfNotPaid(unfilled())).resolves.toBeUndefined()
+    await expect(nodeSaying(DOWN).invoice.cancelIfUnpaid(unfilled())).resolves.toBeUndefined()
     const refusing = nodeSaying({ status: 'pending', expiresAt: null }, async () => {
       throw new Error('a payment just arrived')
     })
-    await expect(refusing.invoice.closeIfNotPaid(unfilled())).resolves.toBeUndefined()
+    await expect(refusing.invoice.cancelIfUnpaid(unfilled())).resolves.toBeUndefined()
   })
 
   it('does nothing on a node that cannot close invoices', async () => {
@@ -208,7 +208,7 @@ describe('closing an invoice', () => {
       },
       settleHold: async () => undefined,
     }
-    await new FromLightning(cannotClose).closeIfNotPaid(unfilled())
+    await new FromLightning(cannotClose).cancelIfUnpaid(unfilled())
     expect(asked).toBe(false)
   })
 })

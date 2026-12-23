@@ -15,7 +15,7 @@ import { decide } from '@arkade-os/solver-next/application/decide.js'
 import { Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
 import { swapFromReceiveRow } from '@arkade-os/solver-next/infrastructure/db/receive_swap_row.js'
 import {
-  asOneRefund,
+  collapseRefunds,
   receiveStep,
   type ReceiveStep,
 } from '@arkade-os/solver-next/infrastructure/db/receive_swap_step.js'
@@ -98,13 +98,14 @@ export const createReceiveShadow = (deps: ReceiveShadowDeps) => {
           refund: readOnly,
           // Asking the server to finish a refund is an action. Only its answer to today's planner is passed on.
           finalizePendingRefund: async () => seen.ownRefund ?? null,
-          refundOpen: async () => seen.refundOpen ?? refundDeadlineReached(row.refundLocktime, deps.now, deps.chainTip),
+          isRefundOpen: async () =>
+            seen.refundOpen ?? refundDeadlineReached(row.refundLocktime, deps.now, deps.chainTip),
           refundOpensAt: async () =>
             seen.refundDeadline ??
             refundDeadlineSeconds(row.refundLocktime, deps.now, deps.chainTip, 'compare with the new model'),
-          secondsToRefundAlone: () => rawDelaySeconds(row.refundWithoutReceiverDelay),
+          unilateralRefundDelay: () => rawDelaySeconds(row.refundWithoutReceiverDelay),
         },
-        { acceptsNoRefundAlone: deps.acceptUnilateralGap },
+        { isUnilateralRefundIgnored: deps.acceptUnilateralGap },
       ),
     }
     const swap = swapFromReceiveRow(row)
@@ -125,7 +126,7 @@ export const createReceiveShadow = (deps: ReceiveShadowDeps) => {
       try {
         if (await coupled(row, old, seen)) return report.skipped()
         const reason = 'reason' in old ? old.reason : undefined
-        report.compared(row, { kind: asOneRefund(old).kind, reason }, await ourStep(row, seen))
+        report.compared(row, { kind: collapseRefunds(old).kind, reason }, await ourStep(row, seen))
       } catch (error) {
         report.failed(row, error)
       }

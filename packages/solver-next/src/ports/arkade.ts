@@ -53,11 +53,11 @@ export interface ArkadeLockups {
   refund(contract: LockupContract, outputs: readonly FundedOutput[]): Promise<string>
   /** Our own refund that the server accepted before its answer was lost, finished now. Null when there is none. */
   finalizePendingRefund?(contract: LockupContract): Promise<string | null>
-  refundOpen(contract: LockupContract): Promise<boolean>
+  isRefundOpen(contract: LockupContract): Promise<boolean>
   /** Unix seconds. An estimate when the contract counts blocks. */
   refundOpensAt(contract: LockupContract): Promise<number>
   /** After funding, with no help from the server or the client. */
-  secondsToRefundAlone(contract: LockupContract): number
+  unilateralRefundDelay(contract: LockupContract): number
 }
 
 export interface LockupContracts {
@@ -91,12 +91,12 @@ export interface ClientLockupContract {
 export interface ClientLockups {
   /** Every output a claim could still reach. */
   available(contract: ClientLockupContract): Promise<ClientLockupOutput[]>
-  claimKeyStillOurs(contract: ClientLockupContract): boolean
+  isClaimKeyCurrent(contract: ClientLockupContract): boolean
   /** Whether a claim still works after the outputs' batch expired. Where it does not, the expiry is a deadline. */
-  claimsOutlastTheBatch(contract: ClientLockupContract): boolean
+  canClaimExpiredBatch(contract: ClientLockupContract): boolean
   /** Unix seconds. An estimate when the contract counts blocks. */
   refundOpensAt(contract: ClientLockupContract): Promise<number>
-  secondsToRefundAlone(contract: ClientLockupContract): number
+  unilateralRefundDelay(contract: ClientLockupContract): number
 }
 
 export interface ClientLockupContracts {

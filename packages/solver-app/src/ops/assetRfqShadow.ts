@@ -145,7 +145,7 @@ export const createAssetRfqShadow = (deps: AssetRfqShadowDeps) => {
         const before = swapFromAssetRfqRow(row)
         const said = todayInTheWordsOfTheRow(row, old, seen)
         const gates = {
-          approved: async () => {
+          isApproved: async () => {
             if (seen.approved === undefined) throw new ApprovalNotAsked()
             return seen.approved
           },

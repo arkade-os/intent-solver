@@ -82,14 +82,14 @@ const legsAt = (row: OnchainSendSwapRecord, state: Lived): readonly [from: LegSt
     case OnchainSendRowState.RefundingOnchain:
       return [LegState.Locked, LegState.Refunding]
     case OnchainSendRowState.Refunded: {
-      const clientTookTheLockupBack = row.refundArkTxid !== null
-      return [clientTookTheLockupBack ? LegState.Refunded : LegState.Locked, LegState.Refunded]
+      const isLockupRefunded = row.refundArkTxid !== null
+      return [isLockupRefunded ? LegState.Refunded : LegState.Locked, LegState.Refunded]
     }
   }
 }
 
 // A failed row forgets the state it failed from.
-const lastProven = (row: OnchainSendSwapRecord): Lived => {
+const lastProvenState = (row: OnchainSendSwapRecord): Lived => {
   if (row.onchainRefundTxid !== null || row.onchainRefundPriorTxids.length > 0) {
     return OnchainSendRowState.RefundingOnchain
   }
@@ -107,16 +107,13 @@ const references = (...values: (string | null)[]): Reference[] =>
 const outpoint = (txid: string | null, vout: number | null): string | null =>
   txid === null || vout === null ? txid : `${txid}:${vout}`
 
-/** How long the lockup may take to arrive is the deposit leg's rule; once it is there nothing expires. */
-const NO_QUOTE_EXPIRY = null
-
 /** The row has no revision column. Every write moves `updated_at` forward. */
-const updatedAtServingAsRevision = (row: { readonly updatedAt: number }): number => row.updatedAt
+const revisionOf = (row: { readonly updatedAt: number }): number => row.updatedAt
 
 const time = (seconds: number | null): Timestamp | null => (seconds === null ? null : Timestamp.ofUnixSeconds(seconds))
 
 // A row can hold any text: an operator may have typed it.
-const preimageThatOpens = (hashlock: Hashlock, text: string | null): Preimage | null => {
+const validPreimage = (hashlock: Hashlock, text: string | null): Preimage | null => {
   const hex = text?.toLowerCase() ?? ''
   if (!/^[0-9a-f]{64}$/.test(hex)) return null
   const preimage = Preimage.of(hex)
@@ -124,19 +121,19 @@ const preimageThatOpens = (hashlock: Hashlock, text: string | null): Preimage | 
 }
 
 export const swapFromOnchainSendRow = (row: OnchainSendSwapRecord): Swap => {
-  const failed = isFailed(row.state)
+  const hasFailed = isFailed(row.state)
   const hashlock = Hashlock.of(row.paymentHash)
-  const preimage = preimageThatOpens(hashlock, row.preimage)
+  const preimage = validPreimage(hashlock, row.preimage)
   // The preimage is the client's own secret, so on the row it proves nothing was paid: only a funded HTLC that a
   // failed row still names makes it a claim.
-  const claimedBeforeFailing = failed && preimage !== null && row.fundingTxid !== null
-  const [from, to] = claimedBeforeFailing
+  const wasClaimed = hasFailed && preimage !== null && row.fundingTxid !== null
+  const [from, to] = wasClaimed
     ? ([LegState.Locked, LegState.Claimed] as const)
-    : legsAt(row, failed ? lastProven(row) : row.state)
-  const changed = Timestamp.ofUnixSeconds(row.updatedAt)
+    : legsAt(row, hasFailed ? lastProvenState(row) : row.state)
+  const updatedAt = Timestamp.ofUnixSeconds(row.updatedAt)
   const startedAt = to === LegState.Locking ? time(row.fundStartedAt) : null
-  const fundedAndOurs = to === LegState.Locked || to === LegState.Refunding
-  const refundOpens = fundedAndOurs
+  const isFunded = to === LegState.Locked || to === LegState.Refunding
+  const refundOpens = isFunded
     ? refundOpensAt(
         refundTerms(row.htlcLocktime, row.htlcRefundDelay ?? null),
         // The row's number becomes a time as it is; the result is checked below.
@@ -147,7 +144,8 @@ export const swapFromOnchainSendRow = (row: OnchainSendSwapRecord): Swap => {
     {
       id: SwapId.of(row.id),
       rfqId: row.rfqId === null ? null : RfqId.of(row.rfqId),
-      quote: Quote.of(NO_QUOTE_EXPIRY, {
+      // No quote expiry: the deposit leg limits how long the lockup may take to arrive.
+      quote: Quote.of(null, {
         fee: Amount.of(BTC, BigInt(Math.max(0, row.amountSats - row.payoutSats))),
         spreadBps: 0,
       }),
@@ -166,7 +164,7 @@ export const swapFromOnchainSendRow = (row: OnchainSendSwapRecord): Swap => {
           claim: references(row.claimArkTxid),
           refund: references(row.refundArkTxid),
         },
-        changed,
+        updatedAt,
         Timestamp.ofUnixSeconds(row.refundLocktime),
       ),
       to: Leg.restore(
@@ -183,12 +181,12 @@ export const swapFromOnchainSendRow = (row: OnchainSendSwapRecord): Swap => {
           claim: [],
           refund: references(...[...row.onchainRefundPriorTxids].reverse(), row.onchainRefundTxid),
         },
-        startedAt ?? changed,
+        startedAt ?? updatedAt,
         refundOpens?.validated() ?? null,
       ),
-      outcome: failed ? (row.state === OnchainSendRowState.Refused ? SwapOutcome.Refused : SwapOutcome.Stuck) : null,
-      outcomeReason: failed ? row.failureReason : null,
+      outcome: hasFailed ? (row.state === OnchainSendRowState.Refused ? SwapOutcome.Refused : SwapOutcome.Stuck) : null,
+      outcomeReason: hasFailed ? row.failureReason : null,
     },
-    updatedAtServingAsRevision(row),
+    revisionOf(row),
   )
 }

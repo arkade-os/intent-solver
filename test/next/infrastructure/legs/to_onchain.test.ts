@@ -20,10 +20,10 @@ const HTLC: PayoutHtlc = {
   refundDelay: null,
   confirmationsToClaim: 1,
   funding: null,
-  fundingSigned: false,
+  isFundingSigned: false,
   fundingStartedAt: null,
   fundingConfirmedAt: null,
-  refundSent: false,
+  isRefundSent: false,
   depositRefundOpensAt: DEPOSIT_REFUND,
   depositBatchExpiresAt: null,
 }
@@ -110,18 +110,18 @@ describe('an HTLC on Bitcoin while its funding is being sent', () => {
     expect(await see(funding, HTLC, { outputs: [dust] })).toEqual({
       state: 'pending',
       refundOpensAt: t(REFUND_NOT_BEFORE),
-      mayResend: true,
+      canResend: true,
     })
   })
 
   it('sends a signed funding again as it is, without looking for another', async () => {
-    const { leg, asked } = legOn({ ...HTLC, fundingSigned: true })
-    expect(await leg.observe(funding, t(NOW))).toMatchObject({ state: 'pending', mayResend: true })
+    const { leg, asked } = legOn({ ...HTLC, isFundingSigned: true })
+    expect(await leg.observe(funding, t(NOW))).toMatchObject({ state: 'pending', canResend: true })
     expect(asked).toEqual([])
   })
 
   it('is unusable, not sent again, once a claim would no longer fit', async () => {
-    const late = await see(funding, { ...HTLC, fundingSigned: true }, {}, REFUND_NOT_BEFORE - HOUR)
+    const late = await see(funding, { ...HTLC, isFundingSigned: true }, {}, REFUND_NOT_BEFORE - HOUR)
     expect(late).toMatchObject({ state: 'unusable', reason: 'claim_window_too_short' })
   })
 })
@@ -203,7 +203,7 @@ describe('a funded HTLC on Bitcoin', () => {
   })
 
   it('believes a refund of ours only once we sent one, and only confirmed', async () => {
-    const sent = { ...FUNDED, refundSent: true }
+    const sent = { ...FUNDED, isRefundSent: true }
     const confirmed = { outcome: 'confirmed', txid: 'refund-1' } as const
     expect(await see(refunding, sent, { refund: confirmed })).toEqual({ state: 'refunded', reference: 'refund-1' })
     expect(await see(refunding, sent, { refund: { outcome: 'mempool', txid: 'refund-1' } })).toEqual({

@@ -13,15 +13,15 @@ import type { Swap } from '../../domain/swap/swap.js'
 import { TxOutcome, type HtlcSpend, type PayoutChain, type PayoutHtlc, type PayoutHtlcs } from '../../ports/onchain.js'
 import type { LegReader } from '../../ports/leg.js'
 import {
-  FUNDING_UNCONFIRMED_TOO_LONG,
+  MAX_UNCONFIRMED_FUNDING_TIME,
   RefundKind,
-  TIME_TO_COLLECT_THE_DEPOSIT,
+  DEPOSIT_CLAIM_TIME,
   depositNeededUntil,
   lateFundingDeadlines,
-  refundOpensAsQuoted,
+  quotedRefundOpensAt,
   refundOpensAt,
   refundTerms,
-  timeTheClaimNeeds,
+  minClaimTime,
 } from '../../domain/contract/onchain_htlc.js'
 
 export const HtlcUnusable = {
@@ -35,7 +35,7 @@ export const HtlcWarning = {
   FundingUnconfirmed: 'funding_unconfirmed',
   FundingMustConfirmSoon: 'funding_must_confirm_soon',
   FundingConfirmsTooLate: 'funding_confirms_too_late',
-  ClaimRacesTheDeadline: 'claim_races_the_deadline',
+  ClaimRace: 'claim_races_the_deadline',
 } as const
 
 const unusable = (reason: string, figures: Figures = {}): Observation => ({
@@ -59,7 +59,7 @@ const timesOf = (htlc: PayoutHtlc) => ({
 })
 type HtlcTimes = ReturnType<typeof timesOf>
 
-const revealed = (swap: Swap, spend: HtlcSpend): Preimage | null => {
+const revealedPreimage = (swap: Swap, spend: HtlcSpend): Preimage | null => {
   if (spend.preimage?.length !== 32) return null
   const preimage = Preimage.of(hex.encode(spend.preimage))
   return Preimage.opens(preimage, swap.hashlock) ? preimage : null
@@ -76,12 +76,12 @@ export class ToOnchain implements LegReader {
     const htlc = await this.htlcs.htlc(swap.id)
     switch (swap.to.state) {
       case LegState.Pending:
-        return this.unfunded(htlc, now)
+        return this.observeUnfunded(htlc, now)
       case LegState.Locking:
-        return this.funding(htlc, now)
+        return this.observeFunding(htlc, now)
       case LegState.Locked:
       case LegState.Refunding:
-        return this.funded(swap, htlc, now)
+        return this.observeFunded(swap, htlc, now)
       default:
         return { state: ObservedState.Unknown }
     }
@@ -91,9 +91,9 @@ export class ToOnchain implements LegReader {
     return depositNeededUntil(timesOf(await this.htlcs.htlc(swap.id)).terms).validated()
   }
 
-  private unfunded(htlc: PayoutHtlc, now: Timestamp): Observation {
+  private observeUnfunded(htlc: PayoutHtlc, now: Timestamp): Observation {
     const timeLeft = Timestamp.unchecked(htlc.refundNotBefore).since(now)
-    const timeNeeded = timeTheClaimNeeds(htlc.confirmationsToClaim)
+    const timeNeeded = minClaimTime(htlc.confirmationsToClaim)
     if (timeLeft.isAtMost(timeNeeded)) {
       const { refundNotBefore, confirmationsToClaim, depositRefundOpensAt } = htlc
       return unusable(HtlcUnusable.ClaimWindowTooShort, {
@@ -104,58 +104,58 @@ export class ToOnchain implements LegReader {
         depositRefundOpensAt,
       })
     }
-    return { state: ObservedState.Pending, refundOpensAt: refundOpensAsQuoted(timesOf(htlc).terms).validated() }
+    return { state: ObservedState.Pending, refundOpensAt: quotedRefundOpensAt(timesOf(htlc).terms).validated() }
   }
 
-  private async funding(htlc: PayoutHtlc, now: Timestamp): Promise<Observation> {
+  private async observeFunding(htlc: PayoutHtlc, now: Timestamp): Promise<Observation> {
     if (htlc.funding !== null) return { state: ObservedState.Locked, reference: fundingReference(htlc.funding) }
-    if (!htlc.fundingSigned) {
+    if (!htlc.isFundingSigned) {
       // The address is public, so anyone can pay to it.
-      const ofExactlyThePayout = (output: { valueSats: number }): boolean => output.valueSats === htlc.payoutSats
-      const ours = (await this.chain.outputsAt(htlc)).find(ofExactlyThePayout)
+      const isPayout = (output: { valueSats: number }): boolean => output.valueSats === htlc.payoutSats
+      const ours = (await this.chain.outputsAt(htlc)).find(isPayout)
       if (ours) return { state: ObservedState.Locked, reference: fundingReference(ours) }
     }
-    const again = this.unfunded(htlc, now)
-    return again.state === ObservedState.Pending ? { ...again, mayResend: true } : again
+    const again = this.observeUnfunded(htlc, now)
+    return again.state === ObservedState.Pending ? { ...again, canResend: true } : again
   }
 
-  private async funded(swap: Swap, htlc: PayoutHtlc, now: Timestamp): Promise<Observation> {
+  private async observeFunded(swap: Swap, htlc: PayoutHtlc, now: Timestamp): Promise<Observation> {
     if (htlc.funding === null || htlc.funding.vout === null) return unusable(HtlcUnusable.NoFundingOutpoint)
-    if (swap.to.state === LegState.Refunding && htlc.refundSent) {
+    if (swap.to.state === LegState.Refunding && htlc.isRefundSent) {
       const { outcome, txid } = await this.chain.refundOutcome(htlc)
       if (outcome === TxOutcome.Confirmed) return { state: ObservedState.Refunded, ...referenceTo(txid) }
       // Until it confirms the client can still claim, so it is not back yet. The mempool took it: it is open.
       if (outcome === TxOutcome.Mempool) return { state: ObservedState.Refundable }
     }
     const spend = await this.chain.spendOf(htlc)
-    if (spend === null) return this.unclaimed(swap, htlc, now)
-    const preimage = revealed(swap, spend)
-    if (preimage !== null) return { state: ObservedState.Claimed, preimage, ...warned(claimRace(htlc, now)) }
+    if (spend === null) return this.observeUnclaimed(swap, htlc, now)
+    const preimage = revealedPreimage(swap, spend)
+    if (preimage !== null) return { state: ObservedState.Claimed, preimage, ...warned(claimRaceWarning(htlc, now)) }
     const { refundToUs, refundedOffchain } = spend
     if (refundToUs?.confirmed) return { state: ObservedState.Refunded, reference: Reference.of(refundToUs.txid) }
     // Unconfirmed, a refund anyone may send can still be replaced by a claim: nothing is settled by it.
-    if (refundToUs) return this.unclaimed(swap, htlc, now)
+    if (refundToUs) return this.observeUnclaimed(swap, htlc, now)
     return refundedOffchain
       ? unusable(HtlcUnusable.RefundedOffchain, { pkScript: refundedOffchain.pkScript })
       : unusable(HtlcUnusable.SpentByAnother)
   }
 
-  private async unclaimed(swap: Swap, htlc: PayoutHtlc, now: Timestamp): Promise<Observation> {
+  private async observeUnclaimed(swap: Swap, htlc: PayoutHtlc, now: Timestamp): Promise<Observation> {
     const times = timesOf(htlc)
     const { terms } = times
-    const known = refundOpensAt(terms, times.fundingConfirmedAt)
-    if (known !== null && now.isAtOrAfter(known)) {
-      return { state: ObservedState.Refundable, refundOpensAt: known.validated() }
+    const knownOpensAt = refundOpensAt(terms, times.fundingConfirmedAt)
+    if (knownOpensAt !== null && now.isAtOrAfter(knownOpensAt)) {
+      return { state: ObservedState.Refundable, refundOpensAt: knownOpensAt.validated() }
     }
     const state = ObservedState.Locked
-    const stuck = fundingStuck(htlc, times, now)
-    if (known !== null && (terms.kind === RefundKind.Delayed || stuck === null))
-      return { state, refundOpensAt: known.validated() }
+    const stuckWarning = stuckFundingWarning(htlc, times, now)
+    if (knownOpensAt !== null && (terms.kind === RefundKind.Delayed || stuckWarning === null))
+      return { state, refundOpensAt: knownOpensAt.validated() }
 
-    const confirmed = (await this.chain.fundingOutcome(htlc)) === TxOutcome.Confirmed
-    const opensAt = known ?? (confirmed ? refundOpensAt(terms, now) : null)
+    const isConfirmed = (await this.chain.fundingOutcome(htlc)) === TxOutcome.Confirmed
+    const opensAt = knownOpensAt ?? (isConfirmed ? refundOpensAt(terms, now) : null)
     const opens = opensAt === null ? {} : { refundOpensAt: opensAt.validated() }
-    return { state, ...opens, ...warned(confirmed ? null : stuck) }
+    return { state, ...opens, ...warned(isConfirmed ? null : stuckWarning) }
   }
 }
 
@@ -165,12 +165,12 @@ const referenceTo = (txid: string | null): { reference?: Reference } =>
 const warned = (warning: Warning | null): { warning?: Warning } => (warning === null ? {} : { warning })
 
 // A funding nothing confirmed blocks every later spend, and only a person can raise its fee.
-const fundingStuck = (htlc: PayoutHtlc, times: HtlcTimes, now: Timestamp): Warning | null => {
+const stuckFundingWarning = (htlc: PayoutHtlc, times: HtlcTimes, now: Timestamp): Warning | null => {
   const { funding, fundingStartedAt } = htlc
   const { terms, depositRefundOpensAt, depositBatchExpiresAt } = times
   if (funding === null || fundingStartedAt === null) return null
   const unconfirmedFor = now.since(Timestamp.unchecked(fundingStartedAt))
-  if (unconfirmedFor.isShorterThan(FUNDING_UNCONFIRMED_TOO_LONG)) return null
+  if (unconfirmedFor.isShorterThan(MAX_UNCONFIRMED_FUNDING_TIME)) return null
   const common = {
     txid: funding.txid,
     unconfirmedFor: unconfirmedFor.toSeconds(),
@@ -193,15 +193,15 @@ const fundingStuck = (htlc: PayoutHtlc, times: HtlcTimes, now: Timestamp): Warni
 }
 
 // The claim may be found with the client's refund nearly open. Collecting anyway is the only recourse.
-const claimRace = (htlc: PayoutHtlc, now: Timestamp): Warning | null => {
+const claimRaceWarning = (htlc: PayoutHtlc, now: Timestamp): Warning | null => {
   const { depositRefundOpensAt, refundNotBefore } = htlc
   const timeLeft = Timestamp.unchecked(depositRefundOpensAt).since(now)
-  if (timeLeft.isAtLeast(TIME_TO_COLLECT_THE_DEPOSIT)) return null
+  if (timeLeft.isAtLeast(DEPOSIT_CLAIM_TIME)) return null
   const figures = {
     secondsLeft: timeLeft.toSeconds(),
-    secondsNeeded: TIME_TO_COLLECT_THE_DEPOSIT.toSeconds(),
+    secondsNeeded: DEPOSIT_CLAIM_TIME.toSeconds(),
     depositRefundOpensAt,
     refundNotBefore,
   }
-  return { code: HtlcWarning.ClaimRacesTheDeadline, figures }
+  return { code: HtlcWarning.ClaimRace, figures }
 }

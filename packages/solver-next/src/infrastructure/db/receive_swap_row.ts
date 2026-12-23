@@ -56,8 +56,8 @@ const legsAt = (row: ReceiveSwapRecord, state: Lived): readonly [from: LegState,
     case ReceiveRowState.Quoted:
       return [LegState.Pending, LegState.Pending]
     case ReceiveRowState.Armed: {
-      const fundLeaseSaysAFillMayBeInFlight = row.fundStartedAt !== null
-      return [LegState.Locked, fundLeaseSaysAFillMayBeInFlight ? LegState.Locking : LegState.Pending]
+      const isFillInFlight = row.fundStartedAt !== null
+      return [LegState.Locked, isFillInFlight ? LegState.Locking : LegState.Pending]
     }
     case ReceiveRowState.Funded:
       return [LegState.Locked, LegState.Locked]
@@ -74,7 +74,7 @@ const legsAt = (row: ReceiveSwapRecord, state: Lived): readonly [from: LegState,
 }
 
 // A failed row forgets the state it failed from.
-const lastProven = (row: ReceiveSwapRecord): Lived => {
+const lastProvenState = (row: ReceiveSwapRecord): Lived => {
   if (row.preimage) return ReceiveRowState.Claimed
   if (row.arkadeLockupTxid !== null) return ReceiveRowState.Funded
   return row.htlcExpiresAt !== null || row.fundStartedAt !== null ? ReceiveRowState.Armed : ReceiveRowState.Quoted
@@ -93,13 +93,13 @@ const lockupOf = (row: ReceiveSwapRecord): Reference[] => {
 const time = (seconds: number | null): Timestamp | null => (seconds === null ? null : Timestamp.ofUnixSeconds(seconds))
 
 /** The row has no revision column. Every write moves `updated_at` forward. */
-const updatedAtServingAsRevision = (row: { readonly updatedAt: number }): number => row.updatedAt
+const revisionOf = (row: { readonly updatedAt: number }): number => row.updatedAt
 
 export const swapFromReceiveRow = (row: ReceiveSwapRecord): Swap => {
-  const failed = isFailed(row.state)
-  const [from, to] = legsAt(row, isFailed(row.state) ? lastProven(row) : row.state)
+  const hasFailed = isFailed(row.state)
+  const [from, to] = legsAt(row, isFailed(row.state) ? lastProvenState(row) : row.state)
   // The row keeps one timestamp for both legs; only the fund lease has its own.
-  const changed = Timestamp.ofUnixSeconds(row.updatedAt)
+  const updatedAt = Timestamp.ofUnixSeconds(row.updatedAt)
   const fillStarted = to === LegState.Locking ? time(row.fundStartedAt) : null
   const amount = Amount.of(BTC, BigInt(row.amountSats))
   const payout = Amount.of(BTC, BigInt(row.payoutSats))
@@ -122,7 +122,7 @@ export const swapFromReceiveRow = (row: ReceiveSwapRecord): Swap => {
         { rail: Rail.Lightning, amount, contract: ContractKind.Lightning, version: null },
         from,
         { funding: [], claim: [], refund: [] },
-        changed,
+        updatedAt,
         time(row.htlcExpiresAt),
       ),
       to: Leg.restore(
@@ -130,11 +130,11 @@ export const swapFromReceiveRow = (row: ReceiveSwapRecord): Swap => {
         { rail: Rail.Arkade, amount: payout, contract: ContractKind.Vhtlc, version },
         to,
         { funding: lockupOf(row), claim: [], refund },
-        fillStarted ?? changed,
+        fillStarted ?? updatedAt,
       ),
-      outcome: failed ? (row.state === ReceiveRowState.Refused ? SwapOutcome.Refused : SwapOutcome.Stuck) : null,
-      outcomeReason: failed ? row.failureReason : null,
+      outcome: hasFailed ? (row.state === ReceiveRowState.Refused ? SwapOutcome.Refused : SwapOutcome.Stuck) : null,
+      outcomeReason: hasFailed ? row.failureReason : null,
     },
-    updatedAtServingAsRevision(row),
+    revisionOf(row),
   )
 }

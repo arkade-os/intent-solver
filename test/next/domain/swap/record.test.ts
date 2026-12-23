@@ -67,13 +67,13 @@ describe('recording what a rail shows', () => {
     expect(swap.record('to', { state: 'claimed' }, t(1_400))).toBe(swap)
   })
 
-  it('sticks on a preimage that does not open the hashlock, and keeps the legs where they were', () => {
+  it('halts on a preimage that does not open the hashlock, and keeps the legs where they were', () => {
     const stuck = filled().record('to', { state: 'claimed', preimage: WRONG }, t(1_400))
     expect(states(stuck)).toBe('locked/locked/stuck')
     expect(stuck.preimage).toBeNull()
   })
 
-  it('sticks when the rail shows the opposite end to the one on record', () => {
+  it('halts when the rail shows the opposite end to the one on record', () => {
     const refunded = filled().startRefund(t(5_000)).record('to', { state: 'refunded' }, t(5_100))
     expect(refunded.to.state).toBe('refunded')
     const again = refunded.record('to', { state: 'claimed', preimage: SECRET }, t(5_200))
@@ -83,7 +83,7 @@ describe('recording what a rail shows', () => {
     expect(settling.record('from', { state: 'refunded' }, t(1_600)).state).toBe('lost')
   })
 
-  it('sticks when the deposit shows collected and no preimage is known', () => {
+  it('halts when the deposit shows collected and no preimage is known', () => {
     expect(filled().record('from', { state: 'claimed' }, t(1_400)).state).toBe('stuck')
   })
 
@@ -114,7 +114,7 @@ describe('recording what a rail shows', () => {
   })
 
   it('still records what the rails show on a stuck swap', () => {
-    const stuck = filled().stick('needs a look')
+    const stuck = filled().halt('needs a look')
     const claimed = stuck.record('to', { state: 'claimed', preimage: SECRET }, t(1_400))
     expect(claimed.state).toBe('stuck')
     expect(claimed.preimage).toBe(SECRET)
@@ -124,25 +124,25 @@ describe('recording what a rail shows', () => {
   it('takes back a fill the rail is certain never left, and refuses the swap', () => {
     const paying = quoted({ to: { rail: 'lightning', amount: btc(9_990n), contract: 'lightning', version: null } })
     const filling = paying.record('from', locked(), t(1_100)).startFill(t(1_200), ref('pay-1'))
-    const gone: Observation = { state: 'unusable', reason: 'the payment failed', nothingWentOut: true }
+    const gone: Observation = { state: 'unusable', reason: 'the payment failed', wasNotSent: true }
     const refused = filling.record('to', gone, t(1_300))
     expect(states(refused)).toBe('locked/pending/refused')
     expect(refused.outcomeReason).toBe('the payment failed')
     // Without that certainty our money may be out, so a person has to look.
-    expect(states(filling.record('to', { ...gone, nothingWentOut: false }, t(1_300)))).toBe('locked/locking/stuck')
+    expect(states(filling.record('to', { ...gone, wasNotSent: false }, t(1_300)))).toBe('locked/locking/stuck')
   })
 
   it('takes back a fill the rail is certain never left and goes on, when the leg is otherwise usable', () => {
     const paying = quoted({ to: { rail: 'lightning', amount: btc(9_990n), contract: 'lightning', version: null } })
     const filling = paying.record('from', locked(), t(1_100)).startFill(t(1_200))
-    const back = filling.record('to', { state: 'pending', nothingWentOut: true }, t(1_300))
+    const back = filling.record('to', { state: 'pending', wasNotSent: true }, t(1_300))
     expect(states(back)).toBe('locked/pending/funded')
     expect(states(filling.record('to', { state: 'pending' }, t(1_300)))).toBe('locked/locking/filling')
   })
 
   it('does not take back a fill whose transaction may still land, whatever the rail says', () => {
     const onchain = quoted().record('from', locked(), t(1_100)).startFill(t(1_200), ref('txid'))
-    const gone: Observation = { state: 'unusable', reason: 'gone', nothingWentOut: true }
+    const gone: Observation = { state: 'unusable', reason: 'gone', wasNotSent: true }
     expect(states(onchain.record('to', gone, t(1_300)))).toBe('locked/locking/stuck')
   })
 

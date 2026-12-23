@@ -13,7 +13,7 @@ export interface Hold {
 
 const hold = (status: HoldStatus, htlcExpiresAt: Timestamp | null = null): Hold => ({ status, htlcExpiresAt })
 
-const timeFrom = (seconds: number | null): Timestamp | null => {
+const toTimestamp = (seconds: number | null): Timestamp | null => {
   const whole = seconds === null ? null : Math.floor(seconds)
   return whole !== null && Number.isSafeInteger(whole) && whole >= 0 ? Timestamp.ofUnixSeconds(whole) : null
 }
@@ -24,8 +24,8 @@ export class FromLightning implements FromLeg {
 
   async observe(swap: Swap): Promise<Observation> {
     // Once the fill starts the hold ends by our own settle, which the settle call confirms.
-    const fillStarted = swap.to.state !== LegState.Pending
-    if (fillStarted) return { state: ObservedState.Unknown }
+    const isFillStarted = swap.to.state !== LegState.Pending
+    if (isFillStarted) return { state: ObservedState.Unknown }
     const { status, htlcExpiresAt } = await this.read(swap)
     if (status !== HoldStatus.Armed) return { state: ObservedState.Unknown }
     return { state: ObservedState.Locked, units: swap.from.amount.units, refundOpensAt: htlcExpiresAt ?? undefined }
@@ -34,22 +34,22 @@ export class FromLightning implements FromLeg {
   /** Only `armed` may be filled against. */
   async read(swap: Swap): Promise<Hold> {
     const hash = swap.hashlock
-    const fillStarted = swap.to.state !== LegState.Pending
+    const isFillStarted = swap.to.state !== LegState.Pending
     let seen
     try {
       seen = await this.node.getHoldState(hash)
     } catch (error) {
       // Before the fill this answer decides the fill, so a failed read is the caller's to handle.
       // After it the node may have dropped the invoice, and the swap goes by the expiry saved on the leg.
-      if (!fillStarted) throw error
+      if (!isFillStarted) throw error
       return hold(HoldStatus.Unknown)
     }
     switch (seen.status) {
       case HoldStatus.Armed:
-        return hold(HoldStatus.Armed, timeFrom(seen.expiresAt))
+        return hold(HoldStatus.Armed, toTimestamp(seen.expiresAt))
       case HoldStatus.Pending:
         // A hold we filled against was armed once. A node that now calls it pending has forgotten it.
-        return hold(fillStarted ? HoldStatus.Unknown : HoldStatus.Pending)
+        return hold(isFillStarted ? HoldStatus.Unknown : HoldStatus.Pending)
       case HoldStatus.Settled:
       case HoldStatus.Cancelled:
         return hold(seen.status)
@@ -65,7 +65,7 @@ export class FromLightning implements FromLeg {
   }
 
   // Tidying up, never a money step: it must not be able to stop the swap from ending, so a failure is dropped.
-  async closeIfNotPaid(swap: Swap): Promise<void> {
+  async cancelIfUnpaid(swap: Swap): Promise<void> {
     const hash = swap.hashlock
     if (swap.to.state !== LegState.Pending || !this.node.cancelHold) return
     try {

@@ -4,7 +4,7 @@ import { Duration } from '@arkade-os/solver-next/domain/shared/time.js'
 import type { Observation } from '@arkade-os/solver-next/domain/swap/leg.js'
 import {
   nextStep,
-  whatStopsTheFill,
+  fillRefusal,
   type FillWindows,
   type Observations,
 } from '@arkade-os/solver-next/domain/swap/next_step.js'
@@ -13,8 +13,8 @@ import { quoted, SECRET, t } from '../support.js'
 
 const WINDOWS: FillWindows = {
   timeToSettle: Duration.seconds(600),
-  spareAfterRefundOpens: Duration.seconds(100),
-  spareAfterRefundAlone: Duration.seconds(200),
+  refundMargin: Duration.seconds(100),
+  unilateralMargin: Duration.seconds(200),
 }
 const REFUND_OPENS_AT = 3_000
 const DEPOSIT_EXPIRES_AT = 4_000
@@ -24,10 +24,10 @@ const deposit = (refundOpensAt = t(DEPOSIT_EXPIRES_AT)): Observation => ({
   units: 10_000n,
   refundOpensAt,
 })
-const ourRefund = (at = REFUND_OPENS_AT, refundAloneAfter?: Duration): Observation => ({
+const ourRefund = (at = REFUND_OPENS_AT, unilateralRefundAfter?: Duration): Observation => ({
   state: 'pending',
   refundOpensAt: t(at),
-  refundAloneAfter,
+  unilateralRefundAfter,
 })
 const OUT: Observation = { state: 'locked' }
 
@@ -94,7 +94,7 @@ describe('the next step of a swap, whatever its rails', () => {
 
   it('fills on the exact edge of both windows', () => {
     const stops = (refundOpensAt: number, now: number) =>
-      whatStopsTheFill(funded(), deposit(t(1_800)), { refundOpensAt: t(refundOpensAt) }, t(now), WINDOWS)
+      fillRefusal(funded(), deposit(t(1_800)), { refundOpensAt: t(refundOpensAt) }, t(now), WINDOWS)
     expect(stops(1_700, 1_200)).toBeNull()
     expect(stops(1_701, 1_200)).toBe('refund_opens_too_late')
     expect(stops(1_700, 1_201)).toBe('settle_window_too_short')
@@ -104,7 +104,7 @@ describe('the next step of a swap, whatever its rails', () => {
     const filling = funded().startFill(t(1_200))
     expect(step(filling, REFUND_OPENS_AT - 1)).toEqual({ kind: 'wait' })
     expect(step(filling, REFUND_OPENS_AT)).toEqual({
-      kind: 'stick',
+      kind: 'halt',
       reason: 'the fill was started and never seen on its rail',
     })
   })
@@ -154,22 +154,22 @@ describe('the next step of a swap, whatever its rails', () => {
   it('sends a fill again only where its rail says that is safe, and never refuses it', () => {
     const filling = funded().startFill(t(1_200))
     expect(step(filling, 1_300)).toEqual({ kind: 'wait' })
-    const again = { to: { ...ourRefund(), mayResend: true } }
+    const again = { to: { ...ourRefund(), canResend: true } }
     expect(step(filling, 1_300, again)).toEqual({ kind: 'fill' })
     expect(step(funded(REFUND_OPENS_AT + 99).startFill(t(1_200)), 1_300, again)).toEqual({
-      kind: 'stick',
+      kind: 'halt',
       reason: 'refund_opens_too_late',
     })
   })
 
-  it('sticks a stored swap whose payout is claimed with no preimage on record', () => {
+  it('halts a stored swap whose payout is claimed with no preimage on record', () => {
     const claimed = filled().record('to', { state: 'claimed', preimage: SECRET }, t(1_400))
     const blind = Swap.restore({ ...claimed.snapshot, binding: Binding.hashlock(claimed.hashlock) }, 1)
-    expect(step(blind, 1_500)).toEqual({ kind: 'stick', reason: 'the payout is claimed and no preimage is known' })
+    expect(step(blind, 1_500)).toEqual({ kind: 'halt', reason: 'the payout is claimed and no preimage is known' })
   })
 
   it('does nothing on a swap that ended or needs a person', () => {
-    expect(step(funded().stick('look'), 1_200)).toEqual({ kind: 'wait' })
+    expect(step(funded().halt('look'), 1_200)).toEqual({ kind: 'wait' })
     expect(step(funded().refuse('no'), 1_200)).toEqual({ kind: 'wait' })
   })
 })

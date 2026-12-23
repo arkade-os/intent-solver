@@ -1,5 +1,5 @@
 import type { Decision } from '../../application/decide.js'
-import { StepKind, StickReason, FillRefusal } from '../../domain/swap/next_step.js'
+import { StepKind, HaltReason, FillRefusal } from '../../domain/swap/next_step.js'
 import { LegState } from '../../domain/swap/leg.js'
 import type { Swap } from '../../domain/swap/swap.js'
 
@@ -8,9 +8,9 @@ import type { Swap } from '../../domain/swap/swap.js'
 const REFUSED_TO_FUND: Partial<Record<FillRefusal, string>> = {
   [FillRefusal.QuoteExpired]: 'invoice_expired',
   [FillRefusal.DepositNotLocked]: 'htlc_not_armed',
-  [FillRefusal.TooLittleTimeToSettle]: 'settle_window_too_short',
+  [FillRefusal.SettleWindowTooShort]: 'settle_window_too_short',
   [FillRefusal.RefundOpensTooLate]: 'refund_deadline_too_late',
-  [FillRefusal.RefundAloneOpensTooLate]: 'unilateral_recourse_after_htlc',
+  [FillRefusal.UnilateralRefundTooLate]: 'unilateral_recourse_after_htlc',
 }
 
 /** The steps of the `receive_swap` planner, as it names them. */
@@ -56,13 +56,13 @@ export const receiveStep = (before: Swap, { swap, step }: Decision): ReceiveStep
       return swap.from.state === LegState.Pending
         ? { kind: ReceiveStepKind.Fail, reason: 'invoice expired before it was ever armed' }
         : { kind: ReceiveStepKind.Fail, reason: `refused to fund: ${REFUSED_TO_FUND[step.reason as FillRefusal]}` }
-    case StepKind.Stick:
-      if (step.reason === StickReason.ClaimedWithoutPreimage)
+    case StepKind.Halt:
+      if (step.reason === HaltReason.ClaimedWithoutPreimage)
         return { kind: ReceiveStepKind.Fail, reason: 'claimed state with no preimage' }
       return {
         kind: ReceiveStepKind.Stuck,
         reason:
-          step.reason === StickReason.FillNeverSeen
+          step.reason === HaltReason.FillNeverSeen
             ? 'funding response lost; refund deadline reached with no lockup adopted — review for a stray lockup'
             : step.reason,
       }
@@ -72,7 +72,13 @@ export const receiveStep = (before: Swap, { swap, step }: Decision): ReceiveStep
 }
 
 /** The planner names a refund by how it is carried out. To the rule it is one step, and the leg carries it out. */
-export const asOneRefund = ({ do: kind, ...rest }: { readonly do: string; readonly reason?: string }): ReceiveStep =>
+export const collapseRefunds = ({
+  do: kind,
+  ...rest
+}: {
+  readonly do: string
+  readonly reason?: string
+}): ReceiveStep =>
   kind === ReceiveStepKind.StartRefund || kind === ReceiveStepKind.RefundUnrolled
     ? { kind: ReceiveStepKind.Refund }
     : { kind, ...rest }

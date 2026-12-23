@@ -1,16 +1,16 @@
 import { Duration, Timestamp } from '../shared/time.js'
-import { SHORTEST_INVOICE_LIFE_LEFT } from './timing.js'
+import { MIN_INVOICE_LIFE } from './timing.js'
 
-export const LONGEST_WAIT_FOR_THE_LOCKUP = Duration.minutes(15)
+export const MAX_LOCKUP_WAIT = Duration.minutes(15)
 
 export const lockupDeadline = (
   quotedAt: Timestamp,
   invoiceExpiresAt: Timestamp | null,
-  longestWait: Duration = LONGEST_WAIT_FOR_THE_LOCKUP,
+  maxWait: Duration = MAX_LOCKUP_WAIT,
 ): Timestamp => {
-  const waitedOut = quotedAt.plus(longestWait)
-  if (invoiceExpiresAt === null) return waitedOut
-  return Timestamp.earliest(waitedOut, invoiceExpiresAt.minus(SHORTEST_INVOICE_LIFE_LEFT))
+  const waitEnds = quotedAt.plus(maxWait)
+  if (invoiceExpiresAt === null) return waitEnds
+  return Timestamp.earliest(waitEnds, invoiceExpiresAt.minus(MIN_INVOICE_LIFE))
 }
 
 export interface ClientLockupSeen {
@@ -25,7 +25,7 @@ export interface LockupRules {
   readonly quotedAt: Timestamp
   /** Null where the quote has no invoice to outlive. */
   readonly invoiceExpiresAt: Timestamp | null
-  readonly longestWait: Duration
+  readonly maxWait: Duration
 }
 
 export const LockupStepKind = {
@@ -43,14 +43,14 @@ export type LockupStep =
 export const LockupRefusal = { ArrivedLate: 'lockup arrived after the funding deadline' } as const
 
 // The words are what clients and logs already see.
-const whyTooLate = (rules: LockupRules, claimable: number, now: Timestamp): string => {
+const lateReason = (rules: LockupRules, claimable: number, now: Timestamp): string => {
   if (rules.invoiceExpiresAt !== null && now.isAtOrAfter(rules.invoiceExpiresAt))
     return 'invoice expired before funding completed'
   if (claimable >= rules.amountSats) return LockupRefusal.ArrivedLate
   return claimable > 0 ? `lockup timeout with partial ${claimable} sats` : 'lockup timeout'
 }
 
-export const whatToDoWithTheLockup = (seen: ClientLockupSeen, rules: LockupRules, now: Timestamp): LockupStep => {
+export const lockupStep = (seen: ClientLockupSeen, rules: LockupRules, now: Timestamp): LockupStep => {
   const { heldSats, spendableSats } = seen
   const { amountSats, maxOutputs } = rules
   const refuse = (reason: string): LockupStep => ({
@@ -60,24 +60,24 @@ export const whatToDoWithTheLockup = (seen: ClientLockupSeen, rules: LockupRules
   })
   const claimable = spendableSats.reduce((sum, sats) => sum + sats, 0)
 
-  const overfunded = claimable > amountSats
-  const inTooManyOutputs = claimable === amountSats && spendableSats.length > maxOutputs
-  const coveredOnlyByWhatAClaimCannotSpend = claimable < amountSats && heldSats >= amountSats
-  if (overfunded) return refuse(`overfunded lockup: ${claimable} > ${amountSats} sats`)
-  if (inTooManyOutputs) {
+  const isOverfunded = claimable > amountSats
+  const hasTooManyOutputs = claimable === amountSats && spendableSats.length > maxOutputs
+  const isCoveredByUnclaimable = claimable < amountSats && heldSats >= amountSats
+  if (isOverfunded) return refuse(`overfunded lockup: ${claimable} > ${amountSats} sats`)
+  if (hasTooManyOutputs) {
     return refuse(`lockup funded in ${spendableSats.length} outputs, over ${maxOutputs}`)
   }
-  if (coveredOnlyByWhatAClaimCannotSpend) {
+  if (isCoveredByUnclaimable) {
     return refuse(`lockup funded on an asset vtxo a claim cannot spend: ${heldSats} held, ${claimable} spendable`)
   }
-  const tooLate = now.isAtOrAfter(lockupDeadline(rules.quotedAt, rules.invoiceExpiresAt, rules.longestWait))
-  if (tooLate) return refuse(whyTooLate(rules, claimable, now))
+  const isTooLate = now.isAtOrAfter(lockupDeadline(rules.quotedAt, rules.invoiceExpiresAt, rules.maxWait))
+  if (isTooLate) return refuse(lateReason(rules, claimable, now))
   return claimable === amountSats ? { kind: LockupStepKind.Adopt } : { kind: LockupStepKind.Wait }
 }
 
 /** True is the problem: with the Arkade server gone, the client could refund before the refund we quoted. */
-export const clientMayRefundAloneEarly = (
-  secondsToRefundAlone: Duration,
+export const canClientRefundUnilaterally = (
+  unilateralRefundDelay: Duration,
   refundOpensAt: Timestamp,
   quotedAt: Timestamp,
-): boolean => secondsToRefundAlone.isShorterThan(refundOpensAt.since(quotedAt))
+): boolean => unilateralRefundDelay.isShorterThan(refundOpensAt.since(quotedAt))

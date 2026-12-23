@@ -39,10 +39,10 @@ export interface NewSwap {
   readonly at: Timestamp
 }
 
-const noted = (fact: FactKind, reference?: Reference): LegFacts =>
+const factOf = (fact: FactKind, reference?: Reference): LegFacts =>
   reference === undefined ? {} : { [fact]: reference }
 
-const FACT_SEEN = {
+const FACT_OF_STATE = {
   [ObservedState.Pending]: FactKind.Funding,
   [ObservedState.Locked]: FactKind.Funding,
   [ObservedState.Claimed]: FactKind.Claim,
@@ -55,7 +55,7 @@ type OnRecord = Exclude<Readable, { readonly state: typeof ObservedState.Refunda
 const isSameMoment = (a: Timestamp | null, b: Timestamp | null): boolean =>
   a === null || b === null ? a === b : a.equals(b)
 
-const lockedOnRecordEvenIfRefundable = (observation: Readable): OnRecord =>
+const toRecordedState = (observation: Readable): OnRecord =>
   observation.state === ObservedState.Refundable ? { ...observation, state: ObservedState.Locked } : observation
 
 export class Swap {
@@ -97,7 +97,7 @@ export class Swap {
     return this.binding.kind === BindingKind.Hashlock ? this.binding.preimage : null
   }
 
-  get awaitsPreimage(): boolean {
+  get isAwaitingPreimage(): boolean {
     return this.binding.kind === BindingKind.Hashlock && this.binding.preimage === null
   }
 
@@ -117,20 +117,20 @@ export class Swap {
     return this.outcome ?? this.legsState ?? SwapOutcome.Stuck
   }
 
-  get exposed(): boolean {
+  get isExposed(): boolean {
     return SwapState.isExposed(this.state)
   }
 
-  get nothingMovedYet(): boolean {
-    const untouched = (leg: Leg): boolean => leg.state === LegState.Pending && leg.fact(FactKind.Funding) === null
-    return this.outcome === null && untouched(this.from) && untouched(this.to)
+  get isUntouched(): boolean {
+    const isLegUntouched = (leg: Leg): boolean => leg.state === LegState.Pending && leg.fact(FactKind.Funding) === null
+    return this.outcome === null && isLegUntouched(this.from) && isLegUntouched(this.to)
   }
 
   /** The payer deposits elsewhere than quoted: the one our hold invoice names turned out to be our own client. */
-  depositComesFrom(terms: LegTerms, at: Timestamp): Swap {
-    if (!this.nothingMovedYet) throw this.illegal('the deposit can only change before anything has moved')
-    const depositIsAnOffer = terms.contract === ContractKind.Offer
-    if (depositIsAnOffer !== (this.binding.kind === BindingKind.Atomic)) {
+  replaceDeposit(terms: LegTerms, at: Timestamp): Swap {
+    if (!this.isUntouched) throw this.illegal('the deposit can only change before anything has moved')
+    const isOfferDeposit = terms.contract === ContractKind.Offer
+    if (isOfferDeposit !== (this.binding.kind === BindingKind.Atomic)) {
       throw this.againstRule('an offer is atomic, and nothing else is')
     }
     return this.with({ from: Leg.open(Side.From, terms, at) })
@@ -138,14 +138,14 @@ export class Swap {
 
   /** Call this before sending on the rail, so a crash in between still leaves the payout on record. */
   startFill(at: Timestamp, funding?: Reference): Swap {
-    return this.move(Side.To, LegState.Locking, at, noted(FactKind.Funding, funding))
+    return this.move(Side.To, LegState.Locking, at, factOf(FactKind.Funding, funding))
   }
 
   get canAbortFill(): boolean {
     const { to } = this
     const canFailForGood = to.contract === ContractKind.Lightning
-    const noTransactionThatCouldStillLand = to.fact(FactKind.Funding) === null
-    return to.state === LegState.Locking && (canFailForGood || noTransactionThatCouldStillLand)
+    const hasNoFundingTx = to.fact(FactKind.Funding) === null
+    return to.state === LegState.Locking && (canFailForGood || hasNoFundingTx)
   }
 
   abortFill(at: Timestamp): Swap {
@@ -155,44 +155,43 @@ export class Swap {
   }
 
   startSettle(at: Timestamp, claim?: Reference): Swap {
-    return this.move(Side.From, LegState.Claiming, at, noted(FactKind.Claim, claim))
+    return this.move(Side.From, LegState.Claiming, at, factOf(FactKind.Claim, claim))
   }
 
   startRefund(at: Timestamp, refund?: Reference): Swap {
-    return this.move(Side.To, LegState.Refunding, at, noted(FactKind.Refund, refund))
+    return this.move(Side.To, LegState.Refunding, at, factOf(FactKind.Refund, refund))
   }
 
   startClientRefund(at: Timestamp, refund?: Reference): Swap {
-    return this.move(Side.From, LegState.Refunding, at, noted(FactKind.Refund, refund))
+    return this.move(Side.From, LegState.Refunding, at, factOf(FactKind.Refund, refund))
   }
 
   /**
-   * A leg never goes back: a rail behind us is lagging. A rail that contradicts the record sticks the swap
+   * A leg never goes back: a rail behind us is lagging. A rail that contradicts the record halts the swap
    * instead of throwing, since a throw would repeat on every pass.
    */
   record(side: Side, observation: Observation, at: Timestamp): Swap {
     if (observation.state === ObservedState.Unknown) return this
-    const seen = lockedOnRecordEvenIfRefundable(observation)
-    const ourFillNeverLeft =
-      'nothingWentOut' in seen && seen.nothingWentOut === true && side === Side.To && this.canAbortFill
-    const withFillTakenBack = ourFillNeverLeft ? this.with({ to: this.to.moveTo(LegState.Pending, at) }) : this
-    if (seen.state === ObservedState.Unusable) return withFillTakenBack.endedOn(seen.reason)
-    if (ourFillNeverLeft) return withFillTakenBack
+    const seen = toRecordedState(observation)
+    const isFillUnsent = 'wasNotSent' in seen && seen.wasNotSent === true && side === Side.To && this.canAbortFill
+    const aborted = isFillUnsent ? this.with({ to: this.to.moveTo(LegState.Pending, at) }) : this
+    if (seen.state === ObservedState.Unusable) return aborted.endedOn(seen.reason)
+    if (isFillUnsent) return aborted
     const leg = this[side]
-    const facts = noted(FACT_SEEN[seen.state], seen.reference)
+    const facts = factOf(FACT_OF_STATE[seen.state], seen.reference)
     const refundOpensAt = 'refundOpensAt' in seen ? (seen.refundOpensAt ?? leg.refundOpensAt) : leg.refundOpensAt
-    const refundBegunNotYetLanded = seen.state === ObservedState.Locked && leg.state === LegState.Refunding
-    if (seen.state === ObservedState.Pending || seen.state === leg.state || refundBegunNotYetLanded) {
-      const nothingNew = leg.knows(facts) && isSameMoment(refundOpensAt, leg.refundOpensAt)
-      return nothingNew ? this : this.with({ [side]: leg.record(facts, refundOpensAt) })
+    const isRefundPending = seen.state === ObservedState.Locked && leg.state === LegState.Refunding
+    if (seen.state === ObservedState.Pending || seen.state === leg.state || isRefundPending) {
+      const isUnchanged = leg.hasFacts(facts) && isSameMoment(refundOpensAt, leg.refundOpensAt)
+      return isUnchanged ? this : this.with({ [side]: leg.record(facts, refundOpensAt) })
     }
-    const clientMayStillTopUp =
+    const isUnderfunded =
       seen.state === ObservedState.Locked && side === Side.From && (seen.units ?? 0n) < leg.amount.units
-    if (clientMayStillTopUp) return this
-    const railSaysTheOppositeEnding =
+    if (isUnderfunded) return this
+    const isOutcomeContradicted =
       seen.state !== ObservedState.Locked &&
       leg.state === (seen.state === ObservedState.Claimed ? LegState.Refunded : LegState.Claimed)
-    if (railSaysTheOppositeEnding) {
+    if (isOutcomeContradicted) {
       return this.stuckOn(`${side} leg is ${leg.state}, the rail says ${seen.state}`)
     }
     if (!leg.canMoveTo(seen.state)) return this
@@ -213,19 +212,19 @@ export class Swap {
     }
     const legs = { from: this.from.state, to: this.to.state, [side]: seen.state }
     return known.with({
-      ...this.endWhereLegsNameNoState(legs),
+      ...this.outcomeForLegs(legs),
       [side]: leg.moveTo(seen.state, at, facts, refundOpensAt),
     })
   }
 
-  // `stick` throws on a swap that already ended, and what a rail shows must never throw.
+  // `halt` throws on a swap that already ended, and what a rail shows must never throw.
   private stuckOn(reason: string): Swap {
-    return this.outcome === null && !SwapState.isTerminal(this.state) ? this.stick(reason) : this
+    return this.outcome === null && !SwapState.isTerminal(this.state) ? this.halt(reason) : this
   }
 
   private endedOn(reason: string): Swap {
-    const nothingOut = this.to.state === LegState.Pending || this.to.state === LegState.Refunded
-    return nothingOut && this.outcome === null && !SwapState.isTerminal(this.state)
+    const hasNothingOut = this.to.state === LegState.Pending || this.to.state === LegState.Refunded
+    return hasNothingOut && this.outcome === null && !SwapState.isTerminal(this.state)
       ? this.refuse(reason)
       : this.stuckOn(reason)
   }
@@ -233,8 +232,8 @@ export class Swap {
   /** Nothing of ours went out. Asked of the leg: a stuck swap can hold legs that name no swap state. */
   refuse(reason: string): Swap {
     const refused = this.fail(SwapOutcome.Refused, reason)
-    const nothingOut = this.to.state === LegState.Pending || this.to.state === LegState.Refunded
-    if (refused !== this && !nothingOut) throw this.againstRule('our payout may be out, so it cannot be refused')
+    const hasNothingOut = this.to.state === LegState.Pending || this.to.state === LegState.Refunded
+    if (refused !== this && !hasNothingOut) throw this.againstRule('our payout may be out, so it cannot be refused')
     return refused
   }
 
@@ -242,7 +241,7 @@ export class Swap {
     return this.fail(SwapOutcome.Lost, reason)
   }
 
-  stick(reason: string): Swap {
+  halt(reason: string): Swap {
     return this.fail(SwapOutcome.Stuck, reason)
   }
 
@@ -260,23 +259,23 @@ export class Swap {
   private fail(outcome: SwapOutcome, reason: string): Swap {
     const current = this.outcome
     if (current === outcome) return this
-    const endedForGood = current !== null && current !== SwapOutcome.Stuck
-    if (endedForGood) throw this.illegal(`already ${current}`)
+    const isFinal = current !== null && current !== SwapOutcome.Stuck
+    if (isFinal) throw this.illegal(`already ${current}`)
     const legs = this.legsState
     if (current === null && legs !== null && SwapState.isTerminal(legs)) throw this.illegal(`already ${legs}`)
     return this.with({ outcome, outcomeReason: reason })
   }
 
-  private endWhereLegsNameNoState(legs: { from: LegState; to: LegState }): Partial<SwapProps> {
+  private outcomeForLegs(legs: { from: LegState; to: LegState }): Partial<SwapProps> {
     if (this.outcome !== null || SwapState.derive(legs.from, legs.to) !== null) return {}
     const { from, to } = legs
     const end = (outcome: SwapOutcome, outcomeReason: string) => ({ outcome, outcomeReason })
     if (to === LegState.Claimed && from === LegState.Refunded) {
       return end(SwapOutcome.Lost, 'the client claimed our payout and took the deposit back')
     }
-    const nothingOut = to === LegState.Pending || to === LegState.Refunded
-    const weHoldTheirs = from === LegState.Claiming || from === LegState.Claimed
-    return nothingOut && !weHoldTheirs
+    const hasNothingOut = to === LegState.Pending || to === LegState.Refunded
+    const hasTheirDeposit = from === LegState.Claiming || from === LegState.Claimed
+    return hasNothingOut && !hasTheirDeposit
       ? end(SwapOutcome.Refused, 'the deposit went back before anything of ours went out')
       : end(SwapOutcome.Stuck, `legs ${from}/${to} make no sense`)
   }
@@ -284,8 +283,8 @@ export class Swap {
   private rearmBlocked(): DomainError | null {
     if (this.outcome !== SwapOutcome.Stuck)
       return this.illegal(`only a stuck swap is rearmed, this one is ${this.state}`)
-    const resolved = this.preimage !== null || this.to.state === LegState.Refunded
-    if (!resolved) return this.againstRule('no preimage is known and our payout is not back')
+    const isResolved = this.preimage !== null || this.to.state === LegState.Refunded
+    if (!isResolved) return this.againstRule('no preimage is known and our payout is not back')
     return this.legsState === null ? this.againstRule(`legs ${this.from.state}/${this.to.state} make no sense`) : null
   }
 
@@ -298,14 +297,14 @@ export class Swap {
   private blocked(side: Side, state: LegState): DomainError | null {
     const leg = this[side]
     if (!leg.canMoveTo(state)) return this.illegal(`${side} leg cannot go ${leg.state} -> ${state}`)
-    const collects = side === Side.From && (state === LegState.Claiming || state === LegState.Claimed)
-    if (collects && this.awaitsPreimage) {
+    const isClaim = side === Side.From && (state === LegState.Claiming || state === LegState.Claimed)
+    if (isClaim && this.isAwaitingPreimage) {
       return this.againstRule('the from leg cannot be collected before the preimage is known')
     }
     const [from, to] = side === Side.From ? [state, this.to.state] : [this.from.state, state]
-    const stillLive = this.outcome === null
-    const incoherent = stillLive && SwapState.derive(from, to) === null
-    return incoherent ? this.againstRule(`legs ${from}/${to} make no sense; fail the swap`) : null
+    const isLive = this.outcome === null
+    const isIncoherent = isLive && SwapState.derive(from, to) === null
+    return isIncoherent ? this.againstRule(`legs ${from}/${to} make no sense; fail the swap`) : null
   }
 
   private with(changes: Partial<SwapProps>): Swap {

@@ -11,7 +11,7 @@ import {
   type Observation,
   type Warning,
 } from '../../domain/swap/leg.js'
-import { StepKind, StickReason, FillRefusal, warningOf } from '../../domain/swap/next_step.js'
+import { StepKind, HaltReason, FillRefusal, warningOf } from '../../domain/swap/next_step.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import { OnchainSendRowState } from './onchain_send_row.js'
 
@@ -91,7 +91,7 @@ const alertOf = ({ code, figures: f = {} }: Warning): string => {
         `reclaiming the Arkade lockup at refund_locktime ${f.depositRefundOpensAt}; after ${f.noReturn} it cannot ` +
         'even open in time'
       )
-    case HtlcWarning.ClaimRacesTheDeadline:
+    case HtlcWarning.ClaimRace:
       return (
         `claim race: ${f.secondsLeft}s left to claim the arkade lockup, under the ${f.secondsNeeded}s budget ` +
         `(refund_locktime ${f.depositRefundOpensAt}, htlc_locktime ${f.refundNotBefore}) — claiming anyway`
@@ -103,7 +103,7 @@ const alertOf = ({ code, figures: f = {} }: Warning): string => {
 
 const figuresOf = (seen: Observation): Figures => (seen.state === ObservedState.Unusable ? (seen.figures ?? {}) : {})
 
-const whyUnusable = (before: Swap, reason: string | null, observed: Decision['observed']): string | null => {
+const unusableReason = (before: Swap, reason: string | null, observed: Decision['observed']): string | null => {
   const from = figuresOf(observed.from)
   const to = figuresOf(observed.to)
   switch (reason) {
@@ -139,9 +139,9 @@ const whyUnusable = (before: Swap, reason: string | null, observed: Decision['ob
   }
 }
 
-const whyNotFilled = (before: Swap, reason: string, observed: Decision['observed']): string => {
+const refusalReason = (before: Swap, reason: string, observed: Decision['observed']): string => {
   switch (reason) {
-    case FillRefusal.TooLittleTimeToSettle:
+    case FillRefusal.SettleWindowTooShort:
       return OnchainSendFailure.RefundWindowClosing
     case FillRefusal.RefundOpensTooLate:
       return OnchainSendFailure.LockupEndsTooSoon
@@ -151,25 +151,25 @@ const whyNotFilled = (before: Swap, reason: string, observed: Decision['observed
       const held = 'units' in observed.from ? (observed.from.units ?? 0n) : 0n
       return `lockup holds ${held} of ${before.from.amount.units} sats at funding: unrolled, swept or spent`
     }
-    case StickReason.ClaimedWithoutPreimage:
+    case HaltReason.ClaimedWithoutPreimage:
       return OnchainSendFailure.ClaimingNoPreimage
     default:
       return reason
   }
 }
 
-const recorded = (before: Swap, { swap, observed }: Decision, now: Timestamp): OnchainSendStep | null => {
+const recordedStep = (before: Swap, { swap, observed }: Decision, now: Timestamp): OnchainSendStep | null => {
   if (swap.outcome !== before.outcome) {
     const held = observed.from.state === ObservedState.Unusable ? observed.from.units : undefined
-    const fail = { kind: OnchainSendStepKind.Fail, reason: whyUnusable(before, swap.outcomeReason, observed) }
+    const fail = { kind: OnchainSendStepKind.Fail, reason: unusableReason(before, swap.outcomeReason, observed) }
     return held === undefined ? fail : { ...fail, lockupValue: Number(held) }
   }
   if (swap.from.state !== before.from.state) return { kind: OnchainSendStepKind.AdoptLockup }
   const { to } = swap
   if (to.state === before.to.state) {
-    const fundedAndOurs = to.state === LegState.Locked || to.state === LegState.Refunding
-    const firstSeenConfirmed = fundedAndOurs && before.to.refundOpensAt === null && to.refundOpensAt !== null
-    return firstSeenConfirmed ? { kind: OnchainSendStepKind.RecordFillConfirmed, at: now.toUnixSeconds() } : null
+    const isFunded = to.state === LegState.Locked || to.state === LegState.Refunding
+    const isNewlyConfirmed = isFunded && before.to.refundOpensAt === null && to.refundOpensAt !== null
+    return isNewlyConfirmed ? { kind: OnchainSendStepKind.RecordFillConfirmed, at: now.toUnixSeconds() } : null
   }
   switch (to.state) {
     case LegState.Locked: {
@@ -197,8 +197,8 @@ const recorded = (before: Swap, { swap, observed }: Decision, now: Timestamp): O
 /** One pass in the words of the `send_onchain_swap` planner: what the pass recorded, or else the step it chose. */
 export const onchainSendStep = (before: Swap, decision: Decision, now: Timestamp): OnchainSendStep => {
   const { step, observed } = decision
-  const noted = recorded(before, decision, now)
-  if (noted !== null) return noted
+  const fromRecord = recordedStep(before, decision, now)
+  if (fromRecord !== null) return fromRecord
   switch (step.kind) {
     case StepKind.Wait:
       return step.warning === undefined
@@ -211,15 +211,15 @@ export const onchainSendStep = (before: Swap, decision: Decision, now: Timestamp
     case StepKind.Refund:
       return { kind: OnchainSendStepKind.Refund }
     case StepKind.Refuse:
-    case StepKind.Stick:
-      return { kind: OnchainSendStepKind.Fail, reason: whyNotFilled(before, step.reason, observed) }
+    case StepKind.Halt:
+      return { kind: OnchainSendStepKind.Fail, reason: refusalReason(before, step.reason, observed) }
   }
 }
 
 export const asStep = ({ do: kind, ...details }: { readonly do: string }): OnchainSendStep => ({ kind, ...details })
 
 /** The planner names a fill and a refund by how each is carried out. To the rule each is one step. */
-export const asOneFillAndRefund = (old: { readonly do: string }): OnchainSendStep => {
+export const collapseWays = (old: { readonly do: string }): OnchainSendStep => {
   if (FILLS.includes(old.do)) return { kind: OnchainSendStepKind.Fill }
   return REFUNDS.includes(old.do) ? { kind: OnchainSendStepKind.Refund } : asStep(old)
 }

@@ -6,9 +6,9 @@ import { ObservedState } from '../../domain/swap/leg.js'
 // The words clients and logs already see. A lockup short of the amount is refused by its leg, in its own words.
 const REFUSED_TO_PAY: Partial<Record<FillRefusal, string>> = {
   [FillRefusal.QuoteExpired]: 'invoice_expired',
-  [FillRefusal.TooLittleTimeToSettle]: 'claim_window_too_short',
+  [FillRefusal.SettleWindowTooShort]: 'claim_window_too_short',
   [FillRefusal.RefundOpensTooLate]: 'cltv_budget_too_short',
-  [FillRefusal.RefundAloneOpensTooLate]: 'uncapped_route_deadline_too_short',
+  [FillRefusal.UnilateralRefundTooLate]: 'uncapped_route_deadline_too_short',
 }
 
 /** The steps of the `swap` planner, as it names them. */

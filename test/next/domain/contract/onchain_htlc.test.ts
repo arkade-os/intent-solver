@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import * as today from '@arkade-os/solver-core/core/onchainSend.js'
 import { FUNDING_STUCK_ALERT_SECONDS } from '@arkade-os/solver-core/core/onchainSendPlan.js'
 import * as rules from '@arkade-os/solver-next/domain/contract/onchain_htlc.js'
-import { LONGEST_WAIT_FOR_THE_LOCKUP } from '@arkade-os/solver-next/domain/contract/arkade_lockup.js'
+import { MAX_LOCKUP_WAIT } from '@arkade-os/solver-next/domain/contract/arkade_lockup.js'
 import { ONCHAIN_SEND_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
 import { Duration } from '@arkade-os/solver-next/domain/shared/time.js'
 import { t } from '../support.js'
@@ -12,34 +12,34 @@ const DELAY = 34 * 512
 
 describe('the rules of an onchain send against production', () => {
   it('has the same numbers', () => {
-    expect(rules.TIME_THE_CLIENT_NEEDS_TO_CLAIM.toSeconds()).toBe(today.ONCHAIN_CLAIM_MARGIN_SECONDS)
+    expect(rules.CLIENT_CLAIM_TIME.toSeconds()).toBe(today.ONCHAIN_CLAIM_MARGIN_SECONDS)
     expect(rules.REFUND_TIMELOCK_LAG.toSeconds()).toBe(today.HTLC_REFUND_MTP_MARGIN)
-    expect(rules.SPARE_AFTER_THE_REFUND_DELAY.toSeconds()).toBe(today.BIP68_ARM_MARGIN_SECONDS)
-    expect(rules.TIME_FOR_OUR_REFUND_TO_CONFIRM.toSeconds()).toBe(today.LOCKUP_REFUND_CONFIRM_BUDGET)
-    expect(rules.TIME_TO_COLLECT_THE_DEPOSIT.toSeconds()).toBe(today.ARKADE_CLAIM_WINDOW_SECONDS)
-    expect(rules.SHORTEST_TIME_LEFT_TO_FUND.toSeconds()).toBe(today.MIN_ONCHAIN_FUND_WINDOW)
-    expect(rules.DEPOSIT_OUTLASTS_OUR_REFUND_BY.toSeconds()).toBe(2 * today.ONCHAIN_ORDER_MARGIN_SECONDS)
-    expect(rules.LEAST_TIME_FOR_OUR_REFUND_TO_CONFIRM.toSeconds()).toBe(today.REFUND_CONFIRM_BUDGET_SECONDS)
-    expect(rules.FUNDING_UNCONFIRMED_TOO_LONG.toSeconds()).toBe(FUNDING_STUCK_ALERT_SECONDS)
-    expect(LONGEST_WAIT_FOR_THE_LOCKUP.toSeconds()).toBe(today.DEFAULT_ONCHAIN_LOCKUP_TIMEOUT)
+    expect(rules.REFUND_DELAY_MARGIN.toSeconds()).toBe(today.BIP68_ARM_MARGIN_SECONDS)
+    expect(rules.REFUND_CONFIRM_BUDGET.toSeconds()).toBe(today.LOCKUP_REFUND_CONFIRM_BUDGET)
+    expect(rules.DEPOSIT_CLAIM_TIME.toSeconds()).toBe(today.ARKADE_CLAIM_WINDOW_SECONDS)
+    expect(rules.MIN_FUNDING_WINDOW.toSeconds()).toBe(today.MIN_ONCHAIN_FUND_WINDOW)
+    expect(rules.DEPOSIT_REFUND_MARGIN.toSeconds()).toBe(2 * today.ONCHAIN_ORDER_MARGIN_SECONDS)
+    expect(rules.MIN_REFUND_CONFIRM_TIME.toSeconds()).toBe(today.REFUND_CONFIRM_BUDGET_SECONDS)
+    expect(rules.MAX_UNCONFIRMED_FUNDING_TIME.toSeconds()).toBe(FUNDING_STUCK_ALERT_SECONDS)
+    expect(MAX_LOCKUP_WAIT.toSeconds()).toBe(today.DEFAULT_ONCHAIN_LOCKUP_TIMEOUT)
   })
 
   it('opens the windows of the route from them', () => {
     expect(ONCHAIN_SEND_WINDOWS).toEqual({
       timeToSettle: Duration.seconds(today.MIN_ONCHAIN_FUND_WINDOW + 1),
-      spareAfterRefundOpens: Duration.seconds(2 * today.ONCHAIN_ORDER_MARGIN_SECONDS),
-      spareAfterRefundAlone: Duration.ZERO,
+      refundMargin: Duration.seconds(2 * today.ONCHAIN_ORDER_MARGIN_SECONDS),
+      unilateralMargin: Duration.ZERO,
     })
   })
 
   it.each([null, DELAY])('times an HTLC whose refund delay is %s as production does', (refundDelay) => {
     const terms = rules.refundTerms(NOW + 9_000, refundDelay)
     const row = { htlcLocktime: NOW + 9_000, htlcRefundDelay: refundDelay }
-    expect(rules.refundOpensAsQuoted(terms)).toEqual(t(today.htlcRefundOpensAt(row)))
+    expect(rules.quotedRefundOpensAt(terms)).toEqual(t(today.htlcRefundOpensAt(row)))
     expect(rules.depositNeededUntil(terms)).toEqual(t(today.lockupExpiryFloor(today.htlcRefundOpensAt(row))))
     for (const confirmations of [1, 3, 6]) {
       const funding = { refundLocktime: NOW + 900_000, htlcLocktime: NOW, minConfirmations: confirmations }
-      const edge = rules.timeTheClaimNeeds(confirmations).toSeconds()
+      const edge = rules.minClaimTime(confirmations).toSeconds()
       expect(today.evaluateOnchainSendFunding({ ...funding, now: NOW - edge }).fund).toBe(false)
       expect(today.evaluateOnchainSendFunding({ ...funding, now: NOW - edge - 1 }).fund).toBe(true)
     }

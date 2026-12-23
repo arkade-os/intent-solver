@@ -75,15 +75,15 @@ const amount = (assetId: string | null, units: bigint): Amount =>
   Amount.of(assetId === null ? BTC : Asset.of(assetId), units)
 
 /** Today's quote is still filled at `validUntil` itself; the model's no longer is. */
-const firstSecondNoLongerFilled = (validUntil: number): number => validUntil + 1
+const quoteExpiry = (validUntil: number): number => validUntil + 1
 
 /** The row has no revision column. Every write moves `updated_at` forward. */
-const updatedAtServingAsRevision = (row: { readonly updatedAt: number }): number => row.updatedAt
+const revisionOf = (row: { readonly updatedAt: number }): number => row.updatedAt
 
 export const swapFromAssetRfqRow = (row: AssetRfqSwapRecord): Swap => {
   const [from, to] = legsAt(row)
   const outcome = OUTCOMES[row.state] ?? null
-  const changed = Timestamp.ofUnixSeconds(row.updatedAt)
+  const updatedAt = Timestamp.ofUnixSeconds(row.updatedAt)
   const version = row.contractVersion ? ContractVersion.of(row.contractVersion) : null
   const deposit =
     row.depositTxid === null || row.depositVout === null ? row.depositTxid : `${row.depositTxid}:${row.depositVout}`
@@ -91,7 +91,7 @@ export const swapFromAssetRfqRow = (row: AssetRfqSwapRecord): Swap => {
     {
       id: SwapId.of(row.id),
       rfqId: RfqId.of(row.rfqId),
-      quote: Quote.of(Timestamp.ofUnixSeconds(firstSecondNoLongerFilled(row.validUntil)), {
+      quote: Quote.of(Timestamp.ofUnixSeconds(quoteExpiry(row.validUntil)), {
         fee: amount(row.fromAssetId, row.fromFlatFee ?? 0n),
         spreadBps: 0,
       }),
@@ -102,7 +102,7 @@ export const swapFromAssetRfqRow = (row: AssetRfqSwapRecord): Swap => {
         from,
         // The fill is one transaction: it is the claim of the deposit and the payment at once.
         { funding: references(deposit), claim: references(row.fillTxid), refund: [] },
-        changed,
+        updatedAt,
       ),
       to: Leg.restore(
         Side.To,
@@ -114,13 +114,13 @@ export const swapFromAssetRfqRow = (row: AssetRfqSwapRecord): Swap => {
         },
         to,
         { funding: references(row.fillTxid), claim: [], refund: [] },
-        changed,
+        updatedAt,
         // A fill in one transaction is over when it is sent: one still not seen on a later pass never was.
-        to === LegState.Locking ? changed : null,
+        to === LegState.Locking ? updatedAt : null,
       ),
       outcome,
       outcomeReason: outcome === null ? null : row.failureReason,
     },
-    updatedAtServingAsRevision(row),
+    revisionOf(row),
   )
 }

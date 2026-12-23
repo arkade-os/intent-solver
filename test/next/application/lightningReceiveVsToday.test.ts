@@ -13,7 +13,7 @@ import {
   type ReceiveSwapRecord,
 } from '@arkade-os/solver-next/infrastructure/db/receive_swap_row.js'
 import {
-  asOneRefund,
+  collapseRefunds,
   receiveStep,
   type ReceiveStep,
 } from '@arkade-os/solver-next/infrastructure/db/receive_swap_step.js'
@@ -69,7 +69,7 @@ interface Situation {
   /** An operator refunded by hand: the transaction is on the row, and the row is still refunding. */
   refundOnRecord: boolean
   rawRefundAloneDelay: number
-  acceptsNoRefundAlone: boolean
+  isUnilateralRefundIgnored: boolean
   enteredStateAt: number
 }
 
@@ -114,7 +114,7 @@ const SECRET_BYTES = hex.decode(SECRET)
 // As the orchestrator builds them today.
 const READS: ReceiveReads = {
   now: () => s.now,
-  acceptsUnilateralGap: () => s.acceptsNoRefundAlone,
+  acceptsUnilateralGap: () => s.isUnilateralRefundIgnored,
   canRefundUnrolled: () => s.canRefundUnrolled,
   hold: async () => s.hold,
   coupledSend: async () => null,
@@ -132,7 +132,7 @@ const READS: ReceiveReads = {
   holdSettled: async () => s.hold.status === 'settled',
 }
 
-const legsWith = (acceptsNoRefundAlone: boolean, canRefundUnrolled: boolean) => ({
+const legsWith = (isUnilateralRefundIgnored: boolean, canRefundUnrolled: boolean) => ({
   from: new FromLightning({ getHoldState: async () => s.hold, settleHold: async () => undefined }),
   to: new ToArkade(
     { contract: async () => CONTRACT },
@@ -144,15 +144,15 @@ const legsWith = (acceptsNoRefundAlone: boolean, canRefundUnrolled: boolean) => 
       fund: async () => null,
       refund: async () => 'refund-tx',
       finalizePendingRefund: async () => s.pendingRefund,
-      refundOpen: async () => s.now >= REFUND_OPENS_AT,
+      isRefundOpen: async () => s.now >= REFUND_OPENS_AT,
       refundOpensAt: async () => REFUND_OPENS_AT,
-      secondsToRefundAlone: () => rawDelaySeconds(s.rawRefundAloneDelay),
+      unilateralRefundDelay: () => rawDelaySeconds(s.rawRefundAloneDelay),
     },
-    { acceptsNoRefundAlone },
+    { isUnilateralRefundIgnored },
   ),
 })
 const LEGS = [false, true].map((accepts) => [false, true].map((unrolled) => legsWith(accepts, unrolled)))
-const legs = () => LEGS[Number(s.acceptsNoRefundAlone)]![Number(s.canRefundUnrolled)]!
+const legs = () => LEGS[Number(s.isUnilateralRefundIgnored)]![Number(s.canRefundUnrolled)]!
 
 const today = (row: ReceivePlanRow): Promise<{ do: string; reason?: string }> => planReceive(row, READS)
 
@@ -208,7 +208,7 @@ const rows = function* (seed: number, count: number): Generator<ReceiveSwapRecor
       canRefundUnrolled: next() < 0.7,
       refundOnRecord: next() < 0.15,
       rawRefundAloneDelay: pick([6, 144, 512, 1024, 4096, 20_480]),
-      acceptsNoRefundAlone: next() < 0.3,
+      isUnilateralRefundIgnored: next() < 0.3,
       enteredStateAt: pick([now, now - 119, now - 120, now - 121, now - 10_000]),
     }
     // Only what can really happen: a claim needs a spent output, and a swap is recorded funded once its output was seen.
@@ -226,7 +226,7 @@ describe('the Lightning receive decision', () => {
     const onPurpose = new Set<string>()
     for (const row of rows(20261127, 10_000)) {
       const said = await today(row)
-      const old = asOneRefund(said)
+      const old = collapseRefunds(said)
       const before = swapFromReceiveRow(row)
       const ours = receiveStep(before, await decide(before, legs(), t(s.now), RECEIVE_WINDOWS))
       counts[old.kind] = (counts[old.kind] ?? 0) + 1

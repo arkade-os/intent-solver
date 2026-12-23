@@ -1,6 +1,6 @@
 import type { Decision } from '../../application/decide.js'
 import { FactKind, LegState } from '../../domain/swap/leg.js'
-import { StepKind, StickReason, FillRefusal } from '../../domain/swap/next_step.js'
+import { StepKind, HaltReason, FillRefusal } from '../../domain/swap/next_step.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import { SwapOutcome } from '../../domain/swap/swap_state.js'
 import { DepositUnusable } from '../legs/from_offer.js'
@@ -20,8 +20,8 @@ export interface AssetRfqStep {
   readonly deposit?: string
 }
 
-const failed = (before: Swap, state: AssetRfqRowState, reason: string | null): AssetRfqStep => {
-  if (reason === StickReason.FillNeverSeen) {
+const failure = (before: Swap, state: AssetRfqRowState, reason: string | null): AssetRfqStep => {
+  if (reason === HaltReason.FillNeverSeen) {
     return { state, reason: 'fill outcome unknown after restart; check the offer address' }
   }
   if (reason === FillRefusal.QuoteExpired && before.from.state === LegState.Pending) {
@@ -35,19 +35,19 @@ export const assetRfqStep = (before: Swap, { swap, step }: Decision): AssetRfqSt
   const deposit = swap.from.fact(FactKind.Funding) ?? undefined
   if (swap.outcome !== before.outcome) {
     const state = swap.outcome === SwapOutcome.Refused ? AssetRfqRowState.Refused : AssetRfqRowState.Stuck
-    return failed(before, state, swap.outcomeReason)
+    return failure(before, state, swap.outcomeReason)
   }
   if (swap.from.state !== before.from.state) return { state: AssetRfqRowState.Funded, deposit }
   // The only move a pass records on the payout.
-  const fillThatNeverLeftWasTakenBack = swap.to.state !== before.to.state
-  if (fillThatNeverLeftWasTakenBack) return { state: AssetRfqRowState.Funded }
+  const wasFillAborted = swap.to.state !== before.to.state
+  if (wasFillAborted) return { state: AssetRfqRowState.Funded }
   switch (step.kind) {
     case StepKind.Fill:
       return { state: AssetRfqRowState.Filling, deposit }
     case StepKind.Refuse:
-      return failed(before, AssetRfqRowState.Refused, step.reason)
-    case StepKind.Stick:
-      return failed(before, AssetRfqRowState.Stuck, step.reason)
+      return failure(before, AssetRfqRowState.Refused, step.reason)
+    case StepKind.Halt:
+      return failure(before, AssetRfqRowState.Stuck, step.reason)
     default:
       return { state: null }
   }

@@ -105,7 +105,7 @@ export const createSendShadow = (deps: SendShadowDeps) => {
             worstRouteHint: invoice.worstRouteHintCltvBlocks,
             bestRouteHint: invoice.bestRouteHintCltvBlocks,
             routeBudget: deps.ln.routeCltvBudgetBlocks,
-            nodeCapsTheRoute: deps.ln.enforcesRouteCltv,
+            isRouteCapped: deps.ln.enforcesRouteCltv,
           },
         }),
       },
@@ -117,16 +117,16 @@ export const createSendShadow = (deps: SendShadowDeps) => {
       { contract: async () => contractOf(row) },
       {
         available: async () => [...(seen.available ?? notRead('the lockup')())],
-        claimKeyStillOurs: () => row.receiverPubkey === deps.providerPubkey(),
-        claimsOutlastTheBatch: () => seen.claimsOutlastTheBatch ?? notRead('the batch')(),
+        isClaimKeyCurrent: () => row.receiverPubkey === deps.providerPubkey(),
+        canClaimExpiredBatch: () => seen.claimsOutlastTheBatch ?? notRead('the batch')(),
         refundOpensAt: async () => seen.refundDeadline ?? notRead('the refund deadline')(),
-        secondsToRefundAlone: () => rawDelaySeconds(row.refundWithoutReceiverDelay),
+        unilateralRefundDelay: () => rawDelaySeconds(row.refundWithoutReceiverDelay),
       },
       {
         maxLockupOutputs: deps.maxLockupOutputs,
-        longestWaitForTheLockup: deps.lockupTimeout,
-        quoteMustExpire: true,
-        cover: Cover.AllAtTheAddress,
+        maxLockupWait: deps.lockupTimeout,
+        isExpiryRequired: true,
+        cover: Cover.AllOutputs,
         neededUntil: null,
       },
     )
@@ -141,7 +141,7 @@ export const createSendShadow = (deps: SendShadowDeps) => {
     const legs = { from: lockup(row, seen), to: new ToLightning({ payInvoice: readOnly, getPayment: readOnly }, toPay) }
     // Asking for approval and taking the lockup are actions. A gate today's code never reached is let
     // through, so a fill it did not get to shows as a difference.
-    const gates = { approved: async () => seen.approved ?? true, takeDeposit: async () => seen.ownsLockup ?? true }
+    const gates = { isApproved: async () => seen.approved ?? true, takeDeposit: async () => seen.ownsLockup ?? true }
     return sendStep(swap, await decide(swap, legs, Timestamp.ofUnixSeconds(deps.now()), SEND_WINDOWS, gates))
   }
 
@@ -172,7 +172,7 @@ export const createSendShadow = (deps: SendShadowDeps) => {
       if (decision.swap.outcome !== null) return decision.swap.outcome
       if (decision.step.kind === StepKind.Settle) return After.Claiming
       if (decision.step.kind === StepKind.Fill) return After.Resent
-      if (decision.step.kind === StepKind.Stick) return After.Stuck
+      if (decision.step.kind === StepKind.Halt) return After.Stuck
       if (decision.step.kind === StepKind.Refuse) return After.Refused
       if (decision.swap === swap) break
       swap = decision.swap

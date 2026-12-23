@@ -10,7 +10,7 @@ export const StepKind = {
   Settle: 'settle',
   Refund: 'refund',
   Refuse: 'refuse',
-  Stick: 'stick',
+  Halt: 'halt',
 } as const
 
 export type StepKind = ValueOf<typeof StepKind>
@@ -18,15 +18,15 @@ export type StepKind = ValueOf<typeof StepKind>
 export const FillRefusal = {
   QuoteExpired: 'quote_expired',
   DepositNotLocked: 'deposit_not_locked',
-  TooLittleTimeToSettle: 'settle_window_too_short',
+  SettleWindowTooShort: 'settle_window_too_short',
   RefundOpensTooLate: 'refund_opens_too_late',
-  RefundAloneOpensTooLate: 'refund_alone_opens_too_late',
+  UnilateralRefundTooLate: 'refund_alone_opens_too_late',
   DepositTakenElsewhere: 'deposit_taken_elsewhere',
 } as const
 
 export type FillRefusal = ValueOf<typeof FillRefusal>
 
-export const StickReason = {
+export const HaltReason = {
   FillNeverSeen: 'the fill was started and never seen on its rail',
   ClaimedWithoutPreimage: 'the payout is claimed and no preimage is known',
 } as const
@@ -34,7 +34,7 @@ export const StickReason = {
 export type Step =
   | { readonly kind: typeof StepKind.Wait; readonly warning?: Warning }
   | { readonly kind: typeof StepKind.Fill | typeof StepKind.Settle | typeof StepKind.Refund }
-  | { readonly kind: typeof StepKind.Refuse | typeof StepKind.Stick; readonly reason: string }
+  | { readonly kind: typeof StepKind.Refuse | typeof StepKind.Halt; readonly reason: string }
 
 /** What the rails showed on this pass. A fill goes by this, never by what an earlier pass recorded. */
 export interface Observations {
@@ -45,8 +45,8 @@ export interface Observations {
 /** How long the deposit must outlast each moment the fill depends on. */
 export interface FillWindows {
   readonly timeToSettle: Duration
-  readonly spareAfterRefundOpens: Duration
-  readonly spareAfterRefundAlone: Duration
+  readonly refundMargin: Duration
+  readonly unilateralMargin: Duration
 }
 
 const WAIT: Step = { kind: StepKind.Wait }
@@ -62,25 +62,28 @@ export const waitingOn = (observed: Observations): Step => {
  * Once filled, the client can claim the `to` leg until our refund opens, and only then do we hold the preimage:
  * the deposit must still be ours to settle after that.
  */
-export const whatStopsTheFill = (
+export const fillRefusal = (
   swap: Swap,
   deposit: Observation,
-  payout: { readonly refundOpensAt: Timestamp; readonly refundAloneAfter?: Duration },
+  payout: { readonly refundOpensAt: Timestamp; readonly unilateralRefundAfter?: Duration },
   now: Timestamp,
   windows: FillWindows,
 ): FillRefusal | null => {
   if (swap.quote.expiredAt(now)) return FillRefusal.QuoteExpired
-  const lockedInFull = deposit.state === ObservedState.Locked && (deposit.units ?? 0n) >= swap.from.amount.units
-  if (!lockedInFull || deposit.refundOpensAt === undefined) return FillRefusal.DepositNotLocked
+  const isLockedInFull = deposit.state === ObservedState.Locked && (deposit.units ?? 0n) >= swap.from.amount.units
+  if (!isLockedInFull || deposit.refundOpensAt === undefined) return FillRefusal.DepositNotLocked
   const depositRefundOpensAt = deposit.refundOpensAt
-  const { refundAloneAfter } = payout
-  if (depositRefundOpensAt.isBefore(now.plus(windows.timeToSettle))) return FillRefusal.TooLittleTimeToSettle
-  if (depositRefundOpensAt.isBefore(payout.refundOpensAt.plus(windows.spareAfterRefundOpens))) {
+  const { unilateralRefundAfter } = payout
+  if (depositRefundOpensAt.isBefore(now.plus(windows.timeToSettle))) return FillRefusal.SettleWindowTooShort
+  if (depositRefundOpensAt.isBefore(payout.refundOpensAt.plus(windows.refundMargin))) {
     return FillRefusal.RefundOpensTooLate
   }
-  const aloneOpensAt = refundAloneAfter === undefined ? undefined : now.plus(refundAloneAfter)
-  if (aloneOpensAt !== undefined && depositRefundOpensAt.isBefore(aloneOpensAt.plus(windows.spareAfterRefundAlone))) {
-    return FillRefusal.RefundAloneOpensTooLate
+  const unilateralOpensAt = unilateralRefundAfter === undefined ? undefined : now.plus(unilateralRefundAfter)
+  if (
+    unilateralOpensAt !== undefined &&
+    depositRefundOpensAt.isBefore(unilateralOpensAt.plus(windows.unilateralMargin))
+  ) {
+    return FillRefusal.UnilateralRefundTooLate
   }
   return null
 }
@@ -90,34 +93,33 @@ export const nextStep = (swap: Swap, observed: Observations, now: Timestamp, win
   if (SwapState.isTerminal(swap.state)) return WAIT
   const { from, to } = swap
   const waiting = waitingOn(observed)
-  const pastExpiry = to.refundOpensAt !== null && now.isAtOrAfter(to.refundOpensAt)
+  const isRefundDue = to.refundOpensAt !== null && now.isAtOrAfter(to.refundOpensAt)
 
   // Order matters: getting paid comes before taking ours back.
-  const depositIsOursToCollect =
-    swap.preimage !== null && (from.state === LegState.Locked || from.state === LegState.Claiming)
-  if (depositIsOursToCollect) return { kind: StepKind.Settle }
+  const canClaimDeposit = swap.preimage !== null && (from.state === LegState.Locked || from.state === LegState.Claiming)
+  if (canClaimDeposit) return { kind: StepKind.Settle }
   // Only a stored swap can say this, and nothing here can ever collect for it.
-  if (to.state === LegState.Claimed && swap.awaitsPreimage) {
-    return { kind: StepKind.Stick, reason: StickReason.ClaimedWithoutPreimage }
+  if (to.state === LegState.Claimed && swap.isAwaitingPreimage) {
+    return { kind: StepKind.Halt, reason: HaltReason.ClaimedWithoutPreimage }
   }
-  const payoutStillOurs = to.state === LegState.Locked || to.state === LegState.Refunding
-  if (payoutStillOurs && observed.to.state === ObservedState.Refundable) return { kind: StepKind.Refund }
+  const isPayoutLocked = to.state === LegState.Locked || to.state === LegState.Refunding
+  if (isPayoutLocked && observed.to.state === ObservedState.Refundable) return { kind: StepKind.Refund }
 
   const payout = observed.to
-  const stops =
+  const refusal =
     payout.state === ObservedState.Pending && payout.refundOpensAt !== undefined
-      ? whatStopsTheFill(swap, observed.from, { ...payout, refundOpensAt: payout.refundOpensAt }, now, windows)
+      ? fillRefusal(swap, observed.from, { ...payout, refundOpensAt: payout.refundOpensAt }, now, windows)
       : undefined
   if (to.state === LegState.Locking) {
     // Stuck, never refused: the first send may be out.
-    if (payout.state === ObservedState.Pending && payout.mayResend && stops !== undefined) {
-      return stops === null ? { kind: StepKind.Fill } : { kind: StepKind.Stick, reason: stops }
+    if (payout.state === ObservedState.Pending && payout.canResend && refusal !== undefined) {
+      return refusal === null ? { kind: StepKind.Fill } : { kind: StepKind.Halt, reason: refusal }
     }
-    return pastExpiry ? { kind: StepKind.Stick, reason: StickReason.FillNeverSeen } : waiting
+    return isRefundDue ? { kind: StepKind.Halt, reason: HaltReason.FillNeverSeen } : waiting
   }
   if (to.state === LegState.Pending && from.state === LegState.Locked) {
-    if (stops === undefined) return waiting
-    return stops === null ? { kind: StepKind.Fill } : { kind: StepKind.Refuse, reason: stops }
+    if (refusal === undefined) return waiting
+    return refusal === null ? { kind: StepKind.Fill } : { kind: StepKind.Refuse, reason: refusal }
   }
   if (from.state === LegState.Pending && swap.quote.expiredAt(now))
     return { kind: StepKind.Refuse, reason: FillRefusal.QuoteExpired }

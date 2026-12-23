@@ -9,14 +9,14 @@ import {
 import { planPolledPayment, planSend, type SendReads } from '@arkade-os/solver-core/core/sendPlan.js'
 import { rawDelaySeconds } from '@arkade-os/solver-core/core/timelocks.js'
 import {
-  clientMayRefundAloneEarly,
+  canClientRefundUnilaterally,
   lockupDeadline,
-  whatToDoWithTheLockup,
+  lockupStep,
 } from '@arkade-os/solver-next/domain/contract/arkade_lockup.js'
 import {
-  blocksThePaymentMayTake,
+  maxPaymentBlocks,
   routingFeeCapSats,
-  tooSoonToBelieveNoRecord,
+  isWithinLookupGrace,
 } from '@arkade-os/solver-next/domain/contract/lightning_payment.js'
 import type { HtlcBlocks } from '@arkade-os/solver-next/domain/contract/lightning_payment.js'
 import { Duration } from '@arkade-os/solver-next/domain/shared/time.js'
@@ -32,19 +32,19 @@ const BLOCKS: HtlcBlocks = {
   worstRouteHint: 0,
   bestRouteHint: 0,
   routeBudget: 432,
-  nodeCapsTheRoute: true,
+  isRouteCapped: true,
 }
 
 describe('the payment of a Lightning send', () => {
   it('caps the payment so its HTLC is over two hours before the refund opens', () => {
-    expect(blocksThePaymentMayTake(BLOCKS, t(after(2 * HOUR + 100 * 10 * MINUTE)), t(NOW))).toBe(100)
-    expect(blocksThePaymentMayTake(BLOCKS, t(after(1_000 * HOUR)), t(NOW))).toBe(40 + 432)
+    expect(maxPaymentBlocks(BLOCKS, t(after(2 * HOUR + 100 * 10 * MINUTE)), t(NOW))).toBe(100)
+    expect(maxPaymentBlocks(BLOCKS, t(after(1_000 * HOUR)), t(NOW))).toBe(40 + 432)
   })
 
   it('does not believe a missing payment for a minute after sending it', () => {
-    expect(tooSoonToBelieveNoRecord(t(after(-59)), t(NOW))).toBe(true)
-    expect(tooSoonToBelieveNoRecord(t(after(-60)), t(NOW))).toBe(false)
-    expect(tooSoonToBelieveNoRecord(null, t(NOW))).toBe(false)
+    expect(isWithinLookupGrace(t(after(-59)), t(NOW))).toBe(true)
+    expect(isWithinLookupGrace(t(after(-60)), t(NOW))).toBe(false)
+    expect(isWithinLookupGrace(null, t(NOW))).toBe(false)
   })
 })
 
@@ -65,10 +65,10 @@ describe('the Lightning send rules against production', () => {
     const next = random(20261127)
     const pick = <T>(of: readonly T[]): T => of[Math.floor(next() * of.length)]!
     const around = (center: number) => center + pick([-1, 0, 1, -MINUTE, MINUTE, -HOUR, HOUR, 0, 0])
-    let s = { heldSats: 0, spendable: [] as { value: number }[], longestWait: 0, maxOutputs: 0 }
+    let s = { heldSats: 0, spendable: [] as { value: number }[], maxWait: 0, maxOutputs: 0 }
     const reads = {
       now: () => NOW,
-      lockupTimeout: () => s.longestWait,
+      lockupTimeout: () => s.maxWait,
       maxLockupOutputs: () => s.maxOutputs,
       lockups: async () => ({ held: s.heldSats, spendable: s.spendable }),
     } as unknown as SendReads
@@ -80,14 +80,14 @@ describe('the Lightning send rules against production', () => {
         worstRouteHint: pick([0, 0, 40, 144, 1_000]),
         bestRouteHint: pick([0, 0, 40, 144]),
         routeBudget: pick([432, 2_016, 100]),
-        nodeCapsTheRoute: next() < 0.5,
+        isRouteCapped: next() < 0.5,
       }
       const cltv = {
         minFinalCltvBlocks: blocks.finalHop,
         worstRouteHintCltvBlocks: blocks.worstRouteHint,
         bestRouteHintCltvBlocks: blocks.bestRouteHint,
         routeCltvBudgetBlocks: blocks.routeBudget,
-        enforcesRouteCltv: blocks.nodeCapsTheRoute,
+        enforcesRouteCltv: blocks.isRouteCapped,
       }
       const hint = hintCltvBlocks(cltv)
       const worst = blocks.finalHop + hint + blocks.routeBudget
@@ -101,21 +101,21 @@ describe('the Lightning send rules against production', () => {
       const refundOpensAt = after(around(next() < 0.7 ? untilRefund : 400 * HOUR))
       const invoiceExpiresAt = after(around(pick([0, 2 * MINUTE, 17 * MINUTE, HOUR, HOUR])))
       const cap = payableCltvBlocks(cltv, refundOpensAt, NOW)
-      same(blocksThePaymentMayTake(blocks, t(refundOpensAt), t(NOW)), cap, `cap ${i}`)
+      same(maxPaymentBlocks(blocks, t(refundOpensAt), t(NOW)), cap, `cap ${i}`)
 
       const amountSats = pick([10_000, 1, 4_999, 5_001, 123_457, 1_000_000])
       same(routingFeeCapSats(amountSats), maxRoutingFeeSats(amountSats), `fee cap ${i}`)
 
       const quotedAt = after(-pick([0, MINUTE, 14 * MINUTE, 15 * MINUTE, 16 * MINUTE, HOUR]))
-      const longestWait = pick([15 * MINUTE, 15 * MINUTE, 5 * MINUTE, 2 * HOUR])
+      const maxWait = pick([15 * MINUTE, 15 * MINUTE, 5 * MINUTE, 2 * HOUR])
       same(
-        lockupDeadline(t(quotedAt), t(invoiceExpiresAt), Duration.seconds(longestWait)).toUnixSeconds(),
-        lockupDeadlineFor(quotedAt, invoiceExpiresAt, longestWait),
+        lockupDeadline(t(quotedAt), t(invoiceExpiresAt), Duration.seconds(maxWait)).toUnixSeconds(),
+        lockupDeadlineFor(quotedAt, invoiceExpiresAt, maxWait),
         `lockup deadline ${i}`,
       )
       const rawDelay = pick([512, 1_024, 4_096, 86_400 + 512, 144, 12])
       same(
-        clientMayRefundAloneEarly(Duration.seconds(rawDelaySeconds(rawDelay)), t(refundOpensAt), t(quotedAt)),
+        canClientRefundUnilaterally(Duration.seconds(rawDelaySeconds(rawDelay)), t(refundOpensAt), t(quotedAt)),
         !refundWithoutReceiverDelayCovers(rawDelay, refundOpensAt, quotedAt),
         `refund alone ${i}`,
       )
@@ -127,17 +127,17 @@ describe('the Lightning send rules against production', () => {
         )
         const heldSats = spendableSats.reduce((sum, sats) => sum + sats, 0) + pick([0, 0, 0, 10_000, 3])
         const maxOutputs = pick([1, 4])
-        s = { heldSats, spendable: spendableSats.map((value) => ({ value })), longestWait, maxOutputs }
+        s = { heldSats, spendable: spendableSats.map((value) => ({ value })), maxWait, maxOutputs }
         const row = { state: 'quoted', createdAt: quotedAt, invoice: '', invoiceExpiresAt, amountSats: 10_000 }
         const old = await planSend(row as never, reads)
-        const step = whatToDoWithTheLockup(
+        const step = lockupStep(
           { heldSats, spendableSats },
           {
             amountSats: 10_000,
             maxOutputs,
             quotedAt: t(quotedAt),
             invoiceExpiresAt: t(invoiceExpiresAt),
-            longestWait: Duration.seconds(longestWait),
+            maxWait: Duration.seconds(maxWait),
           },
           t(NOW),
         )
@@ -159,7 +159,7 @@ describe('the Lightning send rules against production', () => {
       ] as const)
       const noRecord = polled.status === 'failed' && 'evidence' in polled && polled.evidence === 'no_record'
       same(
-        noRecord && tooSoonToBelieveNoRecord(sentAt === null ? null : t(sentAt), t(NOW)),
+        noRecord && isWithinLookupGrace(sentAt === null ? null : t(sentAt), t(NOW)),
         planPolledPayment({ payAttemptedAt: sentAt }, polled, () => NOW) === 'wait',
         `polled ${i}`,
       )

@@ -1,6 +1,6 @@
 import { InvalidValue } from './error.js'
 
-const isWholeAndNotNegative = (value: number): boolean => Number.isSafeInteger(value) && value >= 0
+const isValidSeconds = (value: number): boolean => Number.isSafeInteger(value) && value >= 0
 
 /** A length of time, in whole seconds. */
 export class Duration {
@@ -9,7 +9,7 @@ export class Duration {
   private constructor(private readonly value: number) {}
 
   static seconds(value: number): Duration {
-    if (!isWholeAndNotNegative(value)) throw new InvalidValue(`not a duration in seconds: ${value}`)
+    if (!isValidSeconds(value)) throw new InvalidValue(`not a duration in seconds: ${value}`)
     return new Duration(value)
   }
 
@@ -72,7 +72,7 @@ export class Timestamp {
   private constructor(private readonly value: number) {}
 
   static ofUnixSeconds(value: number): Timestamp {
-    if (!isWholeAndNotNegative(value)) throw new InvalidValue(`not a unix timestamp in seconds: ${value}`)
+    if (!isValidSeconds(value)) throw new InvalidValue(`not a unix timestamp in seconds: ${value}`)
     return new Timestamp(value)
   }
 

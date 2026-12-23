@@ -22,15 +22,13 @@ export class ToPayment implements LegReader {
           const figures = { held: held.toString(), needed: payoutAmount.toString() }
           return { state: ObservedState.Unusable, reason: PayoutUnusable.InsufficientInventory, figures }
         }
-        const paidAndFinalInTheTransactionThatCollects = now
-        return { state: ObservedState.Pending, refundOpensAt: paidAndFinalInTheTransactionThatCollects }
+        // The payout is final in the transaction that claims the deposit, so it needs no time after now.
+        return { state: ObservedState.Pending, refundOpensAt: now }
       }
       case LegState.Locking: {
         // Once submitting, only the chain could say whether the fill landed, and it is not asked.
-        const nothingSentYet = fillPhase === FillPhase.Selecting
-        return nothingSentYet
-          ? { state: ObservedState.Pending, nothingWentOut: true }
-          : { state: ObservedState.Unknown }
+        const isUnsent = fillPhase === FillPhase.Selecting
+        return isUnsent ? { state: ObservedState.Pending, wasNotSent: true } : { state: ObservedState.Unknown }
       }
       default:
         return { state: ObservedState.Unknown }
