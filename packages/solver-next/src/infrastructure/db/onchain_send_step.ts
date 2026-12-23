@@ -1,4 +1,4 @@
-import type { Looked } from '../../application/look.js'
+import type { Decision } from '../../application/decide.js'
 import { LOCKUP_EXPIRES_TOO_SOON, SEND_KEY_ROTATED } from '../legs/from_arkade.js'
 import { LOCKUP_ARRIVED_LATE } from '../../domain/contract/client_lockup_rules.js'
 import { HtlcUnusable, HtlcWarning } from '../legs/to_onchain.js'
@@ -11,7 +11,7 @@ import {
   type Observation,
   type Warning,
 } from '../../domain/swap/leg.js'
-import { CLAIMED_WITHOUT_PREIMAGE, StepKind, FillRefusal, warningOf } from '../../domain/swap/next.js'
+import { CLAIMED_WITHOUT_PREIMAGE, StepKind, FillRefusal, warningOf } from '../../domain/swap/next_step.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import { OnchainSendRowState } from './onchain_send_row.js'
 
@@ -104,7 +104,7 @@ const alertOf = ({ code, figures: f = {} }: Warning): string => {
 
 const figuresOf = (seen: Observation): Figures => (seen.state === ObservedState.Unusable ? (seen.figures ?? {}) : {})
 
-const whyUnusable = (before: Swap, reason: string | null, observed: Looked['observed']): string | null => {
+const whyUnusable = (before: Swap, reason: string | null, observed: Decision['observed']): string | null => {
   const from = figuresOf(observed.from)
   const to = figuresOf(observed.to)
   switch (reason) {
@@ -140,7 +140,7 @@ const whyUnusable = (before: Swap, reason: string | null, observed: Looked['obse
   }
 }
 
-const whyNotFilled = (before: Swap, reason: string, observed: Looked['observed']): string => {
+const whyNotFilled = (before: Swap, reason: string, observed: Decision['observed']): string => {
   switch (reason) {
     case FillRefusal.TooLittleTimeToSettle:
       return ONCHAIN_REFUND_WINDOW_CLOSING
@@ -159,7 +159,7 @@ const whyNotFilled = (before: Swap, reason: string, observed: Looked['observed']
   }
 }
 
-const recorded = (before: Swap, { swap, observed }: Looked, now: UnixSeconds): OnchainSendStep | null => {
+const recorded = (before: Swap, { swap, observed }: Decision, now: UnixSeconds): OnchainSendStep | null => {
   if (swap.outcome !== before.outcome) {
     const held = observed.from.state === ObservedState.Unusable ? observed.from.units : undefined
     const fail = { kind: OnchainSendStepKind.Fail, reason: whyUnusable(before, swap.outcomeReason, observed) }
@@ -196,9 +196,9 @@ const recorded = (before: Swap, { swap, observed }: Looked, now: UnixSeconds): O
 }
 
 /** One pass in the words of the `send_onchain_swap` planner: what the pass recorded, or else the step it chose. */
-export const onchainSendStep = (before: Swap, looked: Looked, now: UnixSeconds): OnchainSendStep => {
-  const { step, observed } = looked
-  const noted = recorded(before, looked, now)
+export const onchainSendStep = (before: Swap, decision: Decision, now: UnixSeconds): OnchainSendStep => {
+  const { step, observed } = decision
+  const noted = recorded(before, decision, now)
   if (noted !== null) return noted
   switch (step.kind) {
     case StepKind.Wait:

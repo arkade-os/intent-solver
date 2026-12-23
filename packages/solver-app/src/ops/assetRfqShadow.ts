@@ -6,7 +6,7 @@ import {
   type AssetRfqReadsSeen,
 } from '@arkade-os/solver-corridors/asset/assetRfqReadsSeen.js'
 import type { AssetRfqSwapRow } from '@arkade-os/solver-corridors/db/assetRfqSwaps.js'
-import { look } from '@arkade-os/solver-next/application/look.js'
+import { decide } from '@arkade-os/solver-next/application/decide.js'
 import { ASSET_RFQ_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
 import { UnixSeconds } from '@arkade-os/solver-next/domain/shared/time.js'
 import { AssetRfqRowState, swapFromAssetRfqRow } from '@arkade-os/solver-next/infrastructure/db/asset_rfq_row.js'
@@ -151,8 +151,8 @@ export const createAssetRfqShadow = (deps: AssetRfqShadowDeps) => {
           },
           takeDeposit: depositIsAtTheSwapsOwnScript,
         }
-        const looked = await look(before, legsOver(row, seen), UnixSeconds.of(now), ASSET_RFQ_WINDOWS, gates)
-        const ours = assetRfqStep(before, looked)
+        const decision = await decide(before, legsOver(row, seen), UnixSeconds.of(now), ASSET_RFQ_WINDOWS, gates)
+        const ours = assetRfqStep(before, decision)
         const sameWords = said.state === ours.state && (said.reason ?? null) === (ours.reason ?? null)
         const same = sameWords && (said.deposit ?? null) === (ours.deposit ?? null)
         const listed = same ? null : listedDifference(row, old, seen, ours, now)

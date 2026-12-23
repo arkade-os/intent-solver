@@ -186,7 +186,7 @@ export class ToLightning implements ToLeg {
     const { invoice, blocks, quotedRoutingFeeSats } = await this.invoices.of(swap)
     const maxCltvBlocks = blocksThePaymentMayTake(blocks, deadline, now)
     const shortestRoute = blocks.finalHop + (blocks.nodeCapsTheRoute ? blocks.bestRouteHint : blocks.worstRouteHint)
-    // `next` refuses such a fill in the same pass. Checked again here, so no caller can send an order no route fits.
+    // `nextStep` refuses such a fill in the same pass. Checked again here, so no caller can send an order no route fits.
     const noRouteFits = maxCltvBlocks <= shortestRoute
     if (noRouteFits) {
       throw new RuleViolated(`swap ${swap.id}: the deposit ends too soon for the payment's HTLC`)

@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { betterSqliteDriver, type SqlDriver } from '@arkade-os/solver-corridors/db/driver.js'
 import { AssetRfqSwapStore, type AssetRfqSwapRow } from '@arkade-os/solver-corridors/db/assetRfqSwaps.js'
 import { AssetRfqSwapService } from '@arkade-os/solver-corridors/asset/assetRfqOrchestrator.js'
-import { look } from '@arkade-os/solver-next/application/look.js'
+import { decide } from '@arkade-os/solver-next/application/decide.js'
 import { ASSET_RFQ_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
 import { swapFromAssetRfqRow } from '@arkade-os/solver-next/infrastructure/db/asset_rfq_row.js'
 import { assetRfqStep, type AssetRfqStep } from '@arkade-os/solver-next/infrastructure/db/asset_rfq_step.js'
@@ -224,7 +224,7 @@ describe('the asset swap decision', () => {
       const before = swapFromAssetRfqRow(row)
       const gates = { approved: async () => s.approval !== 'withheld', takeDeposit: async () => true }
       // Ours first: it changes nothing, and today's tick writes the row both read.
-      const ours = assetRfqStep(before, await look(before, LEGS, t(NOW), ASSET_RFQ_WINDOWS, gates))
+      const ours = assetRfqStep(before, await decide(before, LEGS, t(NOW), ASSET_RFQ_WINDOWS, gates))
       const old = await today(row)
 
       said.add(`${s.state} -> ${old.state ?? 'nothing written'}${old.reason === undefined ? '' : `: ${old.reason}`}`)

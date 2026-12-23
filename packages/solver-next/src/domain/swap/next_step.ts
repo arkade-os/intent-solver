@@ -81,7 +81,7 @@ export const whatStopsTheFill = (
 }
 
 /** The one decision, for every pair of rails. Record what the rails show first. */
-export const next = (swap: Swap, observed: Observations, now: UnixSeconds, windows: FillWindows): Step => {
+export const nextStep = (swap: Swap, observed: Observations, now: UnixSeconds, windows: FillWindows): Step => {
   if (SwapState.isTerminal(swap.state)) return WAIT
   const { from, to } = swap
   const waiting = waitingOn(observed)

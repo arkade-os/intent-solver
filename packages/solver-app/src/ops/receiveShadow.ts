@@ -11,7 +11,7 @@ import type { ReceiveReadsSeen } from '@arkade-os/solver-corridors/receive/reads
 import { FromLightning } from '@arkade-os/solver-next/infrastructure/legs/from_lightning.js'
 import { ToArkade } from '@arkade-os/solver-next/infrastructure/legs/to_arkade.js'
 import { RECEIVE_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
-import { look } from '@arkade-os/solver-next/application/look.js'
+import { decide } from '@arkade-os/solver-next/application/decide.js'
 import { UnixSeconds } from '@arkade-os/solver-next/domain/shared/time.js'
 import { swapFromReceiveRow } from '@arkade-os/solver-next/infrastructure/db/receive_swap_row.js'
 import {
@@ -76,7 +76,7 @@ export const createReceiveShadow = (deps: ReceiveShadowDeps) => {
   const preimages = new LockupPreimageReader(deps.arkade, deps.onchain, () => {})
   const report = shadowReport('receive_shadow', deps.log)
 
-  const decide = async (row: ReceiveSwapRow, seen: ReceiveReadsSeen): Promise<ReceiveStep> => {
+  const ourStep = async (row: ReceiveSwapRow, seen: ReceiveReadsSeen): Promise<ReceiveStep> => {
     const legs = {
       from: new FromLightning({
         getHoldState: async (hash) => seen.hold ?? deps.ln.getHoldState(hash),
@@ -108,7 +108,7 @@ export const createReceiveShadow = (deps: ReceiveShadowDeps) => {
       ),
     }
     const swap = swapFromReceiveRow(row)
-    return receiveStep(swap, await look(swap, legs, UnixSeconds.of(deps.now()), RECEIVE_WINDOWS))
+    return receiveStep(swap, await decide(swap, legs, UnixSeconds.of(deps.now()), RECEIVE_WINDOWS))
   }
 
   // A payment between two of our own clients is not compared yet.
@@ -125,7 +125,7 @@ export const createReceiveShadow = (deps: ReceiveShadowDeps) => {
       try {
         if (await coupled(row, old, seen)) return report.skipped()
         const reason = 'reason' in old ? old.reason : undefined
-        report.compared(row, { kind: asOneRefund(old).kind, reason }, await decide(row, seen))
+        report.compared(row, { kind: asOneRefund(old).kind, reason }, await ourStep(row, seen))
       } catch (error) {
         report.failed(row, error)
       }

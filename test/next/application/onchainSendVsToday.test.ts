@@ -15,7 +15,7 @@ import { COLLATERAL_ALREADY_ASSIGNED } from '@arkade-os/solver-core/core/sendCol
 import { rawDelaySeconds } from '@arkade-os/solver-core/core/timelocks.js'
 import { FromArkade, SEND_REFUND_ALONE_TOO_EARLY } from '@arkade-os/solver-next/infrastructure/legs/from_arkade.js'
 import { ToOnchain } from '@arkade-os/solver-next/infrastructure/legs/to_onchain.js'
-import { look } from '@arkade-os/solver-next/application/look.js'
+import { decide } from '@arkade-os/solver-next/application/decide.js'
 import { ONCHAIN_SEND_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
 import {
   swapFromOnchainSendRow,
@@ -413,7 +413,7 @@ describe('the onchain send decision', () => {
       const old = asOneFillAndRefund(today)
       const before = swapFromOnchainSendRow(row)
       const gates = { approved: async () => s.approved, takeDeposit: async () => true }
-      const ours = onchainSendStep(before, await look(before, LEGS, t(NOW), ONCHAIN_SEND_WINDOWS, gates), t(NOW))
+      const ours = onchainSendStep(before, await decide(before, LEGS, t(NOW), ONCHAIN_SEND_WINDOWS, gates), t(NOW))
 
       said.add(today.do)
       reached.add(`${s.state}:${ours.kind}`)
@@ -543,7 +543,7 @@ describe('the onchain send decision', () => {
     const before = swapFromOnchainSendRow(rowOf(s))
     expect(await planOnchainSend(rowOf(s), READS)).toEqual({ do: 'enter_funding' })
     const gates = { approved: async () => true, takeDeposit: async () => false }
-    const looked = await look(before, LEGS, t(NOW), ONCHAIN_SEND_WINDOWS, gates)
-    expect(onchainSendStep(before, looked, t(NOW))).toEqual({ kind: 'fail', reason: COLLATERAL_ALREADY_ASSIGNED })
+    const decision = await decide(before, LEGS, t(NOW), ONCHAIN_SEND_WINDOWS, gates)
+    expect(onchainSendStep(before, decision, t(NOW))).toEqual({ kind: 'fail', reason: COLLATERAL_ALREADY_ASSIGNED })
   })
 })

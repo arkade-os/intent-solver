@@ -1,6 +1,6 @@
-import type { Looked } from '../../application/look.js'
+import type { Decision } from '../../application/decide.js'
 import { FactKind, LegState } from '../../domain/swap/leg.js'
-import { StepKind, FILL_NEVER_SEEN, FillRefusal } from '../../domain/swap/next.js'
+import { StepKind, FILL_NEVER_SEEN, FillRefusal } from '../../domain/swap/next_step.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import { SwapOutcome } from '../../domain/swap/swap_state.js'
 import { DEPOSIT_SHORT } from '../legs/from_offer.js'
@@ -32,7 +32,7 @@ const failed = (before: Swap, state: AssetRfqRowState, reason: string | null): A
 }
 
 /** One pass in the words of the `asset_rfq_swap` row: what the pass recorded, or else the step it chose. */
-export const assetRfqStep = (before: Swap, { swap, step }: Looked): AssetRfqStep => {
+export const assetRfqStep = (before: Swap, { swap, step }: Decision): AssetRfqStep => {
   const deposit = swap.from.fact(FactKind.Funding) ?? undefined
   if (swap.outcome !== before.outcome) {
     const state = swap.outcome === SwapOutcome.Refused ? AssetRfqRowState.Refused : AssetRfqRowState.Stuck

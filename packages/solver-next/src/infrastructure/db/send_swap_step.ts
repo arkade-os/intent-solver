@@ -1,5 +1,5 @@
-import type { Looked } from '../../application/look.js'
-import { StepKind, FillRefusal } from '../../domain/swap/next.js'
+import type { Decision } from '../../application/decide.js'
+import { StepKind, FillRefusal } from '../../domain/swap/next_step.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import { ObservedState } from '../../domain/swap/leg.js'
 
@@ -28,7 +28,7 @@ export interface SendStep {
 }
 
 /** One pass in the words of the `swap` planner, up to starting the payment. */
-export const sendStep = (before: Swap, { swap, step, observed }: Looked): SendStep => {
+export const sendStep = (before: Swap, { swap, step, observed }: Decision): SendStep => {
   if (swap.outcome !== before.outcome) {
     const held = observed.from.state === ObservedState.Unusable ? observed.from.units : undefined
     const fail = { kind: SendStepKind.Fail, reason: swap.outcomeReason }

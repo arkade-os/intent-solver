@@ -1,4 +1,4 @@
-import type { FillWindows } from '../domain/swap/next.js'
+import type { FillWindows } from '../domain/swap/next_step.js'
 import { DEPOSIT_OUTLASTS_OUR_REFUND_BY, SHORTEST_TIME_LEFT_TO_FUND } from '../domain/contract/onchain_send_rules.js'
 
 const MINUTE = 60

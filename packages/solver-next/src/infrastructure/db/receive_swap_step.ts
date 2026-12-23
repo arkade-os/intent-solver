@@ -1,5 +1,5 @@
-import type { Looked } from '../../application/look.js'
-import { CLAIMED_WITHOUT_PREIMAGE, StepKind, FILL_NEVER_SEEN, FillRefusal } from '../../domain/swap/next.js'
+import type { Decision } from '../../application/decide.js'
+import { CLAIMED_WITHOUT_PREIMAGE, StepKind, FILL_NEVER_SEEN, FillRefusal } from '../../domain/swap/next_step.js'
 import { LegState } from '../../domain/swap/leg.js'
 import type { Swap } from '../../domain/swap/swap.js'
 
@@ -46,7 +46,7 @@ export interface ReceiveStep {
 }
 
 /** One pass in the words of the `receive_swap` planner: what the pass recorded, or else the step it chose. */
-export const receiveStep = (before: Swap, { swap, step }: Looked): ReceiveStep => {
+export const receiveStep = (before: Swap, { swap, step }: Decision): ReceiveStep => {
   if (swap.outcome !== before.outcome) return { kind: ReceiveStepKind.Fail, reason: swap.outcomeReason ?? undefined }
   if (swap.from.state !== before.from.state) return { kind: ReceiveStepKind.Arm }
   if (swap.to.state !== before.to.state) {

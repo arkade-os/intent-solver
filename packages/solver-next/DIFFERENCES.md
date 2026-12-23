@@ -80,7 +80,7 @@ The model says in one place what today takes two.
 
 ### Where the approval is asked
 
-`look` asks for the approval before every fill, a resend included.
+`decide` asks for the approval before every fill, a resend included.
 
 | Difference                                                            | Leans | Status |
 | --------------------------------------------------------------------- | ----- | ------ |

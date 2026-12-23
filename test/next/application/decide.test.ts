@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { look } from '@arkade-os/solver-next/application/look.js'
+import { decide } from '@arkade-os/solver-next/application/decide.js'
 import type { FillGates } from '@arkade-os/solver-next/ports/gates.js'
 import type { Observation } from '@arkade-os/solver-next/domain/swap/leg.js'
-import type { FillWindows } from '@arkade-os/solver-next/domain/swap/next.js'
+import type { FillWindows } from '@arkade-os/solver-next/domain/swap/next_step.js'
 import { quoted, t } from '../domain/support.js'
 
 const WINDOWS: FillWindows = { timeToSettle: 600, spareAfterRefundOpens: 100, spareAfterRefundAlone: 200 }
@@ -17,7 +17,7 @@ describe('the last gates before a fill', () => {
     approved: async () => (asked.push('approved'), approved),
     takeDeposit: async () => (asked.push('takeDeposit'), ours),
   })
-  const stepWith = async (g?: FillGates) => (asked.splice(0), (await look(funded, legs, t(1_200), WINDOWS, g)).step)
+  const stepWith = async (g?: FillGates) => (asked.splice(0), (await decide(funded, legs, t(1_200), WINDOWS, g)).step)
 
   it('fills when nothing holds it back, and asks no gate when none is given', async () => {
     expect(await stepWith()).toEqual({ kind: 'fill' })
@@ -36,7 +36,7 @@ describe('the last gates before a fill', () => {
 
   it('asks no gate when the fill is already stopped', async () => {
     asked.splice(0)
-    const late = (await look(funded, legs, t(3_500), WINDOWS, gates(true, false))).step
+    const late = (await decide(funded, legs, t(3_500), WINDOWS, gates(true, false))).step
     expect(late.kind).toBe('refuse')
     expect(asked).toEqual([])
   })
@@ -46,7 +46,7 @@ describe('a pass that records something new', () => {
   it('waits for the next one, and still passes on what the leg warned about', async () => {
     const warning = { code: 'late', figures: { secondsLeft: 5 } }
     const found = { from: legs.from, to: { observe: async (): Promise<Observation> => ({ state: 'locked', warning }) } }
-    const looked = await look(funded, found, t(1_200), WINDOWS)
-    expect([looked.swap.to.state, looked.step]).toEqual(['locked', { kind: 'wait', warning }])
+    const decision = await decide(funded, found, t(1_200), WINDOWS)
+    expect([decision.swap.to.state, decision.step]).toEqual(['locked', { kind: 'wait', warning }])
   })
 })

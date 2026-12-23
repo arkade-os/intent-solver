@@ -3,18 +3,18 @@ import { LegState, ObservedState, Side, type Observation } from '../domain/swap/
 import {
   StepKind,
   FillRefusal,
-  next,
+  nextStep,
   waitingOn,
   type FillWindows,
   type Observations,
   type Step,
-} from '../domain/swap/next.js'
+} from '../domain/swap/next_step.js'
 import type { Swap } from '../domain/swap/swap.js'
 import { SwapState } from '../domain/swap/swap_state.js'
 import type { FillGates } from '../ports/gates.js'
 import type { LegReader } from '../ports/leg.js'
 
-export interface Looked {
+export interface Decision {
   readonly swap: Swap
   readonly step: Step
   readonly observed: Observations
@@ -34,13 +34,13 @@ const moved = (before: Swap, after: Swap): boolean =>
  * One pass over one swap: reads both legs, records, decides. Changes nothing outside.
  * A pass that learned something new only records it; the step waits for the next one, which reads again.
  */
-export const look = async (
+export const decide = async (
   swap: Swap,
   legs: { readonly from: LegReader; readonly to: LegReader },
   now: UnixSeconds,
   windows: FillWindows,
   gates: FillGates = NO_GATES,
-): Promise<Looked> => {
+): Promise<Decision> => {
   if (SwapState.isTerminal(swap.state)) return { swap, step: WAIT, observed: NOTHING }
   const { from, to } = swap
   const UNREAD: Observation = { state: ObservedState.Unknown }
@@ -57,7 +57,7 @@ export const look = async (
   const observed: Observations = { from: deposit, to: payout }
   const recorded = swap.record(Side.From, observed.from, now).record(Side.To, observed.to, now)
   if (moved(swap, recorded)) return { swap: recorded, step: waitingOn(observed), observed }
-  const step = next(recorded, observed, now, windows)
+  const step = nextStep(recorded, observed, now, windows)
   if (step.kind !== StepKind.Fill) return { swap: recorded, step, observed }
   if (!(await gates.approved(recorded))) return { swap: recorded, step: WAIT, observed }
   const depositIsOurs = await gates.takeDeposit(recorded)

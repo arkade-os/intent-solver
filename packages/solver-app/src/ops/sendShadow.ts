@@ -5,10 +5,10 @@ import type { SendSwapRow } from '@arkade-os/solver-corridors/db/swaps.js'
 import { THREW, type SendReadsSeen, type SendStepSeen } from '@arkade-os/solver-corridors/send/readsSeen.js'
 import { Cover, FromArkade } from '@arkade-os/solver-next/infrastructure/legs/from_arkade.js'
 import { ToLightning } from '@arkade-os/solver-next/infrastructure/legs/to_lightning.js'
-import { look } from '@arkade-os/solver-next/application/look.js'
+import { decide } from '@arkade-os/solver-next/application/decide.js'
 import { SEND_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
 import { UnixSeconds } from '@arkade-os/solver-next/domain/shared/time.js'
-import { StepKind } from '@arkade-os/solver-next/domain/swap/next.js'
+import { StepKind } from '@arkade-os/solver-next/domain/swap/next_step.js'
 import { ReceiveRowState } from '@arkade-os/solver-next/infrastructure/db/receive_swap_row.js'
 import { SendRowState, swapFromSendRow } from '@arkade-os/solver-next/infrastructure/db/send_swap_row.js'
 import { sendStep, type SendStep } from '@arkade-os/solver-next/infrastructure/db/send_swap_step.js'
@@ -136,13 +136,13 @@ export const createSendShadow = (deps: SendShadowDeps) => {
   const claimsOnItsPreimage = (row: SendSwapRow): boolean =>
     row.preimage !== null && row.state !== SendRowState.Claiming && read(row).swap.preimage !== null
 
-  const decide = async (row: SendSwapRow, seen: SendReadsSeen): Promise<SendStep> => {
+  const ourStep = async (row: SendSwapRow, seen: SendReadsSeen): Promise<SendStep> => {
     const { swap, toPay } = read(row)
     const legs = { from: lockup(row, seen), to: new ToLightning({ payInvoice: readOnly, getPayment: readOnly }, toPay) }
     // Asking for approval and taking the lockup are actions. A gate today's code never reached is let
     // through, so a fill it did not get to shows as a difference.
     const gates = { approved: async () => seen.approved ?? true, takeDeposit: async () => seen.ownsLockup ?? true }
-    return sendStep(swap, await look(swap, legs, UnixSeconds.of(deps.now()), SEND_WINDOWS, gates))
+    return sendStep(swap, await decide(swap, legs, UnixSeconds.of(deps.now()), SEND_WINDOWS, gates))
   }
 
   // Today these states decide and send in one step. The new model records what it sees in one pass and
@@ -168,14 +168,14 @@ export const createSendShadow = (deps: SendShadowDeps) => {
     const legs = { from: lockup(row, seen), to: new ToLightning(node, toPay, deps.backendName) }
     let swap: Swap = before
     for (let pass = 0; pass < 3; pass++) {
-      const looked = await look(swap, legs, UnixSeconds.of(deps.now()), SEND_WINDOWS)
-      if (looked.swap.outcome !== null) return looked.swap.outcome
-      if (looked.step.kind === StepKind.Settle) return After.Claiming
-      if (looked.step.kind === StepKind.Fill) return After.Resent
-      if (looked.step.kind === StepKind.Stick) return After.Stuck
-      if (looked.step.kind === StepKind.Refuse) return After.Refused
-      if (looked.swap === swap) break
-      swap = looked.swap
+      const decision = await decide(swap, legs, UnixSeconds.of(deps.now()), SEND_WINDOWS)
+      if (decision.swap.outcome !== null) return decision.swap.outcome
+      if (decision.step.kind === StepKind.Settle) return After.Claiming
+      if (decision.step.kind === StepKind.Fill) return After.Resent
+      if (decision.step.kind === StepKind.Stick) return After.Stuck
+      if (decision.step.kind === StepKind.Refuse) return After.Refused
+      if (decision.swap === swap) break
+      swap = decision.swap
     }
     return After.InFlight
   }
@@ -188,7 +188,7 @@ export const createSendShadow = (deps: SendShadowDeps) => {
       try {
         if (notCompared(row, old, seen)) return report.skipped()
         if (claimsOnItsPreimage(row)) return report.onPurpose()
-        const next = await decide(row, seen)
+        const next = await ourStep(row, seen)
         const lockupValue = 'lockupValue' in old ? old.lockupValue : undefined
         const sameValue = lockupValue === next.lockupValue
         const reason = 'reason' in old ? old.reason : undefined
