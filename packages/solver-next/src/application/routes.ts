@@ -25,3 +25,11 @@ export const ONCHAIN_SEND_WINDOWS: FillWindows = {
   // Our refund on Bitcoin needs nobody's help, so there is no later moment to keep spare for.
   spareAfterRefundAlone: 0,
 }
+
+/** The client's deposit at an offer (`FromOffer`) against our payment in the transaction that takes it (`ToPayment`). */
+export const ASSET_RFQ_WINDOWS: FillWindows = {
+  // One transaction pays out and collects, so the deposit has to outlast nothing.
+  timeToSettle: 0,
+  spareAfterRefundOpens: 0,
+  spareAfterRefundAlone: 0,
+}

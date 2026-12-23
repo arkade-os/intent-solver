@@ -60,6 +60,7 @@ const MAY_IMPORT: Record<string, readonly string[]> = {
 }
 // The wording files put a decision in the legacy planners' words, for the comparison with today's code only.
 const KNOWN = [
+  'infrastructure/db/asset_rfq_step.ts imports application',
   'infrastructure/db/onchain_send_step.ts imports application',
   'infrastructure/db/receive_swap_step.ts imports application',
   'infrastructure/db/send_swap_step.ts imports application',

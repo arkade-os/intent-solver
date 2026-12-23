@@ -93,3 +93,15 @@ The model says in one place what today takes two.
 | ----------------------------------------------------------------------- | ----- | ------ |
 | both windows closed: named by the HTLC, whose refusal is recorded first | same  | open   |
 | short lockup with the refund window closed: named by the lockup         | same  | open   |
+
+## Asset RFQ
+
+Pinned by `test/next/application/assetRfqVsToday.test.ts`. The names are the
+test's own. Today's side is the service itself, driven one tick over a prepared
+row: this route has no planner to ask.
+
+| Difference                                                                                               | Why                                                                                                                 | Leans | Status |
+| -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- | ----- | ------ |
+| a short deposit is refused when it is first seen: today records it as funded and refuses it a pass later | Same outcome, one pass apart. A deposit made whole between the two passes is filled today and is refused here.      | safer | open   |
+| the inventory is short and something else stops the fill too: named by the inventory, recorded first     | Refused either way. Today names the lapsed quote or the short deposit instead.                                      | same  | open   |
+| a fill not yet submitted on a row that names a fill transaction is parked, not walked back               | Only a hand edit leaves such a row. A transaction on record may have been sent, so nothing is filled a second time. | safer | open   |

@@ -1,3 +1,5 @@
+import type { ValueOf } from '../domain/shared/brand.js'
+
 /** The contract our fill is locked under on Arkade, as it was quoted. Nothing in it changes afterwards. */
 export interface LockupContract {
   readonly id: string
@@ -101,4 +103,45 @@ export interface ClientLockups {
 
 export interface ClientLockupContracts {
   contract(swapId: string): Promise<ClientLockupContract>
+}
+
+export const FillPhase = {
+  /** Nothing is sent yet. */
+  Selecting: 'selecting',
+  Submitting: 'submitting',
+} as const
+
+export type FillPhase = ValueOf<typeof FillPhase>
+
+/** The offer a client deposits at, as it was quoted, and what is on record about its deposit and its fill. */
+export interface Offer {
+  readonly id: string
+  readonly pkScript: string
+  /** Null where the client deposits sats. */
+  readonly depositAssetId: string | null
+  readonly depositAmount: bigint
+  readonly payoutAssetId: string | null
+  readonly payoutAmount: bigint
+  /** Null until a deposit is on record. */
+  readonly deposit: Outpoint | null
+  readonly fillPhase: FillPhase | null
+}
+
+export interface Offers {
+  offer(swapId: string): Promise<Offer>
+}
+
+export interface OfferDeposit extends Outpoint {
+  readonly sats: bigint
+  readonly assets: readonly { readonly assetId: string; readonly amount: bigint }[]
+}
+
+export interface OfferDeposits {
+  /** The largest live output at the offer's script that `accept` lets through. Null when there is none. */
+  at(offer: Offer, accept: (deposit: OfferDeposit) => boolean): Promise<OfferDeposit | null>
+}
+
+export interface Inventory {
+  /** What can be spent right now, by asset id; sats are under null. */
+  available(): Promise<ReadonlyMap<string | null, bigint>>
 }
