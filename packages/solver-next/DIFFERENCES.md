@@ -11,27 +11,38 @@ the model: the differential tests fail on it, and the shadow counts it as
 The tests are the authority. Each entry names the test that pins it, and
 `onchainSendVsToday.test.ts` fails if one of its names is missing from this file.
 
+Each entry says which way it leans:
+
+- **safer**: the model refuses or waits where today's code acts. The worst it
+  can do is turn down a swap that would have gone through.
+- **same**: the same outcome, at another moment or in other words.
+- **bolder**: the model sends value or ends a swap where today's code would
+  not. These need research and the owner's explicit yes.
+
 Status: **agreed** means the owner accepted the change of behaviour. **open**
-means it is implemented and pinned but not yet accepted.
+means it is implemented and pinned but not yet accepted. A `safer` entry is
+accepted once live rows show what it costs: how many swaps that went through it
+would have turned down. Nothing listed here acts on a swap until its route is
+switched to the model.
 
 ## Lightning receive
 
 Pinned by `test/next/application/lightningReceiveVsToday.test.ts`.
 
-| Difference                                                                                       | Why                                                                                                                     | Status |
-| ------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------- | ------ |
-| refund open and our output still there: today starts the refund and reads the claim a tick later | Same outcome, one pass apart.                                                                                           | agreed |
-| our output is neither spent nor spendable: a refund the server finished cannot have spent it     | A refund id on the row is not proof that our refund landed. Only the wallet's own record of the finished refund counts. | agreed |
+| Difference                                                                                       | Why                                                                                                                     | Leans | Status |
+| ------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------- | ----- | ------ |
+| refund open and our output still there: today starts the refund and reads the claim a tick later | Same outcome, one pass apart.                                                                                           | same  | agreed |
+| our output is neither spent nor spendable: a refund the server finished cannot have spent it     | A refund id on the row is not proof that our refund landed. Only the wallet's own record of the finished refund counts. | safer | agreed |
 
 ## Lightning send
 
 Pinned by `test/next/application/lightningSendVsToday.test.ts` and, on live rows,
 by `packages/solver-app/src/ops/sendShadow.ts`.
 
-| Difference                                                                    | Why                                                                                        | Status |
-| ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ | ------ |
-| a row holding the preimage that opens its hash is claimed, whatever its state | The preimage is the proof of payment. Only a hand edit leaves such a row in another state. | agreed |
-| a payment the node returned, found by its hash, ends as refused               | It ends the way the same payment found by its id ends.                                     | agreed |
+| Difference                                                                    | Why                                                                                        | Leans  | Status |
+| ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ | ------ | ------ |
+| a row holding the preimage that opens its hash is claimed, whatever its state | The preimage is the proof of payment. Only a hand edit leaves such a row in another state. | bolder | agreed |
+| a payment the node returned, found by its hash, ends as refused               | It ends the way the same payment found by its id ends.                                     | bolder | agreed |
 
 ## Onchain send
 
@@ -42,41 +53,41 @@ test's own.
 
 The model says in one place what today takes two.
 
-| Difference                                                                                          | Status |
-| --------------------------------------------------------------------------------------------------- | ------ |
-| a funding sent again after the gates closed is parked: the orchestrator does that after the planner | open   |
-| claiming without a preimage fails, as the orchestrator fails it                                     | open   |
-| a confirmed refund that anyone may send is recorded at once, not a pass later                       | open   |
-| an unconfirmed refund that anyone may send, before ours is due: waits as today does one pass later  | open   |
+| Difference                                                                                          | Leans | Status |
+| --------------------------------------------------------------------------------------------------- | ----- | ------ |
+| a funding sent again after the gates closed is parked: the orchestrator does that after the planner | same  | open   |
+| claiming without a preimage fails, as the orchestrator fails it                                     | same  | open   |
+| a confirmed refund that anyone may send is recorded at once, not a pass later                       | same  | open   |
+| an unconfirmed refund that anyone may send, before ours is due: waits as today does one pass later  | same  | open   |
 
 ### A rule checked at the quote is checked again before funding
 
-| Difference                                                                                        | Status |
-| ------------------------------------------------------------------------------------------------- | ------ |
-| the client could refund alone before the quoted refund: refused as a Lightning send is            | open   |
-| the client refund opens under 4h after ours: the order of the timelocks is checked at funding too | open   |
-| the batch of the lockup expires too soon: weighed at funding too, not only at adoption            | open   |
-| the lockup is no longer the outputs adopted: nothing is funded against it                         | open   |
+| Difference                                                                                        | Leans | Status |
+| ------------------------------------------------------------------------------------------------- | ----- | ------ |
+| the client could refund alone before the quoted refund: refused as a Lightning send is            | safer | open   |
+| the client refund opens under 4h after ours: the order of the timelocks is checked at funding too | safer | open   |
+| the batch of the lockup expires too soon: weighed at funding too, not only at adoption            | safer | open   |
+| the lockup is no longer the outputs adopted: nothing is funded against it                         | safer | open   |
 
 ### Rows only a hand edit produces
 
-| Difference                                         | Status |
-| -------------------------------------------------- | ------ |
-| a refund not open yet is not sent: it is not final | open   |
-| a late claim found while refunding is warned too   | open   |
+| Difference                                         | Leans | Status |
+| -------------------------------------------------- | ----- | ------ |
+| a refund not open yet is not sent: it is not final | safer | open   |
+| a late claim found while refunding is warned too   | same  | open   |
 
 ### Where the approval is asked
 
 `look` asks for the approval before every fill, a resend included.
 
-| Difference                                                            | Status |
-| --------------------------------------------------------------------- | ------ |
-| a held swap is not sent again either                                  | open   |
-| short lockup on a held swap: refused without waiting for the approval | open   |
+| Difference                                                            | Leans | Status |
+| --------------------------------------------------------------------- | ----- | ------ |
+| a held swap is not sent again either                                  | safer | open   |
+| short lockup on a held swap: refused without waiting for the approval | safer | open   |
 
 ### The words differ, the decision does not
 
-| Difference                                                              | Status |
-| ----------------------------------------------------------------------- | ------ |
-| both windows closed: named by the HTLC, whose refusal is recorded first | open   |
-| short lockup with the refund window closed: named by the lockup         | open   |
+| Difference                                                              | Leans | Status |
+| ----------------------------------------------------------------------- | ----- | ------ |
+| both windows closed: named by the HTLC, whose refusal is recorded first | same  | open   |
+| short lockup with the refund window closed: named by the lockup         | same  | open   |
