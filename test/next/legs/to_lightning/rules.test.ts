@@ -17,8 +17,8 @@ import {
   blocksThePaymentMayTake,
   routingFeeCapSats,
   tooSoonToBelieveNoRecord,
-  type HtlcBlocks,
 } from '@arkade-os/solver-next/legs/to_lightning/rules.js'
+import type { HtlcBlocks } from '@arkade-os/solver-next/ports/lightning.js'
 import { t } from '../../domain/support.js'
 
 const MINUTE = 60

@@ -8,12 +8,11 @@ import { ToLightning } from '@arkade-os/solver-next/legs/to_lightning/leg.js'
 import { SEND_WINDOWS } from '@arkade-os/solver-next/legs/routes.js'
 import { sendStep } from '@arkade-os/solver-next/infrastructure/db/send_swap_step.js'
 import { decide } from '@arkade-os/solver-next/application/decide.js'
-import type { HtlcBlocks } from '@arkade-os/solver-next/legs/to_lightning/rules.js'
 import { swapFromSendRow, type SendSwapRecord } from '@arkade-os/solver-next/infrastructure/db/send_swap_row.js'
 import type { ClientLockupContract, ClientLockupOutput } from '@arkade-os/solver-next/ports/arkade.js'
 import { forgeInvoiceWithPreimage } from '@arkade-os/solver-rails-fake/ln/fake/bolt11.js'
 import { hex } from '@scure/base'
-import type { PayInvoiceParams } from '@arkade-os/solver-next/ports/lightning.js'
+import type { HtlcBlocks, PayInvoiceParams } from '@arkade-os/solver-next/ports/lightning.js'
 import { t } from '../domain/support.js'
 
 const MINUTE = 60

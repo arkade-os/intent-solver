@@ -4,7 +4,7 @@ import type { Seconds, UnixSeconds } from '../../domain/shared/time.js'
 import { Preimage } from '../../domain/swap/hashlock.js'
 import { FactKind, LegState, Reference, ObservedState, type Observation } from '../../domain/swap/leg.js'
 import { SECONDS_PER_BLOCK, SHORTEST_INVOICE_LIFE_LEFT } from '../shared/timing.js'
-import { blocksThePaymentMayTake, routingFeeCapSats, tooSoonToBelieveNoRecord, type HtlcBlocks } from './rules.js'
+import { blocksThePaymentMayTake, routingFeeCapSats, tooSoonToBelieveNoRecord } from './rules.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import {
   HoldStatus,

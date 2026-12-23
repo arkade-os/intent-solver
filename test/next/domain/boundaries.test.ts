@@ -65,7 +65,6 @@ const KNOWN = [
   'infrastructure/db/onchain_send_step.ts imports application',
   'infrastructure/db/receive_swap_step.ts imports application',
   'infrastructure/db/send_swap_step.ts imports application',
-  'ports/lightning.ts imports legs',
 ]
 
 describe('layer boundaries', () => {
