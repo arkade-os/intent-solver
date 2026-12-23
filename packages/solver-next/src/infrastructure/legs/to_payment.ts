@@ -1,5 +1,5 @@
 import type { Timestamp } from '../../domain/shared/time.js'
-import { LegState, ObservedState, type Observation } from '../../domain/swap/leg.js'
+import { LegState, Observation } from '../../domain/swap/leg.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import { FillPhase, type Inventory, type Offers } from '../../ports/arkade.js'
 import type { LegReader } from '../../ports/leg.js'
@@ -20,18 +20,18 @@ export class ToPayment implements LegReader {
         const held = (await this.inventory.available()).get(payoutAssetId) ?? 0n
         if (held < payoutAmount) {
           const figures = { held: held.toString(), needed: payoutAmount.toString() }
-          return { state: ObservedState.Unusable, reason: PayoutUnusable.InsufficientInventory, figures }
+          return Observation.unusable(PayoutUnusable.InsufficientInventory, { figures })
         }
         // The payout is final in the transaction that claims the deposit, so it needs no time after now.
-        return { state: ObservedState.Pending, refundOpensAt: now }
+        return Observation.pending({ refundOpensAt: now })
       }
       case LegState.Locking: {
         // Once submitting, only the chain could say whether the fill landed, and it is not asked.
         const isUnsent = fillPhase === FillPhase.Selecting
-        return isUnsent ? { state: ObservedState.Pending, wasNotSent: true } : { state: ObservedState.Unknown }
+        return isUnsent ? Observation.pendingNotSent() : Observation.unknown()
       }
       default:
-        return { state: ObservedState.Unknown }
+        return Observation.unknown()
     }
   }
 }

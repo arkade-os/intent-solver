@@ -104,6 +104,8 @@ interface Held<S> {
   readonly warning?: Warning
 }
 
+type HeldDetails = Pick<Held<never>, 'units' | 'refundOpensAt' | 'reference' | 'warning'>
+
 /**
  * What a rail says about a leg. `locked`: it cannot be undone before `refundOpensAt`. `claimed` and `refunded` only
  * once final. `unknown` whenever the rail cannot say for sure. `unusable`: the leg cannot be used as agreed, in
@@ -129,6 +131,30 @@ export type Observation =
       readonly warning?: Warning
     }
   | { readonly state: typeof ObservedState.Refunded; readonly reference?: Reference }
+
+type Seen<S extends keyof typeof ObservedState> = Extract<Observation, { readonly state: (typeof ObservedState)[S] }>
+
+export const Observation = {
+  unknown: (): Seen<'Unknown'> => ({ state: ObservedState.Unknown }),
+  unusable: (
+    reason: string,
+    details: { readonly figures?: Figures; readonly units?: bigint } = {},
+  ): Seen<'Unusable'> => ({ state: ObservedState.Unusable, reason, ...details }),
+  unusableNotSent: (reason: string): Seen<'Unusable'> => ({ state: ObservedState.Unusable, reason, wasNotSent: true }),
+  pending: (
+    terms: { readonly refundOpensAt?: Timestamp; readonly unilateralRefundAfter?: Duration } = {},
+  ): Seen<'Pending'> => ({ state: ObservedState.Pending, ...terms }),
+  pendingNotSent: (): Seen<'Pending'> => ({ state: ObservedState.Pending, wasNotSent: true }),
+  pendingResendable: (pending: Seen<'Pending'>): Seen<'Pending'> => ({ ...pending, canResend: true }),
+  locked: (held: HeldDetails = {}): Seen<'Locked'> => ({ state: ObservedState.Locked, ...held }),
+  refundable: (held: HeldDetails = {}): Seen<'Refundable'> => ({ state: ObservedState.Refundable, ...held }),
+  claimed: (details: Omit<Seen<'Claimed'>, 'state'> = {}): Seen<'Claimed'> => ({
+    state: ObservedState.Claimed,
+    ...details,
+  }),
+  refunded: (reference?: Reference): Seen<'Refunded'> =>
+    reference === undefined ? { state: ObservedState.Refunded } : { state: ObservedState.Refunded, reference },
+}
 
 export interface LegTerms {
   readonly rail: Rail

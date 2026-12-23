@@ -1,14 +1,7 @@
 import { hex } from '@scure/base'
 import { Duration, Timestamp } from '../../domain/shared/time.js'
 import { Preimage } from '../../domain/swap/hashlock.js'
-import {
-  LegState,
-  Reference,
-  ObservedState,
-  type Figures,
-  type Observation,
-  type Warning,
-} from '../../domain/swap/leg.js'
+import { LegState, Reference, ObservedState, Observation, type Figures, type Warning } from '../../domain/swap/leg.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import { TxOutcome, type HtlcSpend, type PayoutChain, type PayoutHtlc, type PayoutHtlcs } from '../../ports/onchain.js'
 import type { LegReader } from '../../ports/leg.js'
@@ -35,11 +28,7 @@ export const HtlcWarning = {
   ClaimRace: 'claim_races_the_deadline',
 } as const
 
-const unusable = (reason: string, figures: Figures = {}): Observation => ({
-  state: ObservedState.Unusable,
-  reason,
-  figures,
-})
+const unusable = (reason: string, figures: Figures = {}): Observation => Observation.unusable(reason, { figures })
 
 const fundingReference = (funding: NonNullable<PayoutHtlc['funding']>): Reference =>
   Reference.of(funding.vout === null ? funding.txid : `${funding.txid}:${funding.vout}`)
@@ -82,7 +71,7 @@ export class ToOnchain implements LegReader {
       case LegState.Refunding:
         return this.observeFunded(swap, htlc, now)
       default:
-        return { state: ObservedState.Unknown }
+        return Observation.unknown()
     }
   }
 
@@ -103,35 +92,35 @@ export class ToOnchain implements LegReader {
         depositRefundOpensAt,
       })
     }
-    return { state: ObservedState.Pending, refundOpensAt: contract.quotedRefundOpensAt() }
+    return Observation.pending({ refundOpensAt: contract.quotedRefundOpensAt() })
   }
 
   private async observeFunding(htlc: PayoutHtlc, now: Timestamp): Promise<Observation> {
-    if (htlc.funding !== null) return { state: ObservedState.Locked, reference: fundingReference(htlc.funding) }
+    if (htlc.funding !== null) return Observation.locked({ reference: fundingReference(htlc.funding) })
     if (!htlc.isFundingSigned) {
       // The address is public, so anyone can pay to it.
       const isPayout = (output: { valueSats: number }): boolean => output.valueSats === htlc.payoutSats
       const ours = (await this.chain.outputsAt(htlc)).find(isPayout)
-      if (ours) return { state: ObservedState.Locked, reference: fundingReference(ours) }
+      if (ours) return Observation.locked({ reference: fundingReference(ours) })
     }
     const again = this.observeUnfunded(htlc, now)
-    return again.state === ObservedState.Pending ? { ...again, canResend: true } : again
+    return again.state === ObservedState.Pending ? Observation.pendingResendable(again) : again
   }
 
   private async observeFunded(swap: Swap, htlc: PayoutHtlc, now: Timestamp): Promise<Observation> {
     if (htlc.funding === null || htlc.funding.vout === null) return unusable(HtlcUnusable.NoFundingOutpoint)
     if (swap.to.state === LegState.Refunding && htlc.isRefundSent) {
       const { outcome, txid } = await this.chain.refundOutcome(htlc)
-      if (outcome === TxOutcome.Confirmed) return { state: ObservedState.Refunded, ...referenceTo(txid) }
+      if (outcome === TxOutcome.Confirmed) return Observation.refunded(txid === null ? undefined : Reference.of(txid))
       // Until the refund confirms the client can still claim, so it is not refunded yet. In the mempool it counts as refundable.
-      if (outcome === TxOutcome.Mempool) return { state: ObservedState.Refundable }
+      if (outcome === TxOutcome.Mempool) return Observation.refundable()
     }
     const spend = await this.chain.spendOf(htlc)
     if (spend === null) return this.observeUnclaimed(swap, htlc, now)
     const preimage = revealedPreimage(swap, spend)
-    if (preimage !== null) return { state: ObservedState.Claimed, preimage, ...warned(claimRaceWarning(htlc, now)) }
+    if (preimage !== null) return Observation.claimed({ preimage, ...warned(claimRaceWarning(htlc, now)) })
     const { refundToUs, refundedOffchain } = spend
-    if (refundToUs?.confirmed) return { state: ObservedState.Refunded, reference: Reference.of(refundToUs.txid) }
+    if (refundToUs?.confirmed) return Observation.refunded(Reference.of(refundToUs.txid))
     // Unconfirmed, a refund anyone may send can still be replaced by a claim: nothing is settled by it.
     if (refundToUs) return this.observeUnclaimed(swap, htlc, now)
     return refundedOffchain
@@ -144,22 +133,18 @@ export class ToOnchain implements LegReader {
     const { contract } = times
     const knownOpensAt = contract.refundOpensAt(times.fundingConfirmedAt)
     if (knownOpensAt !== null && now.isAtOrAfter(knownOpensAt)) {
-      return { state: ObservedState.Refundable, refundOpensAt: knownOpensAt }
+      return Observation.refundable({ refundOpensAt: knownOpensAt })
     }
-    const state = ObservedState.Locked
     const stuckWarning = stuckFundingWarning(htlc, times, now)
     if (knownOpensAt !== null && (contract.terms.kind === RefundKind.Delayed || stuckWarning === null))
-      return { state, refundOpensAt: knownOpensAt }
+      return Observation.locked({ refundOpensAt: knownOpensAt })
 
     const isConfirmed = (await this.chain.fundingOutcome(htlc)) === TxOutcome.Confirmed
     const opensAt = knownOpensAt ?? (isConfirmed ? contract.refundOpensAt(now) : null)
     const opens = opensAt === null ? {} : { refundOpensAt: opensAt }
-    return { state, ...opens, ...warned(isConfirmed ? null : stuckWarning) }
+    return Observation.locked({ ...opens, ...warned(isConfirmed ? null : stuckWarning) })
   }
 }
-
-const referenceTo = (txid: string | null): { reference?: Reference } =>
-  txid === null ? {} : { reference: Reference.of(txid) }
 
 const warned = (warning: Warning | null): { warning?: Warning } => (warning === null ? {} : { warning })
 

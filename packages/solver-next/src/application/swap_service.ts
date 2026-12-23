@@ -1,5 +1,5 @@
 import type { Timestamp } from '../domain/shared/time.js'
-import { ObservedState, type Observation } from '../domain/swap/leg.js'
+import { Observation } from '../domain/swap/leg.js'
 import {
   StepKind,
   FillRefusal,
@@ -19,7 +19,7 @@ export interface Decision {
   readonly observed: Observations
 }
 
-const UNREAD: Observation = { state: ObservedState.Unknown }
+const UNREAD = Observation.unknown()
 const UNOBSERVED: Observations = { from: UNREAD, to: UNREAD }
 
 const NO_GATES: FillGates = { isApproved: async () => true, takeDeposit: async () => true }

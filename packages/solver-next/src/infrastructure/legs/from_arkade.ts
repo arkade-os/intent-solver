@@ -1,7 +1,7 @@
 import { RuleViolated } from '../../domain/shared/error.js'
 import { Duration, Timestamp } from '../../domain/shared/time.js'
 import type { ValueOf } from '../../domain/shared/brand.js'
-import { LegState, ObservedState, type Observation } from '../../domain/swap/leg.js'
+import { LegState, Observation } from '../../domain/swap/leg.js'
 import {
   LockupStepKind,
   canClientRefundUnilaterally,
@@ -76,25 +76,23 @@ export class FromArkade implements LegReader {
 
   /** Once the payment is claimed this leg is not read here yet. */
   async observe(swap: Swap, now: Timestamp): Promise<Observation> {
-    if (swap.to.state !== LegState.Pending && swap.to.state !== LegState.Locking)
-      return { state: ObservedState.Unknown }
+    if (swap.to.state !== LegState.Pending && swap.to.state !== LegState.Locking) return Observation.unknown()
     const contract = await this.contracts.contract(swap.id)
     if (swap.from.state === LegState.Pending) return this.observeFunding(swap, contract, now)
 
-    const unusable = (reason: string): Observation => ({ state: ObservedState.Unusable, reason })
-    if (!this.arkade.isClaimKeyCurrent(contract)) return unusable(LockupUnusable.KeyRotated)
+    if (!this.arkade.isClaimKeyCurrent(contract)) return Observation.unusable(LockupUnusable.KeyRotated)
     const refundOpensAt = Timestamp.ofUnixSeconds(await this.arkade.refundOpensAt(contract))
     const quotedRefund = Timestamp.ofUnixSeconds(contract.quotedRefundOpensAt ?? refundOpensAt.toUnixSeconds())
     const aloneAfter = Duration.seconds(this.arkade.unilateralRefundDelay(contract))
     if (canClientRefundUnilaterally(aloneAfter, quotedRefund, Timestamp.ofUnixSeconds(contract.quotedAt))) {
-      return unusable(LockupUnusable.UnilateralRefundTooEarly)
+      return Observation.unusable(LockupUnusable.UnilateralRefundTooEarly)
     }
     const locked = contract.lockedSats ?? 0
-    if (!(locked >= contract.amountSats)) return unusable('refused to pay: lockup_insufficient')
+    if (!(locked >= contract.amountSats)) return Observation.unusable('refused to pay: lockup_insufficient')
     const outputs = await this.coverOutputs(contract)
     const covered = this.settings.cover === Cover.PlainOutputs ? Math.min(locked, total(outputs)) : locked
     const oursUntil = this.coverDeadline(contract, outputs, refundOpensAt, now)
-    return { state: ObservedState.Locked, units: BigInt(covered), refundOpensAt: oursUntil }
+    return Observation.locked({ units: BigInt(covered), refundOpensAt: oursUntil })
   }
 
   private async observeFunding(swap: Swap, contract: ClientLockupContract, now: Timestamp): Promise<Observation> {
@@ -113,11 +111,11 @@ export class FromArkade implements LegReader {
     const step = quoted.step(lockup, now)
     if (step.kind === LockupStepKind.Adopt) {
       const refusal = await this.batchExpiryRefusal(swap, contract, lockup)
-      return refusal ?? { state: ObservedState.Locked, units: BigInt(contract.amountSats) }
+      return refusal ?? Observation.locked({ units: BigInt(contract.amountSats) })
     }
-    if (step.kind === LockupStepKind.Wait) return { state: ObservedState.Pending }
+    if (step.kind === LockupStepKind.Wait) return Observation.pending()
     const units = step.heldSats === null ? undefined : BigInt(step.heldSats)
-    return { state: ObservedState.Unusable, reason: step.reason, units }
+    return Observation.unusable(step.reason, { units })
   }
 
   private async batchExpiryRefusal(
@@ -132,12 +130,10 @@ export class FromArkade implements LegReader {
       expiresAt !== undefined && expiresAt < until ? [expiresAt] : [],
     )
     if (early.length === 0) return null
-    return {
-      state: ObservedState.Unusable,
-      reason: LockupUnusable.ExpiresTooSoon,
+    return Observation.unusable(LockupUnusable.ExpiresTooSoon, {
       figures: { expiresAt: Math.min(...early), neededUntil: until },
       units: BigInt(lockup.heldSats),
-    }
+    })
   }
 
   async read(swap: Swap): Promise<ClientLockup> {

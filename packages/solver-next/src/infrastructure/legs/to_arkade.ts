@@ -3,7 +3,7 @@ import type { ValueOf } from '../../domain/shared/brand.js'
 import { RuleViolated } from '../../domain/shared/error.js'
 import { Duration, Timestamp } from '../../domain/shared/time.js'
 import { Preimage } from '../../domain/swap/hashlock.js'
-import { FactKind, LegState, Reference, ObservedState, type Observation } from '../../domain/swap/leg.js'
+import { FactKind, LegState, Reference, Observation } from '../../domain/swap/leg.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import type {
   ArkadeLockups,
@@ -78,35 +78,32 @@ export class ToArkade implements ToLeg {
     const isFillRecorded = to.state !== LegState.Pending && to.state !== LegState.Locking
     if (isFillRecorded && !this.hasRecordedOutpoint(swap)) {
       const state = to.state === LegState.Refunding ? 'refunding' : 'funded'
-      return { state: ObservedState.Unusable, reason: `${state} state with no funded outpoint recorded` }
+      return Observation.unusable(`${state} state with no funded outpoint recorded`)
     }
     const lockup = await this.read(swap)
     if (lockup.outpoint === null) {
       const { refundOpensAt, unilateralRefundDelay } = await this.refundTimes(swap)
       const unilateralRefundAfter = this.settings.isUnilateralRefundIgnored ? undefined : unilateralRefundDelay
-      return { state: ObservedState.Pending, refundOpensAt, unilateralRefundAfter }
+      return Observation.pending({ refundOpensAt, unilateralRefundAfter })
     }
     // A fill found before it was recorded is taken on first. What became of it is read on the next pass.
-    if (!isFillRecorded) return { state: ObservedState.Locked, reference: lockup.outpoint }
-    if (lockup.preimage !== null) return { state: ObservedState.Claimed, preimage: lockup.preimage }
+    if (!isFillRecorded) return Observation.locked({ reference: lockup.outpoint })
+    if (lockup.preimage !== null) return Observation.claimed({ preimage: lockup.preimage })
     const isRefunding = to.state === LegState.Refunding
     const canRefund = lockup.status === LockupStatus.Funded || lockup.status === LockupStatus.Unrolled
     if (!isRefunding || canRefund) {
       const { isRefundOpen, refundOpensAt } = await this.refundTimes(swap)
       // A refund begun is carried on: the server already let it start.
       const isOpen = isRefundOpen || isRefunding
-      return { state: isOpen ? ObservedState.Refundable : ObservedState.Locked, refundOpensAt }
+      return isOpen ? Observation.refundable({ refundOpensAt }) : Observation.locked({ refundOpensAt })
     }
-    if (lockup.status === LockupStatus.Refunded) return { state: ObservedState.Refunded, reference: lockup.refundTx! }
+    if (lockup.status === LockupStatus.Refunded) return Observation.refunded(lockup.refundTx!)
     // Giving up stops the read that could still recover the swap, so it waits while the hold can still be settled.
     const isHoldOpen = from.refundOpensAt !== null && now.isBefore(from.refundOpensAt)
     const isWithinGrace = now.isBefore(to.since.plus(CLAIM_LOOKUP_GRACE))
     return isWithinGrace || isHoldOpen
-      ? { state: ObservedState.Unknown }
-      : {
-          state: ObservedState.Unusable,
-          reason: 'funded output gone during refunding with no matching claim found; needs review',
-        }
+      ? Observation.unknown()
+      : Observation.unusable('funded output gone during refunding with no matching claim found; needs review')
   }
 
   private async refundTimes(swap: Swap): Promise<RefundTimes> {
