@@ -10,7 +10,9 @@ export type Preimage = Brand<string, 'Preimage'>
 const HEX_32_BYTES = /^[0-9a-f]{64}$/
 
 const hex32 = <B extends string>(name: string, value: string): B => {
-  if (!HEX_32_BYTES.test(value)) throw new InvalidValue(`${name} must be 32 bytes of lowercase hex`)
+  if (!HEX_32_BYTES.test(value)) {
+    throw new InvalidValue(`${name} must be 32 bytes of lowercase hex`)
+  }
   return value as B
 }
 

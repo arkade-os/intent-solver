@@ -46,13 +46,4 @@ export default tseslint.config(
     files: LEGACY_TABLE_ADAPTERS,
     rules: { 'max-lines-per-function': 'off', complexity: 'off', 'no-nested-ternary': 'off' },
   },
-  {
-    // Being edited in a separate change; drop this block once that lands.
-    files: [
-      'packages/solver-next/src/domain/shared/amount.ts',
-      'packages/solver-next/src/domain/shared/bps.ts',
-      'packages/solver-next/src/domain/swap/hashlock.ts',
-    ],
-    rules: { curly: 'off' },
-  },
 )
