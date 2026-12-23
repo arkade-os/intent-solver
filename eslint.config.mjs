@@ -3,8 +3,6 @@ import tseslint from 'typescript-eslint'
 const NEXT_SOURCES = ['packages/solver-next/src/**/*.ts']
 const NEXT_TESTS = ['test/next/**/*.ts']
 const LEGACY_TABLE_ADAPTERS = ['packages/solver-next/src/infrastructure/db/**/*.ts']
-// Functions still over the limits. Split one, then delete its file from this list.
-const STILL_TOO_DENSE = ['packages/solver-next/src/domain/swap/swap.ts']
 
 export default tseslint.config(
   {
@@ -56,9 +54,5 @@ export default tseslint.config(
       'packages/solver-next/src/domain/swap/hashlock.ts',
     ],
     rules: { curly: 'off' },
-  },
-  {
-    files: STILL_TOO_DENSE,
-    rules: { 'max-lines-per-function': 'off', complexity: 'off' },
   },
 )
