@@ -42,11 +42,17 @@ export interface ReceiveStep {
 
 /** One pass in the words of the `receive_swap` planner: what the pass recorded, or else the step it chose. */
 export const receiveStep = (before: Swap, { swap, step }: Decision): ReceiveStep => {
-  if (swap.outcome !== before.outcome) return { kind: ReceiveStepKind.Fail, reason: swap.outcomeReason ?? undefined }
-  if (swap.from.state !== before.from.state) return { kind: ReceiveStepKind.Arm }
+  if (swap.outcome !== before.outcome) {
+    return { kind: ReceiveStepKind.Fail, reason: swap.outcomeReason ?? undefined }
+  }
+  if (swap.from.state !== before.from.state) {
+    return { kind: ReceiveStepKind.Arm }
+  }
   if (swap.to.state !== before.to.state) {
     const recorded = RECORDED_AS[swap.to.state]
-    if (recorded === undefined) throw new Error(`no word for a to leg recorded as ${swap.to.state}`)
+    if (recorded === undefined) {
+      throw new Error(`no word for a to leg recorded as ${swap.to.state}`)
+    }
     return { kind: recorded }
   }
   switch (step.kind) {
@@ -57,8 +63,9 @@ export const receiveStep = (before: Swap, { swap, step }: Decision): ReceiveStep
         ? { kind: ReceiveStepKind.Fail, reason: 'invoice expired before it was ever armed' }
         : { kind: ReceiveStepKind.Fail, reason: `refused to fund: ${REFUSED_TO_FUND[step.reason as FillRefusal]}` }
     case StepKind.Halt:
-      if (step.reason === HaltReason.ClaimedWithoutPreimage)
+      if (step.reason === HaltReason.ClaimedWithoutPreimage) {
         return { kind: ReceiveStepKind.Fail, reason: 'claimed state with no preimage' }
+      }
       return {
         kind: ReceiveStepKind.Stuck,
         reason:

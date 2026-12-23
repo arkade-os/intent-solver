@@ -93,8 +93,12 @@ const lastProvenState = (row: OnchainSendSwapRecord): Lived => {
   if (row.onchainRefundTxid !== null || row.onchainRefundPriorTxids.length > 0) {
     return OnchainSendRowState.RefundingOnchain
   }
-  if (row.fundingTxid !== null) return OnchainSendRowState.AwaitingClaim
-  if (row.fundingTx !== null || row.fundStartedAt !== null) return OnchainSendRowState.FundingOnchain
+  if (row.fundingTxid !== null) {
+    return OnchainSendRowState.AwaitingClaim
+  }
+  if (row.fundingTx !== null || row.fundStartedAt !== null) {
+    return OnchainSendRowState.FundingOnchain
+  }
   return row.onchainLockupTxid !== null ? OnchainSendRowState.Funded : OnchainSendRowState.Quoted
 }
 
@@ -115,7 +119,9 @@ const time = (seconds: number | null): Timestamp | null => (seconds === null ? n
 // A row can hold any text: an operator may have typed it.
 const validPreimage = (hashlock: Hashlock, text: string | null): Preimage | null => {
   const hex = text?.toLowerCase() ?? ''
-  if (!/^[0-9a-f]{64}$/.test(hex)) return null
+  if (!/^[0-9a-f]{64}$/.test(hex)) {
+    return null
+  }
   const preimage = Preimage.of(hex)
   return Preimage.opens(preimage, hashlock) ? preimage : null
 }

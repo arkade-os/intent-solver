@@ -54,9 +54,13 @@ const referenceOf = (outpoint: Outpoint): Reference => Reference.of(`${outpoint.
 const OUTPOINT = /^([^:]+):(0|[1-9]\d*)$/
 
 const outpointOf = (reference: string | null): Outpoint | null => {
-  if (reference === null || !reference.includes(':')) return null
+  if (reference === null || !reference.includes(':')) {
+    return null
+  }
   const [, txid, vout] = OUTPOINT.exec(reference) ?? []
-  if (txid === undefined) throw new RuleViolated(`not an outpoint: ${reference}`)
+  if (txid === undefined) {
+    throw new RuleViolated(`not an outpoint: ${reference}`)
+  }
   return { txid, vout: Number(vout) }
 }
 
@@ -87,8 +91,12 @@ export class ToArkade implements ToLeg {
       return Observation.pending({ refundOpensAt, unilateralRefundAfter })
     }
     // A fill found before it was recorded is taken on first. What became of it is read on the next pass.
-    if (!isFillRecorded) return Observation.locked({ reference: lockup.outpoint })
-    if (lockup.preimage !== null) return Observation.claimed({ preimage: lockup.preimage })
+    if (!isFillRecorded) {
+      return Observation.locked({ reference: lockup.outpoint })
+    }
+    if (lockup.preimage !== null) {
+      return Observation.claimed({ preimage: lockup.preimage })
+    }
     const isRefunding = to.state === LegState.Refunding
     const canRefund = lockup.status === LockupStatus.Funded || lockup.status === LockupStatus.Unrolled
     if (!isRefunding || canRefund) {
@@ -97,7 +105,9 @@ export class ToArkade implements ToLeg {
       const isOpen = isRefundOpen || isRefunding
       return isOpen ? Observation.refundable({ refundOpensAt }) : Observation.locked({ refundOpensAt })
     }
-    if (lockup.status === LockupStatus.Refunded) return Observation.refunded(lockup.refundTx!)
+    if (lockup.status === LockupStatus.Refunded) {
+      return Observation.refunded(lockup.refundTx!)
+    }
     // Giving up stops the read that could still recover the swap, so it waits while the hold can still be settled.
     const isHoldOpen = from.refundOpensAt !== null && now.isBefore(from.refundOpensAt)
     const isWithinGrace = now.isBefore(to.since.plus(CLAIM_LOOKUP_GRACE))
@@ -128,31 +138,45 @@ export class ToArkade implements ToLeg {
       spendable = await arkade.spendable(contract)
       const assumeRefundOpen = (): boolean => true
       const isRefundOpen = await arkade.isRefundOpen(contract).catch(assumeRefundOpen)
-      if (spendable.some(same(recorded)) && !isRefundOpen) return lockupAt(LockupStatus.Funded, recorded)
+      if (spendable.some(same(recorded)) && !isRefundOpen) {
+        return lockupAt(LockupStatus.Funded, recorded)
+      }
     }
 
     const history = await arkade.history(contract)
     const ours =
       recorded ?? history.find((output) => output.txid === fundTxid) ?? adoptFunding(history, contract.payoutSats)
-    if (ours === null) return { status: LockupStatus.NotFunded, outpoint: null, preimage: null, refundTx: null }
+    if (ours === null) {
+      return { status: LockupStatus.NotFunded, outpoint: null, preimage: null, refundTx: null }
+    }
     const seen = history.find(same(ours)) ?? null
-    if (recorded === null && seen?.spent === false) return lockupAt(LockupStatus.Funded, ours)
+    if (recorded === null && seen?.spent === false) {
+      return lockupAt(LockupStatus.Funded, ours)
+    }
 
     // A fill sent twice has siblings, and a claim of any of them reveals the preimage.
     const isHistoryLagging = seen === null
     const claimable = isHistoryLagging ? [...history, ours] : history
     const preimage = this.verifiedPreimage(swap, await arkade.claimPreimage(contract, claimable))
-    if (preimage !== null) return lockupAt(LockupStatus.Claimed, ours, { preimage })
+    if (preimage !== null) {
+      return lockupAt(LockupStatus.Claimed, ours, { preimage })
+    }
 
     // Before the spendable read, which shows an unrolled lockup as empty.
     const isUnrolled = history.some((output) => same(ours)(output) && output.unrolled === true)
-    if (isUnrolled && arkade.canRefundUnrolled) return lockupAt(LockupStatus.Unrolled, ours)
+    if (isUnrolled && arkade.canRefundUnrolled) {
+      return lockupAt(LockupStatus.Unrolled, ours)
+    }
     // The history is final about a spent output. About an unspent one only the spendable read is:
     // an output in an expired batch is neither spent nor spendable.
     if (seen?.spent !== true) {
       const spendableNow = spendable ?? (await arkade.spendable(contract))
-      if (spendableNow.some(same(ours))) return lockupAt(LockupStatus.Funded, ours)
-      if (seen !== null) return lockupAt(LockupStatus.Gone, ours)
+      if (spendableNow.some(same(ours))) {
+        return lockupAt(LockupStatus.Funded, ours)
+      }
+      if (seen !== null) {
+        return lockupAt(LockupStatus.Gone, ours)
+      }
     }
 
     // A refund id on record is no proof: a refund made by hand may have swept only dust while the client's claim
@@ -172,11 +196,15 @@ export class ToArkade implements ToLeg {
   // Call it only after `read` answered `funded` for a leg already `refunding`: that read looked for a claim.
   async refund(swap: Swap): Promise<Reference | null> {
     const ours = this.recordedOutpoint(swap)
-    if (ours === null) throw new RuleViolated(`swap ${swap.id}: no funded outpoint recorded to refund`)
+    if (ours === null) {
+      throw new RuleViolated(`swap ${swap.id}: no funded outpoint recorded to refund`)
+    }
     const contract = await this.contracts.contract(swap.id)
     // A refund of dust alone would return a transaction id that nothing could tell from a refund of the fill.
     const outputs = await this.arkade.spendable(contract)
-    if (!outputs.some(same(ours))) return null
+    if (!outputs.some(same(ours))) {
+      return null
+    }
     return Reference.of(await this.arkade.refund(contract, outputs))
   }
 
@@ -194,9 +222,13 @@ export class ToArkade implements ToLeg {
   }
 
   private verifiedPreimage(swap: Swap, revealed: Uint8Array | null): Preimage | null {
-    if (revealed === null) return null
+    if (revealed === null) {
+      return null
+    }
     const opens = revealed.length === 32 && Preimage.opens(Preimage.of(hex.encode(revealed)), swap.hashlock)
-    if (!opens) throw new RuleViolated(`swap ${swap.id}: a claim revealed a preimage that does not open the hashlock`)
+    if (!opens) {
+      throw new RuleViolated(`swap ${swap.id}: a claim revealed a preimage that does not open the hashlock`)
+    }
     return Preimage.of(hex.encode(revealed))
   }
 }

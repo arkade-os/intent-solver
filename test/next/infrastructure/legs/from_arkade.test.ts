@@ -285,10 +285,11 @@ describe('the pay deadline against production', () => {
         t(NOW),
       )
       const ours = deadline.toUnixSeconds()
-      if (ours !== expected)
+      if (ours !== expected) {
         throw new Error(
           `lockup ${i}: ours ${ours}, today ${expected}: ${JSON.stringify({ row, outputs, batchReady, network })}`,
         )
+      }
       reached.add(ours === NOW ? 'now' : ours === REFUND_OPENS_AT ? 'refund' : 'batch')
     }
     expect([...reached].sort()).toEqual(['batch', 'now', 'refund'])

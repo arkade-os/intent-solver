@@ -320,23 +320,44 @@ describe('any sequence of steps', () => {
         } catch (error) {
           expect(error).toBeInstanceOf(DomainError)
         }
-        if (move.name === 'record') expect(after, 'what a rail shows must never throw').not.toBeNull()
-        if (move.name === 'rearm') expect(before.canRearm).toBe(after !== null)
-        if (move.name === 'abortFill' && after !== null) expect(before.canAbortFill).toBe(true)
+        if (move.name === 'record') {
+          expect(after, 'what a rail shows must never throw').not.toBeNull()
+        }
+        if (move.name === 'rearm') {
+          expect(before.canRearm).toBe(after !== null)
+        }
+        if (move.name === 'abortFill' && after !== null) {
+          expect(before.canAbortFill).toBe(true)
+        }
         expect(before.snapshot).toEqual(snapshot)
-        if (after === null) continue
+        if (after === null) {
+          continue
+        }
         swap = after
         reached.add(swap.state)
 
         const legs = SwapState.derive(swap.from.state, swap.to.state)
-        if (swap.outcome === null)
+        if (swap.outcome === null) {
           expect(legs, `live swap with legs ${swap.from.state}/${swap.to.state}`).not.toBeNull()
-        if (swap.preimage !== null) expect(Preimage.opens(swap.preimage, swap.hashlock!)).toBe(true)
-        if (before.preimage !== null) expect(swap.preimage).toBe(before.preimage)
-        if (swap.to.state === 'claimed' && swap.binding.kind === 'hashlock') expect(swap.preimage).not.toBeNull()
-        if (swap.from.state === 'claimed' && swap.outcome === null) expect(swap.to.state).toBe('claimed')
-        if (before.outcome === 'refused' || before.outcome === 'lost') expect(swap.outcome).toBe(before.outcome)
-        if (move.name === 'refuse' && after !== before) expect(['pending', 'refunded']).toContain(before.to.state)
+        }
+        if (swap.preimage !== null) {
+          expect(Preimage.opens(swap.preimage, swap.hashlock!)).toBe(true)
+        }
+        if (before.preimage !== null) {
+          expect(swap.preimage).toBe(before.preimage)
+        }
+        if (swap.to.state === 'claimed' && swap.binding.kind === 'hashlock') {
+          expect(swap.preimage).not.toBeNull()
+        }
+        if (swap.from.state === 'claimed' && swap.outcome === null) {
+          expect(swap.to.state).toBe('claimed')
+        }
+        if (before.outcome === 'refused' || before.outcome === 'lost') {
+          expect(swap.outcome).toBe(before.outcome)
+        }
+        if (move.name === 'refuse' && after !== before) {
+          expect(['pending', 'refunded']).toContain(before.to.state)
+        }
         expect(swap.version).toBe(before.version)
       }
     }

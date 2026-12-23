@@ -36,11 +36,15 @@ export class SwapService {
    * A pass that learned something new only records it; the step waits for the next one, which reads again.
    */
   async decide(swap: Swap, now: Timestamp): Promise<Decision> {
-    if (SwapState.isTerminal(swap.state)) return { swap, step: Step.wait(), observed: UNOBSERVED }
+    if (SwapState.isTerminal(swap.state)) {
+      return { swap, step: Step.wait(), observed: UNOBSERVED }
+    }
 
     const observed = await this.observe(swap, now)
     const recorded = swap.recordAll(observed, now)
-    if (recorded.hasMovedSince(swap)) return { swap: recorded, step: waitingOn(observed), observed }
+    if (recorded.hasMovedSince(swap)) {
+      return { swap: recorded, step: waitingOn(observed), observed }
+    }
 
     const step = recorded.nextStep(observed, now, this.windows)
     return { swap: recorded, step: await this.throughGates(recorded, step), observed }
@@ -53,9 +57,15 @@ export class SwapService {
   }
 
   private async throughGates(swap: Swap, step: Step): Promise<Step> {
-    if (step.kind !== StepKind.Fill) return step
-    if (!(await this.gates.isApproved(swap))) return Step.wait()
-    if (!(await this.gates.takeDeposit(swap))) return Step.refuse(FillRefusal.DepositTakenElsewhere)
+    if (step.kind !== StepKind.Fill) {
+      return step
+    }
+    if (!(await this.gates.isApproved(swap))) {
+      return Step.wait()
+    }
+    if (!(await this.gates.takeDeposit(swap))) {
+      return Step.refuse(FillRefusal.DepositTakenElsewhere)
+    }
     return step
   }
 }

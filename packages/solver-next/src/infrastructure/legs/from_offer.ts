@@ -23,9 +23,13 @@ export class FromOffer implements LegReader {
 
   async observe(swap: Swap, now: Timestamp): Promise<Observation> {
     const hasNoDeposit = swap.from.state === LegState.Pending
-    if (!hasNoDeposit && swap.from.state !== LegState.Locked) return Observation.unknown()
+    if (!hasNoDeposit && swap.from.state !== LegState.Locked) {
+      return Observation.unknown()
+    }
     const isQuoteExpired = hasNoDeposit && swap.quote.expiredAt(now)
-    if (isQuoteExpired) return Observation.pending()
+    if (isQuoteExpired) {
+      return Observation.pending()
+    }
     const offer = await this.offers.offer(swap.id)
     const { depositAssetId: assetId, depositAmount: amount, deposit: recorded } = offer
     const isAssetToAsset = assetId !== null && offer.payoutAssetId !== null
@@ -34,9 +38,13 @@ export class FromOffer implements LegReader {
       !isAssetToAsset || ((hasNoDeposit || isRecorded(seen)) && hasOnly(seen, assetId, amount))
     const deposit = await this.deposits.at(offer, accept)
     const held = deposit === null ? 0n : heldOf(deposit, assetId)
-    if (deposit === null || held <= 0n) return Observation.pending()
+    if (deposit === null || held <= 0n) {
+      return Observation.pending()
+    }
     // Left to the swap, a short deposit would wait for more. Today it is refused, so it is refused here.
-    if (hasNoDeposit && held < amount) return Observation.unusable(DepositUnusable.Short, { units: held })
+    if (hasNoDeposit && held < amount) {
+      return Observation.unusable(DepositUnusable.Short, { units: held })
+    }
     const reference = Reference.of(`${deposit.txid}:${deposit.vout}`)
     // The client can refund a deposit at an offer at any moment.
     return Observation.locked({ units: held, refundOpensAt: now, reference })

@@ -50,7 +50,9 @@ const nodeSaying = (answers: { payment?: Partial<PaymentResult> | Error; htlc?: 
   const asked: string[] = []
   const orders: PayInvoiceParams[] = []
   const answer = (): PaymentResult => {
-    if (answers.payment instanceof Error) throw answers.payment
+    if (answers.payment instanceof Error) {
+      throw answers.payment
+    }
     return { id: 'pay-1', status: 'pending', ...answers.payment }
   }
   const node: PayingNode = {
@@ -61,7 +63,9 @@ const nodeSaying = (answers: { payment?: Partial<PaymentResult> | Error; htlc?: 
       : {
           getSendHtlcState: async (hash) => {
             asked.push(`htlc ${hash}`)
-            if (answers.htlc instanceof Error) throw answers.htlc
+            if (answers.htlc instanceof Error) {
+              throw answers.htlc
+            }
             return answers.htlc ?? null
           },
         }),

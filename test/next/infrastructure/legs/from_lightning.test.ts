@@ -35,7 +35,9 @@ const nodeSaying = (answer: HoldState | Error, cancel?: () => Promise<void>) => 
   const closed: string[] = []
   const node: HoldInvoiceNode = {
     getHoldState: async () => {
-      if (answer instanceof Error) throw answer
+      if (answer instanceof Error) {
+        throw answer
+      }
       return answer
     },
     settleHold: async () => undefined,

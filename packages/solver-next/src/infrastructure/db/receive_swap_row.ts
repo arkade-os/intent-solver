@@ -75,8 +75,12 @@ const legsAt = (row: ReceiveSwapRecord, state: Lived): readonly [from: LegState,
 
 // A failed row does not keep the state it failed from.
 const lastProvenState = (row: ReceiveSwapRecord): Lived => {
-  if (row.preimage) return ReceiveRowState.Claimed
-  if (row.arkadeLockupTxid !== null) return ReceiveRowState.Funded
+  if (row.preimage) {
+    return ReceiveRowState.Claimed
+  }
+  if (row.arkadeLockupTxid !== null) {
+    return ReceiveRowState.Funded
+  }
   return row.htlcExpiresAt !== null || row.fundStartedAt !== null ? ReceiveRowState.Armed : ReceiveRowState.Quoted
 }
 
@@ -85,7 +89,9 @@ const isFailed = (state: Lived | Failed): state is Failed =>
 
 // A lockup recorded without its output index stays a bare txid: nothing here guesses which output is ours.
 const lockupOf = (row: ReceiveSwapRecord): Reference[] => {
-  if (row.arkadeLockupTxid === null) return []
+  if (row.arkadeLockupTxid === null) {
+    return []
+  }
   const vout = row.arkadeLockupVout
   return [Reference.of(vout === null ? row.arkadeLockupTxid : `${row.arkadeLockupTxid}:${vout}`)]
 }

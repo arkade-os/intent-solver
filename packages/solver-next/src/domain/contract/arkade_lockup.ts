@@ -44,7 +44,9 @@ export class ArkadeLockup {
   get deadline(): Timestamp {
     const { quotedAt, invoiceExpiresAt, maxWait } = this.rules
     const waitEnds = quotedAt.plus(maxWait)
-    if (invoiceExpiresAt === null) return waitEnds
+    if (invoiceExpiresAt === null) {
+      return waitEnds
+    }
     return Timestamp.earliest(waitEnds, invoiceExpiresAt.minus(MIN_INVOICE_LIFE))
   }
 
@@ -61,7 +63,9 @@ export class ArkadeLockup {
     const isOverfunded = claimable > amountSats
     const hasTooManyOutputs = claimable === amountSats && spendableSats.length > maxOutputs
     const isCoveredByUnclaimable = claimable < amountSats && heldSats >= amountSats
-    if (isOverfunded) return refuse(`overfunded lockup: ${claimable} > ${amountSats} sats`)
+    if (isOverfunded) {
+      return refuse(`overfunded lockup: ${claimable} > ${amountSats} sats`)
+    }
     if (hasTooManyOutputs) {
       return refuse(`lockup funded in ${spendableSats.length} outputs, over ${maxOutputs}`)
     }
@@ -69,16 +73,21 @@ export class ArkadeLockup {
       return refuse(`lockup funded on an asset vtxo a claim cannot spend: ${heldSats} held, ${claimable} spendable`)
     }
     const isTooLate = now.isAtOrAfter(this.deadline)
-    if (isTooLate) return refuse(this.lateReason(claimable, now))
+    if (isTooLate) {
+      return refuse(this.lateReason(claimable, now))
+    }
     return claimable === amountSats ? { kind: LockupStepKind.Adopt } : { kind: LockupStepKind.Wait }
   }
 
   // These strings are what clients and logs already see.
   private lateReason(claimable: number, now: Timestamp): string {
     const { invoiceExpiresAt, amountSats } = this.rules
-    if (invoiceExpiresAt !== null && now.isAtOrAfter(invoiceExpiresAt))
+    if (invoiceExpiresAt !== null && now.isAtOrAfter(invoiceExpiresAt)) {
       return 'invoice expired before funding completed'
-    if (claimable >= amountSats) return LockupRefusal.ArrivedLate
+    }
+    if (claimable >= amountSats) {
+      return LockupRefusal.ArrivedLate
+    }
     return claimable > 0 ? `lockup timeout with partial ${claimable} sats` : 'lockup timeout'
   }
 }

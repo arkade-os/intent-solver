@@ -73,7 +73,9 @@ const legsAt = (row: SendSwapRecord, state: Lived): readonly [from: LegState, to
 
 // A failed row does not keep the state it failed from.
 const lastProvenState = (row: SendSwapRecord): Lived => {
-  if (row.paymentId !== null || row.payAttemptedAt !== null) return SendRowState.Paying
+  if (row.paymentId !== null || row.payAttemptedAt !== null) {
+    return SendRowState.Paying
+  }
   return row.lockupTxid !== null ? SendRowState.Funded : SendRowState.Quoted
 }
 
@@ -88,7 +90,9 @@ const time = (seconds: number | null): Timestamp | null => (seconds === null ? n
 // A row can hold any text: an operator may have typed it.
 const validPreimage = (hashlock: Hashlock, text: string | null): Preimage | null => {
   const hex = text?.toLowerCase() ?? ''
-  if (!/^[0-9a-f]{64}$/.test(hex)) return null
+  if (!/^[0-9a-f]{64}$/.test(hex)) {
+    return null
+  }
   const preimage = Preimage.of(hex)
   return Preimage.opens(preimage, hashlock) ? preimage : null
 }

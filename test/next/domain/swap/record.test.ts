@@ -174,12 +174,17 @@ describe('recording what a rail shows', () => {
         const side = pick<Side>(['from', 'to'])
         const before: LegState = swap[side].state
         const mayFill = swap.from.state === 'locked' && swap.to.state === 'pending' && swap.outcome === null
-        if (next() < 0.2 && mayFill) swap = swap.startFill(t(1_000 + i))
-        else swap = swap.record(side, anything(), t(1_000 + i))
+        if (next() < 0.2 && mayFill) {
+          swap = swap.startFill(t(1_000 + i))
+        } else {
+          swap = swap.record(side, anything(), t(1_000 + i))
+        }
         const after: LegState = swap[side].state
         const moves: readonly LegState[] = LEG_MOVES[before]
         expect(after === before || moves.includes(after)).toBe(true)
-        if (swap.preimage !== null) expect(swap.preimage).toBe(SECRET)
+        if (swap.preimage !== null) {
+          expect(swap.preimage).toBe(SECRET)
+        }
       }
     }
   })

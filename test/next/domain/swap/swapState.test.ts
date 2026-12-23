@@ -57,10 +57,16 @@ describe('SwapState', () => {
   it('never calls a swap finished while a leg can still move, nor exposed once both are final', () => {
     for (const [from, to] of PAIRS) {
       const state = SwapState.derive(from, to)
-      if (state === null) continue
+      if (state === null) {
+        continue
+      }
       const bothFinal = LEG_MOVES[from].length === 0 && LEG_MOVES[to].length === 0
-      if (SwapState.isTerminal(state)) expect(LEG_MOVES[to].length, `${from}/${to}`).toBe(0)
-      if (bothFinal) expect(SwapState.isExposed(state), `${from}/${to}`).toBe(false)
+      if (SwapState.isTerminal(state)) {
+        expect(LEG_MOVES[to].length, `${from}/${to}`).toBe(0)
+      }
+      if (bothFinal) {
+        expect(SwapState.isExposed(state), `${from}/${to}`).toBe(false)
+      }
     }
   })
 })

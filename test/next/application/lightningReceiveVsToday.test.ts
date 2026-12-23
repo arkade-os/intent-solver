@@ -177,10 +177,15 @@ const rows = function* (seed: number, count: number): Generator<ReceiveSwapRecor
   const anyTime = () => (next() < 0.5 ? pick(TIMES) : QUOTED_AT + Math.floor(next() * 400 * MINUTE))
   const lockup = (): LockupOutpoint[] => {
     const outputs: LockupOutpoint[] = []
-    if (next() < 0.7)
+    if (next() < 0.7) {
       outputs.push({ txid: 'pay', vout: 0, value: PAYOUT, spent: next() < 0.5, unrolled: next() < 0.15 })
-    if (next() < 0.3) outputs.push({ txid: 'dust', vout: 0, value: 330, spent: next() < 0.3, unrolled: false })
-    if (next() < 0.15) outputs.push({ txid: 'twin', vout: 1, value: PAYOUT, spent: next() < 0.5, unrolled: false })
+    }
+    if (next() < 0.3) {
+      outputs.push({ txid: 'dust', vout: 0, value: 330, spent: next() < 0.3, unrolled: false })
+    }
+    if (next() < 0.15) {
+      outputs.push({ txid: 'twin', vout: 1, value: PAYOUT, spent: next() < 0.5, unrolled: false })
+    }
     return outputs
   }
 
@@ -213,8 +218,12 @@ const rows = function* (seed: number, count: number): Generator<ReceiveSwapRecor
     }
     // Only what can really happen: a claim needs a spent output, and a swap is recorded funded once its output was seen.
     const claimed = history.find((o) => `${o.txid}:${o.vout}` === s.claimedOn)
-    if (s.claimedOn !== null && claimed?.spent !== true) s.claimedOn = null
-    if (s.hold.expiresAt !== null && s.hold.expiresAt < 0) s.hold = { ...s.hold, expiresAt: null }
+    if (s.claimedOn !== null && claimed?.spent !== true) {
+      s.claimedOn = null
+    }
+    if (s.hold.expiresAt !== null && s.hold.expiresAt < 0) {
+      s.hold = { ...s.hold, expiresAt: null }
+    }
 
     yield rowOf(s)
   }
@@ -232,7 +241,9 @@ describe('the Lightning receive decision', () => {
       counts[old.kind] = (counts[old.kind] ?? 0) + 1
       const same = old.kind === ours.kind && (old.reason ?? null) === (ours.reason ?? null)
       const why = same ? null : intended(s, said, ours)
-      if (why !== null) onPurpose.add(why)
+      if (why !== null) {
+        onPurpose.add(why)
+      }
       if (!same && why === null) {
         throw new Error(`differs on ${JSON.stringify(s)}: today ${JSON.stringify(old)}, ours ${JSON.stringify(ours)}`)
       }

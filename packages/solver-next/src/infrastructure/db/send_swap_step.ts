@@ -32,9 +32,15 @@ export const sendStep = (before: Swap, { swap, step, observed }: Decision): Send
     const fail = { kind: SendStepKind.Fail, reason: swap.outcomeReason }
     return held === undefined ? fail : { ...fail, lockupValue: Number(held) }
   }
-  if (swap.from.state !== before.from.state) return { kind: SendStepKind.AdoptLockup }
-  if (step.kind === StepKind.Fill) return { kind: SendStepKind.StartPaying }
-  if (step.kind !== StepKind.Refuse) return { kind: step.kind }
+  if (swap.from.state !== before.from.state) {
+    return { kind: SendStepKind.AdoptLockup }
+  }
+  if (step.kind === StepKind.Fill) {
+    return { kind: SendStepKind.StartPaying }
+  }
+  if (step.kind !== StepKind.Refuse) {
+    return { kind: step.kind }
+  }
   if (step.reason === FillRefusal.DepositTakenElsewhere) {
     return { kind: SendStepKind.Fail, reason: 'lockup already assigned to another swap' }
   }

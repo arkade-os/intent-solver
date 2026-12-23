@@ -54,7 +54,9 @@ export class OnchainHtlc {
       case RefundKind.Fixed:
         return terms.refundLocktime.plus(MEDIAN_TIME_PAST_LAG)
       case RefundKind.Delayed:
-        if (fundingConfirmedAt === null) return null
+        if (fundingConfirmedAt === null) {
+          return null
+        }
         return fundingConfirmedAt.plus(terms.refundCsvDelay).plus(CSV_MARGIN)
     }
   }

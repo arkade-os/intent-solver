@@ -56,8 +56,12 @@ const isLockupUnchanged = (contract: ClientLockupContract, outputs: readonly Cli
   const { adopted, amountSats } = contract
   const held = total(outputs)
   const locked = contract.lockedSats ?? held
-  if (locked !== amountSats) return false
-  if (adopted === null) return outputs.length > 0 && held >= locked
+  if (locked !== amountSats) {
+    return false
+  }
+  if (adopted === null) {
+    return outputs.length > 0 && held >= locked
+  }
   const current = new Map(outputs.map((output) => [key(output), output]))
   const areOutputsUnchanged = adopted.every((taken) => {
     const output = current.get(key(taken))
@@ -76,11 +80,17 @@ export class FromArkade implements LegReader {
 
   /** Once the payment is claimed this leg is not read here yet. */
   async observe(swap: Swap, now: Timestamp): Promise<Observation> {
-    if (swap.to.state !== LegState.Pending && swap.to.state !== LegState.Locking) return Observation.unknown()
+    if (swap.to.state !== LegState.Pending && swap.to.state !== LegState.Locking) {
+      return Observation.unknown()
+    }
     const contract = await this.contracts.contract(swap.id)
-    if (swap.from.state === LegState.Pending) return this.observeFunding(swap, contract, now)
+    if (swap.from.state === LegState.Pending) {
+      return this.observeFunding(swap, contract, now)
+    }
 
-    if (!this.arkade.isClaimKeyCurrent(contract)) return Observation.unusable(LockupUnusable.KeyRotated)
+    if (!this.arkade.isClaimKeyCurrent(contract)) {
+      return Observation.unusable(LockupUnusable.KeyRotated)
+    }
     const refundOpensAt = Timestamp.ofUnixSeconds(await this.arkade.refundOpensAt(contract))
     const quotedRefund = Timestamp.ofUnixSeconds(contract.quotedRefundOpensAt ?? refundOpensAt.toUnixSeconds())
     const aloneAfter = Duration.seconds(this.arkade.unilateralRefundDelay(contract))
@@ -88,7 +98,9 @@ export class FromArkade implements LegReader {
       return Observation.unusable(LockupUnusable.UnilateralRefundTooEarly)
     }
     const locked = contract.lockedSats ?? 0
-    if (!(locked >= contract.amountSats)) return Observation.unusable('refused to pay: lockup_insufficient')
+    if (!(locked >= contract.amountSats)) {
+      return Observation.unusable('refused to pay: lockup_insufficient')
+    }
     const outputs = await this.coverOutputs(contract)
     const covered = this.settings.cover === Cover.PlainOutputs ? Math.min(locked, total(outputs)) : locked
     const oursUntil = this.coverDeadline(contract, outputs, refundOpensAt, now)
@@ -113,7 +125,9 @@ export class FromArkade implements LegReader {
       const refusal = await this.batchExpiryRefusal(swap, contract, lockup)
       return refusal ?? Observation.locked({ units: BigInt(contract.amountSats) })
     }
-    if (step.kind === LockupStepKind.Wait) return Observation.pending()
+    if (step.kind === LockupStepKind.Wait) {
+      return Observation.pending()
+    }
     const units = step.heldSats === null ? undefined : BigInt(step.heldSats)
     return Observation.unusable(step.reason, { units })
   }
@@ -124,12 +138,16 @@ export class FromArkade implements LegReader {
     lockup: ClientLockup,
   ): Promise<Observation | null> {
     const { neededUntil } = this.settings
-    if (neededUntil === null || this.arkade.canClaimExpiredBatch(contract)) return null
+    if (neededUntil === null || this.arkade.canClaimExpiredBatch(contract)) {
+      return null
+    }
     const until = (await neededUntil(swap)).toUnixSeconds()
     const early = lockup.spendable.flatMap(({ expiresAt }) =>
       expiresAt !== undefined && expiresAt < until ? [expiresAt] : [],
     )
-    if (early.length === 0) return null
+    if (early.length === 0) {
+      return null
+    }
     return Observation.unusable(LockupUnusable.ExpiresTooSoon, {
       figures: { expiresAt: Math.min(...early), neededUntil: until },
       units: BigInt(lockup.heldSats),
@@ -155,15 +173,21 @@ export class FromArkade implements LegReader {
     now: Timestamp,
   ): Timestamp {
     // A deadline of now is already over, so nothing is paid against a lockup that changed.
-    if (!isLockupUnchanged(contract, outputs)) return now
-    if (this.arkade.canClaimExpiredBatch(contract)) return refundOpensAt
+    if (!isLockupUnchanged(contract, outputs)) {
+      return now
+    }
+    if (this.arkade.canClaimExpiredBatch(contract)) {
+      return refundOpensAt
+    }
 
     const locked = contract.lockedSats ?? total(outputs)
     const byExpiryDesc = [...outputs].sort((a, b) => (b.expiresAt ?? Infinity) - (a.expiresAt ?? Infinity))
     let earliestExpiry = refundOpensAt.toUnixSeconds()
     let covered = 0
     for (const output of byExpiryDesc) {
-      if (covered >= locked) break
+      if (covered >= locked) {
+        break
+      }
       covered += output.value
       if (output.expiresAt !== undefined) {
         earliestExpiry = Math.min(earliestExpiry, output.expiresAt)
@@ -174,7 +198,9 @@ export class FromArkade implements LegReader {
 
   private async coverOutputs(contract: ClientLockupContract): Promise<ClientLockupOutput[]> {
     const outputs = await this.arkade.available(contract)
-    if (this.settings.cover === Cover.AllOutputs) return outputs
+    if (this.settings.cover === Cover.AllOutputs) {
+      return outputs
+    }
     return outputs.filter((output) => !output.assets?.length)
   }
 }

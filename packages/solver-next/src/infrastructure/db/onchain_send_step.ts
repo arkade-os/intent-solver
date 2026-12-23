@@ -164,7 +164,9 @@ const recordedStep = (before: Swap, { swap, observed }: Decision, now: Timestamp
     const fail = { kind: OnchainSendStepKind.Fail, reason: unusableReason(before, swap.outcomeReason, observed) }
     return held === undefined ? fail : { ...fail, lockupValue: Number(held) }
   }
-  if (swap.from.state !== before.from.state) return { kind: OnchainSendStepKind.AdoptLockup }
+  if (swap.from.state !== before.from.state) {
+    return { kind: OnchainSendStepKind.AdoptLockup }
+  }
   const { to } = swap
   if (to.state === before.to.state) {
     const isFunded = to.state === LegState.Locked || to.state === LegState.Refunding
@@ -174,8 +176,9 @@ const recordedStep = (before: Swap, { swap, observed }: Decision, now: Timestamp
   switch (to.state) {
     case LegState.Locked: {
       const funding = to.fact(FactKind.Funding)
-      if (funding === null || funding === before.to.fact(FactKind.Funding))
+      if (funding === null || funding === before.to.fact(FactKind.Funding)) {
         return { kind: OnchainSendStepKind.RecordFunded }
+      }
       const [txid, vout] = funding.split(':')
       return { kind: OnchainSendStepKind.AdoptFunding, txid, vout: Number(vout) }
     }
@@ -198,7 +201,9 @@ const recordedStep = (before: Swap, { swap, observed }: Decision, now: Timestamp
 export const onchainSendStep = (before: Swap, decision: Decision, now: Timestamp): OnchainSendStep => {
   const { step, observed } = decision
   const fromRecord = recordedStep(before, decision, now)
-  if (fromRecord !== null) return fromRecord
+  if (fromRecord !== null) {
+    return fromRecord
+  }
   switch (step.kind) {
     case StepKind.Wait:
       return step.warning === undefined
@@ -220,6 +225,8 @@ export const asStep = ({ do: kind, ...details }: { readonly do: string }): Oncha
 
 /** The planner names a fill and a refund by how each is carried out. To the rule each is one step. */
 export const collapseWays = (old: { readonly do: string }): OnchainSendStep => {
-  if (FILLS.includes(old.do)) return { kind: OnchainSendStepKind.Fill }
+  if (FILLS.includes(old.do)) {
+    return { kind: OnchainSendStepKind.Fill }
+  }
   return REFUNDS.includes(old.do) ? { kind: OnchainSendStepKind.Refund } : asStep(old)
 }

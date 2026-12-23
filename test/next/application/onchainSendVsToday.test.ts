@@ -81,7 +81,9 @@ const plain = (outputs: readonly ClientLockupOutput[]) => outputs.filter((o) => 
 const funded = (s: Situation): boolean => s.state !== 'quoted' && s.state !== 'refused'
 
 const batchExpiry = (s: Situation): number | undefined => {
-  if (s.network === 'regtest' || s.adopted === null) return undefined
+  if (s.network === 'regtest' || s.adopted === null) {
+    return undefined
+  }
   const expiries = s.adopted.flatMap((o) => (o.expiresAt === undefined ? [] : [o.expiresAt]))
   return expiries.length > 0 ? Math.min(...expiries) : undefined
 }
@@ -217,11 +219,17 @@ const intended = async (s: Situation, old: Old, ours: OnchainSendStep): Promise<
 
   if (fundingAsked && why === LockupUnusable.UnilateralRefundTooEarly) {
     const early = rawDelaySeconds(s.rawRefundAloneDelay) < s.refundLocktime - s.createdAt
-    if (early) return 'the client could refund alone before the quoted refund: refused as a Lightning send is'
+    if (early) {
+      return 'the client could refund alone before the quoted refund: refused as a Lightning send is'
+    }
   }
   if (s.state === 'funded' && reasonOf(old) === OnchainSendFailure.RefundWindowClosing && ours.kind === 'fail') {
-    if (why === tooLittleToClaim) return 'both windows closed: named by the HTLC, whose refusal is recorded first'
-    if (why === shortfall) return 'short lockup with the refund window closed: named by the lockup'
+    if (why === tooLittleToClaim) {
+      return 'both windows closed: named by the HTLC, whose refusal is recorded first'
+    }
+    if (why === shortfall) {
+      return 'short lockup with the refund window closed: named by the lockup'
+    }
   }
   if (s.state === 'funded' && old.do === 'wait' && !s.approved && why !== null && why === shortfall) {
     return 'short lockup on a held swap: refused without waiting for the approval'
@@ -243,7 +251,9 @@ const intended = async (s: Situation, old: Old, ours: OnchainSendStep): Promise<
     }
   }
   if (s.state === 'funding_onchain' && isFill(old)) {
-    if (ours.kind === 'wait' && !s.approved) return 'a held swap is not sent again either'
+    if (ours.kind === 'wait' && !s.approved) {
+      return 'a held swap is not sent again either'
+    }
     const today = onchainFundingRefusal(row, { providerKeyCurrent: s.keyStillOurs, nowSeconds: NOW }) ?? shortfall
     const parked = [today, tooLittleToClaim, shortfall].includes(why)
     if (ours.kind === 'fail' && today !== null && parked) {
@@ -261,14 +271,20 @@ const intended = async (s: Situation, old: Old, ours: OnchainSendStep): Promise<
     }
   }
   if (s.state === 'refunding_onchain' && !s.refundCsvDelay && NOW < s.htlcLocktime + 90 * MINUTE) {
-    if (old.do === 'push_refund' && ours.kind === 'wait') return 'a refund not open yet is not sent: it is not final'
+    if (old.do === 'push_refund' && ours.kind === 'wait') {
+      return 'a refund not open yet is not sent: it is not final'
+    }
   }
   if (s.state === 'refunding_onchain' && old.do === 'record_claim' && ours.kind === 'record_claim') {
     const sameClaim = ours.preimage === old.preimage && ours.alert?.startsWith('claim race')
-    if (sameClaim && s.refundLocktime - NOW < 90 * MINUTE) return 'a late claim found while refunding is warned too'
+    if (sameClaim && s.refundLocktime - NOW < 90 * MINUTE) {
+      return 'a late claim found while refunding is warned too'
+    }
   }
   if (s.state === 'claiming' && old.do === 'claim_lockup' && why === OnchainSendFailure.ClaimingNoPreimage) {
-    if (s.preimageOnRow !== hex.encode(P)) return 'claiming without a preimage fails, as the orchestrator fails it'
+    if (s.preimageOnRow !== hex.encode(P)) {
+      return 'claiming without a preimage fails, as the orchestrator fails it'
+    }
   }
   return null
 }
@@ -422,11 +438,17 @@ describe('the onchain send decision', () => {
 
       said.add(today.do)
       reached.add(`${s.state}:${ours.kind}`)
-      if (ours.kind === 'fail') refusals.add(String(ours.reason).replace(/\d+/g, 'N'))
-      if (ours.alert !== undefined) alerts.add(ours.alert.replace(/-?\d+/g, 'N'))
+      if (ours.kind === 'fail') {
+        refusals.add(String(ours.reason).replace(/\d+/g, 'N'))
+      }
+      if (ours.alert !== undefined) {
+        alerts.add(ours.alert.replace(/-?\d+/g, 'N'))
+      }
 
       const same = JSON.stringify(ours) === JSON.stringify({ ...old })
-      if (same) continue
+      if (same) {
+        continue
+      }
       const why = await intended(s, today, ours)
       if (why === null) {
         throw new Error(`differs on ${JSON.stringify(s)}: today ${JSON.stringify(today)}, ours ${JSON.stringify(ours)}`)

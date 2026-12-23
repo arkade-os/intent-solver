@@ -37,10 +37,14 @@ export const assetRfqStep = (before: Swap, { swap, step }: Decision): AssetRfqSt
     const state = swap.outcome === SwapOutcome.Refused ? AssetRfqRowState.Refused : AssetRfqRowState.Stuck
     return failure(before, state, swap.outcomeReason)
   }
-  if (swap.from.state !== before.from.state) return { state: AssetRfqRowState.Funded, deposit }
+  if (swap.from.state !== before.from.state) {
+    return { state: AssetRfqRowState.Funded, deposit }
+  }
   // The only move a pass records on the payout.
   const wasFillAborted = swap.to.state !== before.to.state
-  if (wasFillAborted) return { state: AssetRfqRowState.Funded }
+  if (wasFillAborted) {
+    return { state: AssetRfqRowState.Funded }
+  }
   switch (step.kind) {
     case StepKind.Fill:
       return { state: AssetRfqRowState.Filling, deposit }

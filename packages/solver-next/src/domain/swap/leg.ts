@@ -114,7 +114,9 @@ export interface FillTerms {
 }
 
 const termsOf = (fill?: FillTerms): Pick<Pending, 'refundOpensAt' | 'unilateralRefundAfter'> => {
-  if (fill === undefined) return {}
+  if (fill === undefined) {
+    return {}
+  }
   const { refundOpensAt, unilateralRefundAfter } = fill
   return unilateralRefundAfter === null ? { refundOpensAt } : { refundOpensAt, unilateralRefundAfter }
 }
@@ -194,7 +196,9 @@ const withFacts = (history: FactHistory, added: LegFacts): FactHistory => {
   const next = { ...history }
   for (const kind of Object.keys(added) as FactKind[]) {
     const reference = added[kind]
-    if (reference !== undefined && history[kind].at(-1) !== reference) next[kind] = [...history[kind], reference]
+    if (reference !== undefined && history[kind].at(-1) !== reference) {
+      next[kind] = [...history[kind], reference]
+    }
   }
   return next
 }
@@ -210,7 +214,9 @@ export class Leg {
   ) {}
 
   static open(side: Side, terms: LegTerms, at: Timestamp): Leg {
-    if (terms.amount.isZero) throw new InvalidValue(`${side} leg amount must be positive`)
+    if (terms.amount.isZero) {
+      throw new InvalidValue(`${side} leg amount must be positive`)
+    }
     return new Leg(side, terms, Pending, NO_FACTS, at, null)
   }
 
@@ -255,7 +261,9 @@ export class Leg {
   }
 
   moveTo(state: LegState, at: Timestamp, facts: LegFacts = {}, refundOpensAt: Timestamp | null = null): Leg {
-    if (!this.canMoveTo(state)) throw new IllegalTransition(`${this.side} leg cannot go ${this.state} -> ${state}`)
+    if (!this.canMoveTo(state)) {
+      throw new IllegalTransition(`${this.side} leg cannot go ${this.state} -> ${state}`)
+    }
     const opensAt = refundOpensAt ?? this.refundOpensAt
     return new Leg(this.side, this.terms, state, withFacts(this.facts, facts), at, opensAt)
   }

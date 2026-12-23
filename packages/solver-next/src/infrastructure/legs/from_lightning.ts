@@ -25,9 +25,13 @@ export class FromLightning implements FromLeg {
   async observe(swap: Swap): Promise<Observation> {
     // Once the fill starts the hold ends by our own settle, which the settle call confirms.
     const isFillStarted = swap.to.state !== LegState.Pending
-    if (isFillStarted) return Observation.unknown()
+    if (isFillStarted) {
+      return Observation.unknown()
+    }
     const { status, htlcExpiresAt } = await this.read(swap)
-    if (status !== HoldStatus.Armed) return Observation.unknown()
+    if (status !== HoldStatus.Armed) {
+      return Observation.unknown()
+    }
     return Observation.locked({ units: swap.from.amount.units, refundOpensAt: htlcExpiresAt ?? undefined })
   }
 
@@ -41,7 +45,9 @@ export class FromLightning implements FromLeg {
     } catch (error) {
       // Before the fill this answer decides the fill, so a failed read is the caller's to handle.
       // After it the node may have dropped the invoice, and the swap goes by the expiry saved on the leg.
-      if (!isFillStarted) throw error
+      if (!isFillStarted) {
+        throw error
+      }
       return hold(HoldStatus.Unknown)
     }
     switch (seen.status) {
@@ -60,16 +66,22 @@ export class FromLightning implements FromLeg {
 
   async settle(swap: Swap): Promise<void> {
     swap.hashlock
-    if (swap.preimage === null) throw new RuleViolated(`swap ${swap.id}: no preimage to settle the hold with`)
+    if (swap.preimage === null) {
+      throw new RuleViolated(`swap ${swap.id}: no preimage to settle the hold with`)
+    }
     await this.node.settleHold(swap.preimage)
   }
 
   // Cleanup only: a failure here is ignored so that it cannot stop the swap from ending.
   async cancelIfUnpaid(swap: Swap): Promise<void> {
     const hash = swap.hashlock
-    if (swap.to.state !== LegState.Pending || !this.node.cancelHold) return
+    if (swap.to.state !== LegState.Pending || !this.node.cancelHold) {
+      return
+    }
     try {
-      if ((await this.node.getHoldState(hash)).status === HoldStatus.Pending) await this.node.cancelHold(hash)
+      if ((await this.node.getHoldState(hash)).status === HoldStatus.Pending) {
+        await this.node.cancelHold(hash)
+      }
     } catch {
       return
     }

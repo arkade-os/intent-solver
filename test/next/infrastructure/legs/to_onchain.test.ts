@@ -42,7 +42,9 @@ const legOn = (htlc: PayoutHtlc, answers: Chain = {}) => {
   const asked: string[] = []
   const answer = <K extends keyof Chain>(name: K): NonNullable<Chain[K]> | null => {
     asked.push(name)
-    if (answers[name] === undefined) throw new Error(`the test has no answer for ${name}`)
+    if (answers[name] === undefined) {
+      throw new Error(`the test has no answer for ${name}`)
+    }
     return answers[name] ?? null
   }
   const chain: PayoutChain = {

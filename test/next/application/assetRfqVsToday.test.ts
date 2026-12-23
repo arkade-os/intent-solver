@@ -71,10 +71,14 @@ const held = (s: Situation): bigint =>
   (s.deposit === 'with_another_asset' ? FROM_AMOUNT : s.pair.from === null ? CARRIER : 0n)
 
 const depositOf = (s: Situation): OfferDeposit | null => {
-  if (s.deposit === 'absent') return null
+  if (s.deposit === 'absent') {
+    return null
+  }
   const other = { assetId: ASSET_C, amount: FROM_AMOUNT }
   const stray = s.deposit === 'wrong_asset' || s.deposit === 'with_another_asset' ? [other] : []
-  if (s.pair.from === null) return { ...SEEN, sats: held(s), assets: stray }
+  if (s.pair.from === null) {
+    return { ...SEEN, sats: held(s), assets: stray }
+  }
   const ours = s.deposit === 'wrong_asset' ? [] : [{ assetId: s.pair.from, amount: held(s) }]
   return { ...SEEN, sats: CARRIER, assets: [...ours, ...stray] }
 }
@@ -165,8 +169,12 @@ const today = async (before: AssetRfqSwapRow): Promise<AssetRfqStep> => {
     expect(after).toMatchObject({ state: 'filled', fillTxid: FILL })
     return { state: 'filling', deposit: at(settledWith) }
   }
-  if (after.state === before.state) return { state: null }
-  if (after.failureReason !== null) return { state: after.state, reason: after.failureReason }
+  if (after.state === before.state) {
+    return { state: null }
+  }
+  if (after.failureReason !== null) {
+    return { state: after.state, reason: after.failureReason }
+  }
   return before.state === 'quoted' ? { state: after.state, deposit: at(after) } : { state: after.state }
 }
 
@@ -229,7 +237,9 @@ describe('the asset swap decision', () => {
 
       said.add(`${s.state} -> ${old.state ?? 'nothing written'}${old.reason === undefined ? '' : `: ${old.reason}`}`)
 
-      if (JSON.stringify(ours) === JSON.stringify(old)) continue
+      if (JSON.stringify(ours) === JSON.stringify(old)) {
+        continue
+      }
       const why = await intended(s, row, old, ours)
       if (why === null) {
         throw new Error(`differs on ${JSON.stringify(s)}: today ${JSON.stringify(old)}, ours ${JSON.stringify(ours)}`)

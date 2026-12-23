@@ -64,8 +64,12 @@ export class ToLightning implements ToLeg {
   ) {}
 
   async observe(swap: Swap, now: Timestamp): Promise<Observation> {
-    if (swap.to.state === LegState.Locking) return this.observeSent(swap, now)
-    if (swap.to.state !== LegState.Pending) return Observation.unknown()
+    if (swap.to.state === LegState.Locking) {
+      return this.observeSent(swap, now)
+    }
+    if (swap.to.state !== LegState.Pending) {
+      return Observation.unknown()
+    }
     return this.observeUnsent(swap, now)
   }
 
@@ -87,22 +91,32 @@ export class ToLightning implements ToLeg {
   private async observeSent(swap: Swap, now: Timestamp): Promise<Observation> {
     const hasNoPaymentId = swap.to.fact(FactKind.Funding) === null
     const node = hasNoPaymentId ? await this.answeringNode(swap) : null
-    if (node?.other) return Observation.unusable(`refused to re-submit: ${node.other} — reconcile before retry`)
+    if (node?.other) {
+      return Observation.unusable(`refused to re-submit: ${node.other} — reconcile before retry`)
+    }
     const { status, preimage, hasNoRecord } = await this.read(swap)
-    if (status === PaymentStatus.Paid && preimage !== null) return Observation.claimed({ preimage })
+    if (status === PaymentStatus.Paid && preimage !== null) {
+      return Observation.claimed({ preimage })
+    }
     if (node?.isUnconfirmed) {
       throw new RuleViolated(`swap ${swap.id}: not re-submitting: cannot read which Lightning node is answering`)
     }
     const isWithinGrace = isWithinLookupGrace(swap.to.since, now)
-    if (status === PaymentStatus.NotSent) return isWithinGrace ? Observation.unknown() : Observation.pendingNotSent()
+    if (status === PaymentStatus.NotSent) {
+      return isWithinGrace ? Observation.unknown() : Observation.pendingNotSent()
+    }
     // Sent again: the idempotency key makes that the same payment.
     const isUnqueryable = hasNoPaymentId && !this.node.getSendHtlcState
     if (isUnqueryable) {
       const again = await this.observeUnsent(swap, now)
       return again.state === ObservedState.Pending ? Observation.pendingResendable(again) : again
     }
-    if (status !== PaymentStatus.Failed) return Observation.unknown()
-    if (hasNoRecord && isWithinGrace) return Observation.unknown()
+    if (status !== PaymentStatus.Failed) {
+      return Observation.unknown()
+    }
+    if (hasNoRecord && isWithinGrace) {
+      return Observation.unknown()
+    }
     return this.observeFailed(swap)
   }
 
@@ -114,7 +128,9 @@ export class ToLightning implements ToLeg {
     )
     let own
     try {
-      if (!this.node.getOwnInvoiceState) return notAsked
+      if (!this.node.getOwnInvoiceState) {
+        return notAsked
+      }
       own = await this.node.getOwnInvoiceState(swap.hashlock)
     } catch {
       return notAsked
@@ -150,9 +166,13 @@ export class ToLightning implements ToLeg {
   async read(swap: Swap): Promise<Payment> {
     const hash = swap.hashlock
     const id = swap.to.fact(FactKind.Funding)
-    if (id !== null) return this.toPayment(swap, await this.node.getPayment(id))
+    if (id !== null) {
+      return this.toPayment(swap, await this.node.getPayment(id))
+    }
     // A crash between paying and recording the id leaves only the hash to ask by.
-    if (!this.node.getSendHtlcState) return payment(PaymentStatus.Unknown)
+    if (!this.node.getSendHtlcState) {
+      return payment(PaymentStatus.Unknown)
+    }
     const htlc = await this.node.getSendHtlcState(hash)
     switch (htlc?.status) {
       case undefined:
@@ -170,7 +190,9 @@ export class ToLightning implements ToLeg {
 
   async fill(swap: Swap, now: Timestamp): Promise<Reference> {
     const deadline = swap.from.refundOpensAt
-    if (deadline === null) throw new RuleViolated(`swap ${swap.id}: the deposit has no deadline to pay within`)
+    if (deadline === null) {
+      throw new RuleViolated(`swap ${swap.id}: the deposit has no deadline to pay within`)
+    }
     const { invoice, blocks, quotedRoutingFeeSats } = await this.invoices.of(swap)
     const payment = LightningPayment.of(blocks)
     const maxCltvBlocks = payment.cltvLimit(deadline, now)
@@ -212,7 +234,9 @@ export class ToLightning implements ToLeg {
   }
 
   private verifiedPreimage(swap: Swap, revealed: string | undefined): Preimage | null {
-    if (!revealed) return null
+    if (!revealed) {
+      return null
+    }
     const preimage = parsePreimage(revealed)
     if (preimage === null || !Preimage.opens(preimage, swap.hashlock)) {
       throw new RuleViolated(`swap ${swap.id}: the node reported a preimage that does not open the hashlock`)

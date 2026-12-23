@@ -9,7 +9,9 @@ export class Duration {
   private constructor(private readonly value: number) {}
 
   static seconds(value: number): Duration {
-    if (!isValidSeconds(value)) throw new InvalidValue(`not a duration in seconds: ${value}`)
+    if (!isValidSeconds(value)) {
+      throw new InvalidValue(`not a duration in seconds: ${value}`)
+    }
     return new Duration(value)
   }
 
@@ -68,7 +70,9 @@ export class Timestamp {
   private constructor(private readonly value: number) {}
 
   static ofUnixSeconds(value: number): Timestamp {
-    if (!isValidSeconds(value)) throw new InvalidValue(`not a unix timestamp in seconds: ${value}`)
+    if (!isValidSeconds(value)) {
+      throw new InvalidValue(`not a unix timestamp in seconds: ${value}`)
+    }
     return new Timestamp(value)
   }
 

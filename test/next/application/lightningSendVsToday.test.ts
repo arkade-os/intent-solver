@@ -314,7 +314,9 @@ describe('the Lightning send decision', () => {
           payDeadline: async () => payDeadline,
         },
       )
-      if (old.do !== 'pay') continue
+      if (old.do !== 'pay') {
+        continue
+      }
       paid += 1
 
       const orders: PayInvoiceParams[] = []

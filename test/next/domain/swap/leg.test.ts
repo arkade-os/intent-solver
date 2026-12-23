@@ -10,7 +10,10 @@ const FINAL: readonly LegState[] = ['claimed', 'refunded']
 const reachable = (leg: { side: Side; contract: ContractKind }, from: LegState = 'pending'): Set<LegState> => {
   const seen = new Set<LegState>([from])
   for (const state of seen) {
-    for (const next of STATES) if (Leg.canTransition(leg, state, next)) seen.add(next)
+    for (const next of STATES)
+      if (Leg.canTransition(leg, state, next)) {
+        seen.add(next)
+      }
   }
   return seen
 }
