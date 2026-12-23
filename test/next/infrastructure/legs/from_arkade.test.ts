@@ -3,9 +3,7 @@ import { SendSwapService } from '@arkade-os/solver-corridors/send/orchestrator.j
 import {
   Cover,
   FromArkade,
-  SEND_KEY_ROTATED,
-  SEND_LOCKUP_INSUFFICIENT,
-  SEND_REFUND_ALONE_TOO_EARLY,
+  LockupUnusable,
   type ClientLockupSettings,
 } from '@arkade-os/solver-next/infrastructure/legs/from_arkade.js'
 import { Quote } from '@arkade-os/solver-next/domain/swap/quote.js'
@@ -148,9 +146,14 @@ describe('a client lockup: what it shows the swap', () => {
   })
 
   it.each([
-    ['our claim key was rotated', taken, false, SEND_KEY_ROTATED],
-    ['the client could refund alone before the quoted refund', adopted(whole), true, SEND_REFUND_ALONE_TOO_EARLY],
-    ['less than the amount is locked', { ...taken, lockedSats: 9_999 }, true, SEND_LOCKUP_INSUFFICIENT],
+    ['our claim key was rotated', taken, false, LockupUnusable.KeyRotated],
+    [
+      'the client could refund alone before the quoted refund',
+      adopted(whole),
+      true,
+      LockupUnusable.UnilateralRefundTooEarly,
+    ],
+    ['less than the amount is locked', { ...taken, lockedSats: 9_999 }, true, 'refused to pay: lockup_insufficient'],
   ] as const)('is unusable when %s', async (_what, contract, keyStillOurs, reason) => {
     expect(await legOn([whole], contract, false, keyStillOurs).observe(funded, t(NOW))).toEqual({
       state: 'unusable',

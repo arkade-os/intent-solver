@@ -1,7 +1,7 @@
 import { Binding } from '@arkade-os/solver-next/domain/swap/binding.js'
 import { hex } from '@scure/base'
 import { beforeEach, describe, expect, it } from 'vitest'
-import { RECEIVE_LOCKUP_GONE, ToArkade } from '@arkade-os/solver-next/infrastructure/legs/to_arkade.js'
+import { ToArkade } from '@arkade-os/solver-next/infrastructure/legs/to_arkade.js'
 import { Hashlock } from '@arkade-os/solver-next/domain/swap/hashlock.js'
 import type { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
 import type { ArkadeLockups, LockupContract, LockupOutpoint } from '@arkade-os/solver-next/ports/arkade.js'
@@ -442,7 +442,10 @@ describe('our lockup on Arkade: what it shows the swap', () => {
     world.history = spent()
     expect(await lockup.observe(refunding(), t(1_100))).toEqual({ state: 'unknown' })
     expect(await lockup.observe(refunding(), t(7_999))).toEqual({ state: 'unknown' })
-    expect(await lockup.observe(refunding(), t(8_000))).toEqual({ state: 'unusable', reason: RECEIVE_LOCKUP_GONE })
+    expect(await lockup.observe(refunding(), t(8_000))).toEqual({
+      state: 'unusable',
+      reason: 'funded output gone during refunding with no matching claim found; needs review',
+    })
   })
 
   it('is unusable when the swap says it was filled and no outpoint is on record', async () => {

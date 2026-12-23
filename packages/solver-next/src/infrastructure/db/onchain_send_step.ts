@@ -1,6 +1,6 @@
 import type { Decision } from '../../application/decide.js'
-import { LOCKUP_EXPIRES_TOO_SOON, SEND_KEY_ROTATED } from '../legs/from_arkade.js'
-import { LOCKUP_ARRIVED_LATE } from '../../domain/contract/arkade_lockup.js'
+import { LockupUnusable } from '../legs/from_arkade.js'
+import { LockupRefusal } from '../../domain/contract/arkade_lockup.js'
 import { HtlcUnusable, HtlcWarning } from '../legs/to_onchain.js'
 import type { Timestamp } from '../../domain/shared/time.js'
 import {
@@ -11,7 +11,7 @@ import {
   type Observation,
   type Warning,
 } from '../../domain/swap/leg.js'
-import { CLAIMED_WITHOUT_PREIMAGE, StepKind, FillRefusal, warningOf } from '../../domain/swap/next_step.js'
+import { StepKind, StickReason, FillRefusal, warningOf } from '../../domain/swap/next_step.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import { OnchainSendRowState } from './onchain_send_row.js'
 
@@ -65,12 +65,11 @@ export interface OnchainSendStep {
   readonly at?: number
 }
 
-export const ONCHAIN_KEY_ROTATED = 'provider key rotated since quote; refusing to fund an unclaimable lockup'
-export const ONCHAIN_REFUND_WINDOW_CLOSING = 'refused to fund: refund window closing'
-export const ONCHAIN_LOCKUP_ENDS_TOO_SOON = 'refused to fund: the lockup ends too soon after the HTLC refund opens'
-export const ONCHAIN_LOCKUP_TAKEN = 'lockup already assigned to another swap'
-export const ONCHAIN_CLAIMING_NO_PREIMAGE = 'claiming state with no preimage'
-export const ONCHAIN_FOREIGN_SPEND = 'onchain HTLC spent by something other than a matching claim'
+export const OnchainSendFailure = {
+  RefundWindowClosing: 'refused to fund: refund window closing',
+  LockupEndsTooSoon: 'refused to fund: the lockup ends too soon after the HTLC refund opens',
+  ClaimingNoPreimage: 'claiming state with no preimage',
+} as const
 
 const alertOf = ({ code, figures: f = {} }: Warning): string => {
   const unconfirmed = `funding ${f.txid} unconfirmed ${f.unconfirmedFor}s after broadcast`
@@ -108,11 +107,11 @@ const whyUnusable = (before: Swap, reason: string | null, observed: Decision['ob
   const from = figuresOf(observed.from)
   const to = figuresOf(observed.to)
   switch (reason) {
-    case SEND_KEY_ROTATED:
-      return ONCHAIN_KEY_ROTATED
-    case LOCKUP_ARRIVED_LATE:
+    case LockupUnusable.KeyRotated:
+      return 'provider key rotated since quote; refusing to fund an unclaimable lockup'
+    case LockupRefusal.ArrivedLate:
       return `lockup timeout with partial ${before.from.amount.units} sats`
-    case LOCKUP_EXPIRES_TOO_SOON:
+    case LockupUnusable.ExpiresTooSoon:
       return (
         `lockup expires at ${from.expiresAt}, before ${from.neededUntil} — the last moment ` +
         'a claim answering this swap could still need it'
@@ -129,7 +128,7 @@ const whyUnusable = (before: Swap, reason: string | null, observed: Decision['ob
       return `${state} state with no funding txid/vout`
     }
     case HtlcUnusable.SpentByAnother:
-      return ONCHAIN_FOREIGN_SPEND
+      return 'onchain HTLC spent by something other than a matching claim'
     case HtlcUnusable.RefundedOffchain:
       return (
         `onchain HTLC refunded through a batch registration: the refund is an offchain VTXO at ${to.pkScript}, ` +
@@ -143,17 +142,17 @@ const whyUnusable = (before: Swap, reason: string | null, observed: Decision['ob
 const whyNotFilled = (before: Swap, reason: string, observed: Decision['observed']): string => {
   switch (reason) {
     case FillRefusal.TooLittleTimeToSettle:
-      return ONCHAIN_REFUND_WINDOW_CLOSING
+      return OnchainSendFailure.RefundWindowClosing
     case FillRefusal.RefundOpensTooLate:
-      return ONCHAIN_LOCKUP_ENDS_TOO_SOON
+      return OnchainSendFailure.LockupEndsTooSoon
     case FillRefusal.DepositTakenElsewhere:
-      return ONCHAIN_LOCKUP_TAKEN
+      return 'lockup already assigned to another swap'
     case FillRefusal.DepositNotLocked: {
       const held = 'units' in observed.from ? (observed.from.units ?? 0n) : 0n
       return `lockup holds ${held} of ${before.from.amount.units} sats at funding: unrolled, swept or spent`
     }
-    case CLAIMED_WITHOUT_PREIMAGE:
-      return ONCHAIN_CLAIMING_NO_PREIMAGE
+    case StickReason.ClaimedWithoutPreimage:
+      return OnchainSendFailure.ClaimingNoPreimage
     default:
       return reason
   }

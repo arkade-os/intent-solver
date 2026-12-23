@@ -1,12 +1,7 @@
 import type { Decision } from '../../application/decide.js'
-import { CLAIMED_WITHOUT_PREIMAGE, StepKind, FILL_NEVER_SEEN, FillRefusal } from '../../domain/swap/next_step.js'
+import { StepKind, StickReason, FillRefusal } from '../../domain/swap/next_step.js'
 import { LegState } from '../../domain/swap/leg.js'
 import type { Swap } from '../../domain/swap/swap.js'
-
-export const RECEIVE_INVOICE_NEVER_ARMED = 'invoice expired before it was ever armed'
-export const RECEIVE_CLAIMED_NO_PREIMAGE = 'claimed state with no preimage'
-export const RECEIVE_FUNDING_LOST =
-  'funding response lost; refund deadline reached with no lockup adopted — review for a stray lockup'
 
 // The words clients and logs already see.
 // A hold invoice is nobody else's deposit, so no word is needed for one taken elsewhere.
@@ -59,14 +54,17 @@ export const receiveStep = (before: Swap, { swap, step }: Decision): ReceiveStep
       return { kind: ReceiveStepKind.Fund }
     case StepKind.Refuse:
       return swap.from.state === LegState.Pending
-        ? { kind: ReceiveStepKind.Fail, reason: RECEIVE_INVOICE_NEVER_ARMED }
+        ? { kind: ReceiveStepKind.Fail, reason: 'invoice expired before it was ever armed' }
         : { kind: ReceiveStepKind.Fail, reason: `refused to fund: ${REFUSED_TO_FUND[step.reason as FillRefusal]}` }
     case StepKind.Stick:
-      if (step.reason === CLAIMED_WITHOUT_PREIMAGE)
-        return { kind: ReceiveStepKind.Fail, reason: RECEIVE_CLAIMED_NO_PREIMAGE }
+      if (step.reason === StickReason.ClaimedWithoutPreimage)
+        return { kind: ReceiveStepKind.Fail, reason: 'claimed state with no preimage' }
       return {
         kind: ReceiveStepKind.Stuck,
-        reason: step.reason === FILL_NEVER_SEEN ? RECEIVE_FUNDING_LOST : step.reason,
+        reason:
+          step.reason === StickReason.FillNeverSeen
+            ? 'funding response lost; refund deadline reached with no lockup adopted — review for a stray lockup'
+            : step.reason,
       }
     default:
       return { kind: step.kind }

@@ -11,8 +11,8 @@ import { ASSET_RFQ_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
 import { Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
 import { AssetRfqRowState, swapFromAssetRfqRow } from '@arkade-os/solver-next/infrastructure/db/asset_rfq_row.js'
 import { assetRfqStep, type AssetRfqStep } from '@arkade-os/solver-next/infrastructure/db/asset_rfq_step.js'
-import { DEPOSIT_SHORT, FromOffer } from '@arkade-os/solver-next/infrastructure/legs/from_offer.js'
-import { INSUFFICIENT_INVENTORY, ToPayment } from '@arkade-os/solver-next/infrastructure/legs/to_payment.js'
+import { DepositUnusable, FromOffer } from '@arkade-os/solver-next/infrastructure/legs/from_offer.js'
+import { PayoutUnusable, ToPayment } from '@arkade-os/solver-next/infrastructure/legs/to_payment.js'
 import { FillPhase, type Offer, type Outpoint } from '@arkade-os/solver-next/ports/arkade.js'
 import { shadowReport } from './shadowReport.js'
 
@@ -41,8 +41,8 @@ export const OnPurpose = {
 const NAME = 'asset_rfq_shadow'
 const LEFT_ALONE = 'nothing written'
 const FILL_UNLESS_HELD = 'filling, unless the approval holds it'
-const SHORT_DEPOSIT = `not filled: ${DEPOSIT_SHORT}`
-const SHORT_INVENTORY = `not filled: ${INSUFFICIENT_INVENTORY}`
+const SHORT_DEPOSIT = `not filled: ${DepositUnusable.Short}`
+const SHORT_INVENTORY = `not filled: ${PayoutUnusable.InsufficientInventory}`
 const SHORT_REMEMBERED = 10_000
 
 const depositIsAtTheSwapsOwnScript = async (): Promise<boolean> => true

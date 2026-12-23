@@ -17,7 +17,6 @@ import type { ToLeg } from '../../ports/leg.js'
 
 /** How long a lockup may read as gone before that is believed: its claim is readable a little after the spend. */
 export const EMPTY_LOCKUP_GRACE = Duration.minutes(2)
-export const RECEIVE_LOCKUP_GONE = 'funded output gone during refunding with no matching claim found; needs review'
 
 export const LockupStatus = {
   NotFunded: 'not_funded',
@@ -104,7 +103,10 @@ export class ToArkade implements ToLeg {
     const claimMayNotBeReadableYet = now.since(to.since).isShorterThan(EMPTY_LOCKUP_GRACE)
     return claimMayNotBeReadableYet || holdStillOpen
       ? { state: ObservedState.Unknown }
-      : { state: ObservedState.Unusable, reason: RECEIVE_LOCKUP_GONE }
+      : {
+          state: ObservedState.Unusable,
+          reason: 'funded output gone during refunding with no matching claim found; needs review',
+        }
   }
 
   private async refundTimes(swap: Swap): Promise<RefundTimes> {

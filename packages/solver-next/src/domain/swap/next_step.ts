@@ -26,8 +26,10 @@ export const FillRefusal = {
 
 export type FillRefusal = ValueOf<typeof FillRefusal>
 
-export const FILL_NEVER_SEEN = 'the fill was started and never seen on its rail'
-export const CLAIMED_WITHOUT_PREIMAGE = 'the payout is claimed and no preimage is known'
+export const StickReason = {
+  FillNeverSeen: 'the fill was started and never seen on its rail',
+  ClaimedWithoutPreimage: 'the payout is claimed and no preimage is known',
+} as const
 
 export type Step =
   | { readonly kind: typeof StepKind.Wait; readonly warning?: Warning }
@@ -96,7 +98,7 @@ export const nextStep = (swap: Swap, observed: Observations, now: Timestamp, win
   if (depositIsOursToCollect) return { kind: StepKind.Settle }
   // Only a stored swap can say this, and nothing here can ever collect for it.
   if (to.state === LegState.Claimed && swap.awaitsPreimage) {
-    return { kind: StepKind.Stick, reason: CLAIMED_WITHOUT_PREIMAGE }
+    return { kind: StepKind.Stick, reason: StickReason.ClaimedWithoutPreimage }
   }
   const payoutStillOurs = to.state === LegState.Locked || to.state === LegState.Refunding
   if (payoutStillOurs && observed.to.state === ObservedState.Refundable) return { kind: StepKind.Refund }
@@ -111,7 +113,7 @@ export const nextStep = (swap: Swap, observed: Observations, now: Timestamp, win
     if (payout.state === ObservedState.Pending && payout.mayResend && stops !== undefined) {
       return stops === null ? { kind: StepKind.Fill } : { kind: StepKind.Stick, reason: stops }
     }
-    return pastExpiry ? { kind: StepKind.Stick, reason: FILL_NEVER_SEEN } : waiting
+    return pastExpiry ? { kind: StepKind.Stick, reason: StickReason.FillNeverSeen } : waiting
   }
   if (to.state === LegState.Pending && from.state === LegState.Locked) {
     if (stops === undefined) return waiting

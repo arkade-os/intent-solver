@@ -13,7 +13,7 @@ import {
 } from '@arkade-os/solver-core/core/onchainSendPlan.js'
 import { COLLATERAL_ALREADY_ASSIGNED } from '@arkade-os/solver-core/core/sendCollateral.js'
 import { rawDelaySeconds } from '@arkade-os/solver-core/core/timelocks.js'
-import { FromArkade, SEND_REFUND_ALONE_TOO_EARLY } from '@arkade-os/solver-next/infrastructure/legs/from_arkade.js'
+import { FromArkade, LockupUnusable } from '@arkade-os/solver-next/infrastructure/legs/from_arkade.js'
 import { ToOnchain } from '@arkade-os/solver-next/infrastructure/legs/to_onchain.js'
 import { decide } from '@arkade-os/solver-next/application/decide.js'
 import { ONCHAIN_SEND_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
@@ -22,9 +22,7 @@ import {
   type OnchainSendSwapRecord,
 } from '@arkade-os/solver-next/infrastructure/db/onchain_send_row.js'
 import {
-  ONCHAIN_CLAIMING_NO_PREIMAGE,
-  ONCHAIN_LOCKUP_ENDS_TOO_SOON,
-  ONCHAIN_REFUND_WINDOW_CLOSING,
+  OnchainSendFailure,
   asOneFillAndRefund,
   asStep,
   onchainSendStep,
@@ -217,11 +215,11 @@ const intended = async (s: Situation, old: Old, ours: OnchainSendStep): Promise<
   const fillOrHeld = isFill(old) || (s.state === 'funded' && old.do === 'wait' && !s.approved)
   const fundingAsked = s.state === 'funded' || s.state === 'funding_onchain'
 
-  if (fundingAsked && why === SEND_REFUND_ALONE_TOO_EARLY) {
+  if (fundingAsked && why === LockupUnusable.UnilateralRefundTooEarly) {
     const early = rawDelaySeconds(s.rawRefundAloneDelay) < s.refundLocktime - s.createdAt
     if (early) return 'the client could refund alone before the quoted refund: refused as a Lightning send is'
   }
-  if (s.state === 'funded' && reasonOf(old) === ONCHAIN_REFUND_WINDOW_CLOSING && ours.kind === 'fail') {
+  if (s.state === 'funded' && reasonOf(old) === OnchainSendFailure.RefundWindowClosing && ours.kind === 'fail') {
     if (why === tooLittleToClaim) return 'both windows closed: named by the HTLC, whose refusal is recorded first'
     if (why === shortfall) return 'short lockup with the refund window closed: named by the lockup'
   }
@@ -231,13 +229,16 @@ const intended = async (s: Situation, old: Old, ours: OnchainSendStep): Promise<
   if (fundingAsked && fillOrHeld && ours.kind === 'fail') {
     const deadline = (await FROM.payDeadline(before, t(s.refundLocktime), t(NOW))).toUnixSeconds()
     const byBatch = deadline < s.refundLocktime && deadline !== NOW
-    if (why === ONCHAIN_REFUND_WINDOW_CLOSING && deadline === NOW) {
+    if (why === OnchainSendFailure.RefundWindowClosing && deadline === NOW) {
       return 'the lockup is no longer the outputs adopted: nothing is funded against it'
     }
-    if ((why === ONCHAIN_REFUND_WINDOW_CLOSING || why === ONCHAIN_LOCKUP_ENDS_TOO_SOON) && byBatch) {
+    if ((why === OnchainSendFailure.RefundWindowClosing || why === OnchainSendFailure.LockupEndsTooSoon) && byBatch) {
       return 'the batch of the lockup expires too soon: weighed at funding too, not only at adoption'
     }
-    if (why === ONCHAIN_LOCKUP_ENDS_TOO_SOON && s.refundLocktime < s.htlcLocktime + (s.refundDelay ?? 0) + 4 * HOUR) {
+    if (
+      why === OnchainSendFailure.LockupEndsTooSoon &&
+      s.refundLocktime < s.htlcLocktime + (s.refundDelay ?? 0) + 4 * HOUR
+    ) {
       return 'the client refund opens under 4h after ours: the order of the timelocks is checked at funding too'
     }
   }
@@ -266,7 +267,7 @@ const intended = async (s: Situation, old: Old, ours: OnchainSendStep): Promise<
     const sameClaim = ours.preimage === old.preimage && ours.alert?.startsWith('claim race')
     if (sameClaim && s.refundLocktime - NOW < 90 * MINUTE) return 'a late claim found while refunding is warned too'
   }
-  if (s.state === 'claiming' && old.do === 'claim_lockup' && why === ONCHAIN_CLAIMING_NO_PREIMAGE) {
+  if (s.state === 'claiming' && old.do === 'claim_lockup' && why === OnchainSendFailure.ClaimingNoPreimage) {
     if (s.preimageOnRow !== hex.encode(P)) return 'claiming without a preimage fails, as the orchestrator fails it'
   }
   return null

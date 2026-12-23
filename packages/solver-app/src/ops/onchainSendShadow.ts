@@ -24,9 +24,7 @@ import {
   swapFromOnchainSendRow,
 } from '@arkade-os/solver-next/infrastructure/db/onchain_send_row.js'
 import {
-  ONCHAIN_CLAIMING_NO_PREIMAGE,
-  ONCHAIN_LOCKUP_ENDS_TOO_SOON,
-  ONCHAIN_REFUND_WINDOW_CLOSING,
+  OnchainSendFailure,
   OnchainSendStepKind,
   OnchainSendWay,
   asOneFillAndRefund,
@@ -34,11 +32,7 @@ import {
   onchainSendStep,
   type OnchainSendStep,
 } from '@arkade-os/solver-next/infrastructure/db/onchain_send_step.js'
-import {
-  Cover,
-  FromArkade,
-  SEND_REFUND_ALONE_TOO_EARLY,
-} from '@arkade-os/solver-next/infrastructure/legs/from_arkade.js'
+import { Cover, FromArkade, LockupUnusable } from '@arkade-os/solver-next/infrastructure/legs/from_arkade.js'
 import { ToOnchain } from '@arkade-os/solver-next/infrastructure/legs/to_onchain.js'
 import type { ClientLockupContract, FundedOutput } from '@arkade-os/solver-next/ports/arkade.js'
 import type { HtlcSpend, PayoutHtlc } from '@arkade-os/solver-next/ports/onchain.js'
@@ -225,7 +219,7 @@ export const createOnchainSendShadow = (deps: OnchainSendShadowDeps) => {
     // A lockup another swap took is refused after the planner chose to fund: the planner's step is still a fill.
     const fill = FILLS.includes(old.do) || seen.ownsLockup !== undefined
 
-    if (fundingAsked && why === SEND_REFUND_ALONE_TOO_EARLY) {
+    if (fundingAsked && why === LockupUnusable.UnilateralRefundTooEarly) {
       const early = rawDelaySeconds(row.refundWithoutReceiverDelay) < row.refundLocktime - row.createdAt
       if (early) return OnPurpose.RefundAloneEarly
     }
@@ -238,8 +232,8 @@ export const createOnchainSendShadow = (deps: OnchainSendShadowDeps) => {
       })
       if (deadline !== null) {
         const byBatch = deadline < row.refundLocktime && deadline !== now
-        const windowClosing = why === ONCHAIN_REFUND_WINDOW_CLOSING
-        const endsTooSoon = why === ONCHAIN_LOCKUP_ENDS_TOO_SOON
+        const windowClosing = why === OnchainSendFailure.RefundWindowClosing
+        const endsTooSoon = why === OnchainSendFailure.LockupEndsTooSoon
         if (windowClosing && deadline === now) return OnPurpose.LockupChanged
         if ((windowClosing || endsTooSoon) && byBatch) return OnPurpose.BatchExpiresTooSoon
         const tooClose =
@@ -275,7 +269,7 @@ export const createOnchainSendShadow = (deps: OnchainSendShadowDeps) => {
       }
     }
     if (state === OnchainSendRowState.Claiming && old.do === OnchainSendStepKind.ClaimLockup) {
-      const noPreimage = why === ONCHAIN_CLAIMING_NO_PREIMAGE && swapFromOnchainSendRow(row).preimage === null
+      const noPreimage = why === OnchainSendFailure.ClaimingNoPreimage && swapFromOnchainSendRow(row).preimage === null
       if (noPreimage) return OnPurpose.ClaimingNoPreimage
     }
     return null

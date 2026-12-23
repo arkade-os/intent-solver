@@ -4,7 +4,7 @@ import type { Swap } from '../../domain/swap/swap.js'
 import type { OfferDeposit, OfferDeposits, Offers } from '../../ports/arkade.js'
 import type { LegReader } from '../../ports/leg.js'
 
-export const DEPOSIT_SHORT = 'deposit_short'
+export const DepositUnusable = { Short: 'deposit_short' } as const
 
 const heldOf = (deposit: OfferDeposit, assetId: string | null): bigint =>
   assetId === null
@@ -37,7 +37,8 @@ export class FromOffer implements LegReader {
     const held = deposit === null ? 0n : heldOf(deposit, assetId)
     if (deposit === null || held <= 0n) return { state: ObservedState.Pending }
     // Left to the swap, a short deposit would wait for more. Today it is refused, so it is refused here.
-    if (noDepositOnRecord && held < amount) return { state: ObservedState.Unusable, reason: DEPOSIT_SHORT, units: held }
+    if (noDepositOnRecord && held < amount)
+      return { state: ObservedState.Unusable, reason: DepositUnusable.Short, units: held }
     const reference = Reference.of(`${deposit.txid}:${deposit.vout}`)
     const clientCanTakeItBackFrom = now
     return { state: ObservedState.Locked, units: held, refundOpensAt: clientCanTakeItBackFrom, reference }

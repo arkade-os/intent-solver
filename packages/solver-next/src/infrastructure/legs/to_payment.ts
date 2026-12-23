@@ -4,7 +4,7 @@ import type { Swap } from '../../domain/swap/swap.js'
 import { FillPhase, type Inventory, type Offers } from '../../ports/arkade.js'
 import type { LegReader } from '../../ports/leg.js'
 
-export const INSUFFICIENT_INVENTORY = 'insufficient_inventory'
+export const PayoutUnusable = { InsufficientInventory: 'insufficient_inventory' } as const
 
 /** The `to` leg of an asset swap: what we pay the client inside the one transaction that takes their deposit. */
 export class ToPayment implements LegReader {
@@ -20,7 +20,7 @@ export class ToPayment implements LegReader {
         const held = (await this.inventory.available()).get(payoutAssetId) ?? 0n
         if (held < payoutAmount) {
           const figures = { held: held.toString(), needed: payoutAmount.toString() }
-          return { state: ObservedState.Unusable, reason: INSUFFICIENT_INVENTORY, figures }
+          return { state: ObservedState.Unusable, reason: PayoutUnusable.InsufficientInventory, figures }
         }
         const paidAndFinalInTheTransactionThatCollects = now
         return { state: ObservedState.Pending, refundOpensAt: paidAndFinalInTheTransactionThatCollects }

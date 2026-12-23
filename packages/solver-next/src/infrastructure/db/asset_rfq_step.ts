@@ -1,17 +1,14 @@
 import type { Decision } from '../../application/decide.js'
 import { FactKind, LegState } from '../../domain/swap/leg.js'
-import { StepKind, FILL_NEVER_SEEN, FillRefusal } from '../../domain/swap/next_step.js'
+import { StepKind, StickReason, FillRefusal } from '../../domain/swap/next_step.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import { SwapOutcome } from '../../domain/swap/swap_state.js'
-import { DEPOSIT_SHORT } from '../legs/from_offer.js'
+import { DepositUnusable } from '../legs/from_offer.js'
 import { AssetRfqRowState } from './asset_rfq_row.js'
-
-export const ASSET_QUOTE_EXPIRED_UNFUNDED = 'quote expired before the deposit was observed'
-export const ASSET_FILL_OUTCOME_UNKNOWN = 'fill outcome unknown after restart; check the offer address'
 
 const NOT_FILLED: Partial<Record<string, string>> = {
   [FillRefusal.QuoteExpired]: 'quote_expired',
-  [FillRefusal.DepositNotLocked]: DEPOSIT_SHORT,
+  [FillRefusal.DepositNotLocked]: DepositUnusable.Short,
 }
 
 /** What one pass writes to the `asset_rfq_swap` row. The orchestrator has no planner: its words are the row's. */
@@ -24,9 +21,11 @@ export interface AssetRfqStep {
 }
 
 const failed = (before: Swap, state: AssetRfqRowState, reason: string | null): AssetRfqStep => {
-  if (reason === FILL_NEVER_SEEN) return { state, reason: ASSET_FILL_OUTCOME_UNKNOWN }
+  if (reason === StickReason.FillNeverSeen) {
+    return { state, reason: 'fill outcome unknown after restart; check the offer address' }
+  }
   if (reason === FillRefusal.QuoteExpired && before.from.state === LegState.Pending) {
-    return { state, reason: ASSET_QUOTE_EXPIRED_UNFUNDED }
+    return { state, reason: 'quote expired before the deposit was observed' }
   }
   return { state, reason: `not filled: ${NOT_FILLED[reason ?? ''] ?? reason}` }
 }

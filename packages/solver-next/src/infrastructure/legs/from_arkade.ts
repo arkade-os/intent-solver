@@ -23,10 +23,11 @@ export interface ClientLockup extends ClientLockupSeen {
   readonly spendable: readonly ClientLockupOutput[]
 }
 
-export const SEND_KEY_ROTATED = 'provider key rotated since quote; refusing to pay an unclaimable lockup'
-export const SEND_REFUND_ALONE_TOO_EARLY = 'refused to proceed: client solo refund opens before the quoted refund'
-export const SEND_LOCKUP_INSUFFICIENT = 'refused to pay: lockup_insufficient'
-export const LOCKUP_EXPIRES_TOO_SOON = 'lockup_expires_too_soon'
+export const LockupUnusable = {
+  KeyRotated: 'provider key rotated since quote; refusing to pay an unclaimable lockup',
+  UnilateralRefundTooEarly: 'refused to proceed: client solo refund opens before the quoted refund',
+  ExpiresTooSoon: 'lockup_expires_too_soon',
+} as const
 
 /** What still covers the payout once the lockup is adopted. */
 export const Cover = {
@@ -81,16 +82,16 @@ export class FromArkade implements LegReader {
     if (swap.from.state === LegState.Pending) return this.funding(swap, contract, now)
 
     const unusable = (reason: string): Observation => ({ state: ObservedState.Unusable, reason })
-    if (!this.arkade.claimKeyStillOurs(contract)) return unusable(SEND_KEY_ROTATED)
+    if (!this.arkade.claimKeyStillOurs(contract)) return unusable(LockupUnusable.KeyRotated)
     const refundOpensAt = Timestamp.ofUnixSeconds(await this.arkade.refundOpensAt(contract))
     // The port's numbers become times as they are.
     const quotedRefund = Timestamp.unchecked(contract.quotedRefundOpensAt ?? refundOpensAt.toUnixSeconds())
     const aloneAfter = Duration.unchecked(this.arkade.secondsToRefundAlone(contract))
     if (clientMayRefundAloneEarly(aloneAfter, quotedRefund, Timestamp.unchecked(contract.quotedAt))) {
-      return unusable(SEND_REFUND_ALONE_TOO_EARLY)
+      return unusable(LockupUnusable.UnilateralRefundTooEarly)
     }
     const locked = contract.lockedSats ?? 0
-    if (!(locked >= contract.amountSats)) return unusable(SEND_LOCKUP_INSUFFICIENT)
+    if (!(locked >= contract.amountSats)) return unusable('refused to pay: lockup_insufficient')
     const outputs = await this.cover(contract)
     const covered = this.settings.cover === Cover.PlainOutputsStillThere ? Math.min(locked, total(outputs)) : locked
     const oursUntil = this.deadlineOver(contract, outputs, refundOpensAt, now)
@@ -137,7 +138,7 @@ export class FromArkade implements LegReader {
     if (early.length === 0) return null
     return {
       state: ObservedState.Unusable,
-      reason: LOCKUP_EXPIRES_TOO_SOON,
+      reason: LockupUnusable.ExpiresTooSoon,
       figures: { expiresAt: Math.min(...early), neededUntil: until },
       units: BigInt(lockup.heldSats),
     }

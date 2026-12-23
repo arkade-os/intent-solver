@@ -22,12 +22,6 @@ import {
 } from '../../ports/lightning.js'
 import type { ToLeg } from '../../ports/leg.js'
 
-export const SEND_INVOICE_EXPIRES_TOO_SOON = 'refused to pay: invoice_expires_too_soon'
-export const SEND_PAYMENT_FAILED = 'lightning payment failed terminally'
-export const SEND_OWN_INVOICE_NEVER_PAID = 'self-payment failed terminally; our own node says it was never paid'
-export const SEND_OWN_NODE_MAY_COLLECT = `${SEND_PAYMENT_FAILED}; refund withheld — our own node may still collect against this hash`
-export const SEND_OWN_INVOICE_NOT_ASKED = `${SEND_PAYMENT_FAILED}; the self-payment probe could not be asked`
-
 export const PaymentStatus = {
   /** Certain: the node holds nothing against the hash. */
   NotSent: 'not_sent',
@@ -85,7 +79,7 @@ export class ToLightning implements ToLeg {
     const expiresSoon =
       validUntil !== null && validUntil.isAfter(now) && validUntil.since(now).isShorterThan(SHORTEST_INVOICE_LIFE_LEFT)
     if (expiresSoon) {
-      return { state: ObservedState.Unusable, reason: SEND_INVOICE_EXPIRES_TOO_SOON }
+      return { state: ObservedState.Unusable, reason: 'refused to pay: invoice_expires_too_soon' }
     }
     const { blocks } = await this.invoices.of(swap)
     const { routeBudget, nodeCapsTheRoute } = blocks
@@ -127,19 +121,24 @@ export class ToLightning implements ToLeg {
   private async failed(swap: Swap): Promise<Observation> {
     const stuck = (reason: string): Observation => ({ state: ObservedState.Unusable, reason })
     const neverLeft = (reason: string): Observation => ({ state: ObservedState.Unusable, reason, nothingWentOut: true })
+    const notAsked = stuck('lightning payment failed terminally; the self-payment probe could not be asked')
     let own
     try {
-      if (!this.node.getOwnInvoiceState) return stuck(SEND_OWN_INVOICE_NOT_ASKED)
+      if (!this.node.getOwnInvoiceState) return notAsked
       own = await this.node.getOwnInvoiceState(swap.hashlock)
     } catch {
-      return stuck(SEND_OWN_INVOICE_NOT_ASKED)
+      return notAsked
     }
     if (own !== null) {
       const unpaid = own.status === HoldStatus.Pending || own.status === HoldStatus.Cancelled
-      return unpaid ? neverLeft(SEND_OWN_INVOICE_NEVER_PAID) : stuck(SEND_OWN_NODE_MAY_COLLECT)
+      return unpaid
+        ? neverLeft('self-payment failed terminally; our own node says it was never paid')
+        : stuck(
+            'lightning payment failed terminally; refund withheld — our own node may still collect against this hash',
+          )
     }
     // The node's word is the same however it was asked, so a failure learned by the hash ends as a polled one does.
-    return neverLeft(SEND_PAYMENT_FAILED)
+    return neverLeft('lightning payment failed terminally')
   }
 
   // A payment committed on another node is invisible to this one, so asking by the hash proves nothing and

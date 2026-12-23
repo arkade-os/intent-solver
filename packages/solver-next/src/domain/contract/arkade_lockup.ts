@@ -40,13 +40,13 @@ export type LockupStep =
   /** `heldSats` is what the client has to take back. Null when nothing is there. */
   | { readonly kind: typeof LockupStepKind.Refuse; readonly reason: string; readonly heldSats: number | null }
 
-export const LOCKUP_ARRIVED_LATE = 'lockup arrived after the funding deadline'
+export const LockupRefusal = { ArrivedLate: 'lockup arrived after the funding deadline' } as const
 
 // The words are what clients and logs already see.
 const whyTooLate = (rules: LockupRules, claimable: number, now: Timestamp): string => {
   if (rules.invoiceExpiresAt !== null && now.isAtOrAfter(rules.invoiceExpiresAt))
     return 'invoice expired before funding completed'
-  if (claimable >= rules.amountSats) return LOCKUP_ARRIVED_LATE
+  if (claimable >= rules.amountSats) return LockupRefusal.ArrivedLate
   return claimable > 0 ? `lockup timeout with partial ${claimable} sats` : 'lockup timeout'
 }
 
