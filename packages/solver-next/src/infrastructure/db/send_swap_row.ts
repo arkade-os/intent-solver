@@ -105,7 +105,7 @@ export const swapFromSendRow = (row: SendSwapRecord): Swap => {
   const preimage = preimageThatOpens(hashlock, row.preimage)
   const [from, written] = legsAt(row, failed ? lastProven(row) : row.state)
   // A preimage that opens the hashlock means whoever the invoice pays has been paid, so the lockup is ours to
-  // claim whatever the state says. Today's code follows the state instead, and can refund a lockup it could claim.
+  // claim whatever the state says.
   const paidFor = preimage !== null && from === LegState.Locked
   const to = paidFor ? LegState.Claimed : written
   // The row keeps one timestamp for both legs; only the payment attempt has its own.

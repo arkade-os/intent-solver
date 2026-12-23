@@ -139,8 +139,7 @@ export class ToLightning implements ToLeg {
       const unpaid = own.status === HoldStatus.Pending || own.status === HoldStatus.Cancelled
       return unpaid ? neverLeft(SEND_OWN_INVOICE_NEVER_PAID) : stuck(SEND_OWN_NODE_MAY_COLLECT)
     }
-    // Today's code parks a failure learned by the hash alone even with the client refunded. The node's word
-    // is the same either way, so here it ends as a polled failure does.
+    // The node's word is the same however it was asked, so a failure learned by the hash ends as a polled one does.
     return neverLeft(SEND_PAYMENT_FAILED)
   }
 
