@@ -12,8 +12,9 @@ export const SECONDS_A_NEW_PAYMENT_MAY_BE_MISSING = Seconds.of(60)
 const hintBlocks = (blocks: HtlcBlocks): number =>
   blocks.nodeCapsTheRoute ? blocks.bestRouteHint : blocks.worstRouteHint
 
-const mostBlocksTheHtlcCouldTake = (blocks: HtlcBlocks): number =>
-  blocks.finalHop + hintBlocks(blocks) + blocks.routeBudget
+export const shortestRouteBlocks = (blocks: HtlcBlocks): number => blocks.finalHop + hintBlocks(blocks)
+
+const mostBlocksTheHtlcCouldTake = (blocks: HtlcBlocks): number => shortestRouteBlocks(blocks) + blocks.routeBudget
 
 export const blocksThePaymentMayTake = (blocks: HtlcBlocks, refundOpensAt: number, now: number): number =>
   Math.min(

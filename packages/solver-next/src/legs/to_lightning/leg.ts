@@ -4,7 +4,7 @@ import type { Seconds, UnixSeconds } from '../../domain/shared/time.js'
 import { Preimage } from '../../domain/swap/hashlock.js'
 import { FactKind, LegState, Reference, ObservedState, type Observation } from '../../domain/swap/leg.js'
 import { SECONDS_PER_BLOCK, SHORTEST_INVOICE_LIFE_LEFT } from '../shared/timing.js'
-import { blocksThePaymentMayTake, routingFeeCapSats, tooSoonToBelieveNoRecord } from './rules.js'
+import { blocksThePaymentMayTake, routingFeeCapSats, shortestRouteBlocks, tooSoonToBelieveNoRecord } from './rules.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import {
   HoldStatus,
@@ -82,10 +82,9 @@ export class ToLightning implements ToLeg {
       return { state: ObservedState.Unusable, reason: SEND_INVOICE_EXPIRES_TOO_SOON }
     }
     const { blocks } = await this.invoices.of(swap)
-    const { finalHop, bestRouteHint, worstRouteHint, routeBudget, nodeCapsTheRoute } = blocks
-    const hint = nodeCapsTheRoute ? bestRouteHint : worstRouteHint
-    const shortestHtlcThatPaysTheInvoice = finalHop + hint + 1
-    const longestHtlcAnUncappedRouteMayGet = finalHop + hint + routeBudget
+    const { routeBudget, nodeCapsTheRoute } = blocks
+    const shortestHtlcThatPaysTheInvoice = shortestRouteBlocks(blocks) + 1
+    const longestHtlcAnUncappedRouteMayGet = shortestRouteBlocks(blocks) + routeBudget
     return {
       state: ObservedState.Pending,
       refundOpensAt: (now + shortestHtlcThatPaysTheInvoice * SECONDS_PER_BLOCK) as UnixSeconds,
@@ -181,7 +180,7 @@ export class ToLightning implements ToLeg {
     if (deadline === null) throw new RuleViolated(`swap ${swap.id}: the deposit has no deadline to pay within`)
     const { invoice, blocks, quotedRoutingFeeSats } = await this.invoices.of(swap)
     const maxCltvBlocks = blocksThePaymentMayTake(blocks, deadline, now)
-    const shortestRoute = blocks.finalHop + (blocks.nodeCapsTheRoute ? blocks.bestRouteHint : blocks.worstRouteHint)
+    const shortestRoute = shortestRouteBlocks(blocks)
     // `nextStep` refuses such a fill in the same pass. Checked again here, so no caller can send an order no route fits.
     const noRouteFits = maxCltvBlocks <= shortestRoute
     if (noRouteFits) {
