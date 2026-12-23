@@ -5,7 +5,7 @@ import { LegState, ObservedState, type Observation } from '../../domain/swap/leg
 import {
   LockupStepKind,
   canClientRefundUnilaterally,
-  lockupStep,
+  ArkadeLockup,
   type ClientLockupSeen,
 } from '../../domain/contract/arkade_lockup.js'
 import type { Swap } from '../../domain/swap/swap.js'
@@ -103,17 +103,14 @@ export class FromArkade implements LegReader {
       throw new RuleViolated(`swap ${swap.id}: a quote paid from a lockup must expire`)
     }
     const lockup = await this.read(swap)
-    const step = lockupStep(
-      lockup,
-      {
-        amountSats: contract.amountSats,
-        maxOutputs: this.settings.maxLockupOutputs,
-        quotedAt: Timestamp.ofUnixSeconds(contract.quotedAt),
-        invoiceExpiresAt: validUntil,
-        maxWait: Duration.seconds(this.settings.maxLockupWait),
-      },
-      now,
-    )
+    const quoted = ArkadeLockup.of({
+      amountSats: contract.amountSats,
+      maxOutputs: this.settings.maxLockupOutputs,
+      quotedAt: Timestamp.ofUnixSeconds(contract.quotedAt),
+      invoiceExpiresAt: validUntil,
+      maxWait: Duration.seconds(this.settings.maxLockupWait),
+    })
+    const step = quoted.step(lockup, now)
     if (step.kind === LockupStepKind.Adopt) {
       const refusal = await this.batchExpiryRefusal(swap, contract, lockup)
       return refusal ?? { state: ObservedState.Locked, units: BigInt(contract.amountSats) }

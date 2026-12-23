@@ -16,7 +16,7 @@ import { rawDelaySeconds } from '@arkade-os/solver-core/core/timelocks.js'
 import type { OnchainSendSwapRow } from '@arkade-os/solver-corridors/db/onchainSwaps.js'
 import { providerKeyCurrent } from '@arkade-os/solver-corridors/legs/arkadeLockup.js'
 import type { OnchainSendReadsSeen } from '@arkade-os/solver-corridors/send/onchainReadsSeen.js'
-import { decide } from '@arkade-os/solver-next/application/decide.js'
+import { SwapService } from '@arkade-os/solver-next/application/decide.js'
 import { ONCHAIN_SEND_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
 import { Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
 import {
@@ -290,7 +290,7 @@ export const createOnchainSendShadow = (deps: OnchainSendShadowDeps) => {
           takeDeposit: async () => seen.ownsLockup ?? true,
         }
         const at = Timestamp.ofUnixSeconds(now)
-        const decision = await decide(before, legsOver(row, seen), at, ONCHAIN_SEND_WINDOWS, gates)
+        const decision = await new SwapService(legsOver(row, seen), ONCHAIN_SEND_WINDOWS, gates).decide(before, at)
         const ours = onchainSendStep(before, decision, at)
         const said: OnchainSendStep = collapseWays(old)
         const other = DETAILS.filter((detail) => said[detail] !== ours[detail])

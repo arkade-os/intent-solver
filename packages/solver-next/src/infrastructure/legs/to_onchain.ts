@@ -16,11 +16,8 @@ import {
   MAX_UNCONFIRMED_FUNDING_TIME,
   RefundKind,
   DEPOSIT_CLAIM_TIME,
-  depositNeededUntil,
+  OnchainHtlc,
   lateFundingDeadlines,
-  quotedRefundOpensAt,
-  refundOpensAt,
-  refundTerms,
   minClaimTime,
 } from '../../domain/contract/onchain_htlc.js'
 
@@ -51,7 +48,7 @@ const timeOrNull = (seconds: number | null): Timestamp | null =>
   seconds === null ? null : Timestamp.ofUnixSeconds(seconds)
 
 const timesOf = (htlc: PayoutHtlc) => ({
-  terms: refundTerms(
+  contract: OnchainHtlc.of(
     Timestamp.ofUnixSeconds(htlc.refundLocktime),
     htlc.refundCsvDelay ? Duration.seconds(htlc.refundCsvDelay) : null,
   ),
@@ -90,13 +87,13 @@ export class ToOnchain implements LegReader {
   }
 
   async depositNeededUntil(swap: Swap): Promise<Timestamp> {
-    return depositNeededUntil(timesOf(await this.htlcs.htlc(swap.id)).terms)
+    return timesOf(await this.htlcs.htlc(swap.id)).contract.depositNeededUntil()
   }
 
   private observeUnfunded(htlc: PayoutHtlc, now: Timestamp): Observation {
-    const { terms } = timesOf(htlc)
+    const { contract } = timesOf(htlc)
     const timeNeeded = minClaimTime(htlc.minConfirmations)
-    if (terms.refundLocktime.isAtOrBefore(now.plus(timeNeeded))) {
+    if (contract.terms.refundLocktime.isAtOrBefore(now.plus(timeNeeded))) {
       const { refundLocktime, minConfirmations, depositRefundOpensAt } = htlc
       return unusable(HtlcUnusable.ClaimWindowTooShort, {
         secondsLeft: refundLocktime - now.toUnixSeconds(),
@@ -106,7 +103,7 @@ export class ToOnchain implements LegReader {
         depositRefundOpensAt,
       })
     }
-    return { state: ObservedState.Pending, refundOpensAt: quotedRefundOpensAt(terms) }
+    return { state: ObservedState.Pending, refundOpensAt: contract.quotedRefundOpensAt() }
   }
 
   private async observeFunding(htlc: PayoutHtlc, now: Timestamp): Promise<Observation> {
@@ -144,18 +141,18 @@ export class ToOnchain implements LegReader {
 
   private async observeUnclaimed(swap: Swap, htlc: PayoutHtlc, now: Timestamp): Promise<Observation> {
     const times = timesOf(htlc)
-    const { terms } = times
-    const knownOpensAt = refundOpensAt(terms, times.fundingConfirmedAt)
+    const { contract } = times
+    const knownOpensAt = contract.refundOpensAt(times.fundingConfirmedAt)
     if (knownOpensAt !== null && now.isAtOrAfter(knownOpensAt)) {
       return { state: ObservedState.Refundable, refundOpensAt: knownOpensAt }
     }
     const state = ObservedState.Locked
     const stuckWarning = stuckFundingWarning(htlc, times, now)
-    if (knownOpensAt !== null && (terms.kind === RefundKind.Delayed || stuckWarning === null))
+    if (knownOpensAt !== null && (contract.terms.kind === RefundKind.Delayed || stuckWarning === null))
       return { state, refundOpensAt: knownOpensAt }
 
     const isConfirmed = (await this.chain.fundingOutcome(htlc)) === TxOutcome.Confirmed
-    const opensAt = knownOpensAt ?? (isConfirmed ? refundOpensAt(terms, now) : null)
+    const opensAt = knownOpensAt ?? (isConfirmed ? contract.refundOpensAt(now) : null)
     const opens = opensAt === null ? {} : { refundOpensAt: opensAt }
     return { state, ...opens, ...warned(isConfirmed ? null : stuckWarning) }
   }
@@ -169,7 +166,8 @@ const warned = (warning: Warning | null): { warning?: Warning } => (warning === 
 // A funding nothing confirmed blocks every later spend, and only a person can raise its fee.
 const stuckFundingWarning = (htlc: PayoutHtlc, times: HtlcTimes, now: Timestamp): Warning | null => {
   const { funding, fundingStartedAt } = htlc
-  const { terms, depositRefundOpensAt, depositBatchExpiresAt } = times
+  const { depositRefundOpensAt, depositBatchExpiresAt } = times
+  const { terms } = times.contract
   if (funding === null || fundingStartedAt === null) return null
   const startedAt = Timestamp.ofUnixSeconds(fundingStartedAt)
   if (now.isBefore(startedAt.plus(MAX_UNCONFIRMED_FUNDING_TIME))) return null

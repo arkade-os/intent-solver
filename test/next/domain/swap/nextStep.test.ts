@@ -2,12 +2,7 @@ import { Binding } from '@arkade-os/solver-next/domain/swap/binding.js'
 import { describe, expect, it } from 'vitest'
 import { Duration } from '@arkade-os/solver-next/domain/shared/time.js'
 import type { Observation } from '@arkade-os/solver-next/domain/swap/leg.js'
-import {
-  nextStep,
-  fillRefusal,
-  type FillWindows,
-  type Observations,
-} from '@arkade-os/solver-next/domain/swap/next_step.js'
+import type { FillWindows, Observations } from '@arkade-os/solver-next/domain/swap/next_step.js'
 import { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
 import { quoted, SECRET, t } from '../support.js'
 
@@ -40,7 +35,7 @@ const filled = (): Swap =>
     .startFill(t(1_200))
     .record('to', { state: 'locked', refundOpensAt: t(REFUND_OPENS_AT) }, t(1_300))
 const step = (swap: Swap, now: number, observed: Partial<Observations> = {}) =>
-  nextStep(swap, { from: deposit(swap.from.refundOpensAt ?? undefined), to: ourRefund(), ...observed }, t(now), WINDOWS)
+  swap.nextStep({ from: deposit(swap.from.refundOpensAt ?? undefined), to: ourRefund(), ...observed }, t(now), WINDOWS)
 
 describe('the next step of a swap, whatever its rails', () => {
   it('waits for the deposit, and refuses once the quote ran out with none', () => {
@@ -94,7 +89,7 @@ describe('the next step of a swap, whatever its rails', () => {
 
   it('fills on the exact edge of both windows', () => {
     const stops = (refundOpensAt: number, now: number) =>
-      fillRefusal(funded(), deposit(t(1_800)), { refundOpensAt: t(refundOpensAt) }, t(now), WINDOWS)
+      funded().fillRefusal(deposit(t(1_800)), { refundOpensAt: t(refundOpensAt) }, t(now), WINDOWS)
     expect(stops(1_700, 1_200)).toBeNull()
     expect(stops(1_701, 1_200)).toBe('refund_opens_too_late')
     expect(stops(1_700, 1_201)).toBe('settle_window_too_short')

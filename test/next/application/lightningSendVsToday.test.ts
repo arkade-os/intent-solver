@@ -7,7 +7,7 @@ import { FromArkade } from '@arkade-os/solver-next/infrastructure/legs/from_arka
 import { ToLightning } from '@arkade-os/solver-next/infrastructure/legs/to_lightning.js'
 import { SEND_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
 import { sendStep } from '@arkade-os/solver-next/infrastructure/db/send_swap_step.js'
-import { decide } from '@arkade-os/solver-next/application/decide.js'
+import { SwapService } from '@arkade-os/solver-next/application/decide.js'
 import { swapFromSendRow, type SendSwapRecord } from '@arkade-os/solver-next/infrastructure/db/send_swap_row.js'
 import type { ClientLockupContract, ClientLockupOutput } from '@arkade-os/solver-next/ports/arkade.js'
 import { forgeInvoiceWithPreimage } from '@arkade-os/solver-rails-fake/ln/fake/bolt11.js'
@@ -237,7 +237,7 @@ describe('the Lightning send decision', () => {
       const old = await planSend(row as never, READS)
       const before = swapFromSendRow(row)
       const gates = { isApproved: async () => s.approved, takeDeposit: async () => true }
-      const decision = await decide(before, LEGS, t(NOW), SEND_WINDOWS, gates)
+      const decision = await new SwapService(LEGS, SEND_WINDOWS, gates).decide(before, t(NOW))
       const step = HANDED_OVER.includes(s.state) ? { kind: 'hand_over' } : sendStep(before, decision)
       // On purpose: a funded row holding its preimage is claimed, where today's planner goes by the state.
       if (s.state === 'funded' && s.handEdited === 'preimage') {

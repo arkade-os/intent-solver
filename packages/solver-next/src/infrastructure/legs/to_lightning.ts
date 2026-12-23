@@ -4,7 +4,7 @@ import type { Timestamp } from '../../domain/shared/time.js'
 import { Preimage } from '../../domain/swap/hashlock.js'
 import { FactKind, LegState, Reference, ObservedState, type Observation } from '../../domain/swap/leg.js'
 import { MIN_INVOICE_LIFE, blocksToDuration } from '../../domain/contract/timing.js'
-import { cltvLimit, feeLimitSats, minCltvDelta, isWithinLookupGrace } from '../../domain/contract/lightning_payment.js'
+import { LightningPayment, feeLimitSats, isWithinLookupGrace } from '../../domain/contract/lightning_payment.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import {
   HoldStatus,
@@ -77,13 +77,11 @@ export class ToLightning implements ToLeg {
       return { state: ObservedState.Unusable, reason: 'refused to pay: invoice_expires_too_soon' }
     }
     const { blocks } = await this.invoices.of(swap)
-    const { routeCltvBudget, enforcesRouteCltv } = blocks
-    const minHtlcBlocks = minCltvDelta(blocks) + 1
-    const maxHtlcBlocks = minCltvDelta(blocks) + routeCltvBudget
+    const payment = LightningPayment.of(blocks)
     return {
       state: ObservedState.Pending,
-      refundOpensAt: now.plus(blocksToDuration(minHtlcBlocks)),
-      unilateralRefundAfter: enforcesRouteCltv ? undefined : blocksToDuration(maxHtlcBlocks),
+      refundOpensAt: now.plus(blocksToDuration(payment.minCltvDelta() + 1)),
+      unilateralRefundAfter: blocks.enforcesRouteCltv ? undefined : blocksToDuration(payment.maxCltvDelta()),
     }
   }
 
@@ -177,8 +175,9 @@ export class ToLightning implements ToLeg {
     const deadline = swap.from.refundOpensAt
     if (deadline === null) throw new RuleViolated(`swap ${swap.id}: the deposit has no deadline to pay within`)
     const { invoice, blocks, quotedRoutingFeeSats } = await this.invoices.of(swap)
-    const maxCltvBlocks = cltvLimit(blocks, deadline, now)
-    const minRoute = minCltvDelta(blocks)
+    const payment = LightningPayment.of(blocks)
+    const maxCltvBlocks = payment.cltvLimit(deadline, now)
+    const minRoute = payment.minCltvDelta()
     // `nextStep` refuses such a fill in the same pass. Checked again here, so no caller can send an order no route fits.
     const hasNoRoute = maxCltvBlocks <= minRoute
     if (hasNoRoute) {

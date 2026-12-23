@@ -1,6 +1,6 @@
 import { type DomainError, IllegalTransition, InvalidValue, RuleViolated } from '../shared/error.js'
 import type { RfqId, SwapId } from '../shared/ids.js'
-import type { Timestamp } from '../shared/time.js'
+import type { Duration, Timestamp } from '../shared/time.js'
 import { Binding, BindingKind } from './binding.js'
 import { Preimage, type Hashlock } from './hashlock.js'
 import {
@@ -15,6 +15,16 @@ import {
   type Observation,
   type Reference,
 } from './leg.js'
+import {
+  FillRefusal,
+  HaltReason,
+  StepKind,
+  WAIT,
+  waitingOn,
+  type FillWindows,
+  type Observations,
+  type Step,
+} from './next_step.js'
 import type { Quote } from './quote.js'
 import { SwapOutcome, SwapState, type DerivedSwapState } from './swap_state.js'
 
@@ -246,14 +256,84 @@ export class Swap {
   }
 
   get canRearm(): boolean {
-    return this.rearmBlocked() === null
+    return this.outcome === SwapOutcome.Stuck && this.isResolved && this.legsState !== null
   }
 
   /** A stuck swap goes back to being driven: it can be collected, or nothing is out any more. */
   rearm(): Swap {
-    const blocked = this.rearmBlocked()
-    if (blocked !== null) throw blocked
+    if (this.outcome !== SwapOutcome.Stuck)
+      throw this.illegal(`only a stuck swap is rearmed, this one is ${this.state}`)
+    if (!this.isResolved) throw this.againstRule('no preimage is known and our payout is not back')
+    if (this.legsState === null) throw this.againstRule(`legs ${this.from.state}/${this.to.state} make no sense`)
     return this.with({ outcome: null, outcomeReason: null })
+  }
+
+  /**
+   * Once filled, the client can claim the `to` leg until our refund opens, and only then do we hold the preimage:
+   * the deposit must still be ours to settle after that.
+   */
+  fillRefusal(
+    deposit: Observation,
+    payout: { readonly refundOpensAt: Timestamp; readonly unilateralRefundAfter?: Duration },
+    now: Timestamp,
+    windows: FillWindows,
+  ): FillRefusal | null {
+    if (this.quote.expiredAt(now)) return FillRefusal.QuoteExpired
+    const isLockedInFull = deposit.state === ObservedState.Locked && (deposit.units ?? 0n) >= this.from.amount.units
+    if (!isLockedInFull || deposit.refundOpensAt === undefined) return FillRefusal.DepositNotLocked
+    const depositRefundOpensAt = deposit.refundOpensAt
+    const { unilateralRefundAfter } = payout
+    if (depositRefundOpensAt.isBefore(now.plus(windows.timeToSettle))) return FillRefusal.SettleWindowTooShort
+    if (depositRefundOpensAt.isBefore(payout.refundOpensAt.plus(windows.refundMargin))) {
+      return FillRefusal.RefundOpensTooLate
+    }
+    const unilateralOpensAt = unilateralRefundAfter === undefined ? undefined : now.plus(unilateralRefundAfter)
+    if (
+      unilateralOpensAt !== undefined &&
+      depositRefundOpensAt.isBefore(unilateralOpensAt.plus(windows.unilateralMargin))
+    ) {
+      return FillRefusal.UnilateralRefundTooLate
+    }
+    return null
+  }
+
+  /** The one decision, for every pair of rails. Record what the rails show first. */
+  nextStep(observed: Observations, now: Timestamp, windows: FillWindows): Step {
+    if (SwapState.isTerminal(this.state)) return WAIT
+    const { from, to } = this
+    const waiting = waitingOn(observed)
+    const isRefundDue = to.refundOpensAt !== null && now.isAtOrAfter(to.refundOpensAt)
+
+    // Order matters: getting paid comes before taking ours back.
+    const canClaimDeposit =
+      this.preimage !== null && (from.state === LegState.Locked || from.state === LegState.Claiming)
+    if (canClaimDeposit) return { kind: StepKind.Settle }
+    // Only a stored swap can say this, and nothing here can ever collect for it.
+    if (to.state === LegState.Claimed && this.isAwaitingPreimage) {
+      return { kind: StepKind.Halt, reason: HaltReason.ClaimedWithoutPreimage }
+    }
+    const isPayoutLocked = to.state === LegState.Locked || to.state === LegState.Refunding
+    if (isPayoutLocked && observed.to.state === ObservedState.Refundable) return { kind: StepKind.Refund }
+
+    const payout = observed.to
+    const refusal =
+      payout.state === ObservedState.Pending && payout.refundOpensAt !== undefined
+        ? this.fillRefusal(observed.from, { ...payout, refundOpensAt: payout.refundOpensAt }, now, windows)
+        : undefined
+    if (to.state === LegState.Locking) {
+      // Stuck, never refused: the first send may be out.
+      if (payout.state === ObservedState.Pending && payout.canResend && refusal !== undefined) {
+        return refusal === null ? { kind: StepKind.Fill } : { kind: StepKind.Halt, reason: refusal }
+      }
+      return isRefundDue ? { kind: StepKind.Halt, reason: HaltReason.FillNeverSeen } : waiting
+    }
+    if (to.state === LegState.Pending && from.state === LegState.Locked) {
+      if (refusal === undefined) return waiting
+      return refusal === null ? { kind: StepKind.Fill } : { kind: StepKind.Refuse, reason: refusal }
+    }
+    if (from.state === LegState.Pending && this.quote.expiredAt(now))
+      return { kind: StepKind.Refuse, reason: FillRefusal.QuoteExpired }
+    return waiting
   }
 
   private fail(outcome: SwapOutcome, reason: string): Swap {
@@ -280,31 +360,26 @@ export class Swap {
       : end(SwapOutcome.Stuck, `legs ${from}/${to} make no sense`)
   }
 
-  private rearmBlocked(): DomainError | null {
-    if (this.outcome !== SwapOutcome.Stuck)
-      return this.illegal(`only a stuck swap is rearmed, this one is ${this.state}`)
-    const isResolved = this.preimage !== null || this.to.state === LegState.Refunded
-    if (!isResolved) return this.againstRule('no preimage is known and our payout is not back')
-    return this.legsState === null ? this.againstRule(`legs ${this.from.state}/${this.to.state} make no sense`) : null
+  private get isResolved(): boolean {
+    return this.preimage !== null || this.to.state === LegState.Refunded
   }
 
   private move(side: Side, state: LegState, at: Timestamp, facts: LegFacts = {}): Swap {
-    const blocked = this.blocked(side, state)
-    if (blocked !== null) throw blocked
+    this.assertCanMove(side, state)
     return this.with({ [side]: this[side].moveTo(state, at, facts) })
   }
 
-  private blocked(side: Side, state: LegState): DomainError | null {
+  private assertCanMove(side: Side, state: LegState): void {
     const leg = this[side]
-    if (!leg.canMoveTo(state)) return this.illegal(`${side} leg cannot go ${leg.state} -> ${state}`)
+    if (!leg.canMoveTo(state)) throw this.illegal(`${side} leg cannot go ${leg.state} -> ${state}`)
     const isClaim = side === Side.From && (state === LegState.Claiming || state === LegState.Claimed)
     if (isClaim && this.isAwaitingPreimage) {
-      return this.againstRule('the from leg cannot be collected before the preimage is known')
+      throw this.againstRule('the from leg cannot be collected before the preimage is known')
     }
     const [from, to] = side === Side.From ? [state, this.to.state] : [this.from.state, state]
     const isLive = this.outcome === null
     const isIncoherent = isLive && SwapState.derive(from, to) === null
-    return isIncoherent ? this.againstRule(`legs ${from}/${to} make no sense; fail the swap`) : null
+    if (isIncoherent) throw this.againstRule(`legs ${from}/${to} make no sense; fail the swap`)
   }
 
   private with(changes: Partial<SwapProps>): Swap {

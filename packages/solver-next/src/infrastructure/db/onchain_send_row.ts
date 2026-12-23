@@ -1,4 +1,4 @@
-import { refundOpensAt, refundTerms } from '../../domain/contract/onchain_htlc.js'
+import { OnchainHtlc } from '../../domain/contract/onchain_htlc.js'
 import type { ValueOf } from '../../domain/shared/brand.js'
 import { Rail } from '../../domain/shared/endpoint.js'
 import { Amount } from '../../domain/shared/amount.js'
@@ -134,13 +134,10 @@ export const swapFromOnchainSendRow = (row: OnchainSendSwapRecord): Swap => {
   const startedAt = to === LegState.Locking ? time(row.fundStartedAt) : null
   const isFunded = to === LegState.Locked || to === LegState.Refunding
   const refundOpens = isFunded
-    ? refundOpensAt(
-        refundTerms(
-          Timestamp.ofUnixSeconds(row.htlcLocktime),
-          row.htlcRefundDelay ? Duration.seconds(row.htlcRefundDelay) : null,
-        ),
-        row.fundingConfirmedAt == null ? null : Timestamp.ofUnixSeconds(row.fundingConfirmedAt),
-      )
+    ? OnchainHtlc.of(
+        Timestamp.ofUnixSeconds(row.htlcLocktime),
+        row.htlcRefundDelay ? Duration.seconds(row.htlcRefundDelay) : null,
+      ).refundOpensAt(row.fundingConfirmedAt == null ? null : Timestamp.ofUnixSeconds(row.fundingConfirmedAt))
     : null
   return Swap.restore(
     {

@@ -23,36 +23,47 @@ export type RefundTerms =
   | { readonly kind: typeof RefundKind.Fixed; readonly refundLocktime: Timestamp }
   | { readonly kind: typeof RefundKind.Delayed; readonly refundLocktime: Timestamp; readonly refundCsvDelay: Duration }
 
-// A delay of zero waits for nothing, so it is the fixed kind.
-export const refundTerms = (refundLocktime: Timestamp, refundCsvDelay: Duration | null): RefundTerms =>
-  refundCsvDelay === null || refundCsvDelay.equals(Duration.ZERO)
-    ? { kind: RefundKind.Fixed, refundLocktime }
-    : { kind: RefundKind.Delayed, refundLocktime, refundCsvDelay }
-
 export const minClaimTime = (confirmations: number): Duration => blocksToDuration(confirmations).plus(CLIENT_CLAIM_TIME)
 
-export const quotedRefundOpensAt = (terms: RefundTerms): Timestamp => {
-  switch (terms.kind) {
-    case RefundKind.Fixed:
-      return terms.refundLocktime
-    case RefundKind.Delayed:
-      return terms.refundLocktime.plus(terms.refundCsvDelay)
+/** Our HTLC on Bitcoin, by the terms its refund opens under. */
+export class OnchainHtlc {
+  private constructor(readonly terms: RefundTerms) {}
+
+  // A delay of zero waits for nothing, so it is the fixed kind.
+  static of(refundLocktime: Timestamp, refundCsvDelay: Duration | null): OnchainHtlc {
+    return new OnchainHtlc(
+      refundCsvDelay === null || refundCsvDelay.equals(Duration.ZERO)
+        ? { kind: RefundKind.Fixed, refundLocktime }
+        : { kind: RefundKind.Delayed, refundLocktime, refundCsvDelay },
+    )
+  }
+
+  quotedRefundOpensAt(): Timestamp {
+    const { terms } = this
+    switch (terms.kind) {
+      case RefundKind.Fixed:
+        return terms.refundLocktime
+      case RefundKind.Delayed:
+        return terms.refundLocktime.plus(terms.refundCsvDelay)
+    }
+  }
+
+  refundOpensAt(fundingConfirmedAt: Timestamp | null): Timestamp | null {
+    const { terms } = this
+    switch (terms.kind) {
+      case RefundKind.Fixed:
+        return terms.refundLocktime.plus(MEDIAN_TIME_PAST_LAG)
+      case RefundKind.Delayed:
+        if (fundingConfirmedAt === null) return null
+        return fundingConfirmedAt.plus(terms.refundCsvDelay).plus(CSV_MARGIN)
+    }
+  }
+
+  /** The last moment a claim answering this swap could still need the deposit. */
+  depositNeededUntil(): Timestamp {
+    return this.quotedRefundOpensAt().plus(MEDIAN_TIME_PAST_LAG).plus(REFUND_CONFIRM_BUDGET).plus(DEPOSIT_CLAIM_TIME)
   }
 }
-
-export const refundOpensAt = (terms: RefundTerms, fundingConfirmedAt: Timestamp | null): Timestamp | null => {
-  switch (terms.kind) {
-    case RefundKind.Fixed:
-      return terms.refundLocktime.plus(MEDIAN_TIME_PAST_LAG)
-    case RefundKind.Delayed:
-      if (fundingConfirmedAt === null) return null
-      return fundingConfirmedAt.plus(terms.refundCsvDelay).plus(CSV_MARGIN)
-  }
-}
-
-/** The last moment a claim answering this swap could still need the deposit. */
-export const depositNeededUntil = (terms: RefundTerms): Timestamp =>
-  quotedRefundOpensAt(terms).plus(MEDIAN_TIME_PAST_LAG).plus(REFUND_CONFIRM_BUDGET).plus(DEPOSIT_CLAIM_TIME)
 
 /**
  * For a funding still unconfirmed. `confirmBy`: the last confirmation that leaves our refund room to confirm

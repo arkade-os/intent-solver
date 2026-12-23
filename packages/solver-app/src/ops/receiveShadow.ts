@@ -11,7 +11,7 @@ import type { ReceiveReadsSeen } from '@arkade-os/solver-corridors/receive/reads
 import { FromLightning } from '@arkade-os/solver-next/infrastructure/legs/from_lightning.js'
 import { ToArkade } from '@arkade-os/solver-next/infrastructure/legs/to_arkade.js'
 import { RECEIVE_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
-import { decide } from '@arkade-os/solver-next/application/decide.js'
+import { SwapService } from '@arkade-os/solver-next/application/decide.js'
 import { Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
 import { swapFromReceiveRow } from '@arkade-os/solver-next/infrastructure/db/receive_swap_row.js'
 import {
@@ -109,7 +109,10 @@ export const createReceiveShadow = (deps: ReceiveShadowDeps) => {
       ),
     }
     const swap = swapFromReceiveRow(row)
-    return receiveStep(swap, await decide(swap, legs, Timestamp.ofUnixSeconds(deps.now()), RECEIVE_WINDOWS))
+    return receiveStep(
+      swap,
+      await new SwapService(legs, RECEIVE_WINDOWS).decide(swap, Timestamp.ofUnixSeconds(deps.now())),
+    )
   }
 
   // A payment between two of our own clients is not compared yet.

@@ -17,20 +17,35 @@ export interface HtlcBlocks {
   readonly enforcesRouteCltv: boolean
 }
 
-const routeHintCltvDelta = (blocks: HtlcBlocks): number =>
-  blocks.enforcesRouteCltv ? blocks.minRouteHintCltvDelta : blocks.maxRouteHintCltvDelta
+/** Our payment of the client's invoice, by the CLTV deltas its HTLC can take. */
+export class LightningPayment {
+  private constructor(private readonly blocks: HtlcBlocks) {}
 
-export const minCltvDelta = (blocks: HtlcBlocks): number => blocks.finalCltvDelta + routeHintCltvDelta(blocks)
+  static of(blocks: HtlcBlocks): LightningPayment {
+    return new LightningPayment(blocks)
+  }
 
-const maxCltvDelta = (blocks: HtlcBlocks): number => minCltvDelta(blocks) + blocks.routeCltvBudget
+  private get routeHintCltvDelta(): number {
+    const { enforcesRouteCltv, minRouteHintCltvDelta, maxRouteHintCltvDelta } = this.blocks
+    return enforcesRouteCltv ? minRouteHintCltvDelta : maxRouteHintCltvDelta
+  }
 
-export const cltvLimit = (blocks: HtlcBlocks, refundOpensAt: Timestamp, now: Timestamp): number => {
-  const marginStartsAt = now.plus(REFUND_SAFETY_MARGIN)
-  // Negative once the refund opens inside the margin: the caller compares it with the route's minimum.
-  const blocksLeft = refundOpensAt.isBefore(marginStartsAt)
-    ? -durationToBlocksRoundedUp(refundOpensAt.until(marginStartsAt))
-    : durationToBlocks(marginStartsAt.until(refundOpensAt))
-  return Math.min(maxCltvDelta(blocks), blocksLeft)
+  minCltvDelta(): number {
+    return this.blocks.finalCltvDelta + this.routeHintCltvDelta
+  }
+
+  maxCltvDelta(): number {
+    return this.minCltvDelta() + this.blocks.routeCltvBudget
+  }
+
+  cltvLimit(refundOpensAt: Timestamp, now: Timestamp): number {
+    const marginStartsAt = now.plus(REFUND_SAFETY_MARGIN)
+    // Negative once the refund opens inside the margin: the caller compares it with the route's minimum.
+    const blocksLeft = refundOpensAt.isBefore(marginStartsAt)
+      ? -durationToBlocksRoundedUp(refundOpensAt.until(marginStartsAt))
+      : durationToBlocks(marginStartsAt.until(refundOpensAt))
+    return Math.min(this.maxCltvDelta(), blocksLeft)
+  }
 }
 
 export const feeLimitSats = (amountSats: number): number =>

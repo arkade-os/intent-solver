@@ -5,7 +5,7 @@ import type { SendSwapRow } from '@arkade-os/solver-corridors/db/swaps.js'
 import { THREW, type SendReadsSeen, type SendStepSeen } from '@arkade-os/solver-corridors/send/readsSeen.js'
 import { Cover, FromArkade } from '@arkade-os/solver-next/infrastructure/legs/from_arkade.js'
 import { ToLightning } from '@arkade-os/solver-next/infrastructure/legs/to_lightning.js'
-import { decide } from '@arkade-os/solver-next/application/decide.js'
+import { SwapService } from '@arkade-os/solver-next/application/decide.js'
 import { SEND_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
 import { Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
 import { StepKind } from '@arkade-os/solver-next/domain/swap/next_step.js'
@@ -142,7 +142,10 @@ export const createSendShadow = (deps: SendShadowDeps) => {
     // Asking for approval and taking the lockup are actions. A gate today's code never reached is let
     // through, so a fill it did not get to shows as a difference.
     const gates = { isApproved: async () => seen.approved ?? true, takeDeposit: async () => seen.ownsLockup ?? true }
-    return sendStep(swap, await decide(swap, legs, Timestamp.ofUnixSeconds(deps.now()), SEND_WINDOWS, gates))
+    return sendStep(
+      swap,
+      await new SwapService(legs, SEND_WINDOWS, gates).decide(swap, Timestamp.ofUnixSeconds(deps.now())),
+    )
   }
 
   // Today these states decide and send in one step. The new model records what it sees in one pass and
@@ -168,7 +171,7 @@ export const createSendShadow = (deps: SendShadowDeps) => {
     const legs = { from: lockup(row, seen), to: new ToLightning(node, toPay, deps.backendName) }
     let swap: Swap = before
     for (let pass = 0; pass < 3; pass++) {
-      const decision = await decide(swap, legs, Timestamp.ofUnixSeconds(deps.now()), SEND_WINDOWS)
+      const decision = await new SwapService(legs, SEND_WINDOWS).decide(swap, Timestamp.ofUnixSeconds(deps.now()))
       if (decision.swap.outcome !== null) return decision.swap.outcome
       if (decision.step.kind === StepKind.Settle) return After.Claiming
       if (decision.step.kind === StepKind.Fill) return After.Resent

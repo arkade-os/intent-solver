@@ -8,13 +8,9 @@ import {
 } from '@arkade-os/solver-core/core/send.js'
 import { planPolledPayment, planSend, type SendReads } from '@arkade-os/solver-core/core/sendPlan.js'
 import { rawDelaySeconds } from '@arkade-os/solver-core/core/timelocks.js'
+import { canClientRefundUnilaterally, ArkadeLockup } from '@arkade-os/solver-next/domain/contract/arkade_lockup.js'
 import {
-  canClientRefundUnilaterally,
-  lockupDeadline,
-  lockupStep,
-} from '@arkade-os/solver-next/domain/contract/arkade_lockup.js'
-import {
-  cltvLimit,
+  LightningPayment,
   feeLimitSats,
   isWithinLookupGrace,
 } from '@arkade-os/solver-next/domain/contract/lightning_payment.js'
@@ -37,8 +33,8 @@ const BLOCKS: HtlcBlocks = {
 
 describe('the payment of a Lightning send', () => {
   it('caps the payment so its HTLC is over two hours before the refund opens', () => {
-    expect(cltvLimit(BLOCKS, t(after(2 * HOUR + 100 * 10 * MINUTE)), t(NOW))).toBe(100)
-    expect(cltvLimit(BLOCKS, t(after(1_000 * HOUR)), t(NOW))).toBe(40 + 432)
+    expect(LightningPayment.of(BLOCKS).cltvLimit(t(after(2 * HOUR + 100 * 10 * MINUTE)), t(NOW))).toBe(100)
+    expect(LightningPayment.of(BLOCKS).cltvLimit(t(after(1_000 * HOUR)), t(NOW))).toBe(40 + 432)
   })
 
   it('does not believe a missing payment for a minute after sending it', () => {
@@ -101,7 +97,7 @@ describe('the Lightning send rules against production', () => {
       const refundOpensAt = after(around(next() < 0.7 ? untilRefund : 400 * HOUR))
       const invoiceExpiresAt = after(around(pick([0, 2 * MINUTE, 17 * MINUTE, HOUR, HOUR])))
       const cap = payableCltvBlocks(cltv, refundOpensAt, NOW)
-      same(cltvLimit(blocks, t(refundOpensAt), t(NOW)), cap, `cap ${i}`)
+      same(LightningPayment.of(blocks).cltvLimit(t(refundOpensAt), t(NOW)), cap, `cap ${i}`)
 
       const amountSats = pick([10_000, 1, 4_999, 5_001, 123_457, 1_000_000])
       same(feeLimitSats(amountSats), maxRoutingFeeSats(amountSats), `fee cap ${i}`)
@@ -109,7 +105,13 @@ describe('the Lightning send rules against production', () => {
       const quotedAt = after(-pick([0, MINUTE, 14 * MINUTE, 15 * MINUTE, 16 * MINUTE, HOUR]))
       const maxWait = pick([15 * MINUTE, 15 * MINUTE, 5 * MINUTE, 2 * HOUR])
       same(
-        lockupDeadline(t(quotedAt), t(invoiceExpiresAt), Duration.seconds(maxWait)).toUnixSeconds(),
+        ArkadeLockup.of({
+          amountSats: 10_000,
+          maxOutputs: 1,
+          quotedAt: t(quotedAt),
+          invoiceExpiresAt: t(invoiceExpiresAt),
+          maxWait: Duration.seconds(maxWait),
+        }).deadline.toUnixSeconds(),
         lockupDeadlineFor(quotedAt, invoiceExpiresAt, maxWait),
         `lockup deadline ${i}`,
       )
@@ -130,17 +132,13 @@ describe('the Lightning send rules against production', () => {
         s = { heldSats, spendable: spendableSats.map((value) => ({ value })), maxWait, maxOutputs }
         const row = { state: 'quoted', createdAt: quotedAt, invoice: '', invoiceExpiresAt, amountSats: 10_000 }
         const old = await planSend(row as never, reads)
-        const step = lockupStep(
-          { heldSats, spendableSats },
-          {
-            amountSats: 10_000,
-            maxOutputs,
-            quotedAt: t(quotedAt),
-            invoiceExpiresAt: t(invoiceExpiresAt),
-            maxWait: Duration.seconds(maxWait),
-          },
-          t(NOW),
-        )
+        const step = ArkadeLockup.of({
+          amountSats: 10_000,
+          maxOutputs,
+          quotedAt: t(quotedAt),
+          invoiceExpiresAt: t(invoiceExpiresAt),
+          maxWait: Duration.seconds(maxWait),
+        }).step({ heldSats, spendableSats }, t(NOW))
         const expected =
           old.do === 'fail'
             ? { kind: 'refuse', reason: old.reason, heldSats: old.lockupValue ?? null }
