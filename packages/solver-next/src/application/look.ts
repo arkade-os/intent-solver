@@ -36,20 +36,26 @@ export const look = async (
   if (SwapState.isTerminal(swap.state)) return { swap, step: WAIT, seen: NOTHING }
   const { from, to } = swap
   const UNREAD: Observation = { state: Shown.Unknown }
-  // We never fill first, so before the deposit is locked nothing at the payout can be ours.
-  const payoutPossible = to.state !== LegState.Pending || from.state === LegState.Locked
-  const payout = !isOver(to.state) && payoutPossible ? await legs.to.observe(swap, now) : UNREAD
-  // A fill the rail shows before it is on record is taken on before anything else is asked.
-  const fillFound = to.state === LegState.Pending && (payout.state === Shown.Locked || payout.state === Shown.Claimed)
-  // While our fill is in flight the deposit matters only if the fill may be sent again.
-  const inFlight = to.state === LegState.Locking && !(payout.state === Shown.Pending && payout.mayResend)
-  const deposit = !isOver(from.state) && !fillFound && !inFlight ? await legs.from.observe(swap, now) : UNREAD
+  // We never fill first.
+  const payoutCouldBeOurs = to.state !== LegState.Pending || from.state === LegState.Locked
+  const payout = !isOver(to.state) && payoutCouldBeOurs ? await legs.to.observe(swap, now) : UNREAD
+  const fillFoundBeforeItWasRecorded =
+    to.state === LegState.Pending && (payout.state === Shown.Locked || payout.state === Shown.Claimed)
+  const fillInFlight = to.state === LegState.Locking
+  const fillMayBeSentAgain = payout.state === Shown.Pending && payout.mayResend === true
+  const depositStillMatters =
+    !isOver(from.state) && !fillFoundBeforeItWasRecorded && (!fillInFlight || fillMayBeSentAgain)
+  const deposit = depositStillMatters ? await legs.from.observe(swap, now) : UNREAD
   const seen: Seen = { from: deposit, to: payout }
   const recorded = swap.record(Side.From, seen.from, now).record(Side.To, seen.to, now)
   if (moved(swap, recorded)) return { swap: recorded, step: waitingOn(seen), seen }
   const step = next(recorded, seen, now, windows)
   if (step.do !== Do.Fill) return { swap: recorded, step, seen }
   if (!(await gates.approved(recorded))) return { swap: recorded, step: WAIT, seen }
-  const ours = await gates.takeDeposit(recorded)
-  return { swap: recorded, step: ours ? step : { do: Do.Refuse, reason: FillRefusal.DepositTakenElsewhere }, seen }
+  const depositIsOurs = await gates.takeDeposit(recorded)
+  return {
+    swap: recorded,
+    step: depositIsOurs ? step : { do: Do.Refuse, reason: FillRefusal.DepositTakenElsewhere },
+    seen,
+  }
 }

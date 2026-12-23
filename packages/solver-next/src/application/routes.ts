@@ -3,6 +3,12 @@ import { DEPOSIT_OUTLASTS_OUR_REFUND_BY, SHORTEST_TIME_LEFT_TO_FUND } from '../d
 
 const MINUTE = 60
 
+/** A window refuses only with less left than itself; today's rule also refuses with exactly that much. */
+const refusingAlsoAtExactly = (seconds: number): number => seconds + 1
+
+const NO_SPARE_OUR_BITCOIN_REFUND_NEEDS_NOBODY = 0
+const NOTHING_TO_OUTLAST_ONE_TRANSACTION_PAYS_AND_COLLECTS = 0
+
 /** The client's hold invoice (`FromLightning`) against our lockup on Arkade (`ToArkade`). */
 export const RECEIVE_WINDOWS: FillWindows = {
   timeToSettle: 90 * MINUTE,
@@ -19,17 +25,14 @@ export const SEND_WINDOWS: FillWindows = {
 
 /** The client's lockup on Arkade (`FromArkade`) against our HTLC on Bitcoin (`ToOnchain`). */
 export const ONCHAIN_SEND_WINDOWS: FillWindows = {
-  // One second more: today's rule refuses with exactly that much left, a window only with less.
-  timeToSettle: SHORTEST_TIME_LEFT_TO_FUND + 1,
+  timeToSettle: refusingAlsoAtExactly(SHORTEST_TIME_LEFT_TO_FUND),
   spareAfterRefundOpens: DEPOSIT_OUTLASTS_OUR_REFUND_BY,
-  // Our refund on Bitcoin needs nobody's help, so there is no later moment to keep spare for.
-  spareAfterRefundAlone: 0,
+  spareAfterRefundAlone: NO_SPARE_OUR_BITCOIN_REFUND_NEEDS_NOBODY,
 }
 
 /** The client's deposit at an offer (`FromOffer`) against our payment in the transaction that takes it (`ToPayment`). */
 export const ASSET_RFQ_WINDOWS: FillWindows = {
-  // One transaction pays out and collects, so the deposit has to outlast nothing.
-  timeToSettle: 0,
-  spareAfterRefundOpens: 0,
-  spareAfterRefundAlone: 0,
+  timeToSettle: NOTHING_TO_OUTLAST_ONE_TRANSACTION_PAYS_AND_COLLECTS,
+  spareAfterRefundOpens: NOTHING_TO_OUTLAST_ONE_TRANSACTION_PAYS_AND_COLLECTS,
+  spareAfterRefundAlone: NOTHING_TO_OUTLAST_ONE_TRANSACTION_PAYS_AND_COLLECTS,
 }
