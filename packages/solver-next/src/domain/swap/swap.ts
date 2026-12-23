@@ -1,6 +1,7 @@
 import { type DomainError, IllegalTransition, InvalidValue, RuleViolated } from '../shared/error.js'
 import type { RfqId, SwapId } from '../shared/ids.js'
 import type { UnixSeconds } from '../shared/time.js'
+import { Binding, BindingKind } from './binding.js'
 import { Preimage, type Hashlock } from './hashlock.js'
 import {
   ContractKind,
@@ -21,9 +22,7 @@ export interface SwapProps {
   readonly id: SwapId
   readonly rfqId: RfqId | null
   readonly quote: Quote
-  /** Null for offers. */
-  readonly hashlock: Hashlock | null
-  readonly preimage: Preimage | null
+  readonly binding: Binding
   readonly from: Leg
   readonly to: Leg
   readonly outcome: SwapOutcome | null
@@ -34,7 +33,7 @@ export interface NewSwap {
   readonly id: SwapId
   readonly rfqId: RfqId | null
   readonly quote: Quote
-  readonly hashlock: Hashlock | null
+  readonly binding: Binding
   readonly from: LegTerms
   readonly to: LegTerms
   readonly at: UnixSeconds
@@ -57,9 +56,7 @@ export class Swap {
     readonly id: SwapId,
     readonly rfqId: RfqId | null,
     readonly quote: Quote,
-    /** Null for offers. */
-    readonly hashlock: Hashlock | null,
-    readonly preimage: Preimage | null,
+    readonly binding: Binding,
     readonly from: Leg,
     readonly to: Leg,
     readonly outcome: SwapOutcome | null,
@@ -70,27 +67,37 @@ export class Swap {
 
   static quote(args: NewSwap): Swap {
     const offer = args.from.contract === ContractKind.Offer || args.to.contract === ContractKind.Offer
-    if (offer !== (args.hashlock === null)) {
-      throw new InvalidValue(`swap ${args.id}: a hashlock is required unless the swap is an offer`)
+    if (offer !== (args.binding.kind === BindingKind.Atomic)) {
+      throw new InvalidValue(`swap ${args.id}: an offer is atomic, and nothing else is`)
     }
     if (args.quote.expiredAt(args.at)) throw new RuleViolated(`swap ${args.id}: quote expired at creation`)
     const from = Leg.open(Side.From, args.from, args.at)
     const to = Leg.open(Side.To, args.to, args.at)
-    return new Swap(args.id, args.rfqId, args.quote, args.hashlock, null, from, to, null, null, 0)
+    return new Swap(args.id, args.rfqId, args.quote, args.binding, from, to, null, null, 0)
   }
 
   static restore(props: SwapProps, version: number): Swap {
-    const { id, rfqId, quote, hashlock, preimage, from, to, outcome, outcomeReason } = props
-    return new Swap(id, rfqId, quote, hashlock, preimage, from, to, outcome, outcomeReason, version)
+    const { id, rfqId, quote, binding, from, to, outcome, outcomeReason } = props
+    return new Swap(id, rfqId, quote, binding, from, to, outcome, outcomeReason, version)
   }
 
   get snapshot(): SwapProps {
-    const { id, rfqId, quote, hashlock, preimage, from, to, outcome } = this
-    return { id, rfqId, quote, hashlock, preimage, from, to, outcome, outcomeReason: this.reason }
+    const { id, rfqId, quote, binding, from, to, outcome } = this
+    return { id, rfqId, quote, binding, from, to, outcome, outcomeReason: this.reason }
   }
 
-  get isOffer(): boolean {
-    return this.hashlock === null
+  get preimage(): Preimage | null {
+    return this.binding.kind === BindingKind.Hashlock ? this.binding.preimage : null
+  }
+
+  get awaitsPreimage(): boolean {
+    return this.binding.kind === BindingKind.Hashlock && this.binding.preimage === null
+  }
+
+  /** Throws for an atomic swap: a leg that needs a hash cannot serve one. */
+  get hashlock(): Hashlock {
+    if (this.binding.kind === BindingKind.Hashlock) return this.binding.hash
+    throw new RuleViolated(`swap ${this.id} is atomic: it has no hashlock`)
   }
 
   get outcomeReason(): string | null {
@@ -172,16 +179,17 @@ export class Swap {
     if (!leg.canMoveTo(seen.state)) return this
 
     let known: Swap = this
-    if (seen.state === Shown.Claimed && !this.isOffer) {
-      if (side === Side.From && this.preimage === null) {
+    const { binding } = this
+    if (seen.state === Shown.Claimed && binding.kind === BindingKind.Hashlock) {
+      if (side === Side.From && binding.preimage === null) {
         return this.stuckOn('the from leg was collected and no preimage is known')
       }
       if (side === Side.To) {
         if (seen.preimage === undefined) return this
-        if (!Preimage.opens(seen.preimage, this.hashlock!)) {
+        if (!Preimage.opens(seen.preimage, binding.hash)) {
           return this.stuckOn('the to leg showed a preimage that does not open the hashlock')
         }
-        known = this.with({ preimage: seen.preimage })
+        known = this.with({ binding: Binding.hashlock(binding.hash, seen.preimage) })
       }
     }
     const legs = { from: this.from.state, to: this.to.state, [side]: seen.state }
@@ -270,7 +278,7 @@ export class Swap {
     const leg = this[side]
     if (!leg.canMoveTo(state)) return this.illegal(`${side} leg cannot go ${leg.state} -> ${state}`)
     const collects = side === Side.From && (state === LegState.Claiming || state === LegState.Claimed)
-    if (collects && !this.isOffer && this.preimage === null) {
+    if (collects && this.awaitsPreimage) {
       return this.againstRule('the from leg cannot be collected before the preimage is known')
     }
     // A failed swap still records what the rails do; only a live one must keep its legs coherent.

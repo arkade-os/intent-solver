@@ -1,3 +1,4 @@
+import { Binding } from '@arkade-os/solver-next/domain/swap/binding.js'
 import { describe, expect, it } from 'vitest'
 import {
   DomainError,
@@ -37,14 +38,14 @@ const quoted = (over: Partial<NewSwap> = {}): Swap =>
     id: SwapId.of('swap-1'),
     rfqId: null,
     quote: QUOTE,
-    hashlock: HASH,
+    binding: Binding.hashlock(HASH),
     from: leg('vhtlc'),
     to: leg('lightning'),
     at: t(1),
     ...over,
   })
 
-const offer = (): Swap => quoted({ hashlock: null, from: leg('offer'), to: leg('payment') })
+const offer = (): Swap => quoted({ binding: Binding.atomic(), from: leg('offer'), to: leg('payment') })
 
 type Step = (swap: Swap) => Swap
 
@@ -78,9 +79,9 @@ describe('Swap.quote', () => {
   })
 
   it('needs a hashlock exactly when the swap is not an offer', () => {
-    expect(() => quoted({ hashlock: null })).toThrow(InvalidValue)
+    expect(() => quoted({ binding: Binding.atomic() })).toThrow(InvalidValue)
     expect(() => quoted({ from: leg('offer'), to: leg('payment') })).toThrow(InvalidValue)
-    expect(offer().isOffer).toBe(true)
+    expect(offer().binding.kind).toBe('atomic')
   })
 
   it('refuses a quote that is already expired', () => {
@@ -123,7 +124,10 @@ describe('a swap', () => {
 
   it('collects only once the preimage is known', () => {
     // The legs alone would allow this pair once `to` is claimed; without the preimage there is nothing to claim with.
-    const blind = Swap.restore({ ...run(quoted(), funded, filling, filled).snapshot, preimage: null }, 3)
+    const blind = Swap.restore(
+      { ...run(quoted(), funded, filling, filled).snapshot, binding: Binding.hashlock(HASH) },
+      3,
+    )
     expect(() => blind.startSettle(t(9))).toThrow('before the preimage is known')
   })
 
@@ -329,7 +333,7 @@ describe('any sequence of steps', () => {
           expect(legs, `live swap with legs ${swap.from.state}/${swap.to.state}`).not.toBeNull()
         if (swap.preimage !== null) expect(Preimage.opens(swap.preimage, swap.hashlock!)).toBe(true)
         if (before.preimage !== null) expect(swap.preimage).toBe(before.preimage)
-        if (swap.to.state === 'claimed' && !swap.isOffer) expect(swap.preimage).not.toBeNull()
+        if (swap.to.state === 'claimed' && swap.binding.kind === 'hashlock') expect(swap.preimage).not.toBeNull()
         if (swap.from.state === 'claimed' && swap.outcome === null) expect(swap.to.state).toBe('claimed')
         if (before.outcome === 'refused' || before.outcome === 'lost') expect(swap.outcome).toBe(before.outcome)
         if (move.name === 'refuse' && after !== before) expect(['pending', 'refunded']).toContain(before.to.state)

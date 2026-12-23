@@ -93,7 +93,7 @@ export const next = (swap: Swap, seen: Seen, now: UnixSeconds, windows: FillWind
   if (swap.preimage !== null && (from.state === LegState.Locked || from.state === LegState.Claiming))
     return { do: Do.Settle }
   // Only a stored swap can say this, and nothing here can ever collect for it.
-  if (to.state === LegState.Claimed && swap.preimage === null && !swap.isOffer) {
+  if (to.state === LegState.Claimed && swap.awaitsPreimage) {
     return { do: Do.Stick, reason: CLAIMED_WITHOUT_PREIMAGE }
   }
   const ours = to.state === LegState.Locked || to.state === LegState.Refunding

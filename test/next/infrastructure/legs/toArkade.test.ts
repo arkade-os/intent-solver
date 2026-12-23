@@ -1,3 +1,4 @@
+import { Binding } from '@arkade-os/solver-next/domain/swap/binding.js'
 import { hex } from '@scure/base'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { RECEIVE_LOCKUP_GONE, ToArkade } from '@arkade-os/solver-next/infrastructure/legs/to_arkade.js'
@@ -77,7 +78,7 @@ const arkade = (): ArkadeLockups => ({
 
 const armed = (): Swap =>
   quoted({
-    hashlock: HASH,
+    binding: Binding.hashlock(HASH),
     from: { rail: 'lightning', amount: btc(5_000n), contract: 'lightning', version: null },
     to: { rail: 'arkade', amount: btc(BigInt(PAYOUT)), contract: 'vhtlc', version: null },
   }).record('from', { state: 'locked', units: 5_000n, reference: ref(HASH), expiresAt: t(8_000) }, t(1_001))

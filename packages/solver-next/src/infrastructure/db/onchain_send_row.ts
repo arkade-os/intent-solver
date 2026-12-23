@@ -5,6 +5,7 @@ import { Amount } from '../../domain/shared/amount.js'
 import { Asset } from '../../domain/shared/asset.js'
 import { RfqId, SwapId } from '../../domain/shared/ids.js'
 import { UnixSeconds } from '../../domain/shared/time.js'
+import { Binding } from '../../domain/swap/binding.js'
 import { Hashlock, Preimage } from '../../domain/swap/hashlock.js'
 import { ContractKind, ContractVersion, Leg, LegState, Reference, Side } from '../../domain/swap/leg.js'
 import { Quote } from '../../domain/swap/quote.js'
@@ -143,8 +144,7 @@ export const swapFromOnchainSendRow = (row: OnchainSendSwapRecord): Swap => {
         fee: Amount.of(BTC, BigInt(Math.max(0, row.amountSats - row.payoutSats))),
         spreadBps: 0,
       }),
-      hashlock,
-      preimage: to === LegState.Claimed ? preimage : null,
+      binding: Binding.hashlock(hashlock, to === LegState.Claimed ? preimage : null),
       from: Leg.restore(
         Side.From,
         {

@@ -4,6 +4,7 @@ import { Amount } from '../../domain/shared/amount.js'
 import { Asset } from '../../domain/shared/asset.js'
 import { RfqId, SwapId } from '../../domain/shared/ids.js'
 import { UnixSeconds } from '../../domain/shared/time.js'
+import { Binding } from '../../domain/swap/binding.js'
 import { Hashlock, Preimage } from '../../domain/swap/hashlock.js'
 import { ContractKind, ContractVersion, Leg, LegState, Reference, Side } from '../../domain/swap/leg.js'
 import { Quote } from '../../domain/swap/quote.js'
@@ -106,10 +107,12 @@ export const swapFromReceiveRow = (row: ReceiveSwapRecord): Swap => {
       id: SwapId.of(row.id),
       rfqId: row.rfqId === null ? null : RfqId.of(row.rfqId),
       quote: Quote.of(UnixSeconds.of(row.invoiceExpiresAt), { fee, spreadBps: 0 }),
-      hashlock: Hashlock.of(row.paymentHash),
+      binding: Binding.hashlock(
+        Hashlock.of(row.paymentHash),
+        to === LegState.Claimed && row.preimage ? Preimage.of(row.preimage) : null,
+      ),
       // An empty string is how a row without one has been seen to say so. A row edited by hand can hold one
       // in a state that never had it; today's planner goes by the state, and so does the swap.
-      preimage: to === LegState.Claimed && row.preimage ? Preimage.of(row.preimage) : null,
       from: Leg.restore(
         Side.From,
         { rail: Rail.Lightning, amount, contract: ContractKind.Lightning, version: null },

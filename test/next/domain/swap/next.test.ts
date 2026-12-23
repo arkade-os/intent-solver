@@ -1,3 +1,4 @@
+import { Binding } from '@arkade-os/solver-next/domain/swap/binding.js'
 import { describe, expect, it } from 'vitest'
 import type { Observation } from '@arkade-os/solver-next/domain/swap/leg.js'
 import { next, whatStopsTheFill, type FillWindows, type Seen } from '@arkade-os/solver-next/domain/swap/next.js'
@@ -148,7 +149,7 @@ describe('the next step of a swap, whatever its rails', () => {
 
   it('sticks a stored swap whose payout is claimed with no preimage on record', () => {
     const claimed = filled().record('to', { state: 'claimed', preimage: SECRET }, t(1_400))
-    const blind = Swap.restore({ ...claimed.snapshot, preimage: null }, 1)
+    const blind = Swap.restore({ ...claimed.snapshot, binding: Binding.hashlock(claimed.hashlock) }, 1)
     expect(step(blind, 1_500)).toEqual({ do: 'stick', reason: 'the payout is claimed and no preimage is known' })
   })
 

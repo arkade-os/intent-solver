@@ -1,3 +1,4 @@
+import { Binding } from '@arkade-os/solver-next/domain/swap/binding.js'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -25,7 +26,7 @@ const NOTHING = { preimage: null, feePaidSats: null, noRecord: false }
 
 const filling = (hashlock: Hashlock = HASH): Swap =>
   quoted({
-    hashlock,
+    binding: Binding.hashlock(hashlock),
     from: { rail: 'arkade', amount: btc(10_000n), contract: 'vhtlc', version: null },
     to: { rail: 'lightning', amount: btc(9_990n), contract: 'lightning', version: null },
   })

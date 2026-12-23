@@ -1,7 +1,7 @@
 import type { ValueOf } from '../../domain/shared/brand.js'
 import { RuleViolated } from '../../domain/shared/error.js'
 import type { UnixSeconds } from '../../domain/shared/time.js'
-import { Preimage, type Hashlock } from '../../domain/swap/hashlock.js'
+import { Preimage } from '../../domain/swap/hashlock.js'
 import { FactKind, LegState, Reference, Shown, type Observation } from '../../domain/swap/leg.js'
 import {
   SECONDS_PER_BLOCK,
@@ -57,11 +57,6 @@ const payment = (status: PaymentStatus, known: Partial<Payment> = {}): Payment =
   noRecord: false,
   ...known,
 })
-
-const hashOf = (swap: Swap): Hashlock => {
-  if (swap.hashlock === null) throw new RuleViolated(`swap ${swap.id}: a Lightning payment needs a hashlock`)
-  return swap.hashlock
-}
 
 const wellFormed = (revealed: string): Preimage | null => {
   try {
@@ -133,7 +128,7 @@ export class ToLightning implements ToLeg {
     let own
     try {
       if (!this.node.getOwnInvoiceState) return stuck(SEND_OWN_INVOICE_NOT_ASKED)
-      own = await this.node.getOwnInvoiceState(hashOf(swap))
+      own = await this.node.getOwnInvoiceState(swap.hashlock)
     } catch {
       return stuck(SEND_OWN_INVOICE_NOT_ASKED)
     }
@@ -163,7 +158,7 @@ export class ToLightning implements ToLeg {
   }
 
   async read(swap: Swap): Promise<Payment> {
-    const hash = hashOf(swap)
+    const hash = swap.hashlock
     const id = swap.to.fact(FactKind.Funding)
     if (id !== null) return this.judged(swap, await this.node.getPayment(id))
     // A crash between paying and recording the id leaves only the hash to ask by.
@@ -199,7 +194,7 @@ export class ToLightning implements ToLeg {
       maxFeeSats: quotedRoutingFeeSats ?? routingFeeCapSats(Number(swap.to.amount.units)),
       maxCltvBlocks,
       // The key production already sends, so a payment started by today's code is not paid again.
-      idempotencyKey: `swap-${hashOf(swap)}`,
+      idempotencyKey: `swap-${swap.hashlock}`,
     })
     return Reference.of(sent.id)
   }
@@ -229,7 +224,7 @@ export class ToLightning implements ToLeg {
   private verified(swap: Swap, revealed: string | undefined): Preimage | null {
     if (!revealed) return null
     const preimage = wellFormed(revealed)
-    if (preimage === null || !Preimage.opens(preimage, hashOf(swap))) {
+    if (preimage === null || !Preimage.opens(preimage, swap.hashlock)) {
       throw new RuleViolated(`swap ${swap.id}: the node reported a preimage that does not open the hashlock`)
     }
     return preimage

@@ -1,5 +1,4 @@
 import { hex } from '@scure/base'
-import { RuleViolated } from '../../domain/shared/error.js'
 import { UnixSeconds } from '../../domain/shared/time.js'
 import { Preimage } from '../../domain/swap/hashlock.js'
 import { LegState, Reference, Shown, type Figures, type Observation, type Warning } from '../../domain/swap/leg.js'
@@ -39,7 +38,6 @@ const fundingReference = (funding: NonNullable<PayoutHtlc['funding']>): Referenc
   Reference.of(funding.vout === null ? funding.txid : `${funding.txid}:${funding.vout}`)
 
 const revealed = (swap: Swap, spend: HtlcSpend): Preimage | null => {
-  if (swap.hashlock === null) throw new RuleViolated(`swap ${swap.id}: an HTLC needs a hashlock`)
   if (spend.preimage?.length !== 32) return null
   const preimage = Preimage.of(hex.encode(spend.preimage))
   return Preimage.opens(preimage, swap.hashlock) ? preimage : null

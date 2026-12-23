@@ -204,10 +204,7 @@ export class ToArkade implements ToLeg {
   // A claim that reveals something other than this swap's preimage contradicts the contract: nothing may act on it.
   private verified(swap: Swap, revealed: Uint8Array | null): Preimage | null {
     if (revealed === null) return null
-    const opens =
-      swap.hashlock !== null &&
-      revealed.length === 32 &&
-      Preimage.opens(Preimage.of(hex.encode(revealed)), swap.hashlock)
+    const opens = revealed.length === 32 && Preimage.opens(Preimage.of(hex.encode(revealed)), swap.hashlock)
     if (!opens) throw new RuleViolated(`swap ${swap.id}: a claim revealed a preimage that does not open the hashlock`)
     return Preimage.of(hex.encode(revealed))
   }

@@ -1,3 +1,4 @@
+import { Binding } from '@arkade-os/solver-next/domain/swap/binding.js'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -15,7 +16,7 @@ const HTLC_EXPIRES_AT = 9_000
 
 const unfilled = (): Swap =>
   quoted({
-    hashlock: HASH,
+    binding: Binding.hashlock(HASH),
     from: { rail: 'lightning', amount: btc(5_000n), contract: 'lightning', version: null },
     to: { rail: 'arkade', amount: btc(4_950n), contract: 'vhtlc', version: null },
   })
@@ -143,15 +144,15 @@ describe('the state of a hold', () => {
 
   it('needs a swap with a hashlock, whatever is asked', async () => {
     const offer = quoted({
-      hashlock: null,
+      binding: Binding.atomic(),
       quote: Quote.of(null, { fee: btc(0n), spreadBps: 0 }),
       from: { rail: 'arkade', amount: btc(5_000n), contract: 'offer', version: null },
       to: { rail: 'arkade', amount: btc(4_950n), contract: 'payment', version: null },
     })
     const { invoice, closed } = saying('pending')
-    await expect(invoice.read(offer)).rejects.toThrow('needs a hashlock')
-    await expect(invoice.settle(offer)).rejects.toThrow('needs a hashlock')
-    await expect(invoice.closeIfNotPaid(offer)).rejects.toThrow('needs a hashlock')
+    await expect(invoice.read(offer)).rejects.toThrow('it has no hashlock')
+    await expect(invoice.settle(offer)).rejects.toThrow('it has no hashlock')
+    await expect(invoice.closeIfNotPaid(offer)).rejects.toThrow('it has no hashlock')
     expect(closed).toEqual([])
   })
 })
