@@ -10,12 +10,12 @@ own SDK and signs it through the solver's identity, so a second copy would hand 
 
 | Archive                                   | Source                                                           | sha256                                                             | sha512 (lockfile `integrity`)                                                                     |
 | ----------------------------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------- |
-| `arkade-taxi-client-0.0.0-1529c1ec.tgz`   | ArkLabsHQ/arkade-taxi `1529c1ec4379573c996f273cff8e1c938d5e1ec4` | `d6be49c2adffedbbf7813e00708f3d47b13eaa18f3025881735c07075c0a5d6a` | `sha512-WiI/oNFLfV8zUc2fpeYv1DMaVm8nmL+Vrw5cDD1b5XYlo9rQ25FtuF4AGN0qXXq3S44tVPvNz9zTLgDIqakPgQ==` |
-| `arkade-taxi-covenant-0.0.0-1529c1ec.tgz` | ArkLabsHQ/arkade-taxi `1529c1ec4379573c996f273cff8e1c938d5e1ec4` | `852a4a0366421c48d0d463ea2e2ecceccc83d6216dc3b7da2d0c7721b768fc30` | `sha512-JrJJRjSMVz/9Iji6IJU/TmxWu/xW4nnQm3igovnMGWsGzFn7q/JuA7Bfk7H7QgqYuSjwrowXg8/bv3QmjYsgJw==` |
-| `arkade-taxi-protocol-0.0.0-1529c1ec.tgz` | ArkLabsHQ/arkade-taxi `1529c1ec4379573c996f273cff8e1c938d5e1ec4` | `66fb4b5c0e56a76471740d03a1de9029150663321c9293d9720a6ad0506eb341` | `sha512-xVUK6x0LHyYnU3ftmCwR2adIyMvMUmOzi8db4vY/GVdunenooYIo1Rdf5+tsmoxHMNW3wT6/a8rLK0QLFurQEw==` |
+| `arkade-taxi-client-0.0.0-28cfd0d0.tgz`   | ArkLabsHQ/arkade-taxi `28cfd0d0847689877752111fd82c82e8cc9d9e12` | `110fa42b2f81f1f07a1b71a04919ae3d38a49d0b411e6f71f1db36a6bbaaf5b5` | `sha512-J5L+Ced6C51a69qrl6ydzrvFrUHavigIaMf0rtwJVWdRVHlfzgvRkWaUm5P8LLl1yrHeB/J58hVc9mWSGZQgJw==` |
+| `arkade-taxi-covenant-0.0.0-28cfd0d0.tgz` | ArkLabsHQ/arkade-taxi `28cfd0d0847689877752111fd82c82e8cc9d9e12` | `852a4a0366421c48d0d463ea2e2ecceccc83d6216dc3b7da2d0c7721b768fc30` | `sha512-JrJJRjSMVz/9Iji6IJU/TmxWu/xW4nnQm3igovnMGWsGzFn7q/JuA7Bfk7H7QgqYuSjwrowXg8/bv3QmjYsgJw==` |
+| `arkade-taxi-protocol-0.0.0-28cfd0d0.tgz` | ArkLabsHQ/arkade-taxi `28cfd0d0847689877752111fd82c82e8cc9d9e12` | `66fb4b5c0e56a76471740d03a1de9029150663321c9293d9720a6ad0506eb341` | `sha512-xVUK6x0LHyYnU3ftmCwR2adIyMvMUmOzi8db4vY/GVdunenooYIo1Rdf5+tsmoxHMNW3wT6/a8rLK0QLFurQEw==` |
 
-All three packages come from the [Taxi #76](https://github.com/ArkLabsHQ/arkade-taxi/pull/76) squash merge at
-commit `1529c1ec4379573c996f273cff8e1c938d5e1ec4`. The wallet (arkade-os/wallet#1058) checks these
+All three packages come from the [Taxi #77](https://github.com/ArkLabsHQ/arkade-taxi/pull/77) squash merge at
+commit `28cfd0d0847689877752111fd82c82e8cc9d9e12`. The wallet (arkade-os/wallet#1058) checks these
 three archives against its own copies in its native tests.
 
 Check an archive:
@@ -30,7 +30,7 @@ Rebuild on Linux with Bash. The gzip header records the operating system.
 ```sh
 # in an arkade-taxi checkout
 set -euo pipefail
-ref=1529c1ec4379573c996f273cff8e1c938d5e1ec4
+ref=28cfd0d0847689877752111fd82c82e8cc9d9e12
 mkdir out
 git archive --format=tar "$ref" |
 docker run --rm -i -v "$PWD/out:/out" node:24.22.2-bookworm bash -euo pipefail -c '
