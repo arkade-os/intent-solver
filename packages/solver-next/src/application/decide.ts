@@ -45,7 +45,7 @@ export class SwapService {
     if (SwapState.isTerminal(swap.state)) return { swap, step: WAIT, observed: UNOBSERVED }
     const { from, to } = swap
     const UNREAD: Observation = { state: ObservedState.Unknown }
-    // We never fill first.
+    // Our payout is read only once the deposit is locked or a fill was started.
     const canPayoutBeOut = to.state !== LegState.Pending || from.state === LegState.Locked
     const payout = !isOver(to.state) && canPayoutBeOut ? await legs.to.observe(swap, now) : UNREAD
     const isFillUnrecorded =

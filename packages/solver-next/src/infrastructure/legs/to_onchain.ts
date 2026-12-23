@@ -123,7 +123,7 @@ export class ToOnchain implements LegReader {
     if (swap.to.state === LegState.Refunding && htlc.isRefundSent) {
       const { outcome, txid } = await this.chain.refundOutcome(htlc)
       if (outcome === TxOutcome.Confirmed) return { state: ObservedState.Refunded, ...referenceTo(txid) }
-      // Until it confirms the client can still claim, so it is not back yet. The mempool took it: it is open.
+      // Until the refund confirms the client can still claim, so it is not refunded yet. In the mempool it counts as refundable.
       if (outcome === TxOutcome.Mempool) return { state: ObservedState.Refundable }
     }
     const spend = await this.chain.spendOf(htlc)
@@ -163,7 +163,7 @@ const referenceTo = (txid: string | null): { reference?: Reference } =>
 
 const warned = (warning: Warning | null): { warning?: Warning } => (warning === null ? {} : { warning })
 
-// A funding nothing confirmed blocks every later spend, and only a person can raise its fee.
+// An unconfirmed funding tx blocks every later spend, and only an operator can bump its fee.
 const stuckFundingWarning = (htlc: PayoutHtlc, times: HtlcTimes, now: Timestamp): Warning | null => {
   const { funding, fundingStartedAt } = htlc
   const { depositRefundOpensAt, depositBatchExpiresAt } = times
@@ -193,7 +193,7 @@ const stuckFundingWarning = (htlc: PayoutHtlc, times: HtlcTimes, now: Timestamp)
   }
 }
 
-// The claim may be found with the client's refund nearly open. Collecting anyway is the only recourse.
+// The claim may be found with the client's refund nearly open. Claiming anyway is the only option.
 const claimRaceWarning = (htlc: PayoutHtlc, now: Timestamp): Warning | null => {
   const { depositRefundOpensAt, refundLocktime } = htlc
   if (Timestamp.ofUnixSeconds(depositRefundOpensAt).isAtOrAfter(now.plus(DEPOSIT_CLAIM_TIME))) return null

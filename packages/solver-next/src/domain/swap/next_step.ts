@@ -34,7 +34,7 @@ export type Step =
   | { readonly kind: typeof StepKind.Fill | typeof StepKind.Settle | typeof StepKind.Refund }
   | { readonly kind: typeof StepKind.Refuse | typeof StepKind.Halt; readonly reason: string }
 
-/** What the rails showed on this pass. A fill goes by this, never by what an earlier pass recorded. */
+/** What the rails showed on this pass. A fill is decided from this, not from what an earlier pass recorded. */
 export interface Observations {
   readonly from: Observation
   readonly to: Observation

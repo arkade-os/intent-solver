@@ -15,7 +15,7 @@ import { StepKind, HaltReason, FillRefusal, warningOf } from '../../domain/swap/
 import type { Swap } from '../../domain/swap/swap.js'
 import { OnchainSendRowState } from './onchain_send_row.js'
 
-/** The steps of the `send_onchain_swap` planner, as it names them. A fill and a refund go by one word each. */
+/** The steps of the `send_onchain_swap` planner, as it names them. A fill and a refund each have one step name here. */
 export const OnchainSendStepKind = {
   Wait: 'wait',
   AdoptLockup: 'adopt_lockup',

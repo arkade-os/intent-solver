@@ -130,7 +130,7 @@ export class ToLightning implements ToLeg {
             'lightning payment failed terminally; refund withheld — our own node may still collect against this hash',
           )
     }
-    // The node's word is the same however it was asked, so a failure learned by the hash ends as a polled one does.
+    // A failure learned by the hash is handled like one learned by polling the payment id.
     return notSent('lightning payment failed terminally')
   }
 
@@ -193,7 +193,7 @@ export class ToLightning implements ToLeg {
     return Reference.of(sent.id)
   }
 
-  /** A payment that fails comes back by itself: there is nothing to take back. */
+  /** A failed Lightning payment returns to us without a refund transaction. */
   async refund(): Promise<null> {
     return null
   }

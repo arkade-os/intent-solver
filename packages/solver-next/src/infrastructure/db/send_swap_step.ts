@@ -3,7 +3,7 @@ import { StepKind, FillRefusal } from '../../domain/swap/next_step.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import { ObservedState } from '../../domain/swap/leg.js'
 
-// The words clients and logs already see. A lockup short of the amount is refused by its leg, in its own words.
+// These strings are what clients and logs already see. The leg refuses a lockup short of the amount with its own message.
 const REFUSED_TO_PAY: Partial<Record<FillRefusal, string>> = {
   [FillRefusal.QuoteExpired]: 'invoice_expired',
   [FillRefusal.SettleWindowTooShort]: 'claim_window_too_short',

@@ -2,7 +2,7 @@ import type { Timestamp } from '../domain/shared/time.js'
 import type { Observation, Reference } from '../domain/swap/leg.js'
 import type { Swap } from '../domain/swap/swap.js'
 
-/** A leg on its rail. What the rail shows comes back in the words of the swap, whatever the rail calls it. */
+/** Reads one leg on its rail and reports it in the swap's states, not the rail's. */
 export interface LegReader {
   observe(swap: Swap, now: Timestamp): Promise<Observation>
 }

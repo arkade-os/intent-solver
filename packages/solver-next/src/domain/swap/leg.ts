@@ -75,7 +75,7 @@ export const Reference = { of: (value: string): Reference => nonEmpty('reference
 export type ContractVersion = Brand<string, 'ContractVersion'>
 export const ContractVersion = { of: (value: string): ContractVersion => nonEmpty('contract version', value) }
 
-/** The numbers and names that go with a code. Whoever shows it to a person chooses the words. */
+/** The values that go with a code. The text shown to a person is chosen by whoever displays it. */
 export type Figures = Readonly<Record<string, string | number>>
 
 /** Something a person should hear about while the swap goes on as it is. */

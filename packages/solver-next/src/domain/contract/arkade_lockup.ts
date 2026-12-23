@@ -73,7 +73,7 @@ export class ArkadeLockup {
     return claimable === amountSats ? { kind: LockupStepKind.Adopt } : { kind: LockupStepKind.Wait }
   }
 
-  // The words are what clients and logs already see.
+  // These strings are what clients and logs already see.
   private lateReason(claimable: number, now: Timestamp): string {
     const { invoiceExpiresAt, amountSats } = this.rules
     if (invoiceExpiresAt !== null && now.isAtOrAfter(invoiceExpiresAt))
@@ -83,7 +83,7 @@ export class ArkadeLockup {
   }
 }
 
-/** True is the problem: with the Arkade server gone, the client could refund before the refund we quoted. */
+/** True means the quote is unsafe: with the Arkade server gone, the client could refund before the refund we quoted. */
 export const canClientRefundUnilaterally = (
   unilateralRefundDelay: Duration,
   refundOpensAt: Timestamp,

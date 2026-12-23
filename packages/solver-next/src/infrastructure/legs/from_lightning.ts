@@ -64,7 +64,7 @@ export class FromLightning implements FromLeg {
     await this.node.settleHold(swap.preimage)
   }
 
-  // Tidying up, never a money step: it must not be able to stop the swap from ending, so a failure is dropped.
+  // Cleanup only: a failure here is ignored so that it cannot stop the swap from ending.
   async cancelIfUnpaid(swap: Swap): Promise<void> {
     const hash = swap.hashlock
     if (swap.to.state !== LegState.Pending || !this.node.cancelHold) return

@@ -62,7 +62,7 @@ const legsAt = (row: SendSwapRecord, state: Lived): readonly [from: LegState, to
     case SendRowState.Paying:
       return [LegState.Locked, LegState.Locking]
     case SendRowState.Paid:
-      // The node says it paid. Until the preimage is read the domain has nothing to call the leg filled with.
+      // The node reports the payment as paid, but without the preimage the leg cannot be recorded as claimed.
       return [LegState.Locked, LegState.Locking]
     case SendRowState.Claiming:
       return [LegState.Claiming, LegState.Claimed]
@@ -71,7 +71,7 @@ const legsAt = (row: SendSwapRecord, state: Lived): readonly [from: LegState, to
   }
 }
 
-// A failed row forgets the state it failed from.
+// A failed row does not keep the state it failed from.
 const lastProvenState = (row: SendSwapRecord): Lived => {
   if (row.paymentId !== null || row.payAttemptedAt !== null) return SendRowState.Paying
   return row.lockupTxid !== null ? SendRowState.Funded : SendRowState.Quoted

@@ -11,7 +11,7 @@ const NOT_FILLED: Partial<Record<string, string>> = {
   [FillRefusal.DepositNotLocked]: DepositUnusable.Short,
 }
 
-/** What one pass writes to the `asset_rfq_swap` row. The orchestrator has no planner: its words are the row's. */
+/** What one pass writes to the `asset_rfq_swap` row. The orchestrator has no planner, so the row's own states are used. */
 export interface AssetRfqStep {
   /** Null when the pass writes nothing. `filling`: the fill is started. */
   readonly state: AssetRfqRowState | null

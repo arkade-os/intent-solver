@@ -115,7 +115,7 @@ export const swapFromAssetRfqRow = (row: AssetRfqSwapRecord): Swap => {
         to,
         { funding: references(row.fillTxid), claim: [], refund: [] },
         updatedAt,
-        // A fill in one transaction is over when it is sent: one still not seen on a later pass never was.
+        // A one-transaction fill is final once sent. If a later pass still does not see it, it was never sent.
         to === LegState.Locking ? updatedAt : null,
       ),
       outcome,

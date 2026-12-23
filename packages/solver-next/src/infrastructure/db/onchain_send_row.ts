@@ -88,7 +88,7 @@ const legsAt = (row: OnchainSendSwapRecord, state: Lived): readonly [from: LegSt
   }
 }
 
-// A failed row forgets the state it failed from.
+// A failed row does not keep the state it failed from.
 const lastProvenState = (row: OnchainSendSwapRecord): Lived => {
   if (row.onchainRefundTxid !== null || row.onchainRefundPriorTxids.length > 0) {
     return OnchainSendRowState.RefundingOnchain

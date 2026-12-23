@@ -304,11 +304,11 @@ export class Swap {
     const waiting = waitingOn(observed)
     const isRefundDue = to.refundOpensAt !== null && now.isAtOrAfter(to.refundOpensAt)
 
-    // Order matters: getting paid comes before taking ours back.
+    // Order matters: claiming the deposit comes before refunding our payout.
     const canClaimDeposit =
       this.preimage !== null && (from.state === LegState.Locked || from.state === LegState.Claiming)
     if (canClaimDeposit) return { kind: StepKind.Settle }
-    // Only a stored swap can say this, and nothing here can ever collect for it.
+    // Only a restored row can be in this state. Without the preimage the deposit cannot be claimed.
     if (to.state === LegState.Claimed && this.isAwaitingPreimage) {
       return { kind: StepKind.Halt, reason: HaltReason.ClaimedWithoutPreimage }
     }
@@ -321,7 +321,7 @@ export class Swap {
         ? this.fillRefusal(observed.from, { ...payout, refundOpensAt: payout.refundOpensAt }, now, windows)
         : undefined
     if (to.state === LegState.Locking) {
-      // Stuck, never refused: the first send may be out.
+      // Halt, not refuse: the first attempt may already be sent.
       if (payout.state === ObservedState.Pending && payout.canResend && refusal !== undefined) {
         return refusal === null ? { kind: StepKind.Fill } : { kind: StepKind.Halt, reason: refusal }
       }

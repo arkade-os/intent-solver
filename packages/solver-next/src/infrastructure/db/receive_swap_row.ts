@@ -73,7 +73,7 @@ const legsAt = (row: ReceiveSwapRecord, state: Lived): readonly [from: LegState,
   }
 }
 
-// A failed row forgets the state it failed from.
+// A failed row does not keep the state it failed from.
 const lastProvenState = (row: ReceiveSwapRecord): Lived => {
   if (row.preimage) return ReceiveRowState.Claimed
   if (row.arkadeLockupTxid !== null) return ReceiveRowState.Funded

@@ -3,8 +3,8 @@ import { StepKind, HaltReason, FillRefusal } from '../../domain/swap/next_step.j
 import { LegState } from '../../domain/swap/leg.js'
 import type { Swap } from '../../domain/swap/swap.js'
 
-// The words clients and logs already see.
-// A hold invoice is nobody else's deposit, so no word is needed for one taken elsewhere.
+// These strings are what clients and logs already see.
+// A hold invoice cannot be another swap's deposit, so there is no message for a deposit taken elsewhere.
 const REFUSED_TO_FUND: Partial<Record<FillRefusal, string>> = {
   [FillRefusal.QuoteExpired]: 'invoice_expired',
   [FillRefusal.DepositNotLocked]: 'htlc_not_armed',
