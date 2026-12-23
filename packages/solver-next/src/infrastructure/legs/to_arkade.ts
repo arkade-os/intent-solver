@@ -13,7 +13,7 @@ import type {
   FundedOutput,
   Outpoint,
 } from '../../ports/arkade.js'
-import type { ToLeg } from './leg.js'
+import type { ToLeg } from '../../ports/leg.js'
 
 /** How long a lockup may read as gone before that is believed: its claim is readable a little after the spend. */
 export const EMPTY_LOCKUP_GRACE = 120

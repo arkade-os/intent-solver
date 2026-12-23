@@ -4,7 +4,7 @@ import type { Hashlock } from '../../domain/swap/hashlock.js'
 import { LegState, Shown, type Observation } from '../../domain/swap/leg.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import { HoldStatus, type HoldInvoiceNode } from '../../ports/lightning.js'
-import type { FromLeg } from './leg.js'
+import type { FromLeg } from '../../ports/leg.js'
 
 export interface Hold {
   readonly status: HoldStatus

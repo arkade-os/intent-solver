@@ -5,7 +5,7 @@ import { Preimage } from '../../domain/swap/hashlock.js'
 import { LegState, Reference, Shown, type Figures, type Observation, type Warning } from '../../domain/swap/leg.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import { TxOutcome, type HtlcSpend, type PayoutChain, type PayoutHtlc, type PayoutHtlcs } from '../../ports/onchain.js'
-import type { LegReader } from './leg.js'
+import type { LegReader } from '../../ports/leg.js'
 import {
   FUNDING_UNCONFIRMED_TOO_LONG,
   TIME_TO_COLLECT_THE_DEPOSIT,
@@ -14,7 +14,7 @@ import {
   refundOpensAsQuoted,
   refundOpensAt,
   timeTheClaimNeeds,
-} from './onchain_send_rules.js'
+} from '../../domain/contract/onchain_send_rules.js'
 
 /** Why the HTLC cannot be used as agreed. Each comes with figures; the words are chosen where it is shown. */
 export const HtlcUnusable = {

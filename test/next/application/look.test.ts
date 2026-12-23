@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { look, type FillGates } from '@arkade-os/solver-next/application/look.js'
+import { look } from '@arkade-os/solver-next/application/look.js'
+import type { FillGates } from '@arkade-os/solver-next/ports/gates.js'
 import type { Observation } from '@arkade-os/solver-next/domain/swap/leg.js'
 import type { FillWindows } from '@arkade-os/solver-next/domain/swap/next.js'
 import { quoted, t } from '../domain/support.js'

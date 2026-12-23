@@ -7,7 +7,7 @@ import {
   clientMayRefundAloneEarly,
   whatToDoWithTheLockup,
   type ClientLockupSeen,
-} from './client_lockup_rules.js'
+} from '../../domain/contract/client_lockup_rules.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import type {
   ClientLockupContract,
@@ -16,7 +16,7 @@ import type {
   ClientLockups,
   Outpoint,
 } from '../../ports/arkade.js'
-import type { LegReader } from './leg.js'
+import type { LegReader } from '../../ports/leg.js'
 
 export interface ClientLockup extends ClientLockupSeen {
   /** The outputs a claim can spend. These are what gets adopted. */

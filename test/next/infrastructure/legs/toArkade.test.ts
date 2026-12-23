@@ -1,6 +1,6 @@
 import { hex } from '@scure/base'
 import { beforeEach, describe, expect, it } from 'vitest'
-import { RECEIVE_LOCKUP_GONE, ToArkade } from '@arkade-os/solver-next/application/legs/to_arkade.js'
+import { RECEIVE_LOCKUP_GONE, ToArkade } from '@arkade-os/solver-next/infrastructure/legs/to_arkade.js'
 import { Hashlock } from '@arkade-os/solver-next/domain/swap/hashlock.js'
 import type { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
 import type { ArkadeLockups, LockupContract, LockupOutpoint } from '@arkade-os/solver-next/ports/arkade.js'

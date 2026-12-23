@@ -48,3 +48,34 @@ describe('domain boundaries', () => {
     ])
   })
 })
+
+const SRC = DOMAIN.replace(/domain\/$/, '')
+// Inwards only, as arkd lays its core out: the domain knows nobody, ports know the domain, the application
+// knows both, and only infrastructure knows itself.
+const MAY_IMPORT: Record<string, readonly string[]> = {
+  domain: ['domain'],
+  ports: ['domain', 'ports'],
+  application: ['domain', 'ports', 'application'],
+  infrastructure: ['domain', 'ports', 'infrastructure'],
+}
+// The wording files put a decision in the legacy planners' words, for the comparison with today's code only.
+const KNOWN = [
+  'infrastructure/db/onchain_send_step.ts imports application',
+  'infrastructure/db/receive_swap_step.ts imports application',
+  'infrastructure/db/send_swap_step.ts imports application',
+]
+
+describe('layer boundaries', () => {
+  it('lets a layer import only the layers inside it', () => {
+    const files = (readdirSync(SRC, { recursive: true, withFileTypes: true }) as import('node:fs').Dirent[])
+      .filter((entry) => entry.isFile() && entry.name.endsWith('.ts'))
+      .map((entry) => `${entry.parentPath}/${entry.name}`.slice(SRC.length))
+    const offenders = files.flatMap((file) =>
+      [...readFileSync(`${SRC}${file}`, 'utf8').matchAll(RELATIVE)]
+        .map(([, specifier]) => contextOf(posix.join(posix.dirname(file), specifier!)))
+        .filter((layer) => !MAY_IMPORT[contextOf(file)]!.includes(layer))
+        .map((layer) => `${file} imports ${layer}`),
+    )
+    expect([...new Set(offenders)].sort()).toEqual(KNOWN)
+  })
+})

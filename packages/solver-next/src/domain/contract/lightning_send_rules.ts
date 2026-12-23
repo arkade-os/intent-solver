@@ -1,4 +1,4 @@
-import type { UnixSeconds } from '../../domain/shared/time.js'
+import type { UnixSeconds } from '../shared/time.js'
 
 const MINUTE = 60
 const HOUR = 60 * MINUTE

@@ -13,14 +13,14 @@ import {
   lockupDeadline,
   whatToDoWithTheLockup,
   type LockupRules,
-} from '@arkade-os/solver-next/application/legs/client_lockup_rules.js'
+} from '@arkade-os/solver-next/domain/contract/client_lockup_rules.js'
 import {
   blocksThePaymentMayTake,
   routingFeeCapSats,
   tooSoonToBelieveNoRecord,
   type HtlcBlocks,
-} from '@arkade-os/solver-next/application/legs/lightning_send_rules.js'
-import { t } from '../../domain/support.js'
+} from '@arkade-os/solver-next/domain/contract/lightning_send_rules.js'
+import { t } from '../support.js'
 
 const MINUTE = 60
 const HOUR = 60 * MINUTE

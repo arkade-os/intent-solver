@@ -10,7 +10,7 @@ import {
   routingFeeCapSats,
   tooSoonToBelieveNoRecord,
   type HtlcBlocks,
-} from './lightning_send_rules.js'
+} from '../../domain/contract/lightning_send_rules.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import {
   HoldStatus,
@@ -18,8 +18,9 @@ import {
   SendHtlcStatus,
   type PayingNode,
   type PaymentResult,
+  type InvoicesToPay,
 } from '../../ports/lightning.js'
-import type { ToLeg } from './leg.js'
+import type { ToLeg } from '../../ports/leg.js'
 
 export const SEND_INVOICE_EXPIRES_TOO_SOON = 'refused to pay: invoice_expires_too_soon'
 export const SEND_PAYMENT_FAILED = 'lightning payment failed terminally'
@@ -49,15 +50,6 @@ export interface Payment {
   readonly noRecord: boolean
 }
 
-export interface InvoiceToPay {
-  readonly invoice: string
-  readonly blocks: HtlcBlocks
-  /** The routing fee the quote was priced with. Null where the quote kept none. */
-  readonly quotedRoutingFeeSats: number | null
-  /** The node the payment was started on, as far as that was kept. */
-  readonly startedOn?: { readonly backend: string | null; readonly wallet: string | null }
-}
-
 const payment = (status: PaymentStatus, known: Partial<Payment> = {}): Payment => ({
   status,
   preimage: null,
@@ -83,7 +75,7 @@ const wellFormed = (revealed: string): Preimage | null => {
 export class ToLightning implements ToLeg {
   constructor(
     private readonly node: PayingNode,
-    private readonly invoices: { of(swap: Swap): Promise<InvoiceToPay> },
+    private readonly invoices: InvoicesToPay,
     private readonly backendName?: string,
   ) {}
 

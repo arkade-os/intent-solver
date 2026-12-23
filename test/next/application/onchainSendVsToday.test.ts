@@ -13,8 +13,8 @@ import {
 } from '@arkade-os/solver-core/core/onchainSendPlan.js'
 import { COLLATERAL_ALREADY_ASSIGNED } from '@arkade-os/solver-core/core/sendCollateral.js'
 import { rawDelaySeconds } from '@arkade-os/solver-core/core/timelocks.js'
-import { FromArkade, SEND_REFUND_ALONE_TOO_EARLY } from '@arkade-os/solver-next/application/legs/from_arkade.js'
-import { ToOnchain } from '@arkade-os/solver-next/application/legs/to_onchain.js'
+import { FromArkade, SEND_REFUND_ALONE_TOO_EARLY } from '@arkade-os/solver-next/infrastructure/legs/from_arkade.js'
+import { ToOnchain } from '@arkade-os/solver-next/infrastructure/legs/to_onchain.js'
 import { look } from '@arkade-os/solver-next/application/look.js'
 import { ONCHAIN_SEND_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
 import {

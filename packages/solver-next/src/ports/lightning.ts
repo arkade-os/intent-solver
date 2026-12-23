@@ -1,4 +1,6 @@
+import type { HtlcBlocks } from '../domain/contract/lightning_send_rules.js'
 import type { ValueOf } from '../domain/shared/brand.js'
+import type { Swap } from '../domain/swap/swap.js'
 
 export const HoldStatus = {
   Pending: 'pending',
@@ -73,4 +75,17 @@ export interface PayingNode {
   walletFingerprint?(): Promise<string>
   /** The invoice on this hash when this node issued it, else null. A node that cannot say leaves the method out. */
   getOwnInvoiceState?(paymentHash: string): Promise<HoldState | null>
+}
+
+export interface InvoiceToPay {
+  readonly invoice: string
+  readonly blocks: HtlcBlocks
+  /** The routing fee the quote was priced with. Null where the quote kept none. */
+  readonly quotedRoutingFeeSats: number | null
+  /** The node the payment was started on, as far as that was kept. */
+  readonly startedOn?: { readonly backend: string | null; readonly wallet: string | null }
+}
+
+export interface InvoicesToPay {
+  of(swap: Swap): Promise<InvoiceToPay>
 }
