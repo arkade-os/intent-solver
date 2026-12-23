@@ -201,10 +201,6 @@ const buildSchema = (railNames: readonly string[]) =>
     }),
     diagnostics: section({
       latency: bool,
-      receiveShadow: bool,
-      sendShadow: bool,
-      onchainSendShadow: bool,
-      assetRfqShadow: bool,
     }),
   })
 
