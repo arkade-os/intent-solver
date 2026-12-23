@@ -1258,6 +1258,10 @@ export class SendSwapService {
       return false
     }
     if (next.do !== 'start_paying') return false
+    if (this.deps.claimCollateral && !(await this.deps.claimCollateral(row))) {
+      await store.fail(row.id, 'funded', COLLATERAL_ALREADY_ASSIGNED)
+      return false
+    }
 
     // Commit intent before the irreversible call. The idempotency key is
     // derived from the payment hash, so even a retry from a different process
