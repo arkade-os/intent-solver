@@ -2,7 +2,7 @@ import { InvalidValue } from './error.js'
 
 const isValidSeconds = (value: number): boolean => Number.isSafeInteger(value) && value >= 0
 
-/** A length of time, in whole seconds. */
+/** A length of time, in whole seconds. Never negative. */
 export class Duration {
   static readonly ZERO = new Duration(0)
 
@@ -25,21 +25,17 @@ export class Duration {
     return Duration.seconds(value * 86_400)
   }
 
-  /** A row's or a port's number taken as it is. Arithmetic results are not checked either. */
-  static unchecked(value: number): Duration {
-    return new Duration(value)
-  }
-
   plus(other: Duration): Duration {
-    return new Duration(this.value + other.value)
+    return Duration.seconds(this.value + other.value)
   }
 
+  /** Throws when `other` is longer: ask `isAtLeast` first. */
   minus(other: Duration): Duration {
-    return new Duration(this.value - other.value)
+    return Duration.seconds(this.value - other.value)
   }
 
   times(factor: number): Duration {
-    return new Duration(this.value * factor)
+    return Duration.seconds(this.value * factor)
   }
 
   isLongerThan(other: Duration): boolean {
@@ -76,30 +72,25 @@ export class Timestamp {
     return new Timestamp(value)
   }
 
-  /** A row's or a port's number taken as it is. Arithmetic results are not checked either. */
-  static unchecked(value: number): Timestamp {
-    return new Timestamp(value)
-  }
-
   static earliest(...moments: Timestamp[]): Timestamp {
     return new Timestamp(Math.min(...moments.map((moment) => moment.value)))
   }
 
-  /** Throws where an unchecked number or arithmetic left something that is no timestamp. */
-  validated(): Timestamp {
-    return Timestamp.ofUnixSeconds(this.value)
-  }
-
   plus(duration: Duration): Timestamp {
-    return new Timestamp(this.value + duration.toSeconds())
+    return Timestamp.ofUnixSeconds(this.value + duration.toSeconds())
   }
 
   minus(duration: Duration): Timestamp {
-    return new Timestamp(this.value - duration.toSeconds())
+    return Timestamp.ofUnixSeconds(this.value - duration.toSeconds())
   }
 
+  /** Throws when `earlier` is the later one: ask `isBefore` first. */
   since(earlier: Timestamp): Duration {
-    return Duration.unchecked(this.value - earlier.value)
+    return Duration.seconds(this.value - earlier.value)
+  }
+
+  until(later: Timestamp): Duration {
+    return later.since(this)
   }
 
   isBefore(other: Timestamp): boolean {
@@ -112,6 +103,10 @@ export class Timestamp {
 
   isAtOrAfter(other: Timestamp): boolean {
     return this.value >= other.value
+  }
+
+  isAtOrBefore(other: Timestamp): boolean {
+    return this.value <= other.value
   }
 
   equals(other: Timestamp): boolean {

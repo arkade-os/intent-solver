@@ -77,7 +77,7 @@ export class ToLightning implements ToLeg {
   private async observeUnsent(swap: Swap, now: Timestamp): Promise<Observation> {
     const { validUntil } = swap.quote
     const isExpiringSoon =
-      validUntil !== null && validUntil.isAfter(now) && validUntil.since(now).isShorterThan(MIN_INVOICE_LIFE)
+      validUntil !== null && validUntil.isAfter(now) && now.until(validUntil).isShorterThan(MIN_INVOICE_LIFE)
     if (isExpiringSoon) {
       return { state: ObservedState.Unusable, reason: 'refused to pay: invoice_expires_too_soon' }
     }

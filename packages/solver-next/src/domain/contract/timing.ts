@@ -7,3 +7,6 @@ export const blocksToDuration = (blocks: number): Duration => BLOCK_TIME.times(b
 
 export const durationToBlocks = (duration: Duration): number =>
   Math.floor(duration.toSeconds() / BLOCK_TIME.toSeconds())
+
+export const durationToBlocksRoundedUp = (duration: Duration): number =>
+  Math.ceil(duration.toSeconds() / BLOCK_TIME.toSeconds())

@@ -100,7 +100,7 @@ export class ToArkade implements ToLeg {
     if (lockup.status === LockupStatus.Refunded) return { state: ObservedState.Refunded, reference: lockup.refundTx! }
     // Giving up stops the read that could still recover the swap, so it waits while the hold can still be settled.
     const isHoldOpen = from.refundOpensAt !== null && now.isBefore(from.refundOpensAt)
-    const isWithinGrace = now.since(to.since).isShorterThan(CLAIM_LOOKUP_GRACE)
+    const isWithinGrace = now.isBefore(to.since.plus(CLAIM_LOOKUP_GRACE))
     return isWithinGrace || isHoldOpen
       ? { state: ObservedState.Unknown }
       : {
@@ -114,7 +114,7 @@ export class ToArkade implements ToLeg {
     return {
       isRefundOpen: await this.arkade.isRefundOpen(contract),
       refundOpensAt: Timestamp.ofUnixSeconds(await this.arkade.refundOpensAt(contract)),
-      unilateralRefundDelay: Duration.unchecked(this.arkade.unilateralRefundDelay(contract)),
+      unilateralRefundDelay: Duration.seconds(this.arkade.unilateralRefundDelay(contract)),
     }
   }
 

@@ -72,7 +72,20 @@ describe('Timestamp and Duration', () => {
       expect(() => Timestamp.ofUnixSeconds(bad)).toThrow(InvalidValue)
       expect(() => Duration.seconds(bad)).toThrow(InvalidValue)
     }
-    expect(() => Timestamp.unchecked(-1).validated()).toThrow(InvalidValue)
+  })
+
+  it('never hold a negative result', () => {
+    const [early, late] = [Timestamp.ofUnixSeconds(100), Timestamp.ofUnixSeconds(160)]
+    const [minute, hour] = [Duration.minutes(1), Duration.hours(1)]
+    expect(early.until(late)).toEqual(minute)
+    expect(late.since(late)).toEqual(Duration.ZERO)
+    expect(hour.minus(minute)).toEqual(Duration.minutes(59))
+    expect(minute.times(60)).toEqual(hour)
+    expect(() => early.since(late)).toThrow(InvalidValue)
+    expect(() => late.until(early)).toThrow(InvalidValue)
+    expect(() => minute.minus(hour)).toThrow(InvalidValue)
+    expect(() => early.minus(hour)).toThrow(InvalidValue)
+    for (const bad of [-1, 0.01, Number.NaN]) expect(() => minute.times(bad)).toThrow(InvalidValue)
   })
 
   it('moves by durations and picks the earliest', () => {
@@ -93,6 +106,7 @@ describe('Timestamp and Duration', () => {
       false,
     ])
     expect([early.isAtOrAfter(early), early.isAtOrAfter(late), early.equals(early)]).toEqual([true, false, true])
+    expect([early.isAtOrBefore(early), late.isAtOrBefore(early)]).toEqual([true, false])
     const [short, long] = [Duration.seconds(1), Duration.seconds(2)]
     expect([short.isShorterThan(long), short.isShorterThan(short), long.isLongerThan(long)]).toEqual([
       true,

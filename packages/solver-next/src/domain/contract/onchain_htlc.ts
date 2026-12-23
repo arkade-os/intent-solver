@@ -23,13 +23,11 @@ export type RefundTerms =
   | { readonly kind: typeof RefundKind.Fixed; readonly refundNotBefore: Timestamp }
   | { readonly kind: typeof RefundKind.Delayed; readonly refundNotBefore: Timestamp; readonly refundDelay: Duration }
 
-// A delay of zero waits for nothing, so it is the fixed kind. A row's or a port's numbers enter here as they are.
-export const refundTerms = (notBefore: number, delay: number | null): RefundTerms => {
-  const refundNotBefore = Timestamp.unchecked(notBefore)
-  return delay
-    ? { kind: RefundKind.Delayed, refundNotBefore, refundDelay: Duration.unchecked(delay) }
-    : { kind: RefundKind.Fixed, refundNotBefore }
-}
+// A delay of zero waits for nothing, so it is the fixed kind.
+export const refundTerms = (refundNotBefore: Timestamp, refundDelay: Duration | null): RefundTerms =>
+  refundDelay === null || refundDelay.equals(Duration.ZERO)
+    ? { kind: RefundKind.Fixed, refundNotBefore }
+    : { kind: RefundKind.Delayed, refundNotBefore, refundDelay }
 
 export const minClaimTime = (confirmations: number): Duration => blocksToDuration(confirmations).plus(CLIENT_CLAIM_TIME)
 

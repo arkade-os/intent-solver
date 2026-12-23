@@ -4,7 +4,7 @@ import { Rail } from '../../domain/shared/endpoint.js'
 import { Amount } from '../../domain/shared/amount.js'
 import { Asset } from '../../domain/shared/asset.js'
 import { RfqId, SwapId } from '../../domain/shared/ids.js'
-import { Timestamp } from '../../domain/shared/time.js'
+import { Duration, Timestamp } from '../../domain/shared/time.js'
 import { Binding } from '../../domain/swap/binding.js'
 import { Hashlock, Preimage } from '../../domain/swap/hashlock.js'
 import { ContractKind, ContractVersion, Leg, LegState, Reference, Side } from '../../domain/swap/leg.js'
@@ -135,9 +135,11 @@ export const swapFromOnchainSendRow = (row: OnchainSendSwapRecord): Swap => {
   const isFunded = to === LegState.Locked || to === LegState.Refunding
   const refundOpens = isFunded
     ? refundOpensAt(
-        refundTerms(row.htlcLocktime, row.htlcRefundDelay ?? null),
-        // The row's number becomes a time as it is; the result is checked below.
-        row.fundingConfirmedAt == null ? null : Timestamp.unchecked(row.fundingConfirmedAt),
+        refundTerms(
+          Timestamp.ofUnixSeconds(row.htlcLocktime),
+          row.htlcRefundDelay ? Duration.seconds(row.htlcRefundDelay) : null,
+        ),
+        row.fundingConfirmedAt == null ? null : Timestamp.ofUnixSeconds(row.fundingConfirmedAt),
       )
     : null
   return Swap.restore(
@@ -182,7 +184,7 @@ export const swapFromOnchainSendRow = (row: OnchainSendSwapRecord): Swap => {
           refund: references(...[...row.onchainRefundPriorTxids].reverse(), row.onchainRefundTxid),
         },
         startedAt ?? updatedAt,
-        refundOpens?.validated() ?? null,
+        refundOpens,
       ),
       outcome: hasFailed ? (row.state === OnchainSendRowState.Refused ? SwapOutcome.Refused : SwapOutcome.Stuck) : null,
       outcomeReason: hasFailed ? row.failureReason : null,

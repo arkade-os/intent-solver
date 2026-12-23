@@ -84,10 +84,9 @@ export class FromArkade implements LegReader {
     const unusable = (reason: string): Observation => ({ state: ObservedState.Unusable, reason })
     if (!this.arkade.isClaimKeyCurrent(contract)) return unusable(LockupUnusable.KeyRotated)
     const refundOpensAt = Timestamp.ofUnixSeconds(await this.arkade.refundOpensAt(contract))
-    // The port's numbers become times as they are.
-    const quotedRefund = Timestamp.unchecked(contract.quotedRefundOpensAt ?? refundOpensAt.toUnixSeconds())
-    const aloneAfter = Duration.unchecked(this.arkade.unilateralRefundDelay(contract))
-    if (canClientRefundUnilaterally(aloneAfter, quotedRefund, Timestamp.unchecked(contract.quotedAt))) {
+    const quotedRefund = Timestamp.ofUnixSeconds(contract.quotedRefundOpensAt ?? refundOpensAt.toUnixSeconds())
+    const aloneAfter = Duration.seconds(this.arkade.unilateralRefundDelay(contract))
+    if (canClientRefundUnilaterally(aloneAfter, quotedRefund, Timestamp.ofUnixSeconds(contract.quotedAt))) {
       return unusable(LockupUnusable.UnilateralRefundTooEarly)
     }
     const locked = contract.lockedSats ?? 0
@@ -111,7 +110,7 @@ export class FromArkade implements LegReader {
         maxOutputs: this.settings.maxLockupOutputs,
         quotedAt: Timestamp.ofUnixSeconds(contract.quotedAt),
         invoiceExpiresAt: validUntil,
-        maxWait: Duration.unchecked(this.settings.maxLockupWait),
+        maxWait: Duration.seconds(this.settings.maxLockupWait),
       },
       now,
     )

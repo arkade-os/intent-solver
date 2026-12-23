@@ -80,4 +80,4 @@ export const canClientRefundUnilaterally = (
   unilateralRefundDelay: Duration,
   refundOpensAt: Timestamp,
   quotedAt: Timestamp,
-): boolean => unilateralRefundDelay.isShorterThan(refundOpensAt.since(quotedAt))
+): boolean => quotedAt.plus(unilateralRefundDelay).isBefore(refundOpensAt)
