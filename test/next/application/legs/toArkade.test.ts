@@ -408,12 +408,13 @@ describe('our lockup on Arkade: what it shows the swap', () => {
     expect(await lockup.observe(armed(), t(2_000))).toEqual({ state: 'locked', reference: 'pay:0' })
   })
 
-  it('is locked until our refund opens: by the estimate before, and as of now once the server says it is open', async () => {
+  it('is locked until the server says our refund is open, whatever the estimate of when says', async () => {
     world.history = [output('pay')]
-    expect(await lockup.observe(toLocked(), t(2_000))).toEqual({ state: 'locked', expiresAt: 9_000 })
-    expect(await lockup.observe(toLocked(), t(9_500))).toEqual({ state: 'locked', expiresAt: 9_501 })
+    const closed = { state: 'locked', expiresAt: 9_000 }
+    expect(await lockup.observe(toLocked(), t(2_000))).toEqual(closed)
+    expect(await lockup.observe(toLocked(), t(9_500))).toEqual(closed)
     world.refundOpen = true
-    expect(await lockup.observe(toLocked(), t(2_000))).toEqual({ state: 'locked', expiresAt: 2_000 })
+    expect(await lockup.observe(toLocked(), t(2_000))).toEqual({ state: 'refundable', expiresAt: 9_000 })
   })
 
   it('is claimed once the claim shows the preimage', async () => {

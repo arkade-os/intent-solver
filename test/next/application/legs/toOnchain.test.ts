@@ -135,10 +135,10 @@ describe('a funded HTLC on Bitcoin', () => {
     expect(await see(refunding, { ...FUNDED, funding: { txid: 'fund', vout: null } })).toEqual(lost)
   })
 
-  it('is locked until our refund opens, a lag after its timelock', async () => {
+  it('is locked until our refund opens, a lag after its timelock, and refundable from then', async () => {
     expect(await see(awaiting, FUNDED, { spend: null })).toEqual({ state: 'locked', expiresAt: OPENS_AT })
     const { leg, asked } = legOn(FUNDED, { spend: null })
-    expect(await leg.observe(awaiting, t(OPENS_AT))).toEqual({ state: 'locked', expiresAt: OPENS_AT })
+    expect(await leg.observe(awaiting, t(OPENS_AT))).toEqual({ state: 'refundable', expiresAt: OPENS_AT })
     expect(asked).toEqual(['spend'])
   })
 
@@ -207,7 +207,7 @@ describe('a funded HTLC on Bitcoin', () => {
     const confirmed = { outcome: 'confirmed', txid: 'refund-1' } as const
     expect(await see(refunding, sent, { refund: confirmed })).toEqual({ state: 'refunded', reference: 'refund-1' })
     expect(await see(refunding, sent, { refund: { outcome: 'mempool', txid: 'refund-1' } })).toEqual({
-      state: 'locked',
+      state: 'refundable',
     })
     const unseen = { refund: { outcome: 'unknown', txid: null }, spend: { preimage: P } } as const
     expect((await see(refunding, sent, unseen)).state).toBe('claimed')
@@ -216,9 +216,12 @@ describe('a funded HTLC on Bitcoin', () => {
     expect(asked).toEqual(['spend'])
   })
 
-  it('shows a refund begun before it opens as pending, so that it is not sent yet', async () => {
-    expect(await see(refunding, FUNDED, { spend: null })).toEqual({ state: 'pending', expiresAt: OPENS_AT })
-    expect(await see(refunding, FUNDED, { spend: null }, OPENS_AT)).toEqual({ state: 'locked', expiresAt: OPENS_AT })
+  it('shows a refund begun before it opens as locked until then, like one not begun', async () => {
+    expect(await see(refunding, FUNDED, { spend: null })).toEqual({ state: 'locked', expiresAt: OPENS_AT })
+    expect(await see(refunding, FUNDED, { spend: null }, OPENS_AT)).toEqual({
+      state: 'refundable',
+      expiresAt: OPENS_AT,
+    })
   })
 })
 
@@ -230,8 +233,8 @@ describe('a funded HTLC whose refund waits for its confirmation', () => {
   it('counts from the confirmation on record, without asking again', async () => {
     const { leg, asked } = legOn(confirmed, { spend: null })
     expect(await leg.observe(awaiting, t(OPENS_AT - 1))).toEqual({ state: 'locked', expiresAt: OPENS_AT })
-    expect(await leg.observe(refunding, t(OPENS_AT - 1))).toEqual({ state: 'pending', expiresAt: OPENS_AT })
-    expect(await leg.observe(refunding, t(OPENS_AT))).toEqual({ state: 'locked', expiresAt: OPENS_AT })
+    expect(await leg.observe(refunding, t(OPENS_AT - 1))).toEqual({ state: 'locked', expiresAt: OPENS_AT })
+    expect(await leg.observe(refunding, t(OPENS_AT))).toEqual({ state: 'refundable', expiresAt: OPENS_AT })
     expect(asked).toEqual(['spend', 'spend', 'spend'])
   })
 
@@ -244,7 +247,7 @@ describe('a funded HTLC whose refund waits for its confirmation', () => {
 
   it('cannot say when the refund opens while the funding is unconfirmed', async () => {
     expect(await see(awaiting, DELAYED, { spend: null, funding: 'mempool' })).toEqual({ state: 'locked' })
-    expect(await see(refunding, DELAYED, { spend: null, funding: 'unknown' })).toEqual({ state: 'pending' })
+    expect(await see(refunding, DELAYED, { spend: null, funding: 'unknown' })).toEqual({ state: 'locked' })
   })
 
   it('warns that a late funding must confirm soon, by the batch of the deposit where that ends first', async () => {

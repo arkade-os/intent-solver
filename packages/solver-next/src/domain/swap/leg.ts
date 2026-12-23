@@ -55,6 +55,8 @@ export const Shown = {
   Unusable: 'unusable',
   Pending,
   Locked,
+  /** Still there, and whoever put it up can take it back now. Only the leg can say: contracts count in their own units. */
+  Refundable: 'refundable',
   Claimed,
   Refunded,
 } as const
@@ -86,6 +88,22 @@ export type FactHistory = Readonly<Record<FactKind, readonly Reference[]>>
 
 export type LegFacts = Partial<Record<FactKind, Reference>>
 
+/** Value that is there, or on its way. */
+interface Held<S> {
+  readonly state: S
+  readonly units?: bigint
+  /** When whoever put the value up can take it back. An estimate where the contract counts blocks. */
+  readonly expiresAt?: UnixSeconds
+  /** Seconds after funding until they can take it back with nobody's help. Absent when that is not asked for. */
+  readonly refundAloneAfter?: number
+  readonly reference?: Reference
+  /** With `pending`: the rail is certain a fill we started never left. */
+  readonly nothingWentOut?: boolean
+  /** With `pending`: the rail cannot say whether a fill we started left, and sending it again is safe. */
+  readonly mayResend?: boolean
+  readonly warning?: Warning
+}
+
 /**
  * What a rail says about a leg. `locked`: it cannot be undone before `expiresAt`. `claimed` and `refunded` only
  * once final. `unknown` whenever the rail cannot say for sure. `unusable`: the leg cannot be used as agreed, in
@@ -101,20 +119,9 @@ export type Observation =
       /** The rail is certain that nothing of ours is out on this leg, whatever the swap has on record. */
       readonly nothingWentOut?: boolean
     }
-  | {
-      readonly state: typeof Shown.Pending | typeof Shown.Locked
-      readonly units?: bigint
-      /** When whoever put the value up can take it back. */
-      readonly expiresAt?: UnixSeconds
-      /** Seconds after funding until they can take it back with nobody's help. Absent when that is not asked for. */
-      readonly refundAloneAfter?: number
-      readonly reference?: Reference
-      /** With `pending`: the rail is certain a fill we started never left. */
-      readonly nothingWentOut?: boolean
-      /** With `pending`: the rail cannot say whether a fill we started left, and sending it again is safe. */
-      readonly mayResend?: boolean
-      readonly warning?: Warning
-    }
+  | Held<typeof Shown.Pending>
+  | Held<typeof Shown.Locked>
+  | Held<typeof Shown.Refundable>
   | {
       readonly state: typeof Shown.Claimed
       readonly preimage?: Preimage

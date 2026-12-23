@@ -104,8 +104,8 @@ export class ToOnchain implements LegReader {
     if (swap.to.state === LegState.Refunding && htlc.refundSent) {
       const { outcome, txid } = await this.chain.refundOutcome(htlc)
       if (outcome === TxOutcome.Confirmed) return { state: Shown.Refunded, ...referenceTo(txid) }
-      // Until it confirms the client can still claim, so it is not back yet.
-      if (outcome === TxOutcome.Mempool) return { state: Shown.Locked }
+      // Until it confirms the client can still claim, so it is not back yet. The mempool took it: it is open.
+      if (outcome === TxOutcome.Mempool) return { state: Shown.Refundable }
     }
     const spend = await this.chain.spendOf(htlc)
     if (spend === null) return this.unclaimed(swap, htlc, now)
@@ -122,10 +122,8 @@ export class ToOnchain implements LegReader {
 
   private async unclaimed(swap: Swap, htlc: PayoutHtlc, now: UnixSeconds): Promise<Observation> {
     const known = refundOpensAt(htlc, htlc.fundingConfirmedAt)
-    if (known !== null && now >= known) return { state: Shown.Locked, expiresAt: UnixSeconds.of(known) }
-    // A refund begun earlier is carried on whenever the leg shows locked, so one that cannot be sent yet shows
-    // pending. Only a refund that anyone may send, seen and then dropped, leaves a swap refunding this early.
-    const state = swap.to.state === LegState.Refunding ? Shown.Pending : Shown.Locked
+    if (known !== null && now >= known) return { state: Shown.Refundable, expiresAt: UnixSeconds.of(known) }
+    const state = Shown.Locked
     const stuck = fundingStuck(htlc, now)
     if (known !== null && (htlc.refundDelay || stuck === null)) return { state, expiresAt: UnixSeconds.of(known) }
 

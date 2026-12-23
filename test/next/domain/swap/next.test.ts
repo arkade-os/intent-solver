@@ -92,10 +92,13 @@ describe('the next step of a swap, whatever its rails', () => {
     })
   })
 
-  it('waits for the claim, then refunds once our refund opens', () => {
-    expect(step(filled(), REFUND_OPENS_AT - 1, { to: OUT })).toEqual({ do: 'wait' })
-    expect(step(filled(), REFUND_OPENS_AT, { to: OUT })).toEqual({ do: 'refund' })
-    expect(step(filled().startRefund(t(REFUND_OPENS_AT)), REFUND_OPENS_AT + 1, { to: OUT })).toEqual({ do: 'refund' })
+  it('waits for the claim, then refunds once the leg shows its refund open, whatever the clock says', () => {
+    const open = { ...OUT, state: 'refundable' } as const
+    expect(step(filled(), REFUND_OPENS_AT + 1, { to: OUT })).toEqual({ do: 'wait' })
+    expect(step(filled(), REFUND_OPENS_AT - 1, { to: open })).toEqual({ do: 'refund' })
+    const refunding = filled().startRefund(t(REFUND_OPENS_AT))
+    expect(step(refunding, REFUND_OPENS_AT + 1, { to: open })).toEqual({ do: 'refund' })
+    expect(step(refunding, REFUND_OPENS_AT + 1, { to: OUT })).toEqual({ do: 'wait' })
   })
 
   it('passes on what a leg warns about while it waits, the payout first, and only while it waits', () => {
@@ -106,7 +109,9 @@ describe('the next step of a swap, whatever its rails', () => {
     const both = { from: { ...deposit(), warning: low }, to: { ...OUT, warning: slow } }
     expect(step(filled(), REFUND_OPENS_AT - 1, both)).toEqual({ do: 'wait', warning: slow })
     expect(step(filled(), REFUND_OPENS_AT - 1, { ...both, to: OUT })).toEqual({ do: 'wait', warning: low })
-    expect(step(filled(), REFUND_OPENS_AT, both)).toEqual({ do: 'refund' })
+    expect(step(filled(), REFUND_OPENS_AT, { ...both, to: { ...both.to, state: 'refundable' } })).toEqual({
+      do: 'refund',
+    })
   })
 
   it('does not push a refund at a payout the rail does not show there', () => {

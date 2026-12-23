@@ -50,6 +50,8 @@ const FACT_SEEN = {
   [Shown.Refunded]: FactKind.Refund,
 } as const
 
+type OnRecord = Exclude<Observation, { readonly state: typeof Shown.Refundable }>
+
 export class Swap {
   private constructor(
     readonly id: SwapId,
@@ -140,8 +142,10 @@ export class Swap {
    * Takes in what a rail shows. A leg never goes back: a rail behind us is lagging. A rail that contradicts
    * the record sticks the swap instead of throwing, since a throw would repeat on every pass.
    */
-  record(side: Side, seen: Observation, at: UnixSeconds): Swap {
-    if (seen.state === Shown.Unknown) return this
+  record(side: Side, shown: Observation, at: UnixSeconds): Swap {
+    if (shown.state === Shown.Unknown) return this
+    // Whether a refund is open is for the decision. On the record the value is locked either way.
+    const seen: OnRecord = shown.state === Shown.Refundable ? { ...shown, state: Shown.Locked } : shown
     // A fill we started and the rail is certain never left is taken back before anything else is judged.
     const neverLeft = 'nothingWentOut' in seen && seen.nothingWentOut === true && side === Side.To && this.canAbortFill
     const takenBack = neverLeft ? this.with({ to: this.to.moveTo(LegState.Pending, at) }) : this
@@ -150,7 +154,9 @@ export class Swap {
     const leg = this[side]
     const facts = noted(FACT_SEEN[seen.state], seen.reference)
     const expiresAt = 'expiresAt' in seen ? (seen.expiresAt ?? leg.expiresAt) : leg.expiresAt
-    if (seen.state === Shown.Pending || seen.state === leg.state) {
+    // A refund begun and not yet landed still shows locked: nothing moved, but when it opens may now be known.
+    const stillThere = seen.state === Shown.Locked && leg.state === LegState.Refunding
+    if (seen.state === Shown.Pending || seen.state === leg.state || stillThere) {
       const nothingNew = leg.knows(facts) && expiresAt === leg.expiresAt
       return nothingNew ? this : this.with({ [side]: leg.record(facts, expiresAt) })
     }

@@ -87,7 +87,7 @@ export const next = (swap: Swap, seen: Seen, now: UnixSeconds, windows: FillWind
   if (SwapState.isTerminal(swap.state)) return WAIT
   const { from, to } = swap
   const waiting = waitingOn(seen)
-  const refundOpen = to.expiresAt !== null && now >= to.expiresAt
+  const pastExpiry = to.expiresAt !== null && now >= to.expiresAt
 
   // Getting paid comes first, then taking ours back, and that only while the rail shows it there to take.
   if (swap.preimage !== null && (from.state === LegState.Locked || from.state === LegState.Claiming))
@@ -96,8 +96,8 @@ export const next = (swap: Swap, seen: Seen, now: UnixSeconds, windows: FillWind
   if (to.state === LegState.Claimed && swap.preimage === null && !swap.isOffer) {
     return { do: Do.Stick, reason: CLAIMED_WITHOUT_PREIMAGE }
   }
-  const refunding = to.state === LegState.Refunding || (to.state === LegState.Locked && refundOpen)
-  if (refunding && seen.to.state === Shown.Locked) return { do: Do.Refund }
+  const ours = to.state === LegState.Locked || to.state === LegState.Refunding
+  if (ours && seen.to.state === Shown.Refundable) return { do: Do.Refund }
 
   const payout = seen.to
   const stops =
@@ -109,7 +109,7 @@ export const next = (swap: Swap, seen: Seen, now: UnixSeconds, windows: FillWind
     if (payout.state === Shown.Pending && payout.mayResend && stops !== undefined) {
       return stops === null ? { do: Do.Fill } : { do: Do.Stick, reason: stops }
     }
-    return refundOpen ? { do: Do.Stick, reason: FILL_NEVER_SEEN } : waiting
+    return pastExpiry ? { do: Do.Stick, reason: FILL_NEVER_SEEN } : waiting
   }
   if (to.state === LegState.Pending && from.state === LegState.Locked) {
     if (stops === undefined) return waiting

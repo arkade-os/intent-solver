@@ -97,7 +97,10 @@ export class ToArkade implements ToLeg {
       lockup.status === LockupStatus.Funded ||
       lockup.status === LockupStatus.Unrolled
     ) {
-      return { state: Shown.Locked, expiresAt: await this.refundOpensFor(swap, now) }
+      const { refundOpen, refundOpensAt } = await this.refundTimes(swap)
+      // A refund begun is carried on: the server already let it start.
+      const open = refundOpen || to.state === LegState.Refunding
+      return { state: open ? Shown.Refundable : Shown.Locked, expiresAt: refundOpensAt }
     }
     if (lockup.status === LockupStatus.Refunded) return { state: Shown.Refunded, reference: lockup.refundTx! }
     // Giving up stops the read that could still recover the swap, so it waits while the hold can still be settled.
@@ -105,12 +108,6 @@ export class ToArkade implements ToLeg {
     return now - to.since < EMPTY_LOCKUP_GRACE || holdStillOpen
       ? { state: Shown.Unknown }
       : { state: Shown.Unusable, reason: RECEIVE_LOCKUP_GONE }
-  }
-
-  // The contract may count blocks, so the time is an estimate: whether the refund is open is asked of the server.
-  private async refundOpensFor(swap: Swap, now: UnixSeconds): Promise<UnixSeconds> {
-    const { refundOpen, refundOpensAt } = await this.refundTimes(swap)
-    return UnixSeconds.of(refundOpen ? Math.min(refundOpensAt, now) : Math.max(refundOpensAt, now + 1))
   }
 
   private async refundTimes(swap: Swap): Promise<RefundTimes> {
