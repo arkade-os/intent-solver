@@ -15,7 +15,6 @@ import {
   timeTheClaimNeeds,
 } from '../../domain/contract/onchain_send_rules.js'
 
-/** Why the HTLC cannot be used as agreed. Each comes with figures; the words are chosen where it is shown. */
 export const HtlcUnusable = {
   ClaimWindowTooShort: 'claim_window_too_short',
   NoFundingOutpoint: 'no_funding_outpoint',
@@ -25,9 +24,7 @@ export const HtlcUnusable = {
 
 export const HtlcWarning = {
   FundingUnconfirmed: 'funding_unconfirmed',
-  /** Its confirmation must come by `confirmBy` for our refund to confirm before the deposit must be collected. */
   FundingMustConfirmSoon: 'funding_must_confirm_soon',
-  /** Once it confirms, our refund opens only after the client can take the deposit back. */
   FundingConfirmsTooLate: 'funding_confirms_too_late',
   ClaimRacesTheDeadline: 'claim_races_the_deadline',
 } as const
@@ -65,7 +62,6 @@ export class ToOnchain implements LegReader {
     }
   }
 
-  /** The last moment a claim answering this swap could still need the client's deposit. */
   async depositNeededUntil(swap: Swap): Promise<UnixSeconds> {
     return UnixSeconds.of(depositNeededUntil(await this.htlcs.htlc(swap.id)))
   }
@@ -89,8 +85,9 @@ export class ToOnchain implements LegReader {
   private async funding(htlc: PayoutHtlc, now: UnixSeconds): Promise<Observation> {
     if (htlc.funding !== null) return { state: Shown.Locked, reference: fundingReference(htlc.funding) }
     if (!htlc.fundingSigned) {
-      // The address is this swap's own, and public: only an output of exactly the payout is our funding.
-      const ours = (await this.chain.outputsAt(htlc)).find((output) => output.valueSats === htlc.payoutSats)
+      // The address is public, so anyone can pay to it.
+      const ofExactlyThePayout = (output: { valueSats: number }): boolean => output.valueSats === htlc.payoutSats
+      const ours = (await this.chain.outputsAt(htlc)).find(ofExactlyThePayout)
       if (ours) return { state: Shown.Locked, reference: fundingReference(ours) }
     }
     const again = this.unfunded(htlc, now)

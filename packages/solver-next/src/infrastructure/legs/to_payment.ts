@@ -4,7 +4,6 @@ import type { Swap } from '../../domain/swap/swap.js'
 import { FillPhase, type Inventory, type Offers } from '../../ports/arkade.js'
 import type { LegReader } from '../../ports/leg.js'
 
-/** A code: it comes with `held` and `needed`, and each route words it. */
 export const INSUFFICIENT_INVENTORY = 'insufficient_inventory'
 
 /** The `to` leg of an asset swap: what we pay the client inside the one transaction that takes their deposit. */
@@ -23,14 +22,14 @@ export class ToPayment implements LegReader {
           const figures = { held: held.toString(), needed: payoutAmount.toString() }
           return { state: Shown.Unusable, reason: INSUFFICIENT_INVENTORY, figures }
         }
-        // Paid and final in the transaction that collects: the deposit is needed at that moment and no later.
-        return { state: Shown.Pending, expiresAt: now }
+        const paidAndFinalInTheTransactionThatCollects = now
+        return { state: Shown.Pending, expiresAt: paidAndFinalInTheTransactionThatCollects }
       }
-      case LegState.Locking:
+      case LegState.Locking: {
         // Once submitting, only the chain could say whether the fill landed, and it is not asked.
-        return fillPhase === FillPhase.Selecting
-          ? { state: Shown.Pending, nothingWentOut: true }
-          : { state: Shown.Unknown }
+        const nothingSentYet = fillPhase === FillPhase.Selecting
+        return nothingSentYet ? { state: Shown.Pending, nothingWentOut: true } : { state: Shown.Unknown }
+      }
       default:
         return { state: Shown.Unknown }
     }

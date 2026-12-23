@@ -22,10 +22,10 @@ const timeFrom = (seconds: number | null): UnixSeconds | null => {
 export class FromLightning implements FromLeg {
   constructor(private readonly node: HoldInvoiceNode) {}
 
-  // Only an armed hold says anything a swap acts on, and only until the fill starts: after that the hold
-  // ends by our own settle, which the settle call confirms.
   async observe(swap: Swap): Promise<Observation> {
-    if (swap.to.state !== LegState.Pending) return { state: Shown.Unknown }
+    // Once the fill starts the hold ends by our own settle, which the settle call confirms.
+    const fillStarted = swap.to.state !== LegState.Pending
+    if (fillStarted) return { state: Shown.Unknown }
     const { status, htlcExpiresAt } = await this.read(swap)
     if (status !== HoldStatus.Armed) return { state: Shown.Unknown }
     return { state: Shown.Locked, units: swap.from.amount.units, expiresAt: htlcExpiresAt ?? undefined }
@@ -58,7 +58,6 @@ export class FromLightning implements FromLeg {
     }
   }
 
-  /** A throw does not mean the hold was not settled: the node may have done it and failed to answer. Read it again. */
   async settle(swap: Swap): Promise<void> {
     swap.hashlock
     if (swap.preimage === null) throw new RuleViolated(`swap ${swap.id}: no preimage to settle the hold with`)

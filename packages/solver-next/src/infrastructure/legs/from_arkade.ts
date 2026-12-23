@@ -26,7 +26,6 @@ export interface ClientLockup extends ClientLockupSeen {
 export const SEND_KEY_ROTATED = 'provider key rotated since quote; refusing to pay an unclaimable lockup'
 export const SEND_REFUND_ALONE_TOO_EARLY = 'refused to proceed: client solo refund opens before the quoted refund'
 export const SEND_LOCKUP_INSUFFICIENT = 'refused to pay: lockup_insufficient'
-/** A code: it comes with `expiresAt` and `neededUntil`, and each route words it. */
 export const LOCKUP_EXPIRES_TOO_SOON = 'lockup_expires_too_soon'
 
 /** What still covers the payout once the lockup is adopted. */
@@ -52,19 +51,18 @@ export interface ClientLockupSettings {
 const total = (outputs: readonly { value: number }[]): number => outputs.reduce((sum, output) => sum + output.value, 0)
 const key = (output: Outpoint): string => `${output.txid}:${output.vout}`
 
-// Each adopted output must still be there, with the value it had and nothing but sats in it.
-const stillThere = (contract: ClientLockupContract, outputs: readonly ClientLockupOutput[]): boolean => {
+const stillWhatWeAdopted = (contract: ClientLockupContract, outputs: readonly ClientLockupOutput[]): boolean => {
   const { adopted, amountSats } = contract
   const held = total(outputs)
   const locked = contract.lockedSats ?? held
   if (locked !== amountSats) return false
   if (adopted === null) return outputs.length > 0 && held >= locked
-  const now = new Map(outputs.map((output) => [key(output), output]))
-  const unchanged = adopted.every((taken) => {
-    const output = now.get(key(taken))
+  const thereNow = new Map(outputs.map((output) => [key(output), output]))
+  const everyOutputHasItsValueAndOnlySats = adopted.every((taken) => {
+    const output = thereNow.get(key(taken))
     return output?.value === taken.value && !output.assets?.length
   })
-  return unchanged && total(adopted) === locked
+  return everyOutputHasItsValueAndOnlySats && total(adopted) === locked
 }
 
 /** The `from` leg of a send: the client locks the amount on Arkade, and we claim it with the preimage. */
@@ -91,9 +89,9 @@ export class FromArkade implements LegReader {
     const locked = contract.lockedSats ?? 0
     if (!(locked >= contract.amountSats)) return unusable(SEND_LOCKUP_INSUFFICIENT)
     const outputs = await this.cover(contract)
-    const stillThere = this.settings.cover === Cover.PlainOutputsStillThere ? Math.min(locked, total(outputs)) : locked
+    const covered = this.settings.cover === Cover.PlainOutputsStillThere ? Math.min(locked, total(outputs)) : locked
     const expiresAt = this.deadlineOver(contract, outputs, refundOpensAt, now)
-    return { state: Shown.Locked, units: BigInt(stillThere), expiresAt }
+    return { state: Shown.Locked, units: BigInt(covered), expiresAt }
   }
 
   private async funding(swap: Swap, contract: ClientLockupContract, now: UnixSeconds): Promise<Observation> {
@@ -148,11 +146,7 @@ export class FromArkade implements LegReader {
     return { heldSats: total(all), spendableSats: spendable.map((output) => output.value), spendable }
   }
 
-  /**
-   * The moment a payment against this lockup must be over by: the client's refund, or sooner where the
-   * outputs expire with their batch first. It is now when the lockup is no longer what we adopted, so that
-   * nothing is paid against it.
-   */
+  /** The moment a payment against this lockup must be over by. */
   async payDeadline(swap: Swap, refundOpensAt: UnixSeconds, now: UnixSeconds): Promise<UnixSeconds> {
     const contract = await this.contracts.contract(swap.id)
     return this.deadlineOver(contract, await this.cover(contract), refundOpensAt, now)
@@ -164,20 +158,22 @@ export class FromArkade implements LegReader {
     refundOpensAt: UnixSeconds,
     now: UnixSeconds,
   ): UnixSeconds {
-    if (!stillThere(contract, outputs)) return now
+    const alreadyOverSoNothingIsPaid = now
+    if (!stillWhatWeAdopted(contract, outputs)) return alreadyOverSoNothingIsPaid
     if (this.arkade.claimsOutlastTheBatch(contract)) return refundOpensAt
 
-    // Only the outputs needed to cover the amount count, the longest-lived first.
     const locked = contract.lockedSats ?? total(outputs)
     const longestLivedFirst = [...outputs].sort((a, b) => (b.expiresAt ?? Infinity) - (a.expiresAt ?? Infinity))
-    let deadline: number = refundOpensAt
+    let firstExpiryAmongThoseNeeded: number = refundOpensAt
     let covered = 0
     for (const output of longestLivedFirst) {
       if (covered >= locked) break
       covered += output.value
-      if (output.expiresAt !== undefined) deadline = Math.min(deadline, output.expiresAt)
+      if (output.expiresAt !== undefined) {
+        firstExpiryAmongThoseNeeded = Math.min(firstExpiryAmongThoseNeeded, output.expiresAt)
+      }
     }
-    return UnixSeconds.of(deadline)
+    return UnixSeconds.of(firstExpiryAmongThoseNeeded)
   }
 
   private async cover(contract: ClientLockupContract): Promise<ClientLockupOutput[]> {

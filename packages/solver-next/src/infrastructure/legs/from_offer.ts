@@ -22,24 +22,24 @@ export class FromOffer implements LegReader {
   ) {}
 
   async observe(swap: Swap, now: UnixSeconds): Promise<Observation> {
-    const first = swap.from.state === LegState.Pending
-    if (!first && swap.from.state !== LegState.Locked) return { state: Shown.Unknown }
-    // A deposit first seen after the quote lapsed is never taken, so it is not looked for.
-    if (first && swap.quote.expiredAt(now)) return { state: Shown.Pending }
+    const noDepositOnRecord = swap.from.state === LegState.Pending
+    if (!noDepositOnRecord && swap.from.state !== LegState.Locked) return { state: Shown.Unknown }
+    const tooLateToTakeANewDeposit = noDepositOnRecord && swap.quote.expiredAt(now)
+    if (tooLateToTakeANewDeposit) return { state: Shown.Pending }
     const offer = await this.offers.offer(swap.id)
     const { depositAssetId: assetId, depositAmount: amount, deposit: recorded } = offer
     const betweenAssets = assetId !== null && offer.payoutAssetId !== null
-    // Between two assets only the exact amount with nothing beside it counts, and once recorded only that output.
+    const isTheOneOnRecord = (seen: OfferDeposit): boolean =>
+      seen.txid === recorded?.txid && seen.vout === recorded.vout
     const accept = (seen: OfferDeposit): boolean =>
-      !betweenAssets ||
-      ((first || (seen.txid === recorded?.txid && seen.vout === recorded.vout)) && holdsOnly(seen, assetId, amount))
+      !betweenAssets || ((noDepositOnRecord || isTheOneOnRecord(seen)) && holdsOnly(seen, assetId, amount))
     const deposit = await this.deposits.at(offer, accept)
     const held = deposit === null ? 0n : heldOf(deposit, assetId)
     if (deposit === null || held <= 0n) return { state: Shown.Pending }
     // Left to the swap, a short deposit would wait for more. Today it is refused, so it is refused here.
-    if (first && held < amount) return { state: Shown.Unusable, reason: DEPOSIT_SHORT, units: held }
+    if (noDepositOnRecord && held < amount) return { state: Shown.Unusable, reason: DEPOSIT_SHORT, units: held }
     const reference = Reference.of(`${deposit.txid}:${deposit.vout}`)
-    // The client can take it back at any moment, with the server alone.
-    return { state: Shown.Locked, units: held, expiresAt: now, reference }
+    const clientCanTakeItBackFrom = now
+    return { state: Shown.Locked, units: held, expiresAt: clientCanTakeItBackFrom, reference }
   }
 }

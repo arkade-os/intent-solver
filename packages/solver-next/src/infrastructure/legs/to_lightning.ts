@@ -16,6 +16,7 @@ import {
   HoldStatus,
   PaymentResultStatus,
   SendHtlcStatus,
+  PaymentEvidence,
   type PayingNode,
   type PaymentResult,
   type InvoicesToPay,
@@ -86,14 +87,15 @@ export class ToLightning implements ToLeg {
     if (lifeLeft > 0 && lifeLeft < SHORTEST_INVOICE_LIFE_LEFT) {
       return { state: Shown.Unusable, reason: SEND_INVOICE_EXPIRES_TOO_SOON }
     }
-    // The shortest HTLC the invoice can be paid with, and the longest one a node that cannot cap the route may get.
     const { blocks } = await this.invoices.of(swap)
     const { finalHop, bestRouteHint, worstRouteHint, routeBudget, nodeCapsTheRoute } = blocks
     const hint = nodeCapsTheRoute ? bestRouteHint : worstRouteHint
+    const shortestHtlcThatPaysTheInvoice = finalHop + hint + 1
+    const longestHtlcAnUncappedRouteMayGet = finalHop + hint + routeBudget
     return {
       state: Shown.Pending,
-      expiresAt: (now + (finalHop + hint + 1) * SECONDS_PER_BLOCK) as UnixSeconds,
-      refundAloneAfter: nodeCapsTheRoute ? undefined : (finalHop + hint + routeBudget) * SECONDS_PER_BLOCK,
+      expiresAt: (now + shortestHtlcThatPaysTheInvoice * SECONDS_PER_BLOCK) as UnixSeconds,
+      refundAloneAfter: nodeCapsTheRoute ? undefined : longestHtlcAnUncappedRouteMayGet * SECONDS_PER_BLOCK,
     }
   }
 
@@ -110,8 +112,9 @@ export class ToLightning implements ToLeg {
     const justSent = tooSoonToBelieveNoRecord(swap.to.since, now)
     if (status === PaymentStatus.NotSent)
       return justSent ? { state: Shown.Unknown } : { state: Shown.Pending, nothingWentOut: true }
-    // A node that cannot be asked by the hash is sent the payment again: the key makes that the same payment.
-    if (byHashAlone && !this.node.getSendHtlcState) {
+    // Sent again: the idempotency key makes that the same payment.
+    const cannotBeAskedByTheHash = byHashAlone && !this.node.getSendHtlcState
+    if (cannotBeAskedByTheHash) {
       const again = await this.unsent(swap, now)
       return again.state === Shown.Pending ? { ...again, mayResend: true } : again
     }
@@ -170,7 +173,7 @@ export class ToLightning implements ToLeg {
       case SendHtlcStatus.Committed:
         return payment(PaymentStatus.InFlight)
       case SendHtlcStatus.Settled:
-        return payment(PaymentStatus.Paid, { preimage: this.verified(swap, htlc.preimage) })
+        return payment(PaymentStatus.Paid, { preimage: this.thatOpensOrThrow(swap, htlc.preimage) })
       case SendHtlcStatus.Returned:
         return payment(PaymentStatus.Failed)
       default:
@@ -178,7 +181,6 @@ export class ToLightning implements ToLeg {
     }
   }
 
-  /** A throw does not mean nothing was sent: observe again. The HTLC is capped to end before the deposit does. */
   async fill(swap: Swap, now: UnixSeconds): Promise<Reference> {
     const deadline = swap.from.expiresAt
     if (deadline === null) throw new RuleViolated(`swap ${swap.id}: the deposit has no deadline to pay within`)
@@ -186,7 +188,8 @@ export class ToLightning implements ToLeg {
     const maxCltvBlocks = blocksThePaymentMayTake(blocks, deadline, now)
     const shortestRoute = blocks.finalHop + (blocks.nodeCapsTheRoute ? blocks.bestRouteHint : blocks.worstRouteHint)
     // `next` refuses such a fill in the same pass. Checked again here, so no caller can send an order no route fits.
-    if (maxCltvBlocks <= shortestRoute) {
+    const noRouteFits = maxCltvBlocks <= shortestRoute
+    if (noRouteFits) {
       throw new RuleViolated(`swap ${swap.id}: the deposit ends too soon for the payment's HTLC`)
     }
     const sent = await this.node.payInvoice({
@@ -208,20 +211,19 @@ export class ToLightning implements ToLeg {
     switch (seen.status) {
       case PaymentResultStatus.Succeeded:
         return payment(PaymentStatus.Paid, {
-          preimage: this.verified(swap, seen.preimage),
+          preimage: this.thatOpensOrThrow(swap, seen.preimage),
           feePaidSats: seen.feePaidSats ?? null,
         })
       case PaymentResultStatus.Pending:
         return payment(PaymentStatus.InFlight)
       case PaymentResultStatus.Failed:
-        return payment(PaymentStatus.Failed, { noRecord: seen.evidence === 'no_record' })
+        return payment(PaymentStatus.Failed, { noRecord: seen.evidence === PaymentEvidence.NoRecord })
       default:
         return payment(PaymentStatus.Unknown)
     }
   }
 
-  // A preimage that does not open this swap's hashlock collects nothing: nothing may act on it.
-  private verified(swap: Swap, revealed: string | undefined): Preimage | null {
+  private thatOpensOrThrow(swap: Swap, revealed: string | undefined): Preimage | null {
     if (!revealed) return null
     const preimage = wellFormed(revealed)
     if (preimage === null || !Preimage.opens(preimage, swap.hashlock)) {
