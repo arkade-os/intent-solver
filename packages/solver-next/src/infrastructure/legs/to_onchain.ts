@@ -117,20 +117,27 @@ export class ToOnchain implements LegReader {
     if (htlc.funding === null || htlc.funding.vout === null) {
       return unusable(HtlcUnusable.NoFundingOutpoint)
     }
-    if (swap.to.state === LegState.Refunding && htlc.isRefundSent) {
-      const { outcome, txid } = await this.chain.refundOutcome(htlc)
-      if (outcome === TxOutcome.Confirmed) {
-        return Observation.refunded(txid === null ? undefined : Reference.of(txid))
-      }
-      // Until the refund confirms the client can still claim, so it is not refunded yet. In the mempool it counts as refundable.
-      if (outcome === TxOutcome.Mempool) {
-        return Observation.refundable()
-      }
+    const ourRefund = await this.observeOurRefund(swap, htlc)
+    if (ourRefund !== null) {
+      return ourRefund
     }
     const spend = await this.chain.spendOf(htlc)
-    if (spend === null) {
-      return this.observeUnclaimed(swap, htlc, now)
+    return spend === null ? this.observeUnclaimed(swap, htlc, now) : this.observeSpent(swap, htlc, spend, now)
+  }
+
+  private async observeOurRefund(swap: Swap, htlc: PayoutHtlc): Promise<Observation | null> {
+    if (swap.to.state !== LegState.Refunding || !htlc.isRefundSent) {
+      return null
     }
+    const { outcome, txid } = await this.chain.refundOutcome(htlc)
+    if (outcome === TxOutcome.Confirmed) {
+      return Observation.refunded(txid === null ? undefined : Reference.of(txid))
+    }
+    // Until the refund confirms the client can still claim, so it is not refunded yet. In the mempool it counts as refundable.
+    return outcome === TxOutcome.Mempool ? Observation.refundable() : null
+  }
+
+  private async observeSpent(swap: Swap, htlc: PayoutHtlc, spend: HtlcSpend, now: Timestamp): Promise<Observation> {
     const preimage = revealedPreimage(swap, spend)
     if (preimage !== null) {
       return Observation.claimed({ preimage, ...warned(claimRaceWarning(htlc, now)) })

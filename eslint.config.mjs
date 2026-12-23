@@ -4,12 +4,7 @@ const NEXT_SOURCES = ['packages/solver-next/src/**/*.ts']
 const NEXT_TESTS = ['test/next/**/*.ts']
 const LEGACY_TABLE_ADAPTERS = ['packages/solver-next/src/infrastructure/db/**/*.ts']
 // Functions still over the limits. Split one, then delete its file from this list.
-const STILL_TOO_DENSE = [
-  'packages/solver-next/src/domain/swap/swap.ts',
-  'packages/solver-next/src/infrastructure/legs/to_arkade.ts',
-  'packages/solver-next/src/infrastructure/legs/to_lightning.ts',
-  'packages/solver-next/src/infrastructure/legs/to_onchain.ts',
-]
+const STILL_TOO_DENSE = ['packages/solver-next/src/domain/swap/swap.ts']
 
 export default tseslint.config(
   {

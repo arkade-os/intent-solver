@@ -55,6 +55,15 @@ const parsePreimage = (revealed: string): Preimage | null => {
   }
 }
 
+interface NodeIdentity {
+  readonly backend: string | null
+  readonly wallet: string | null
+}
+
+const isKnownToDiffer = (one: string | null, other: string | null): boolean => Boolean(one && other && one !== other)
+
+const nameOf = ({ backend, wallet }: NodeIdentity): string => `${backend ?? '?'}/${wallet ?? '?'}`
+
 /** The `to` leg of a Lightning send: our node pays the client's invoice and learns the preimage. */
 export class ToLightning implements ToLeg {
   constructor(
@@ -89,27 +98,27 @@ export class ToLightning implements ToLeg {
   }
 
   private async observeSent(swap: Swap, now: Timestamp): Promise<Observation> {
-    const hasNoPaymentId = swap.to.fact(FactKind.Funding) === null
-    const node = hasNoPaymentId ? await this.answeringNode(swap) : null
+    const node = this.hasNoPaymentId(swap) ? await this.answeringNode(swap) : null
     if (node?.other) {
       return Observation.unusable(`refused to re-submit: ${node.other} — reconcile before retry`)
     }
-    const { status, preimage, hasNoRecord } = await this.read(swap)
-    if (status === PaymentStatus.Paid && preimage !== null) {
-      return Observation.claimed({ preimage })
+    const payment = await this.read(swap)
+    if (payment.status === PaymentStatus.Paid && payment.preimage !== null) {
+      return Observation.claimed({ preimage: payment.preimage })
     }
     if (node?.isUnconfirmed) {
       throw new RuleViolated(`swap ${swap.id}: not re-submitting: cannot read which Lightning node is answering`)
     }
+    return this.observeUnpaid(swap, now, payment)
+  }
+
+  private async observeUnpaid(swap: Swap, now: Timestamp, { status, hasNoRecord }: Payment): Promise<Observation> {
     const isWithinGrace = isWithinLookupGrace(swap.to.since, now)
     if (status === PaymentStatus.NotSent) {
       return isWithinGrace ? Observation.unknown() : Observation.pendingNotSent()
     }
-    // Sent again: the idempotency key makes that the same payment.
-    const isUnqueryable = hasNoPaymentId && !this.node.getSendHtlcState
-    if (isUnqueryable) {
-      const again = await this.observeUnsent(swap, now)
-      return again.state === ObservedState.Pending ? Observation.pendingResendable(again) : again
+    if (this.hasNoPaymentId(swap) && !this.node.getSendHtlcState) {
+      return this.observeResendable(swap, now)
     }
     if (status !== PaymentStatus.Failed) {
       return Observation.unknown()
@@ -118,6 +127,16 @@ export class ToLightning implements ToLeg {
       return Observation.unknown()
     }
     return this.observeFailed(swap)
+  }
+
+  // Nothing can be asked about the payment, so it is sent again: the idempotency key makes that the same payment.
+  private async observeResendable(swap: Swap, now: Timestamp): Promise<Observation> {
+    const again = await this.observeUnsent(swap, now)
+    return again.state === ObservedState.Pending ? Observation.pendingResendable(again) : again
+  }
+
+  private hasNoPaymentId(swap: Swap): boolean {
+    return swap.to.fact(FactKind.Funding) === null
   }
 
   // The invoice may be our own: then the payer is another client of ours, and our node could still collect on
@@ -152,15 +171,14 @@ export class ToLightning implements ToLeg {
   private async answeringNode(swap: Swap): Promise<{ other: string | null; isUnconfirmed: boolean }> {
     const { startedOn } = await this.invoices.of(swap)
     const wallet = await this.node.walletFingerprint?.().catch(() => undefined)
-    const { backend = null, wallet: startedWallet = null } = startedOn ?? {}
+    const started: NodeIdentity = { backend: startedOn?.backend ?? null, wallet: startedOn?.wallet ?? null }
+    const answering: NodeIdentity = { backend: this.backendName ?? null, wallet: wallet ?? null }
     const isDifferent =
-      Boolean(backend && this.backendName && backend !== this.backendName) ||
-      Boolean(startedWallet && wallet && startedWallet !== wallet)
+      isKnownToDiffer(started.backend, answering.backend) || isKnownToDiffer(started.wallet, answering.wallet)
     const other = isDifferent
-      ? `payment attempted on ${backend ?? '?'}/${startedWallet ?? '?'}, ` +
-        `now on ${this.backendName ?? '?'}/${wallet ?? '?'}; a payment there is invisible here`
+      ? `payment attempted on ${nameOf(started)}, now on ${nameOf(answering)}; a payment there is invisible here`
       : null
-    return { other, isUnconfirmed: Boolean(startedWallet && !wallet) }
+    return { other, isUnconfirmed: Boolean(started.wallet && !answering.wallet) }
   }
 
   async read(swap: Swap): Promise<Payment> {
