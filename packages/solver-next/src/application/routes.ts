@@ -5,8 +5,8 @@ import { DEPOSIT_REFUND_MARGIN, MIN_FUNDING_WINDOW } from '../domain/contract/on
 /** The client's hold invoice (`FromLightning`) against our lockup on Arkade (`ToArkade`). */
 export const RECEIVE_WINDOWS: FillWindows = {
   timeToSettle: Duration.minutes(90),
-  refundMargin: Duration.minutes(15),
-  unilateralMargin: Duration.minutes(30),
+  refundMargin: Duration.minutes(15), // today's value; not derived
+  unilateralMargin: Duration.minutes(30), // reasoned, not measured
 }
 
 /** The client's lockup on Arkade (`FromArkade`) against our payment of their invoice (`ToLightning`). */

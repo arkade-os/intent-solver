@@ -16,7 +16,7 @@ import type {
 import type { ToLeg } from '../../ports/leg.js'
 
 /** How long a lockup may read as gone before that is believed: its claim is readable a little after the spend. */
-export const CLAIM_LOOKUP_GRACE = Duration.minutes(2)
+export const CLAIM_LOOKUP_GRACE = Duration.minutes(2) // today's value; not derived
 
 export const LockupStatus = {
   NotFunded: 'not_funded',

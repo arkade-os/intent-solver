@@ -5,6 +5,7 @@ import { durationToBlocks } from './timing.js'
 export const REFUND_SAFETY_MARGIN = Duration.hours(2)
 export const MIN_FEE_LIMIT_SATS = 25
 export const MAX_ROUTING_FEE_BPS = checkBps('max routing fee', 50)
+// Today's value; no derivation on record.
 export const PAYMENT_LOOKUP_GRACE = Duration.minutes(1)
 
 /** How many blocks the payment's HTLC can take, as the invoice asks and the node allows. */

@@ -1,13 +1,17 @@
 import { Duration, Timestamp } from '../shared/time.js'
 import { blocksToDuration } from './timing.js'
 
+// Shared with the client SDK by name and value.
 export const CLIENT_CLAIM_TIME = Duration.minutes(90)
 /** The refund's timelock is judged by the median of past blocks, which runs about this far behind the clock. */
 export const MEDIAN_TIME_PAST_LAG = Duration.minutes(90)
+// Today's value; no derivation on record.
 export const CSV_MARGIN = blocksToDuration(2)
 export const REFUND_CONFIRM_BUDGET = Duration.hours(2)
 export const DEPOSIT_CLAIM_TIME = Duration.minutes(90)
+// Today's value; no derivation on record.
 export const MIN_FUNDING_WINDOW = Duration.minutes(90)
+// Twice the client SDK's ordering margin; the client checks the same.
 export const DEPOSIT_REFUND_MARGIN = Duration.hours(4)
 export const MAX_UNCONFIRMED_FUNDING_TIME = Duration.minutes(20)
 /** What a funding that confirms late must still leave for our refund to confirm in. */
