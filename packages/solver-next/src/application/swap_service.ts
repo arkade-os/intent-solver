@@ -3,11 +3,10 @@ import { ObservedState, type Observation } from '../domain/swap/leg.js'
 import {
   StepKind,
   FillRefusal,
-  WAIT,
+  Step,
   waitingOn,
   type FillWindows,
   type Observations,
-  type Step,
 } from '../domain/swap/next_step.js'
 import type { Swap } from '../domain/swap/swap.js'
 import { SwapState } from '../domain/swap/swap_state.js'
@@ -25,8 +24,6 @@ const UNOBSERVED: Observations = { from: UNREAD, to: UNREAD }
 
 const NO_GATES: FillGates = { isApproved: async () => true, takeDeposit: async () => true }
 
-const REFUSE_DEPOSIT_TAKEN: Step = { kind: StepKind.Refuse, reason: FillRefusal.DepositTakenElsewhere }
-
 export class SwapService {
   constructor(
     private readonly legs: { readonly from: LegReader; readonly to: LegReader },
@@ -39,7 +36,7 @@ export class SwapService {
    * A pass that learned something new only records it; the step waits for the next one, which reads again.
    */
   async decide(swap: Swap, now: Timestamp): Promise<Decision> {
-    if (SwapState.isTerminal(swap.state)) return { swap, step: WAIT, observed: UNOBSERVED }
+    if (SwapState.isTerminal(swap.state)) return { swap, step: Step.wait(), observed: UNOBSERVED }
 
     const observed = await this.observe(swap, now)
     const recorded = swap.recordAll(observed, now)
@@ -57,8 +54,8 @@ export class SwapService {
 
   private async throughGates(swap: Swap, step: Step): Promise<Step> {
     if (step.kind !== StepKind.Fill) return step
-    if (!(await this.gates.isApproved(swap))) return WAIT
-    if (!(await this.gates.takeDeposit(swap))) return REFUSE_DEPOSIT_TAKEN
+    if (!(await this.gates.isApproved(swap))) return Step.wait()
+    if (!(await this.gates.takeDeposit(swap))) return Step.refuse(FillRefusal.DepositTakenElsewhere)
     return step
   }
 }

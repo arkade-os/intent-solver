@@ -34,6 +34,16 @@ export type Step =
   | { readonly kind: typeof StepKind.Fill | typeof StepKind.Settle | typeof StepKind.Refund }
   | { readonly kind: typeof StepKind.Refuse | typeof StepKind.Halt; readonly reason: string }
 
+export const Step = {
+  wait: (warning?: Warning): Step =>
+    warning === undefined ? { kind: StepKind.Wait } : { kind: StepKind.Wait, warning },
+  fill: (): Step => ({ kind: StepKind.Fill }),
+  settle: (): Step => ({ kind: StepKind.Settle }),
+  refund: (): Step => ({ kind: StepKind.Refund }),
+  refuse: (reason: string): Step => ({ kind: StepKind.Refuse, reason }),
+  halt: (reason: string): Step => ({ kind: StepKind.Halt, reason }),
+}
+
 /** What the rails showed on this pass. A fill is decided from this, not from what an earlier pass recorded. */
 export interface Observations {
   readonly from: Observation
@@ -47,11 +57,6 @@ export interface FillWindows {
   readonly unilateralMargin: Duration
 }
 
-export const WAIT: Step = { kind: StepKind.Wait }
-
 export const warningOf = (seen: Observation): Warning | undefined => ('warning' in seen ? seen.warning : undefined)
 
-export const waitingOn = (observed: Observations): Step => {
-  const warning = warningOf(observed.to) ?? warningOf(observed.from)
-  return warning === undefined ? WAIT : { kind: StepKind.Wait, warning }
-}
+export const waitingOn = (observed: Observations): Step => Step.wait(warningOf(observed.to) ?? warningOf(observed.from))

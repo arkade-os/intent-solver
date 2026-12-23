@@ -15,16 +15,7 @@ import {
   type Observation,
   type Reference,
 } from './leg.js'
-import {
-  FillRefusal,
-  HaltReason,
-  StepKind,
-  WAIT,
-  waitingOn,
-  type FillWindows,
-  type Observations,
-  type Step,
-} from './next_step.js'
+import { FillRefusal, HaltReason, Step, waitingOn, type FillWindows, type Observations } from './next_step.js'
 import type { Quote } from './quote.js'
 import { SwapOutcome, SwapState, type DerivedSwapState } from './swap_state.js'
 
@@ -325,7 +316,7 @@ export class Swap {
 
   /** The one decision, for every pair of rails. Record what the rails show first. */
   nextStep(observed: Observations, now: Timestamp, windows: FillWindows): Step {
-    if (SwapState.isTerminal(this.state)) return WAIT
+    if (SwapState.isTerminal(this.state)) return Step.wait()
     const { from, to } = this
     const waiting = waitingOn(observed)
     const isRefundDue = to.refundOpensAt !== null && now.isAtOrAfter(to.refundOpensAt)
@@ -333,13 +324,13 @@ export class Swap {
     // Order matters: claiming the deposit comes before refunding our payout.
     const canClaimDeposit =
       this.preimage !== null && (from.state === LegState.Locked || from.state === LegState.Claiming)
-    if (canClaimDeposit) return { kind: StepKind.Settle }
+    if (canClaimDeposit) return Step.settle()
     // Only a restored row can be in this state. Without the preimage the deposit cannot be claimed.
     if (to.state === LegState.Claimed && this.isAwaitingPreimage) {
-      return { kind: StepKind.Halt, reason: HaltReason.ClaimedWithoutPreimage }
+      return Step.halt(HaltReason.ClaimedWithoutPreimage)
     }
     const isPayoutLocked = to.state === LegState.Locked || to.state === LegState.Refunding
-    if (isPayoutLocked && observed.to.state === ObservedState.Refundable) return { kind: StepKind.Refund }
+    if (isPayoutLocked && observed.to.state === ObservedState.Refundable) return Step.refund()
 
     const payout = observed.to
     const refusal =
@@ -349,16 +340,15 @@ export class Swap {
     if (to.state === LegState.Locking) {
       // Halt, not refuse: the first attempt may already be sent.
       if (payout.state === ObservedState.Pending && payout.canResend && refusal !== undefined) {
-        return refusal === null ? { kind: StepKind.Fill } : { kind: StepKind.Halt, reason: refusal }
+        return refusal === null ? Step.fill() : Step.halt(refusal)
       }
-      return isRefundDue ? { kind: StepKind.Halt, reason: HaltReason.FillNeverSeen } : waiting
+      return isRefundDue ? Step.halt(HaltReason.FillNeverSeen) : waiting
     }
     if (to.state === LegState.Pending && from.state === LegState.Locked) {
       if (refusal === undefined) return waiting
-      return refusal === null ? { kind: StepKind.Fill } : { kind: StepKind.Refuse, reason: refusal }
+      return refusal === null ? Step.fill() : Step.refuse(refusal)
     }
-    if (from.state === LegState.Pending && this.quote.expiredAt(now))
-      return { kind: StepKind.Refuse, reason: FillRefusal.QuoteExpired }
+    if (from.state === LegState.Pending && this.quote.expiredAt(now)) return Step.refuse(FillRefusal.QuoteExpired)
     return waiting
   }
 
