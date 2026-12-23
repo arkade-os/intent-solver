@@ -40,7 +40,6 @@ export interface LockupOutpoint extends FundedOutput {
 }
 
 export interface ArkadeLockups {
-  /** Whether a lockup that a unilateral exit took onto Bitcoin can be refunded there. */
   readonly canRefundUnrolled: boolean
   spendable(contract: LockupContract): Promise<FundedOutput[]>
   history(contract: LockupContract): Promise<LockupOutpoint[]>
@@ -92,7 +91,6 @@ export interface ClientLockupContract {
 export interface ClientLockups {
   /** Every output a claim could still reach. */
   available(contract: ClientLockupContract): Promise<ClientLockupOutput[]>
-  /** Whether the key that claims the lockup is still the one we hold. */
   claimKeyStillOurs(contract: ClientLockupContract): boolean
   /** Whether a claim still works after the outputs' batch expired. Where it does not, the expiry is a deadline. */
   claimsOutlastTheBatch(contract: ClientLockupContract): boolean

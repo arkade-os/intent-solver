@@ -34,11 +34,19 @@ export const PaymentResultStatus = {
 
 export type PaymentResultStatus = ValueOf<typeof PaymentResultStatus>
 
+export const PaymentEvidence = {
+  /** The node never heard of the payment. Right after sending, that can be lag. */
+  NoRecord: 'no_record',
+  InFlight: 'in_flight',
+  Terminal: 'terminal',
+} as const
+
+export type PaymentEvidence = ValueOf<typeof PaymentEvidence>
+
 export interface PaymentResult {
   readonly id: string
   readonly status: PaymentResultStatus
-  /** `no_record`: the node never heard of the payment. Right after sending, that can be lag. */
-  readonly evidence?: 'no_record' | 'in_flight' | 'terminal'
+  readonly evidence?: PaymentEvidence
   /** Often missing on the first answer, even for a payment that succeeds. */
   readonly preimage?: string
   readonly feePaidSats?: number

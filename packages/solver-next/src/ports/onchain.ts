@@ -36,7 +36,6 @@ export interface PayoutHtlcs {
   htlc(swapId: string): Promise<PayoutHtlc>
 }
 
-/** What spent the HTLC output. */
 export interface HtlcSpend {
   /** What the spend revealed where a preimage goes. It is not checked against the hash. */
   readonly preimage: Uint8Array | null
