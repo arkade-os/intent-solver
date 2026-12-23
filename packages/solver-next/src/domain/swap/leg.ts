@@ -94,17 +94,32 @@ interface Held<S> {
   readonly units?: bigint
   /** When whoever put the value up can take it back. An estimate where the contract counts blocks. */
   readonly refundOpensAt?: Timestamp
-  /** From funding until they can take it back with nobody's help. Absent when that is not asked for. */
-  readonly unilateralRefundAfter?: Duration
   readonly reference?: Reference
-  /** With `pending`: the rail is certain a fill we started never left. */
-  readonly wasNotSent?: boolean
-  /** With `pending`: the rail cannot say whether a fill we started left, and sending it again is safe. */
-  readonly canResend?: boolean
   readonly warning?: Warning
 }
 
-type HeldDetails = Pick<Held<never>, 'units' | 'refundOpensAt' | 'reference' | 'warning'>
+interface Pending extends Held<typeof ObservedState.Pending> {
+  /** From funding until they can take it back with nobody's help. Absent when that is not asked for. */
+  readonly unilateralRefundAfter?: Duration
+  /** The rail is certain a fill we started never left. */
+  readonly wasNotSent: boolean
+  /** The rail cannot say whether a fill we started left, and sending it again is safe. */
+  readonly canResend: boolean
+}
+
+/** What a fill sent now would be held to. A null `unilateralRefundAfter` says the rail has no such refund to wait out. */
+export interface FillTerms {
+  readonly refundOpensAt: Timestamp
+  readonly unilateralRefundAfter: Duration | null
+}
+
+const termsOf = (fill?: FillTerms): Pick<Pending, 'refundOpensAt' | 'unilateralRefundAfter'> => {
+  if (fill === undefined) return {}
+  const { refundOpensAt, unilateralRefundAfter } = fill
+  return unilateralRefundAfter === null ? { refundOpensAt } : { refundOpensAt, unilateralRefundAfter }
+}
+
+type HeldDetails = Omit<Held<never>, 'state'>
 
 /**
  * What a rail says about a leg. `locked`: it cannot be undone before `refundOpensAt`. `claimed` and `refunded` only
@@ -119,9 +134,9 @@ export type Observation =
       readonly figures?: Figures
       readonly units?: bigint
       /** The rail is certain that nothing of ours is out on this leg, whatever the swap has on record. */
-      readonly wasNotSent?: boolean
+      readonly wasNotSent: boolean
     }
-  | Held<typeof ObservedState.Pending>
+  | Pending
   | Held<typeof ObservedState.Locked>
   | Held<typeof ObservedState.Refundable>
   | {
@@ -139,12 +154,15 @@ export const Observation = {
   unusable: (
     reason: string,
     details: { readonly figures?: Figures; readonly units?: bigint } = {},
-  ): Seen<'Unusable'> => ({ state: ObservedState.Unusable, reason, ...details }),
+  ): Seen<'Unusable'> => ({ state: ObservedState.Unusable, reason, ...details, wasNotSent: false }),
   unusableNotSent: (reason: string): Seen<'Unusable'> => ({ state: ObservedState.Unusable, reason, wasNotSent: true }),
-  pending: (
-    terms: { readonly refundOpensAt?: Timestamp; readonly unilateralRefundAfter?: Duration } = {},
-  ): Seen<'Pending'> => ({ state: ObservedState.Pending, ...terms }),
-  pendingNotSent: (): Seen<'Pending'> => ({ state: ObservedState.Pending, wasNotSent: true }),
+  pending: (fill?: FillTerms): Seen<'Pending'> => ({
+    state: ObservedState.Pending,
+    ...termsOf(fill),
+    wasNotSent: false,
+    canResend: false,
+  }),
+  pendingNotSent: (): Seen<'Pending'> => ({ state: ObservedState.Pending, wasNotSent: true, canResend: false }),
   pendingResendable: (pending: Seen<'Pending'>): Seen<'Pending'> => ({ ...pending, canResend: true }),
   locked: (held: HeldDetails = {}): Seen<'Locked'> => ({ state: ObservedState.Locked, ...held }),
   refundable: (held: HeldDetails = {}): Seen<'Refundable'> => ({ state: ObservedState.Refundable, ...held }),

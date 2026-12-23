@@ -13,7 +13,7 @@ import {
   Leg,
   type LegState,
   type LegTerms,
-  type Observation,
+  Observation,
   type Side,
 } from '@arkade-os/solver-next/domain/swap/leg.js'
 import { Quote } from '@arkade-os/solver-next/domain/swap/quote.js'
@@ -271,14 +271,14 @@ interface Move {
 }
 
 const SEEN: Observation[] = [
-  { state: 'pending', reference: ref('seen') },
+  { ...Observation.pending(), reference: ref('seen') },
   { state: 'locked', units: 1_000n },
   { state: 'locked', units: 999n },
   { state: 'claimed' },
   { state: 'claimed', preimage: SECRET },
   { state: 'claimed', preimage: OTHER_SECRET },
   { state: 'refunded' },
-  { state: 'unusable', reason: 'u' },
+  Observation.unusable('u'),
 ]
 
 const MOVES: Move[] = [
@@ -372,7 +372,7 @@ describe('a payer who is our own client', () => {
   it.each([
     ['the deposit is there', funded],
     ['our fill has started', (s: Swap) => run(s, funded, filling)],
-    ['the swap has ended', seen('from', { state: 'unusable', reason: 'why' }, 2)],
+    ['the swap has ended', seen('from', Observation.unusable('why'), 2)],
   ])('cannot change the deposit once %s', (_, step) => {
     expect(() => step(overLightning()).replaceDeposit(onArkade, t(9))).toThrow(IllegalTransition)
   })

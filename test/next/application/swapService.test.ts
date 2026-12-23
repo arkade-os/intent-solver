@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { SwapService } from '@arkade-os/solver-next/application/swap_service.js'
 import { Duration } from '@arkade-os/solver-next/domain/shared/time.js'
 import type { FillGates } from '@arkade-os/solver-next/ports/gates.js'
-import type { Observation } from '@arkade-os/solver-next/domain/swap/leg.js'
+import { Observation } from '@arkade-os/solver-next/domain/swap/leg.js'
 import type { FillWindows } from '@arkade-os/solver-next/domain/swap/next_step.js'
 import { quoted, t } from '../domain/support.js'
 
@@ -12,7 +12,7 @@ const WINDOWS: FillWindows = {
   unilateralMargin: Duration.seconds(200),
 }
 const DEPOSIT: Observation = { state: 'locked', units: 10_000n, refundOpensAt: t(4_000) }
-const PAYOUT: Observation = { state: 'pending', refundOpensAt: t(3_000) }
+const PAYOUT = Observation.pending({ refundOpensAt: t(3_000), unilateralRefundAfter: null })
 const legs = { from: { observe: async () => DEPOSIT }, to: { observe: async () => PAYOUT } }
 const funded = quoted().record('from', DEPOSIT, t(1_100))
 

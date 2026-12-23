@@ -176,7 +176,9 @@ export class Swap {
   record(side: Side, observation: Observation, at: Timestamp): Swap {
     if (observation.state === ObservedState.Unknown) return this
     const seen = toRecordedState(observation)
-    const isFillUnsent = 'wasNotSent' in seen && seen.wasNotSent === true && side === Side.To && this.canAbortFill
+    const wasNotSent =
+      (seen.state === ObservedState.Pending || seen.state === ObservedState.Unusable) && seen.wasNotSent
+    const isFillUnsent = wasNotSent && side === Side.To && this.canAbortFill
     const aborted = isFillUnsent ? this.with({ to: this.to.moveTo(LegState.Pending, at) }) : this
     if (seen.state === ObservedState.Unusable) return aborted.endedOn(seen.reason)
     if (isFillUnsent) return aborted
@@ -310,7 +312,7 @@ export class Swap {
       this.to.state === LegState.Pending &&
       (payout.state === ObservedState.Locked || payout.state === ObservedState.Claimed)
     const isFillInFlight = this.to.state === LegState.Locking
-    const canResendFill = payout.state === ObservedState.Pending && payout.canResend === true
+    const canResendFill = payout.state === ObservedState.Pending && payout.canResend
     return !isOver(this.from.state) && !isFillUnrecorded && (!isFillInFlight || canResendFill)
   }
 

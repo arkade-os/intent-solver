@@ -68,6 +68,8 @@ const adopted = (...outputs: ClientLockupOutput[]): ClientLockupContract => ({
   adopted: outputs.map(({ txid, vout, value }) => ({ txid, vout, value })),
 })
 
+const PENDING = { state: 'pending', wasNotSent: false, canResend: false }
+
 describe('a client lockup on Arkade', () => {
   it('reports everything held, and separately what a claim can spend', async () => {
     const plain = output('a', 6_000)
@@ -124,8 +126,8 @@ describe('a client lockup: what it shows the swap', () => {
   const taken = { ...adopted(whole), quotedRefundOpensAt: NOW + 4_000 }
 
   it('is pending until exactly the amount is there, then locked', async () => {
-    expect(await legOn([]).observe(fresh, t(NOW))).toEqual({ state: 'pending' })
-    expect(await legOn([output('a', 4_000)]).observe(fresh, t(NOW))).toEqual({ state: 'pending' })
+    expect(await legOn([]).observe(fresh, t(NOW))).toEqual(PENDING)
+    expect(await legOn([output('a', 4_000)]).observe(fresh, t(NOW))).toEqual(PENDING)
     expect(await legOn([whole]).observe(fresh, t(NOW))).toEqual({ state: 'locked', units: 10_000n })
   })
 
@@ -134,6 +136,7 @@ describe('a client lockup: what it shows the swap', () => {
       state: 'unusable',
       reason: 'overfunded lockup: 10001 > 10000 sats',
       units: 10_001n,
+      wasNotSent: false,
     })
   })
 
@@ -158,6 +161,7 @@ describe('a client lockup: what it shows the swap', () => {
     expect(await legOn([whole], contract, false, keyStillOurs).observe(funded, t(NOW))).toEqual({
       state: 'unusable',
       reason,
+      wasNotSent: false,
     })
   })
 
@@ -188,6 +192,7 @@ describe('a client lockup: what it shows the swap', () => {
     expect(await leg(PLAIN).observe(open, t(NOW + 900))).toMatchObject({
       state: 'unusable',
       reason: 'lockup arrived after the funding deadline',
+      wasNotSent: false,
     })
     await expect(leg(LIGHTNING).observe(open, t(NOW))).rejects.toThrow('must expire')
   })
@@ -208,6 +213,7 @@ describe('a client lockup: what it shows the swap', () => {
       reason: 'lockup_expires_too_soon',
       figures: { expiresAt: until - 9, neededUntil: until },
       units: 10_000n,
+      wasNotSent: false,
     })
     expect((await leg(early, true).observe(fresh, t(NOW))).state).toBe('locked')
   })

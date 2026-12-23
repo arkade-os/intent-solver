@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { ToLightning } from '@arkade-os/solver-next/infrastructure/legs/to_lightning.js'
 import { RuleViolated } from '@arkade-os/solver-next/domain/shared/error.js'
 import { Hashlock } from '@arkade-os/solver-next/domain/swap/hashlock.js'
+import { Observation } from '@arkade-os/solver-next/domain/swap/leg.js'
 import type { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
 import type {
   HoldState,
@@ -43,7 +44,7 @@ const filling = (hashlock: Hashlock = HASH): Swap =>
       t(1_001),
     )
     .startFill(t(1_002))
-const sent = (): Swap => filling().record('to', { state: 'pending', reference: ref('pay-1') }, t(1_002))
+const sent = (): Swap => filling().record('to', { ...Observation.pending(), reference: ref('pay-1') }, t(1_002))
 
 const nodeSaying = (answers: { payment?: Partial<PaymentResult> | Error; htlc?: SendHtlcState | null | Error }) => {
   const asked: string[] = []
@@ -84,7 +85,7 @@ describe('a payment from our Lightning node', () => {
     const { invoice, paymentHash } = node.forgeInvoice(9_990)
     const leg = new ToLightning(node, toPay(invoice))
     const swap = filling(Hashlock.of(paymentHash))
-    const sent = swap.record('to', { state: 'pending', reference: await leg.fill(swap, t(1_002)) }, t(1_002))
+    const sent = swap.record('to', { ...Observation.pending(), reference: await leg.fill(swap, t(1_002)) }, t(1_002))
     const payment = await leg.read(sent)
     expect(payment.status).toBe('paid')
     expect(Hashlock.ofPreimage(payment.preimage!)).toBe(paymentHash)
@@ -96,7 +97,7 @@ describe('a payment from our Lightning node', () => {
     const { invoice, paymentHash } = stranger.forgeInvoice(9_990)
     const leg = new ToLightning(node, toPay(invoice))
     const swap = filling(Hashlock.of(paymentHash))
-    const sent = swap.record('to', { state: 'pending', reference: await leg.fill(swap, t(1_002)) }, t(1_002))
+    const sent = swap.record('to', { ...Observation.pending(), reference: await leg.fill(swap, t(1_002)) }, t(1_002))
     expect(await leg.read(sent)).toEqual({ status: 'failed', ...NOTHING })
     expect(await leg.observe(sent, t(1_003))).toMatchObject({ state: 'unusable', wasNotSent: true })
   })
@@ -214,6 +215,8 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
       state: 'pending',
       refundOpensAt: t(1_500 + (40 + 18 + 1) * 600),
       unilateralRefundAfter: undefined,
+      wasNotSent: false,
+      canResend: false,
     })
   })
 
@@ -222,6 +225,8 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
       state: 'pending',
       refundOpensAt: t(1_500 + (40 + 144 + 1) * 600),
       unilateralRefundAfter: Duration.seconds((40 + 144 + 432) * 600),
+      wasNotSent: false,
+      canResend: false,
     })
   })
 
@@ -229,6 +234,7 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
     expect(await legWith().observe(funded(), t(1_881))).toEqual({
       state: 'unusable',
       reason: 'refused to pay: invoice_expires_too_soon',
+      wasNotSent: false,
     })
     expect((await legWith().observe(funded(), t(1_880))).state).toBe('pending')
   })
@@ -247,13 +253,18 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
       refundOpensAt: t(1_500 + (40 + 18 + 1) * 600),
       unilateralRefundAfter: undefined,
       canResend: true,
+      wasNotSent: false,
     })
   })
 
   it('never left, once the node says it holds nothing on the hash and a minute has passed', async () => {
     const { leg } = nodeSaying({ htlc: null })
     expect(await leg.observe(filling(), t(1_002 + 59))).toEqual({ state: 'unknown' })
-    expect(await leg.observe(filling(), t(1_002 + 60))).toEqual({ state: 'pending', wasNotSent: true })
+    expect(await leg.observe(filling(), t(1_002 + 60))).toEqual({
+      state: 'pending',
+      wasNotSent: true,
+      canResend: false,
+    })
   })
 
   describe('a payment started on a node that kept its name', () => {
@@ -281,12 +292,13 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
         reason:
           'refused to re-submit: payment attempted on node-a/wallet-a, now on node-b/wallet-a; ' +
           'a payment there is invisible here — reconcile before retry',
+        wasNotSent: false,
       })
       expect((await legOn('node-a', 'wallet-b').observe(filling(), t(1_500))).state).toBe('unusable')
     })
 
     it('is read as usual on the same node, and where the side answering kept no name to compare', async () => {
-      const neverLeft = { state: 'pending', wasNotSent: true }
+      const neverLeft = { state: 'pending', wasNotSent: true, canResend: false }
       expect(await legOn('node-a', 'wallet-a').observe(filling(), t(1_500))).toEqual(neverLeft)
       expect(await legOn(undefined, 'wallet-a').observe(filling(), t(1_500))).toEqual(neverLeft)
     })
@@ -344,6 +356,7 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
           state: 'unusable',
           reason:
             'lightning payment failed terminally; refund withheld — our own node may still collect against this hash',
+          wasNotSent: false,
         })
       },
     )
@@ -354,6 +367,7 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
         expect(await leg.observe(sent(), t(1_500))).toEqual({
           state: 'unusable',
           reason: 'lightning payment failed terminally; the self-payment probe could not be asked',
+          wasNotSent: false,
         })
       }
     })

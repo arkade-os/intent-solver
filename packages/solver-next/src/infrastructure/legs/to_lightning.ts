@@ -80,7 +80,7 @@ export class ToLightning implements ToLeg {
     const payment = LightningPayment.of(blocks)
     return Observation.pending({
       refundOpensAt: now.plus(blocksToDuration(payment.minCltvDelta() + 1)),
-      unilateralRefundAfter: blocks.enforcesRouteCltv ? undefined : blocksToDuration(payment.maxCltvDelta()),
+      unilateralRefundAfter: blocks.enforcesRouteCltv ? null : blocksToDuration(payment.maxCltvDelta()),
     })
   }
 

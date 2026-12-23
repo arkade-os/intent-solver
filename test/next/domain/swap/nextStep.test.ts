@@ -1,7 +1,7 @@
 import { Binding } from '@arkade-os/solver-next/domain/swap/binding.js'
 import { describe, expect, it } from 'vitest'
 import { Duration } from '@arkade-os/solver-next/domain/shared/time.js'
-import type { Observation } from '@arkade-os/solver-next/domain/swap/leg.js'
+import { Observation } from '@arkade-os/solver-next/domain/swap/leg.js'
 import type { FillWindows, Observations } from '@arkade-os/solver-next/domain/swap/next_step.js'
 import { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
 import { quoted, SECRET, t } from '../support.js'
@@ -19,11 +19,8 @@ const deposit = (refundOpensAt = t(DEPOSIT_EXPIRES_AT)): Observation => ({
   units: 10_000n,
   refundOpensAt,
 })
-const ourRefund = (at = REFUND_OPENS_AT, unilateralRefundAfter?: Duration): Observation => ({
-  state: 'pending',
-  refundOpensAt: t(at),
-  unilateralRefundAfter,
-})
+const ourRefund = (at = REFUND_OPENS_AT, unilateralRefundAfter: Duration | null = null): Observation =>
+  Observation.pending({ refundOpensAt: t(at), unilateralRefundAfter })
 const OUT: Observation = { state: 'locked' }
 
 const funded = (refundOpensAt?: number): Swap =>
@@ -53,7 +50,7 @@ describe('the next step of a swap, whatever its rails', () => {
 
   it('waits while the payout rail cannot say that nothing is out and when our refund would open', () => {
     expect(step(funded(), 1_200, { to: { state: 'unknown' } })).toEqual({ kind: 'wait' })
-    expect(step(funded(), 1_200, { to: { state: 'pending' } })).toEqual({ kind: 'wait' })
+    expect(step(funded(), 1_200, { to: Observation.pending() })).toEqual({ kind: 'wait' })
   })
 
   it('refuses to fill against a deposit the rail does not show locked, in full, right now', () => {

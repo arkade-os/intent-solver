@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { Preimage } from '@arkade-os/solver-next/domain/swap/hashlock.js'
-import { LEG_MOVES, type LegState, type Observation, type Side } from '@arkade-os/solver-next/domain/swap/leg.js'
+import { LEG_MOVES, type LegState, Observation, type Side } from '@arkade-os/solver-next/domain/swap/leg.js'
 import type { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
 import { btc, quoted, ref, SECRET, t } from '../support.js'
 
@@ -33,7 +33,7 @@ describe('recording what a rail shows', () => {
     const swap = funded()
     expect(swap.record('from', { state: 'unknown' }, t(2_000))).toBe(swap)
     expect(swap.record('from', locked(), t(2_000))).toBe(swap)
-    expect(swap.record('to', { state: 'pending' }, t(2_000))).toBe(swap)
+    expect(swap.record('to', Observation.pending(), t(2_000))).toBe(swap)
   })
 
   it('does not count a deposit short of the amount, or one with no amount shown, as locked', () => {
@@ -44,16 +44,20 @@ describe('recording what a rail shows', () => {
 
   it('keeps the newest expiry a rail shows, also on a leg that has not moved', () => {
     expect(funded().record('from', locked(FULL, 8_000), t(1_200)).from.refundOpensAt).toEqual(t(8_000))
-    const pending = quoted().record('to', { state: 'pending', refundOpensAt: t(5_000) }, t(1_100))
+    const pending = quoted().record(
+      'to',
+      Observation.pending({ refundOpensAt: t(5_000), unilateralRefundAfter: null }),
+      t(1_100),
+    )
     expect(pending.to.state).toBe('pending')
     expect(pending.to.refundOpensAt).toEqual(t(5_000))
   })
 
   it('never moves a leg back when the rail lags behind the record', () => {
     const swap = filled()
-    expect(swap.record('to', { state: 'pending' }, t(2_000)).to.state).toBe('locked')
+    expect(swap.record('to', Observation.pending(), t(2_000)).to.state).toBe('locked')
     const filling = funded().startFill(t(1_200))
-    expect(filling.record('to', { state: 'pending' }, t(2_000)).to.state).toBe('locking')
+    expect(filling.record('to', Observation.pending(), t(2_000)).to.state).toBe('locking')
   })
 
   it('adopts a fill that was never recorded as started', () => {
@@ -105,12 +109,12 @@ describe('recording what a rail shows', () => {
   })
 
   it('ends the swap on what a rail calls unusable: refused with nothing of ours out, stuck otherwise', () => {
-    const unusable: Observation = { state: 'unusable', reason: 'why' }
+    const unusable = Observation.unusable('why')
     expect(funded().record('to', unusable, t(1_200)).state).toBe('refused')
     const stuck = filled().record('to', unusable, t(1_400))
     expect(stuck.state).toBe('stuck')
     expect(stuck.outcomeReason).toBe('why')
-    expect(stuck.record('to', { state: 'unusable', reason: 'again' }, t(1_500))).toBe(stuck)
+    expect(stuck.record('to', Observation.unusable('again'), t(1_500))).toBe(stuck)
   })
 
   it('still records what the rails show on a stuck swap', () => {
@@ -135,9 +139,9 @@ describe('recording what a rail shows', () => {
   it('takes back a fill the rail is certain never left and goes on, when the leg is otherwise usable', () => {
     const paying = quoted({ to: { rail: 'lightning', amount: btc(9_990n), contract: 'lightning', version: null } })
     const filling = paying.record('from', locked(), t(1_100)).startFill(t(1_200))
-    const back = filling.record('to', { state: 'pending', wasNotSent: true }, t(1_300))
+    const back = filling.record('to', Observation.pendingNotSent(), t(1_300))
     expect(states(back)).toBe('locked/pending/funded')
-    expect(states(filling.record('to', { state: 'pending' }, t(1_300)))).toBe('locked/locking/filling')
+    expect(states(filling.record('to', Observation.pending(), t(1_300)))).toBe('locked/locking/filling')
   })
 
   it('does not take back a fill whose transaction may still land, whatever the rail says', () => {
@@ -156,13 +160,13 @@ describe('recording what a rail shows', () => {
     const anything = (): Observation =>
       pick<Observation>([
         { state: 'unknown' },
-        { state: 'pending' },
+        Observation.pending(),
         locked(pick([0n, FULL - 1n, FULL]), pick([1_000, 9_000])),
         { state: 'locked' },
         { state: 'claimed' },
         { state: 'claimed', preimage: pick([SECRET, WRONG]) },
         { state: 'refunded' },
-        { state: 'unusable', reason: 'why' },
+        Observation.unusable('why'),
       ])
     for (let run = 0; run < 2_000; run++) {
       let swap = quoted()

@@ -83,7 +83,7 @@ export class ToArkade implements ToLeg {
     const lockup = await this.read(swap)
     if (lockup.outpoint === null) {
       const { refundOpensAt, unilateralRefundDelay } = await this.refundTimes(swap)
-      const unilateralRefundAfter = this.settings.isUnilateralRefundIgnored ? undefined : unilateralRefundDelay
+      const unilateralRefundAfter = this.settings.isUnilateralRefundIgnored ? null : unilateralRefundDelay
       return Observation.pending({ refundOpensAt, unilateralRefundAfter })
     }
     // A fill found before it was recorded is taken on first. What became of it is read on the next pass.

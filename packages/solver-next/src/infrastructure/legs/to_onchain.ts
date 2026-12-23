@@ -92,7 +92,7 @@ export class ToOnchain implements LegReader {
         depositRefundOpensAt,
       })
     }
-    return Observation.pending({ refundOpensAt: contract.quotedRefundOpensAt() })
+    return Observation.pending({ refundOpensAt: contract.quotedRefundOpensAt(), unilateralRefundAfter: null })
   }
 
   private async observeFunding(htlc: PayoutHtlc, now: Timestamp): Promise<Observation> {

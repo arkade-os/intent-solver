@@ -23,7 +23,7 @@ export class ToPayment implements LegReader {
           return Observation.unusable(PayoutUnusable.InsufficientInventory, { figures })
         }
         // The payout is final in the transaction that claims the deposit, so it needs no time after now.
-        return Observation.pending({ refundOpensAt: now })
+        return Observation.pending({ refundOpensAt: now, unilateralRefundAfter: null })
       }
       case LegState.Locking: {
         // Once submitting, only the chain could say whether the fill landed, and it is not asked.

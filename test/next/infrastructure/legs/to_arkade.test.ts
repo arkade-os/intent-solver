@@ -402,9 +402,16 @@ describe('our lockup on Arkade: what it shows the swap', () => {
       state: 'pending',
       refundOpensAt: t(9_000),
       unilateralRefundAfter: Duration.seconds(1_536),
+      wasNotSent: false,
+      canResend: false,
     })
     const lenient = new ToArkade({ contract: async () => CONTRACT }, arkade(), { isUnilateralRefundIgnored: true })
-    expect(await lenient.observe(armed(), t(2_000))).toEqual({ state: 'pending', refundOpensAt: t(9_000) })
+    expect(await lenient.observe(armed(), t(2_000))).toEqual({
+      state: 'pending',
+      refundOpensAt: t(9_000),
+      wasNotSent: false,
+      canResend: false,
+    })
   })
 
   it('shows a fill it finds before the swap has it on record, as locked and nothing more', async () => {
@@ -445,6 +452,7 @@ describe('our lockup on Arkade: what it shows the swap', () => {
     expect(await lockup.observe(refunding(), t(8_000))).toEqual({
       state: 'unusable',
       reason: 'funded output gone during refunding with no matching claim found; needs review',
+      wasNotSent: false,
     })
   })
 
@@ -452,6 +460,7 @@ describe('our lockup on Arkade: what it shows the swap', () => {
     expect(await lockup.observe(lockedAt('pay'), t(2_000))).toEqual({
       state: 'unusable',
       reason: 'funded state with no funded outpoint recorded',
+      wasNotSent: false,
     })
     expect(world.reads).toEqual([])
   })

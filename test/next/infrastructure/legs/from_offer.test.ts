@@ -69,10 +69,12 @@ const see = async (state: Parameters<typeof swapIn>[0], offer: Offer, deposit: O
 
 const locked = (units: bigint, at = NOW) => ({ state: 'locked', units, refundOpensAt: t(at), reference: 'dep:1' })
 
+const PENDING = { state: 'pending', wasNotSent: false, canResend: false }
+
 describe('a deposit awaited at an offer', () => {
   it('is pending while nothing of the asset is there', async () => {
-    expect((await see('quoted', OFFER, null)).seen).toEqual({ state: 'pending' })
-    expect((await see('quoted', FOR_SATS, asset(AMOUNT, OTHER))).seen).toEqual({ state: 'pending' })
+    expect((await see('quoted', OFFER, null)).seen).toEqual(PENDING)
+    expect((await see('quoted', FOR_SATS, asset(AMOUNT, OTHER))).seen).toEqual(PENDING)
   })
 
   it('is locked once the amount is there, or more: the client can take it back at any moment', async () => {
@@ -92,27 +94,27 @@ describe('a deposit awaited at an offer', () => {
   })
 
   it('is unusable when short, with what the client has there to take back', async () => {
-    const short = { state: 'unusable', reason: 'deposit_short', units: AMOUNT - 1n }
+    const short = { state: 'unusable', reason: 'deposit_short', units: AMOUNT - 1n, wasNotSent: false }
     expect((await see('quoted', OFFER, sats(AMOUNT - 1n))).seen).toEqual(short)
     expect((await see('quoted', FOR_SATS, asset(AMOUNT - 1n))).seen).toEqual(short)
   })
 
   it('is not looked for once the quote has lapsed', async () => {
     expect(await see('quoted', OFFER, sats(AMOUNT), NOW + 30)).toEqual({ seen: locked(AMOUNT, NOW + 30), asked: 1 })
-    expect(await see('quoted', OFFER, sats(AMOUNT), NOW + 31)).toEqual({ seen: { state: 'pending' }, asked: 0 })
+    expect(await see('quoted', OFFER, sats(AMOUNT), NOW + 31)).toEqual({ seen: PENDING, asked: 0 })
   })
 
   it('counts, between two assets, only the exact amount with no other asset beside it', async () => {
     expect((await see('quoted', BETWEEN_ASSETS, asset(AMOUNT))).seen).toEqual(locked(AMOUNT))
-    expect((await see('quoted', BETWEEN_ASSETS, asset(AMOUNT + 1n))).seen).toEqual({ state: 'pending' })
-    expect((await see('quoted', BETWEEN_ASSETS, asset(AMOUNT - 1n))).seen).toEqual({ state: 'pending' })
+    expect((await see('quoted', BETWEEN_ASSETS, asset(AMOUNT + 1n))).seen).toEqual(PENDING)
+    expect((await see('quoted', BETWEEN_ASSETS, asset(AMOUNT - 1n))).seen).toEqual(PENDING)
     const mixed = sats(330n, {
       assets: [
         { assetId: ASSET, amount: AMOUNT },
         { assetId: OTHER, amount: 1n },
       ],
     })
-    expect((await see('quoted', BETWEEN_ASSETS, mixed)).seen).toEqual({ state: 'pending' })
+    expect((await see('quoted', BETWEEN_ASSETS, mixed)).seen).toEqual(PENDING)
   })
 })
 
@@ -123,7 +125,7 @@ describe('a deposit already on record', () => {
     const offer = { ...OFFER, deposit: RECORDED }
     expect((await see('funded', offer, sats(AMOUNT))).seen).toEqual(locked(AMOUNT))
     expect((await see('funded', offer, sats(AMOUNT - 1n))).seen).toEqual(locked(AMOUNT - 1n))
-    expect((await see('funded', offer, null)).seen).toEqual({ state: 'pending' })
+    expect((await see('funded', offer, null)).seen).toEqual(PENDING)
   })
 
   it('is read after the quote has lapsed too: the decision refuses, not the leg', async () => {
@@ -140,8 +142,8 @@ describe('a deposit already on record', () => {
   it('counts, between two assets, only the output on record', async () => {
     const offer = { ...BETWEEN_ASSETS, deposit: RECORDED }
     expect((await see('funded', offer, asset(AMOUNT))).seen).toEqual(locked(AMOUNT))
-    expect((await see('funded', offer, asset(AMOUNT, ASSET, { vout: 2 }))).seen).toEqual({ state: 'pending' })
-    expect((await see('funded', { ...offer, deposit: null }, asset(AMOUNT))).seen).toEqual({ state: 'pending' })
+    expect((await see('funded', offer, asset(AMOUNT, ASSET, { vout: 2 }))).seen).toEqual(PENDING)
+    expect((await see('funded', { ...offer, deposit: null }, asset(AMOUNT))).seen).toEqual(PENDING)
   })
 
   it('is not read once it is collected', async () => {

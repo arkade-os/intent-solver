@@ -62,10 +62,17 @@ const refunding = awaiting.startRefund(t(1_004))
 
 describe('an HTLC on Bitcoin before it is funded', () => {
   it('is pending, with the moment our refund would open', async () => {
-    expect(await see(locked, HTLC)).toEqual({ state: 'pending', refundOpensAt: t(REFUND_NOT_BEFORE) })
+    expect(await see(locked, HTLC)).toEqual({
+      state: 'pending',
+      refundOpensAt: t(REFUND_NOT_BEFORE),
+      wasNotSent: false,
+      canResend: false,
+    })
     expect(await see(locked, { ...HTLC, refundCsvDelay: DELAY })).toEqual({
       state: 'pending',
       refundOpensAt: t(REFUND_NOT_BEFORE + DELAY),
+      wasNotSent: false,
+      canResend: false,
     })
   })
 
@@ -85,6 +92,7 @@ describe('an HTLC on Bitcoin before it is funded', () => {
         confirmationsToClaim: confirmations,
         depositRefundOpensAt: DEPOSIT_REFUND,
       },
+      wasNotSent: false,
     })
   })
 
@@ -111,6 +119,7 @@ describe('an HTLC on Bitcoin while its funding is being sent', () => {
       state: 'pending',
       refundOpensAt: t(REFUND_NOT_BEFORE),
       canResend: true,
+      wasNotSent: false,
     })
   })
 
@@ -130,7 +139,7 @@ describe('a funded HTLC on Bitcoin', () => {
   const OPENS_AT = REFUND_NOT_BEFORE + 90 * MINUTE
 
   it('is unusable with no funded output on record', async () => {
-    const lost = { state: 'unusable', reason: 'no_funding_outpoint', figures: {} }
+    const lost = { state: 'unusable', reason: 'no_funding_outpoint', figures: {}, wasNotSent: false }
     expect(await see(awaiting, HTLC)).toEqual(lost)
     expect(await see(refunding, { ...FUNDED, funding: { txid: 'fund', vout: null } })).toEqual(lost)
   })
@@ -192,6 +201,7 @@ describe('a funded HTLC on Bitcoin', () => {
         state: 'unusable',
         reason: 'spent_by_another',
         figures: {},
+        wasNotSent: false,
       })
     }
     const offchain = { preimage: null, refundedOffchain: { pkScript: '5120ab' } }
@@ -199,6 +209,7 @@ describe('a funded HTLC on Bitcoin', () => {
       state: 'unusable',
       reason: 'refunded_offchain',
       figures: { pkScript: '5120ab' },
+      wasNotSent: false,
     })
   })
 
