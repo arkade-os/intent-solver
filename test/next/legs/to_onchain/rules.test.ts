@@ -31,7 +31,7 @@ describe('the rules of an onchain send against production', () => {
   })
 
   it.each([null, DELAY])('times an HTLC whose refund delay is %s as production does', (refundDelay) => {
-    const terms = { refundNotBefore: NOW + 9_000, refundDelay }
+    const terms = rules.refundTerms(NOW + 9_000, refundDelay)
     const row = { htlcLocktime: terms.refundNotBefore, htlcRefundDelay: refundDelay }
     expect(rules.refundOpensAsQuoted(terms)).toBe(today.htlcRefundOpensAt(row))
     expect(rules.depositNeededUntil(terms)).toBe(today.lockupExpiryFloor(today.htlcRefundOpensAt(row)))
@@ -44,11 +44,16 @@ describe('the rules of an onchain send against production', () => {
   })
 
   it('opens the refund of a plain HTLC a lag after its timelock, and of a delayed one from its confirmation', () => {
-    const plain = { refundNotBefore: NOW, refundDelay: null }
+    const plain = rules.refundTerms(NOW, null)
     expect(rules.refundOpensAt(plain, null)).toBe(NOW + today.HTLC_REFUND_MTP_MARGIN)
-    const delayed = { refundNotBefore: NOW, refundDelay: DELAY }
+    const delayed = rules.refundTerms(NOW, DELAY)
     expect(rules.refundOpensAt(delayed, null)).toBeNull()
     expect(rules.refundOpensAt(delayed, NOW + 7)).toBe(today.unifiedRefundArmsAt(NOW + 7, DELAY))
+  })
+
+  it('reads a delay of zero as no delay', () => {
+    expect(rules.refundTerms(NOW, 0)).toEqual(rules.refundTerms(NOW, null))
+    expect(rules.refundTerms(NOW, DELAY).kind).toBe(rules.RefundKind.Delayed)
   })
 
   it.each([undefined, NOW + 30_000])('gives a late funding the deadlines production gives it (batch: %s)', (batch) => {

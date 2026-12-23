@@ -14,12 +14,15 @@ import { TxOutcome, type HtlcSpend, type PayoutChain, type PayoutHtlc, type Payo
 import type { LegReader } from '../../ports/leg.js'
 import {
   FUNDING_UNCONFIRMED_TOO_LONG,
+  RefundKind,
   TIME_TO_COLLECT_THE_DEPOSIT,
   depositNeededUntil,
   lateFundingDeadlines,
   refundOpensAsQuoted,
   refundOpensAt,
+  refundTerms,
   timeTheClaimNeeds,
+  type RefundTerms,
 } from './rules.js'
 
 export const HtlcUnusable = {
@@ -44,6 +47,8 @@ const unusable = (reason: string, figures: Figures = {}): Observation => ({
 
 const fundingReference = (funding: NonNullable<PayoutHtlc['funding']>): Reference =>
   Reference.of(funding.vout === null ? funding.txid : `${funding.txid}:${funding.vout}`)
+
+const termsOf = (htlc: PayoutHtlc): RefundTerms => refundTerms(htlc.refundNotBefore, htlc.refundDelay)
 
 const revealed = (swap: Swap, spend: HtlcSpend): Preimage | null => {
   if (spend.preimage?.length !== 32) return null
@@ -74,7 +79,7 @@ export class ToOnchain implements LegReader {
   }
 
   async depositNeededUntil(swap: Swap): Promise<UnixSeconds> {
-    return UnixSeconds.of(depositNeededUntil(await this.htlcs.htlc(swap.id)))
+    return UnixSeconds.of(depositNeededUntil(termsOf(await this.htlcs.htlc(swap.id))))
   }
 
   private unfunded(htlc: PayoutHtlc, now: UnixSeconds): Observation {
@@ -90,7 +95,7 @@ export class ToOnchain implements LegReader {
         depositRefundOpensAt,
       })
     }
-    return { state: ObservedState.Pending, refundOpensAt: UnixSeconds.of(refundOpensAsQuoted(htlc)) }
+    return { state: ObservedState.Pending, refundOpensAt: UnixSeconds.of(refundOpensAsQuoted(termsOf(htlc))) }
   }
 
   private async funding(htlc: PayoutHtlc, now: UnixSeconds): Promise<Observation> {
@@ -127,14 +132,16 @@ export class ToOnchain implements LegReader {
   }
 
   private async unclaimed(swap: Swap, htlc: PayoutHtlc, now: UnixSeconds): Promise<Observation> {
-    const known = refundOpensAt(htlc, htlc.fundingConfirmedAt)
+    const terms = termsOf(htlc)
+    const known = refundOpensAt(terms, htlc.fundingConfirmedAt)
     if (known !== null && now >= known) return { state: ObservedState.Refundable, refundOpensAt: UnixSeconds.of(known) }
     const state = ObservedState.Locked
-    const stuck = fundingStuck(htlc, now)
-    if (known !== null && (htlc.refundDelay || stuck === null)) return { state, refundOpensAt: UnixSeconds.of(known) }
+    const stuck = fundingStuck(htlc, terms, now)
+    if (known !== null && (terms.kind === RefundKind.Delayed || stuck === null))
+      return { state, refundOpensAt: UnixSeconds.of(known) }
 
     const confirmed = (await this.chain.fundingOutcome(htlc)) === TxOutcome.Confirmed
-    const opensAt = known ?? (confirmed ? refundOpensAt(htlc, now) : null)
+    const opensAt = known ?? (confirmed ? refundOpensAt(terms, now) : null)
     const opens = opensAt === null ? {} : { refundOpensAt: UnixSeconds.of(opensAt) }
     return { state, ...opens, ...warned(confirmed ? null : stuck) }
   }
@@ -146,17 +153,28 @@ const referenceTo = (txid: string | null): { reference?: Reference } =>
 const warned = (warning: Warning | null): { warning?: Warning } => (warning === null ? {} : { warning })
 
 // A funding nothing confirmed blocks every later spend, and only a person can raise its fee.
-const fundingStuck = (htlc: PayoutHtlc, now: UnixSeconds): Warning | null => {
-  const { funding, fundingStartedAt, refundDelay, refundNotBefore, depositRefundOpensAt } = htlc
+const fundingStuck = (htlc: PayoutHtlc, terms: RefundTerms, now: UnixSeconds): Warning | null => {
+  const { funding, fundingStartedAt, depositRefundOpensAt, depositBatchExpiresAt } = htlc
   if (funding === null || fundingStartedAt === null) return null
   const unconfirmedFor = now - fundingStartedAt
   if (unconfirmedFor < FUNDING_UNCONFIRMED_TOO_LONG) return null
   const common = { txid: funding.txid, unconfirmedFor, depositRefundOpensAt }
-  if (!refundDelay) return { code: HtlcWarning.FundingUnconfirmed, figures: { ...common, refundNotBefore } }
-  const { confirmBy, noReturn } = lateFundingDeadlines(refundDelay, depositRefundOpensAt, htlc.depositBatchExpiresAt)
-  return now >= noReturn
-    ? { code: HtlcWarning.FundingConfirmsTooLate, figures: { ...common, noReturn } }
-    : { code: HtlcWarning.FundingMustConfirmSoon, figures: { ...common, confirmBy, noReturn } }
+  switch (terms.kind) {
+    case RefundKind.Fixed: {
+      const { refundNotBefore } = terms
+      return { code: HtlcWarning.FundingUnconfirmed, figures: { ...common, refundNotBefore } }
+    }
+    case RefundKind.Delayed: {
+      const { confirmBy, noReturn } = lateFundingDeadlines(
+        terms.refundDelay,
+        depositRefundOpensAt,
+        depositBatchExpiresAt,
+      )
+      return now >= noReturn
+        ? { code: HtlcWarning.FundingConfirmsTooLate, figures: { ...common, noReturn } }
+        : { code: HtlcWarning.FundingMustConfirmSoon, figures: { ...common, confirmBy, noReturn } }
+    }
+  }
 }
 
 // The claim may be found with the client's refund nearly open. Collecting anyway is the only recourse.

@@ -16,23 +16,43 @@ export const FUNDING_UNCONFIRMED_TOO_LONG = Seconds.of(20 * MINUTE)
 /** What a funding that confirms late must still leave for our refund to confirm in. */
 export const LEAST_TIME_FOR_OUR_REFUND_TO_CONFIRM = Seconds.of(3 * SECONDS_PER_BLOCK)
 
-export interface RefundTerms {
-  readonly refundNotBefore: number
-  readonly refundDelay: number | null
-}
+export const RefundKind = {
+  Fixed: 'fixed',
+  /** The refund also waits a delay counted from the funding's confirmation. */
+  Delayed: 'delayed',
+} as const
+
+export type RefundTerms =
+  | { readonly kind: typeof RefundKind.Fixed; readonly refundNotBefore: number }
+  | { readonly kind: typeof RefundKind.Delayed; readonly refundNotBefore: number; readonly refundDelay: number }
+
+// A delay of zero waits for nothing, so it is the fixed kind.
+export const refundTerms = (refundNotBefore: number, refundDelay: number | null): RefundTerms =>
+  refundDelay ? { kind: RefundKind.Delayed, refundNotBefore, refundDelay } : { kind: RefundKind.Fixed, refundNotBefore }
 
 /** How long before `refundNotBefore` a funding must go out for the client to see it confirmed and still claim. */
 export const timeTheClaimNeeds = (confirmations: number): number =>
   confirmations * SECONDS_PER_BLOCK + TIME_THE_CLIENT_NEEDS_TO_CLAIM
 
 /** When our refund opens for a funding that confirmed in time. The quote was sized on it. */
-export const refundOpensAsQuoted = (terms: RefundTerms): number => terms.refundNotBefore + (terms.refundDelay ?? 0)
+export const refundOpensAsQuoted = (terms: RefundTerms): number => {
+  switch (terms.kind) {
+    case RefundKind.Fixed:
+      return terms.refundNotBefore
+    case RefundKind.Delayed:
+      return terms.refundNotBefore + terms.refundDelay
+  }
+}
 
 /** When our refund can be sent. Null where it counts from a confirmation nobody has seen yet. */
 export const refundOpensAt = (terms: RefundTerms, fundingConfirmedAt: number | null): number | null => {
-  if (!terms.refundDelay) return terms.refundNotBefore + REFUND_TIMELOCK_LAG
-  if (fundingConfirmedAt === null) return null
-  return fundingConfirmedAt + terms.refundDelay + SPARE_AFTER_THE_REFUND_DELAY
+  switch (terms.kind) {
+    case RefundKind.Fixed:
+      return terms.refundNotBefore + REFUND_TIMELOCK_LAG
+    case RefundKind.Delayed:
+      if (fundingConfirmedAt === null) return null
+      return fundingConfirmedAt + terms.refundDelay + SPARE_AFTER_THE_REFUND_DELAY
+  }
 }
 
 /** The last moment a claim answering this swap could still need the deposit. */
