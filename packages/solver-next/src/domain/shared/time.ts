@@ -9,3 +9,12 @@ export const UnixSeconds = {
     return value as UnixSeconds
   },
 }
+
+export type Seconds = Brand<number, 'Seconds'>
+
+export const Seconds = {
+  of(value: number): Seconds {
+    if (!Number.isSafeInteger(value) || value < 0) throw new InvalidValue(`not a duration in seconds: ${value}`)
+    return value as Seconds
+  },
+}

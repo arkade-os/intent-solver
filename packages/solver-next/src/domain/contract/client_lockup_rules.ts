@@ -1,14 +1,14 @@
-import type { UnixSeconds } from '../shared/time.js'
+import { Seconds, type UnixSeconds } from '../shared/time.js'
 import { SHORTEST_INVOICE_LIFE_LEFT } from './lightning_send_rules.js'
 
 const MINUTE = 60
 
-export const LONGEST_WAIT_FOR_THE_LOCKUP = 15 * MINUTE
+export const LONGEST_WAIT_FOR_THE_LOCKUP = Seconds.of(15 * MINUTE)
 
 export const lockupDeadline = (
   quotedAt: number,
   invoiceExpiresAt: number | null,
-  longestWait = LONGEST_WAIT_FOR_THE_LOCKUP,
+  longestWait: number = LONGEST_WAIT_FOR_THE_LOCKUP,
 ): number =>
   invoiceExpiresAt === null
     ? quotedAt + longestWait

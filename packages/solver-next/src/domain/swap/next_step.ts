@@ -1,5 +1,5 @@
 import type { ValueOf } from '../shared/brand.js'
-import type { UnixSeconds } from '../shared/time.js'
+import type { Seconds, UnixSeconds } from '../shared/time.js'
 import { LegState, ObservedState, type Observation, type Warning } from './leg.js'
 import type { Swap } from './swap.js'
 import { SwapState } from './swap_state.js'
@@ -42,9 +42,9 @@ export interface Observations {
 
 /** How long the deposit must outlast each moment the fill depends on. */
 export interface FillWindows {
-  readonly timeToSettle: number
-  readonly spareAfterRefundOpens: number
-  readonly spareAfterRefundAlone: number
+  readonly timeToSettle: Seconds
+  readonly spareAfterRefundOpens: Seconds
+  readonly spareAfterRefundAlone: Seconds
 }
 
 const WAIT: Step = { kind: StepKind.Wait }
@@ -63,7 +63,7 @@ export const waitingOn = (observed: Observations): Step => {
 export const whatStopsTheFill = (
   swap: Swap,
   deposit: Observation,
-  payout: { readonly refundOpensAt: UnixSeconds; readonly refundAloneAfter?: number },
+  payout: { readonly refundOpensAt: UnixSeconds; readonly refundAloneAfter?: Seconds },
   now: UnixSeconds,
   windows: FillWindows,
 ): FillRefusal | null => {

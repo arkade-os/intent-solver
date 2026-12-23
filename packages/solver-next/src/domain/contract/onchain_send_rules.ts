@@ -1,19 +1,20 @@
+import { Seconds } from '../shared/time.js'
 import { SECONDS_PER_BLOCK } from './lightning_send_rules.js'
 
 const MINUTE = 60
 const HOUR = 60 * MINUTE
 
-export const TIME_THE_CLIENT_NEEDS_TO_CLAIM = 90 * MINUTE
+export const TIME_THE_CLIENT_NEEDS_TO_CLAIM = Seconds.of(90 * MINUTE)
 /** The refund's timelock is judged by the median of past blocks, which runs about this far behind the clock. */
-export const REFUND_TIMELOCK_LAG = 90 * MINUTE
-export const SPARE_AFTER_THE_REFUND_DELAY = 2 * SECONDS_PER_BLOCK
-export const TIME_FOR_OUR_REFUND_TO_CONFIRM = 2 * HOUR
-export const TIME_TO_COLLECT_THE_DEPOSIT = 90 * MINUTE
-export const SHORTEST_TIME_LEFT_TO_FUND = 90 * MINUTE
-export const DEPOSIT_OUTLASTS_OUR_REFUND_BY = 4 * HOUR
-export const FUNDING_UNCONFIRMED_TOO_LONG = 20 * MINUTE
+export const REFUND_TIMELOCK_LAG = Seconds.of(90 * MINUTE)
+export const SPARE_AFTER_THE_REFUND_DELAY = Seconds.of(2 * SECONDS_PER_BLOCK)
+export const TIME_FOR_OUR_REFUND_TO_CONFIRM = Seconds.of(2 * HOUR)
+export const TIME_TO_COLLECT_THE_DEPOSIT = Seconds.of(90 * MINUTE)
+export const SHORTEST_TIME_LEFT_TO_FUND = Seconds.of(90 * MINUTE)
+export const DEPOSIT_OUTLASTS_OUR_REFUND_BY = Seconds.of(4 * HOUR)
+export const FUNDING_UNCONFIRMED_TOO_LONG = Seconds.of(20 * MINUTE)
 /** What a funding that confirms late must still leave for our refund to confirm in. */
-export const LEAST_TIME_FOR_OUR_REFUND_TO_CONFIRM = 3 * SECONDS_PER_BLOCK
+export const LEAST_TIME_FOR_OUR_REFUND_TO_CONFIRM = Seconds.of(3 * SECONDS_PER_BLOCK)
 
 export interface RefundTerms {
   readonly refundNotBefore: number

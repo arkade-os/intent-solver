@@ -1,6 +1,6 @@
 import type { ValueOf } from '../../domain/shared/brand.js'
 import { RuleViolated } from '../../domain/shared/error.js'
-import type { UnixSeconds } from '../../domain/shared/time.js'
+import type { Seconds, UnixSeconds } from '../../domain/shared/time.js'
 import { Preimage } from '../../domain/swap/hashlock.js'
 import { FactKind, LegState, Reference, ObservedState, type Observation } from '../../domain/swap/leg.js'
 import {
@@ -95,7 +95,9 @@ export class ToLightning implements ToLeg {
     return {
       state: ObservedState.Pending,
       refundOpensAt: (now + shortestHtlcThatPaysTheInvoice * SECONDS_PER_BLOCK) as UnixSeconds,
-      refundAloneAfter: nodeCapsTheRoute ? undefined : longestHtlcAnUncappedRouteMayGet * SECONDS_PER_BLOCK,
+      refundAloneAfter: nodeCapsTheRoute
+        ? undefined
+        : ((longestHtlcAnUncappedRouteMayGet * SECONDS_PER_BLOCK) as Seconds),
     }
   }
 

@@ -2,7 +2,7 @@ import type { Amount } from '../shared/amount.js'
 import { nonEmpty, type Brand, type ValueOf } from '../shared/brand.js'
 import type { Rail } from '../shared/endpoint.js'
 import { IllegalTransition, InvalidValue } from '../shared/error.js'
-import type { UnixSeconds } from '../shared/time.js'
+import type { Seconds, UnixSeconds } from '../shared/time.js'
 import type { Preimage } from './hashlock.js'
 
 export const Side = {
@@ -94,8 +94,8 @@ interface Held<S> {
   readonly units?: bigint
   /** When whoever put the value up can take it back. An estimate where the contract counts blocks. */
   readonly refundOpensAt?: UnixSeconds
-  /** Seconds after funding until they can take it back with nobody's help. Absent when that is not asked for. */
-  readonly refundAloneAfter?: number
+  /** From funding until they can take it back with nobody's help. Absent when that is not asked for. */
+  readonly refundAloneAfter?: Seconds
   readonly reference?: Reference
   /** With `pending`: the rail is certain a fill we started never left. */
   readonly nothingWentOut?: boolean

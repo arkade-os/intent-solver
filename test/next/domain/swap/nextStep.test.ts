@@ -1,5 +1,6 @@
 import { Binding } from '@arkade-os/solver-next/domain/swap/binding.js'
 import { describe, expect, it } from 'vitest'
+import { Seconds } from '@arkade-os/solver-next/domain/shared/time.js'
 import type { Observation } from '@arkade-os/solver-next/domain/swap/leg.js'
 import {
   nextStep,
@@ -10,7 +11,11 @@ import {
 import { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
 import { quoted, SECRET, t } from '../support.js'
 
-const WINDOWS: FillWindows = { timeToSettle: 600, spareAfterRefundOpens: 100, spareAfterRefundAlone: 200 }
+const WINDOWS: FillWindows = {
+  timeToSettle: Seconds.of(600),
+  spareAfterRefundOpens: Seconds.of(100),
+  spareAfterRefundAlone: Seconds.of(200),
+}
 const REFUND_OPENS_AT = 3_000
 const DEPOSIT_EXPIRES_AT = 4_000
 
@@ -19,7 +24,7 @@ const deposit = (refundOpensAt = DEPOSIT_EXPIRES_AT): Observation => ({
   units: 10_000n,
   refundOpensAt: t(refundOpensAt),
 })
-const ourRefund = (at = REFUND_OPENS_AT, refundAloneAfter?: number): Observation => ({
+const ourRefund = (at = REFUND_OPENS_AT, refundAloneAfter?: Seconds): Observation => ({
   state: 'pending',
   refundOpensAt: t(at),
   refundAloneAfter,
@@ -71,7 +76,7 @@ describe('the next step of a swap, whatever its rails', () => {
   })
 
   it('asks the deposit to outlast a refund we would have to make alone, where the rail names one', () => {
-    const alone = (seconds: number) => step(funded(), 1_200, { to: ourRefund(REFUND_OPENS_AT, seconds) })
+    const alone = (seconds: number) => step(funded(), 1_200, { to: ourRefund(REFUND_OPENS_AT, Seconds.of(seconds)) })
     expect(alone(4_000 - 1_200 - 200)).toEqual({ kind: 'fill' })
     expect(alone(4_000 - 1_200 - 199)).toEqual({ kind: 'refuse', reason: 'refund_alone_opens_too_late' })
   })

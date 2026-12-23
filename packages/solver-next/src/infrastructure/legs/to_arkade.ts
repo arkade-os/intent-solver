@@ -1,7 +1,7 @@
 import { hex } from '@scure/base'
 import type { ValueOf } from '../../domain/shared/brand.js'
 import { RuleViolated } from '../../domain/shared/error.js'
-import { UnixSeconds } from '../../domain/shared/time.js'
+import { UnixSeconds, type Seconds } from '../../domain/shared/time.js'
 import { Preimage } from '../../domain/swap/hashlock.js'
 import { FactKind, LegState, Reference, ObservedState, type Observation } from '../../domain/swap/leg.js'
 import type { Swap } from '../../domain/swap/swap.js'
@@ -42,7 +42,7 @@ export interface Lockup {
 interface RefundTimes {
   readonly refundOpen: boolean
   readonly refundOpensAt: UnixSeconds
-  readonly secondsToRefundAlone: number
+  readonly secondsToRefundAlone: Seconds
 }
 
 const same =
@@ -112,7 +112,7 @@ export class ToArkade implements ToLeg {
     return {
       refundOpen: await this.arkade.refundOpen(contract),
       refundOpensAt: UnixSeconds.of(await this.arkade.refundOpensAt(contract)),
-      secondsToRefundAlone: this.arkade.secondsToRefundAlone(contract),
+      secondsToRefundAlone: this.arkade.secondsToRefundAlone(contract) as Seconds,
     }
   }
 
