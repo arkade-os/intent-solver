@@ -515,6 +515,8 @@ export interface Config {
   sendShadow: boolean
   /** The same for every onchain send decision the planner makes. */
   onchainSendShadow: boolean
+  /** The same for every asset RFQ row a tick decides on. */
+  assetRfqShadow: boolean
   /** Null when `EVM_RPC_URL` is unset: no chain, so no EVM corridor can run. */
   evmChain: EvmChainConfig | null
   /** Setting id to its path in the config document; empty when no document was read. */
@@ -1150,6 +1152,7 @@ export const configFromKnobs = (env: Knobs): Config => {
     receiveShadow: env.SOLVER_RECEIVE_SHADOW === '1',
     sendShadow: env.SOLVER_SEND_SHADOW === '1',
     onchainSendShadow: env.SOLVER_ONCHAIN_SEND_SHADOW === '1',
+    assetRfqShadow: env.SOLVER_ASSET_RFQ_SHADOW === '1',
     evmChain: loadEvmChainConfig(env),
     configPaths: new Map(),
     lightningRailBlock: null,

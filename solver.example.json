@@ -169,6 +169,7 @@
     "latency": false,
     "receiveShadow": false,
     "sendShadow": false,
-    "onchainSendShadow": false
+    "onchainSendShadow": false,
+    "assetRfqShadow": false
   }
 }

@@ -664,6 +664,9 @@
         },
         "onchainSendShadow": {
           "type": "boolean"
+        },
+        "assetRfqShadow": {
+          "type": "boolean"
         }
       },
       "additionalProperties": false

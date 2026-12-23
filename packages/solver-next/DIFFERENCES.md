@@ -98,7 +98,10 @@ The model says in one place what today takes two.
 
 Pinned by `test/next/application/assetRfqVsToday.test.ts`. The names are the
 test's own. Today's side is the service itself, driven one tick over a prepared
-row: this route has no planner to ask.
+row: this route has no planner to ask. On live rows
+`packages/solver-app/src/ops/assetRfqShadow.ts` counts all three under the same
+names. The first it recognises on the pass that sees the short deposit, and it
+logs a swap that today's later pass fills after all.
 
 | Difference                                                                                               | Why                                                                                                                 | Leans | Status |
 | -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- | ----- | ------ |

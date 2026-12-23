@@ -119,6 +119,7 @@ import { createRfqRefusalTail, type RfqRefusalRecorder } from '../admin/rfqRefus
 import { ReceiveSwapService } from '@arkade-os/solver-corridors/receive/orchestrator.js'
 import { driveCoupledPeers } from '@arkade-os/solver-corridors/coupledHandoff.js'
 import { receiveArkadeOpsFromContext } from '@arkade-os/solver-corridors/receive/arkadeOps.js'
+import { createAssetRfqShadow } from './assetRfqShadow.js'
 import { createOnchainSendShadow } from './onchainSendShadow.js'
 import { createReceiveShadow } from './receiveShadow.js'
 import { createSendShadow } from './sendShadow.js'
@@ -1003,6 +1004,9 @@ export const createServices = async (
       derivation: assetRfqDerivation,
     }),
     approvalGate: gateFor('arkade asset RFQ'),
+    onDriven: config.assetRfqShadow
+      ? createAssetRfqShadow({ nowWhereTheTickReadNoClock: nowSeconds, log }).compare
+      : undefined,
     onError: (id, error) => log(`asset rfq ${id} failed:`, error instanceof Error ? error.message : String(error)),
     onDeferred: (id, error) => log(`asset rfq ${id} deferred:`, error instanceof Error ? error.message : String(error)),
   })

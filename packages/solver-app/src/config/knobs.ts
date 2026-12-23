@@ -104,6 +104,7 @@ export const PATHS: readonly Row[] = [
   ['diagnostics.receiveShadow', 'SOLVER_RECEIVE_SHADOW', (on) => (on ? '1' : '0')],
   ['diagnostics.sendShadow', 'SOLVER_SEND_SHADOW', (on) => (on ? '1' : '0')],
   ['diagnostics.onchainSendShadow', 'SOLVER_ONCHAIN_SEND_SHADOW', (on) => (on ? '1' : '0')],
+  ['diagnostics.assetRfqShadow', 'SOLVER_ASSET_RFQ_SHADOW', (on) => (on ? '1' : '0')],
 ]
 
 export const EVM_FIELDS: Readonly<Record<string, string>> = {

@@ -199,7 +199,13 @@ const buildSchema = (railNames: readonly string[]) =>
       slackWebhookUrl: str,
       balanceReportIntervalMinutes: num,
     }),
-    diagnostics: section({ latency: bool, receiveShadow: bool, sendShadow: bool, onchainSendShadow: bool }),
+    diagnostics: section({
+      latency: bool,
+      receiveShadow: bool,
+      sendShadow: bool,
+      onchainSendShadow: bool,
+      assetRfqShadow: bool,
+    }),
   })
 
 export type SolverDocument = z.output<ReturnType<typeof buildSchema>>

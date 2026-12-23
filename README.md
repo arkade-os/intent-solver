@@ -460,6 +460,11 @@ Set `diagnostics.onchainSendShadow` to `true` for the same on every onchain send
 logged as `onchain_send_shadow_diff` and `onchain_send_shadow`. A decision the planner made without a read
 the model needs is counted as skipped.
 
+Set `diagnostics.assetRfqShadow` to `true` for the same on every asset RFQ row a tick decides on, logged as
+`asset_rfq_shadow_diff` and `asset_rfq_shadow`. It is told once the tick is over, so it never sits between
+a decision and the fill. `asset_rfq_shadow_filled_after_short` names a swap filled today on a deposit that
+was short when first seen, which the model would have refused.
+
 **Resolve failed send** uses the wallet's own evidence and the configured public
 Arkade and Bitcoin endpoints. The obsolete
 `rails.arkade.rebalanceRecovery.readMacaroon` and `rails.arkade.rebalanceRecovery.adminUrl`
