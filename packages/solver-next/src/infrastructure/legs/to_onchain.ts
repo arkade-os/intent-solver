@@ -52,8 +52,8 @@ const timeOrNull = (seconds: number | null): Timestamp | null =>
 
 const timesOf = (htlc: PayoutHtlc) => ({
   terms: refundTerms(
-    Timestamp.ofUnixSeconds(htlc.refundNotBefore),
-    htlc.refundDelay ? Duration.seconds(htlc.refundDelay) : null,
+    Timestamp.ofUnixSeconds(htlc.refundLocktime),
+    htlc.refundCsvDelay ? Duration.seconds(htlc.refundCsvDelay) : null,
   ),
   fundingConfirmedAt: timeOrNull(htlc.fundingConfirmedAt),
   depositRefundOpensAt: Timestamp.ofUnixSeconds(htlc.depositRefundOpensAt),
@@ -95,14 +95,14 @@ export class ToOnchain implements LegReader {
 
   private observeUnfunded(htlc: PayoutHtlc, now: Timestamp): Observation {
     const { terms } = timesOf(htlc)
-    const timeNeeded = minClaimTime(htlc.confirmationsToClaim)
-    if (terms.refundNotBefore.isAtOrBefore(now.plus(timeNeeded))) {
-      const { refundNotBefore, confirmationsToClaim, depositRefundOpensAt } = htlc
+    const timeNeeded = minClaimTime(htlc.minConfirmations)
+    if (terms.refundLocktime.isAtOrBefore(now.plus(timeNeeded))) {
+      const { refundLocktime, minConfirmations, depositRefundOpensAt } = htlc
       return unusable(HtlcUnusable.ClaimWindowTooShort, {
-        secondsLeft: refundNotBefore - now.toUnixSeconds(),
+        secondsLeft: refundLocktime - now.toUnixSeconds(),
         secondsNeeded: timeNeeded.toSeconds(),
-        refundNotBefore,
-        confirmationsToClaim,
+        refundNotBefore: refundLocktime,
+        confirmationsToClaim: minConfirmations,
         depositRefundOpensAt,
       })
     }
@@ -181,11 +181,11 @@ const stuckFundingWarning = (htlc: PayoutHtlc, times: HtlcTimes, now: Timestamp)
   }
   switch (terms.kind) {
     case RefundKind.Fixed: {
-      const refundNotBefore = terms.refundNotBefore.toUnixSeconds()
+      const refundNotBefore = terms.refundLocktime.toUnixSeconds()
       return { code: HtlcWarning.FundingUnconfirmed, figures: { ...common, refundNotBefore } }
     }
     case RefundKind.Delayed: {
-      const deadlines = lateFundingDeadlines(terms.refundDelay, depositRefundOpensAt, depositBatchExpiresAt)
+      const deadlines = lateFundingDeadlines(terms.refundCsvDelay, depositRefundOpensAt, depositBatchExpiresAt)
       const confirmBy = deadlines.confirmBy.toUnixSeconds()
       const noReturn = deadlines.noReturn.toUnixSeconds()
       return now.isAtOrAfter(deadlines.noReturn)
@@ -197,13 +197,13 @@ const stuckFundingWarning = (htlc: PayoutHtlc, times: HtlcTimes, now: Timestamp)
 
 // The claim may be found with the client's refund nearly open. Collecting anyway is the only recourse.
 const claimRaceWarning = (htlc: PayoutHtlc, now: Timestamp): Warning | null => {
-  const { depositRefundOpensAt, refundNotBefore } = htlc
+  const { depositRefundOpensAt, refundLocktime } = htlc
   if (Timestamp.ofUnixSeconds(depositRefundOpensAt).isAtOrAfter(now.plus(DEPOSIT_CLAIM_TIME))) return null
   const figures = {
     secondsLeft: depositRefundOpensAt - now.toUnixSeconds(),
     secondsNeeded: DEPOSIT_CLAIM_TIME.toSeconds(),
     depositRefundOpensAt,
-    refundNotBefore,
+    refundNotBefore: refundLocktime,
   }
   return { code: HtlcWarning.ClaimRace, figures }
 }

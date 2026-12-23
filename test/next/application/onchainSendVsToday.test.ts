@@ -51,7 +51,7 @@ interface Situation {
   createdAt: number
   confirmations: number
   htlcLocktime: number
-  refundDelay: number | null
+  refundCsvDelay: number | null
   refundLocktime: number
   outputs: ClientLockupOutput[]
   /** Null on a row adopted before the outputs were kept. */
@@ -98,7 +98,7 @@ const rowOf = (s: Situation) => {
     payoutSats: PAYOUT,
     refundLocktime: s.refundLocktime,
     htlcLocktime: s.htlcLocktime,
-    htlcRefundDelay: s.refundDelay,
+    htlcRefundDelay: s.refundCsvDelay,
     fundingConfirmedAt: s.fundingConfirmedAt,
     minConfirmations: s.confirmations,
     onchainLockupTxid: funded(s) ? 'tx0' : null,
@@ -155,9 +155,9 @@ const contractOf = (s: Situation): ClientLockupContract => ({
 const htlcOf = (s: Situation): PayoutHtlc => ({
   id: 'swap-1',
   payoutSats: PAYOUT,
-  refundNotBefore: s.htlcLocktime,
-  refundDelay: s.refundDelay,
-  confirmationsToClaim: s.confirmations,
+  refundLocktime: s.htlcLocktime,
+  refundCsvDelay: s.refundCsvDelay,
+  minConfirmations: s.confirmations,
   funding: s.funding,
   isFundingSigned: s.fundingTx !== null,
   fundingStartedAt: s.fundStartedAt,
@@ -237,7 +237,7 @@ const intended = async (s: Situation, old: Old, ours: OnchainSendStep): Promise<
     }
     if (
       why === OnchainSendFailure.LockupEndsTooSoon &&
-      s.refundLocktime < s.htlcLocktime + (s.refundDelay ?? 0) + 4 * HOUR
+      s.refundLocktime < s.htlcLocktime + (s.refundCsvDelay ?? 0) + 4 * HOUR
     ) {
       return 'the client refund opens under 4h after ours: the order of the timelocks is checked at funding too'
     }
@@ -260,7 +260,7 @@ const intended = async (s: Situation, old: Old, ours: OnchainSendStep): Promise<
       return 'an unconfirmed refund that anyone may send, before ours is due: waits as today does one pass later'
     }
   }
-  if (s.state === 'refunding_onchain' && !s.refundDelay && NOW < s.htlcLocktime + 90 * MINUTE) {
+  if (s.state === 'refunding_onchain' && !s.refundCsvDelay && NOW < s.htlcLocktime + 90 * MINUTE) {
     if (old.do === 'push_refund' && ours.kind === 'wait') return 'a refund not open yet is not sent: it is not final'
   }
   if (s.state === 'refunding_onchain' && old.do === 'record_claim' && ours.kind === 'record_claim') {
@@ -283,12 +283,12 @@ const situations = function* (seed: number, count: number): Generator<Situation>
     const state = pick([...LIVE, ...LIVE, ...LIVE, ...OVER])
     const early = ['quoted', 'funded', 'funding_onchain'].includes(state)
     const confirmations = pick([1, 1, 3, 6])
-    const refundDelay = next() < 0.5 ? DELAY : null
+    const refundCsvDelay = next() < 0.5 ? DELAY : null
     const claimWindow = confirmations * 600 + 90 * MINUTE
     const htlcLocktime = early
       ? NOW + claimWindow + pick([-1, 0, 1, MINUTE, 3 * HOUR, 3 * HOUR, 3 * HOUR, 3 * HOUR])
       : NOW + pick([-20 * HOUR, -90 * MINUTE - 1, -90 * MINUTE, -90 * MINUTE + 1, -MINUTE, 2 * HOUR, 2 * HOUR])
-    const refundOpens = htlcLocktime + (refundDelay ?? 0)
+    const refundOpens = htlcLocktime + (refundCsvDelay ?? 0)
     const refundLocktime =
       next() < 0.8
         ? refundOpens + 4 * HOUR + pick([0, 1, 2 * HOUR, 20 * HOUR])
@@ -334,12 +334,12 @@ const situations = function* (seed: number, count: number): Generator<Situation>
     const known = sent && (state !== 'funding_onchain' || next() < 0.3)
     const outpointLost = known && state !== 'funding_onchain' && next() < 0.04
     const funding = !known || (outpointLost && next() < 0.5) ? null : { txid: 'fund', vout: outpointLost ? null : 0 }
-    const confirmedOnRecord = refundDelay !== null && funding !== null && !early && next() < 0.5
+    const confirmedOnRecord = refundCsvDelay !== null && funding !== null && !early && next() < 0.5
     const refunding = state === 'refunding_onchain' || state === 'refunded'
     const refundTxids = refunding && next() < 0.6 ? pick([['refund-2'], ['refund-2', 'refund-1']]) : []
     // A refund that anyone may send exists only on an HTLC whose refund is delayed.
     const spends: (HtlcSpend | null)[] = [null, null, null, { preimage: P }, { preimage: P }, { preimage: null }]
-    if (refundDelay !== null) {
+    if (refundCsvDelay !== null) {
       spends.push(
         { preimage: null, refundToUs: { txid: 'cov', confirmed: true } },
         { preimage: null, refundToUs: { txid: 'cov', confirmed: false } },
@@ -354,7 +354,7 @@ const situations = function* (seed: number, count: number): Generator<Situation>
       createdAt: NOW - pick([0, MINUTE, 14 * MINUTE, 15 * MINUTE - 1, 15 * MINUTE, 16 * MINUTE, 30 * HOUR]),
       confirmations,
       htlcLocktime,
-      refundDelay,
+      refundCsvDelay,
       refundLocktime,
       outputs,
       adopted,
@@ -538,7 +538,7 @@ describe('the onchain send decision', () => {
     const [any] = situations(20261222, 1)
     s = { ...any!, state: 'funded', keyStillOurs: true, approved: true, rawRefundAloneDelay: 4_194_304 - 512 }
     s.htlcLocktime = NOW + 5 * HOUR
-    s.refundLocktime = s.htlcLocktime + (s.refundDelay ?? 0) + 4 * HOUR
+    s.refundLocktime = s.htlcLocktime + (s.refundCsvDelay ?? 0) + 4 * HOUR
     s.adopted = [{ txid: 'tx0', vout: 0, value: AMOUNT }]
     s.outputs = s.adopted
     const before = swapFromOnchainSendRow(rowOf(s))

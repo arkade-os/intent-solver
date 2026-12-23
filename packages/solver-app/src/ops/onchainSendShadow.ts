@@ -95,9 +95,9 @@ const refundSent = (row: OnchainSendSwapRow): boolean =>
 const htlcOf = (row: OnchainSendSwapRow, network: SwapNetwork): PayoutHtlc => ({
   id: row.id,
   payoutSats: row.payoutSats,
-  refundNotBefore: row.htlcLocktime,
-  refundDelay: row.htlcRefundDelay ?? null,
-  confirmationsToClaim: row.minConfirmations,
+  refundLocktime: row.htlcLocktime,
+  refundCsvDelay: row.htlcRefundDelay ?? null,
+  minConfirmations: row.minConfirmations,
   funding: row.fundingTxid === null ? null : { txid: row.fundingTxid, vout: row.fundingVout },
   isFundingSigned: row.fundingTx !== null,
   fundingStartedAt: row.fundStartedAt,

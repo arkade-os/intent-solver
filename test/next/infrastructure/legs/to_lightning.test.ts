@@ -19,7 +19,13 @@ import { Duration } from '@arkade-os/solver-next/domain/shared/time.js'
 import { btc, quoted, ref, SECRET, t } from '../../domain/support.js'
 
 const HASH = Hashlock.ofPreimage(SECRET)
-const BLOCKS = { finalHop: 40, worstRouteHint: 144, bestRouteHint: 18, routeBudget: 432, isRouteCapped: true }
+const BLOCKS = {
+  finalCltvDelta: 40,
+  maxRouteHintCltvDelta: 144,
+  minRouteHintCltvDelta: 18,
+  routeCltvBudget: 432,
+  enforcesRouteCltv: true,
+}
 const toPay = (invoice = 'lnbcrt1invoice', quotedRoutingFeeSats: number | null = 30) => ({
   of: async () => ({ invoice, blocks: BLOCKS, quotedRoutingFeeSats }),
 })
@@ -212,7 +218,7 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
   })
 
   it('counts the worst route hint and the whole route budget for a node that cannot cap the route', async () => {
-    expect(await legWith({ ...BLOCKS, isRouteCapped: false }).observe(funded(), t(1_500))).toEqual({
+    expect(await legWith({ ...BLOCKS, enforcesRouteCltv: false }).observe(funded(), t(1_500))).toEqual({
       state: 'pending',
       refundOpensAt: t(1_500 + (40 + 144 + 1) * 600),
       unilateralRefundAfter: Duration.seconds((40 + 144 + 432) * 600),

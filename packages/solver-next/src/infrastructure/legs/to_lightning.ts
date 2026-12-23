@@ -4,12 +4,7 @@ import type { Timestamp } from '../../domain/shared/time.js'
 import { Preimage } from '../../domain/swap/hashlock.js'
 import { FactKind, LegState, Reference, ObservedState, type Observation } from '../../domain/swap/leg.js'
 import { MIN_INVOICE_LIFE, blocksToDuration } from '../../domain/contract/timing.js'
-import {
-  maxPaymentBlocks,
-  routingFeeCapSats,
-  minRouteBlocks,
-  isWithinLookupGrace,
-} from '../../domain/contract/lightning_payment.js'
+import { cltvLimit, feeLimitSats, minCltvDelta, isWithinLookupGrace } from '../../domain/contract/lightning_payment.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import {
   HoldStatus,
@@ -82,13 +77,13 @@ export class ToLightning implements ToLeg {
       return { state: ObservedState.Unusable, reason: 'refused to pay: invoice_expires_too_soon' }
     }
     const { blocks } = await this.invoices.of(swap)
-    const { routeBudget, isRouteCapped } = blocks
-    const minHtlcBlocks = minRouteBlocks(blocks) + 1
-    const maxHtlcBlocks = minRouteBlocks(blocks) + routeBudget
+    const { routeCltvBudget, enforcesRouteCltv } = blocks
+    const minHtlcBlocks = minCltvDelta(blocks) + 1
+    const maxHtlcBlocks = minCltvDelta(blocks) + routeCltvBudget
     return {
       state: ObservedState.Pending,
       refundOpensAt: now.plus(blocksToDuration(minHtlcBlocks)),
-      unilateralRefundAfter: isRouteCapped ? undefined : blocksToDuration(maxHtlcBlocks),
+      unilateralRefundAfter: enforcesRouteCltv ? undefined : blocksToDuration(maxHtlcBlocks),
     }
   }
 
@@ -182,8 +177,8 @@ export class ToLightning implements ToLeg {
     const deadline = swap.from.refundOpensAt
     if (deadline === null) throw new RuleViolated(`swap ${swap.id}: the deposit has no deadline to pay within`)
     const { invoice, blocks, quotedRoutingFeeSats } = await this.invoices.of(swap)
-    const maxCltvBlocks = maxPaymentBlocks(blocks, deadline, now)
-    const minRoute = minRouteBlocks(blocks)
+    const maxCltvBlocks = cltvLimit(blocks, deadline, now)
+    const minRoute = minCltvDelta(blocks)
     // `nextStep` refuses such a fill in the same pass. Checked again here, so no caller can send an order no route fits.
     const hasNoRoute = maxCltvBlocks <= minRoute
     if (hasNoRoute) {
@@ -191,7 +186,7 @@ export class ToLightning implements ToLeg {
     }
     const sent = await this.node.payInvoice({
       invoice,
-      maxFeeSats: quotedRoutingFeeSats ?? routingFeeCapSats(Number(swap.to.amount.units)),
+      maxFeeSats: quotedRoutingFeeSats ?? feeLimitSats(Number(swap.to.amount.units)),
       maxCltvBlocks,
       // The key production already sends, so a payment started by today's code is not paid again.
       idempotencyKey: `swap-${swap.hashlock}`,

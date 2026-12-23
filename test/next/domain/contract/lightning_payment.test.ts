@@ -14,8 +14,8 @@ import {
   lockupStep,
 } from '@arkade-os/solver-next/domain/contract/arkade_lockup.js'
 import {
-  maxPaymentBlocks,
-  routingFeeCapSats,
+  cltvLimit,
+  feeLimitSats,
   isWithinLookupGrace,
 } from '@arkade-os/solver-next/domain/contract/lightning_payment.js'
 import type { HtlcBlocks } from '@arkade-os/solver-next/domain/contract/lightning_payment.js'
@@ -28,17 +28,17 @@ const NOW = 1_800_000_000
 const after = (seconds: number) => NOW + seconds
 
 const BLOCKS: HtlcBlocks = {
-  finalHop: 40,
-  worstRouteHint: 0,
-  bestRouteHint: 0,
-  routeBudget: 432,
-  isRouteCapped: true,
+  finalCltvDelta: 40,
+  maxRouteHintCltvDelta: 0,
+  minRouteHintCltvDelta: 0,
+  routeCltvBudget: 432,
+  enforcesRouteCltv: true,
 }
 
 describe('the payment of a Lightning send', () => {
   it('caps the payment so its HTLC is over two hours before the refund opens', () => {
-    expect(maxPaymentBlocks(BLOCKS, t(after(2 * HOUR + 100 * 10 * MINUTE)), t(NOW))).toBe(100)
-    expect(maxPaymentBlocks(BLOCKS, t(after(1_000 * HOUR)), t(NOW))).toBe(40 + 432)
+    expect(cltvLimit(BLOCKS, t(after(2 * HOUR + 100 * 10 * MINUTE)), t(NOW))).toBe(100)
+    expect(cltvLimit(BLOCKS, t(after(1_000 * HOUR)), t(NOW))).toBe(40 + 432)
   })
 
   it('does not believe a missing payment for a minute after sending it', () => {
@@ -76,35 +76,35 @@ describe('the Lightning send rules against production', () => {
 
     for (let i = 0; i < 300_000; i++) {
       const blocks: HtlcBlocks = {
-        finalHop: pick([9, 18, 40, 80, 144, 500]),
-        worstRouteHint: pick([0, 0, 40, 144, 1_000]),
-        bestRouteHint: pick([0, 0, 40, 144]),
-        routeBudget: pick([432, 2_016, 100]),
-        isRouteCapped: next() < 0.5,
+        finalCltvDelta: pick([9, 18, 40, 80, 144, 500]),
+        maxRouteHintCltvDelta: pick([0, 0, 40, 144, 1_000]),
+        minRouteHintCltvDelta: pick([0, 0, 40, 144]),
+        routeCltvBudget: pick([432, 2_016, 100]),
+        enforcesRouteCltv: next() < 0.5,
       }
       const cltv = {
-        minFinalCltvBlocks: blocks.finalHop,
-        worstRouteHintCltvBlocks: blocks.worstRouteHint,
-        bestRouteHintCltvBlocks: blocks.bestRouteHint,
-        routeCltvBudgetBlocks: blocks.routeBudget,
-        enforcesRouteCltv: blocks.isRouteCapped,
+        minFinalCltvBlocks: blocks.finalCltvDelta,
+        worstRouteHintCltvBlocks: blocks.maxRouteHintCltvDelta,
+        bestRouteHintCltvBlocks: blocks.minRouteHintCltvDelta,
+        routeCltvBudgetBlocks: blocks.routeCltvBudget,
+        enforcesRouteCltv: blocks.enforcesRouteCltv,
       }
       const hint = hintCltvBlocks(cltv)
-      const worst = blocks.finalHop + hint + blocks.routeBudget
+      const worst = blocks.finalCltvDelta + hint + blocks.routeCltvBudget
       const untilRefund = pick([
         0,
         90 * MINUTE,
         2 * HOUR,
         2 * HOUR + worst * 600,
-        2 * HOUR + (blocks.finalHop + hint) * 600,
+        2 * HOUR + (blocks.finalCltvDelta + hint) * 600,
       ])
       const refundOpensAt = after(around(next() < 0.7 ? untilRefund : 400 * HOUR))
       const invoiceExpiresAt = after(around(pick([0, 2 * MINUTE, 17 * MINUTE, HOUR, HOUR])))
       const cap = payableCltvBlocks(cltv, refundOpensAt, NOW)
-      same(maxPaymentBlocks(blocks, t(refundOpensAt), t(NOW)), cap, `cap ${i}`)
+      same(cltvLimit(blocks, t(refundOpensAt), t(NOW)), cap, `cap ${i}`)
 
       const amountSats = pick([10_000, 1, 4_999, 5_001, 123_457, 1_000_000])
-      same(routingFeeCapSats(amountSats), maxRoutingFeeSats(amountSats), `fee cap ${i}`)
+      same(feeLimitSats(amountSats), maxRoutingFeeSats(amountSats), `fee cap ${i}`)
 
       const quotedAt = after(-pick([0, MINUTE, 14 * MINUTE, 15 * MINUTE, 16 * MINUTE, HOUR]))
       const maxWait = pick([15 * MINUTE, 15 * MINUTE, 5 * MINUTE, 2 * HOUR])

@@ -48,8 +48,8 @@ interface Situation {
   adopted: { txid: string; vout: number; value: number }[] | null
   keyStillOurs: boolean
   approved: boolean
-  isRouteCapped: boolean
-  routeBudget: number
+  enforcesRouteCltv: boolean
+  routeCltvBudget: number
   batchReady: boolean
   network: string
   maxWait: number
@@ -118,8 +118,8 @@ const READS = {
   providerKeyCurrent: () => s.keyStillOurs,
   invoiceProbe: () => 'own',
   backendName: () => undefined,
-  routeCltvBudgetBlocks: () => s.routeBudget,
-  enforcesRouteCltv: () => s.isRouteCapped,
+  routeCltvBudgetBlocks: () => s.routeCltvBudget,
+  enforcesRouteCltv: () => s.enforcesRouteCltv,
   hintDenylist: () => new Set<string>(),
   lockups: async () => ({
     held: s.outputs.reduce((sum, o) => sum + o.value, 0),
@@ -148,11 +148,11 @@ const contractOf = (s: Situation): ClientLockupContract => {
   }
 }
 const blocksOf = (s: Situation): HtlcBlocks => ({
-  finalHop: s.invoice.minFinalCltvBlocks,
-  worstRouteHint: s.invoice.worstRouteHintCltvBlocks,
-  bestRouteHint: s.invoice.bestRouteHintCltvBlocks,
-  routeBudget: s.routeBudget,
-  isRouteCapped: s.isRouteCapped,
+  finalCltvDelta: s.invoice.minFinalCltvBlocks,
+  maxRouteHintCltvDelta: s.invoice.worstRouteHintCltvBlocks,
+  minRouteHintCltvDelta: s.invoice.bestRouteHintCltvBlocks,
+  routeCltvBudget: s.routeCltvBudget,
+  enforcesRouteCltv: s.enforcesRouteCltv,
 })
 
 const LEGS = {
@@ -191,8 +191,8 @@ describe('the Lightning send decision', () => {
 
     for (let i = 0; i < 5_000; i++) {
       const invoice = pick(INVOICES)
-      const routeBudget = pick([432, 432, 100])
-      const worst = invoice.minFinalCltvBlocks + routeBudget
+      const routeCltvBudget = pick([432, 432, 100])
+      const worst = invoice.minFinalCltvBlocks + routeCltvBudget
       const untilRefund = pick([
         90 * MINUTE,
         2 * HOUR + worst * 600,
@@ -226,8 +226,8 @@ describe('the Lightning send decision', () => {
         adopted: next() < 0.8 && taken.length > 0 ? taken : null,
         keyStillOurs: next() < 0.95,
         approved: next() < 0.9,
-        isRouteCapped: next() < 0.5,
-        routeBudget,
+        enforcesRouteCltv: next() < 0.5,
+        routeCltvBudget,
         batchReady: next() < 0.3,
         network: pick(['regtest', 'mutinynet', 'bitcoin']),
         maxWait: 15 * MINUTE,
@@ -290,8 +290,8 @@ describe('the Lightning send decision', () => {
 
     for (let i = 0; i < 3_000; i++) {
       const invoice = pick(INVOICES)
-      const routeBudget = pick([432, 432, 100])
-      const isRouteCapped = next() < 0.5
+      const routeCltvBudget = pick([432, 432, 100])
+      const enforcesRouteCltv = next() < 0.5
       const payDeadline = NOW + pick([3, 10, 80, 100, 400]) * HOUR + pick([-1, 0, 1, 599, 600])
       const quotedRoutingFeeSats = pick([null, null, 7, 120])
       const old = await planPayment(
@@ -309,8 +309,8 @@ describe('the Lightning send decision', () => {
           providerKeyCurrent: () => true,
           refundDeadline: async () => payDeadline,
           hintDenylist: () => new Set<string>(),
-          routeCltvBudgetBlocks: () => routeBudget,
-          enforcesRouteCltv: () => isRouteCapped,
+          routeCltvBudgetBlocks: () => routeCltvBudget,
+          enforcesRouteCltv: () => enforcesRouteCltv,
           payDeadline: async () => payDeadline,
         },
       )
@@ -328,11 +328,11 @@ describe('the Lightning send decision', () => {
             invoice: invoice.invoice,
             quotedRoutingFeeSats,
             blocks: {
-              finalHop: invoice.minFinalCltvBlocks,
-              worstRouteHint: invoice.worstRouteHintCltvBlocks,
-              bestRouteHint: invoice.bestRouteHintCltvBlocks,
-              routeBudget,
-              isRouteCapped,
+              finalCltvDelta: invoice.minFinalCltvBlocks,
+              maxRouteHintCltvDelta: invoice.worstRouteHintCltvBlocks,
+              minRouteHintCltvDelta: invoice.bestRouteHintCltvBlocks,
+              routeCltvBudget,
+              enforcesRouteCltv,
             },
           }),
         },

@@ -14,16 +14,16 @@ export interface PayoutHtlc {
   readonly id: string
   readonly payoutSats: number
   /** Unix seconds. The client claims before it; our refund is not valid before it. */
-  readonly refundNotBefore: number
-  /** Seconds our refund also waits after the funding confirms. Null where `refundNotBefore` alone decides. */
-  readonly refundDelay: number | null
-  readonly confirmationsToClaim: number
+  readonly refundLocktime: number
+  /** Seconds our refund also waits after the funding confirms. Null where `refundLocktime` alone decides. */
+  readonly refundCsvDelay: number | null
+  readonly minConfirmations: number
   /** Null until a funding is on record. `vout` can be missing on a funding recorded by its transaction alone. */
   readonly funding: { readonly txid: string; readonly vout: number | null } | null
   /** A signed funding is on record: it is sent again as it is, never signed anew. */
   readonly isFundingSigned: boolean
   readonly fundingStartedAt: number | null
-  /** When the funding was first seen confirmed. Kept only where `refundDelay` counts from it. */
+  /** When the funding was first seen confirmed. Kept only where `refundCsvDelay` counts from it. */
   readonly fundingConfirmedAt: number | null
   readonly isRefundSent: boolean
   /** Unix seconds: when the client can take the deposit back. */

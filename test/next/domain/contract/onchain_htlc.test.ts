@@ -13,8 +13,8 @@ const DELAY = 34 * 512
 describe('the rules of an onchain send against production', () => {
   it('has the same numbers', () => {
     expect(rules.CLIENT_CLAIM_TIME.toSeconds()).toBe(today.ONCHAIN_CLAIM_MARGIN_SECONDS)
-    expect(rules.REFUND_TIMELOCK_LAG.toSeconds()).toBe(today.HTLC_REFUND_MTP_MARGIN)
-    expect(rules.REFUND_DELAY_MARGIN.toSeconds()).toBe(today.BIP68_ARM_MARGIN_SECONDS)
+    expect(rules.MEDIAN_TIME_PAST_LAG.toSeconds()).toBe(today.HTLC_REFUND_MTP_MARGIN)
+    expect(rules.CSV_MARGIN.toSeconds()).toBe(today.BIP68_ARM_MARGIN_SECONDS)
     expect(rules.REFUND_CONFIRM_BUDGET.toSeconds()).toBe(today.LOCKUP_REFUND_CONFIRM_BUDGET)
     expect(rules.DEPOSIT_CLAIM_TIME.toSeconds()).toBe(today.ARKADE_CLAIM_WINDOW_SECONDS)
     expect(rules.MIN_FUNDING_WINDOW.toSeconds()).toBe(today.MIN_ONCHAIN_FUND_WINDOW)
@@ -32,9 +32,9 @@ describe('the rules of an onchain send against production', () => {
     })
   })
 
-  it.each([null, DELAY])('times an HTLC whose refund delay is %s as production does', (refundDelay) => {
-    const terms = rules.refundTerms(t(NOW + 9_000), refundDelay === null ? null : Duration.seconds(refundDelay))
-    const row = { htlcLocktime: NOW + 9_000, htlcRefundDelay: refundDelay }
+  it.each([null, DELAY])('times an HTLC whose refund delay is %s as production does', (refundCsvDelay) => {
+    const terms = rules.refundTerms(t(NOW + 9_000), refundCsvDelay === null ? null : Duration.seconds(refundCsvDelay))
+    const row = { htlcLocktime: NOW + 9_000, htlcRefundDelay: refundCsvDelay }
     expect(rules.quotedRefundOpensAt(terms)).toEqual(t(today.htlcRefundOpensAt(row)))
     expect(rules.depositNeededUntil(terms)).toEqual(t(today.lockupExpiryFloor(today.htlcRefundOpensAt(row))))
     for (const confirmations of [1, 3, 6]) {

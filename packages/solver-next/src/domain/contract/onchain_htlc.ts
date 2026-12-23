@@ -3,8 +3,8 @@ import { blocksToDuration } from './timing.js'
 
 export const CLIENT_CLAIM_TIME = Duration.minutes(90)
 /** The refund's timelock is judged by the median of past blocks, which runs about this far behind the clock. */
-export const REFUND_TIMELOCK_LAG = Duration.minutes(90)
-export const REFUND_DELAY_MARGIN = blocksToDuration(2)
+export const MEDIAN_TIME_PAST_LAG = Duration.minutes(90)
+export const CSV_MARGIN = blocksToDuration(2)
 export const REFUND_CONFIRM_BUDGET = Duration.hours(2)
 export const DEPOSIT_CLAIM_TIME = Duration.minutes(90)
 export const MIN_FUNDING_WINDOW = Duration.minutes(90)
@@ -20,52 +20,52 @@ export const RefundKind = {
 } as const
 
 export type RefundTerms =
-  | { readonly kind: typeof RefundKind.Fixed; readonly refundNotBefore: Timestamp }
-  | { readonly kind: typeof RefundKind.Delayed; readonly refundNotBefore: Timestamp; readonly refundDelay: Duration }
+  | { readonly kind: typeof RefundKind.Fixed; readonly refundLocktime: Timestamp }
+  | { readonly kind: typeof RefundKind.Delayed; readonly refundLocktime: Timestamp; readonly refundCsvDelay: Duration }
 
 // A delay of zero waits for nothing, so it is the fixed kind.
-export const refundTerms = (refundNotBefore: Timestamp, refundDelay: Duration | null): RefundTerms =>
-  refundDelay === null || refundDelay.equals(Duration.ZERO)
-    ? { kind: RefundKind.Fixed, refundNotBefore }
-    : { kind: RefundKind.Delayed, refundNotBefore, refundDelay }
+export const refundTerms = (refundLocktime: Timestamp, refundCsvDelay: Duration | null): RefundTerms =>
+  refundCsvDelay === null || refundCsvDelay.equals(Duration.ZERO)
+    ? { kind: RefundKind.Fixed, refundLocktime }
+    : { kind: RefundKind.Delayed, refundLocktime, refundCsvDelay }
 
 export const minClaimTime = (confirmations: number): Duration => blocksToDuration(confirmations).plus(CLIENT_CLAIM_TIME)
 
 export const quotedRefundOpensAt = (terms: RefundTerms): Timestamp => {
   switch (terms.kind) {
     case RefundKind.Fixed:
-      return terms.refundNotBefore
+      return terms.refundLocktime
     case RefundKind.Delayed:
-      return terms.refundNotBefore.plus(terms.refundDelay)
+      return terms.refundLocktime.plus(terms.refundCsvDelay)
   }
 }
 
 export const refundOpensAt = (terms: RefundTerms, fundingConfirmedAt: Timestamp | null): Timestamp | null => {
   switch (terms.kind) {
     case RefundKind.Fixed:
-      return terms.refundNotBefore.plus(REFUND_TIMELOCK_LAG)
+      return terms.refundLocktime.plus(MEDIAN_TIME_PAST_LAG)
     case RefundKind.Delayed:
       if (fundingConfirmedAt === null) return null
-      return fundingConfirmedAt.plus(terms.refundDelay).plus(REFUND_DELAY_MARGIN)
+      return fundingConfirmedAt.plus(terms.refundCsvDelay).plus(CSV_MARGIN)
   }
 }
 
 /** The last moment a claim answering this swap could still need the deposit. */
 export const depositNeededUntil = (terms: RefundTerms): Timestamp =>
-  quotedRefundOpensAt(terms).plus(REFUND_TIMELOCK_LAG).plus(REFUND_CONFIRM_BUDGET).plus(DEPOSIT_CLAIM_TIME)
+  quotedRefundOpensAt(terms).plus(MEDIAN_TIME_PAST_LAG).plus(REFUND_CONFIRM_BUDGET).plus(DEPOSIT_CLAIM_TIME)
 
 /**
  * For a funding still unconfirmed. `confirmBy`: the last confirmation that leaves our refund room to confirm
  * before the deposit must be collected. `noReturn`: past it our refund opens only after the client's does.
  */
 export const lateFundingDeadlines = (
-  refundDelay: Duration,
+  refundCsvDelay: Duration,
   depositRefundOpensAt: Timestamp,
   depositBatchExpiresAt: Timestamp | null,
 ): { confirmBy: Timestamp; noReturn: Timestamp } => ({
   confirmBy: Timestamp.earliest(depositRefundOpensAt, depositBatchExpiresAt ?? depositRefundOpensAt)
     .minus(DEPOSIT_CLAIM_TIME)
-    .minus(refundDelay)
+    .minus(refundCsvDelay)
     .minus(MIN_REFUND_CONFIRM_TIME),
-  noReturn: depositRefundOpensAt.minus(refundDelay),
+  noReturn: depositRefundOpensAt.minus(refundCsvDelay),
 })

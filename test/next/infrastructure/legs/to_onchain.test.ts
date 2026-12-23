@@ -16,9 +16,9 @@ const P = hex.decode(SECRET)
 const HTLC: PayoutHtlc = {
   id: 'swap-1',
   payoutSats: 9_990,
-  refundNotBefore: REFUND_NOT_BEFORE,
-  refundDelay: null,
-  confirmationsToClaim: 1,
+  refundLocktime: REFUND_NOT_BEFORE,
+  refundCsvDelay: null,
+  minConfirmations: 1,
   funding: null,
   isFundingSigned: false,
   fundingStartedAt: null,
@@ -28,7 +28,7 @@ const HTLC: PayoutHtlc = {
   depositBatchExpiresAt: null,
 }
 const FUNDED: PayoutHtlc = { ...HTLC, funding: { txid: 'fund', vout: 0 }, fundingStartedAt: NOW - MINUTE }
-const DELAYED: PayoutHtlc = { ...FUNDED, refundDelay: DELAY }
+const DELAYED: PayoutHtlc = { ...FUNDED, refundCsvDelay: DELAY }
 
 interface Chain {
   outputs?: { txid: string; vout: number; valueSats: number }[]
@@ -63,7 +63,7 @@ const refunding = awaiting.startRefund(t(1_004))
 describe('an HTLC on Bitcoin before it is funded', () => {
   it('is pending, with the moment our refund would open', async () => {
     expect(await see(locked, HTLC)).toEqual({ state: 'pending', refundOpensAt: t(REFUND_NOT_BEFORE) })
-    expect(await see(locked, { ...HTLC, refundDelay: DELAY })).toEqual({
+    expect(await see(locked, { ...HTLC, refundCsvDelay: DELAY })).toEqual({
       state: 'pending',
       refundOpensAt: t(REFUND_NOT_BEFORE + DELAY),
     })
@@ -73,7 +73,7 @@ describe('an HTLC on Bitcoin before it is funded', () => {
     [1, 100 * MINUTE],
     [6, 150 * MINUTE],
   ])('is unusable once a %i-confirmation claim would not fit before the timelock', async (confirmations, needed) => {
-    const htlc = { ...HTLC, confirmationsToClaim: confirmations }
+    const htlc = { ...HTLC, minConfirmations: confirmations }
     expect((await see(locked, htlc, {}, REFUND_NOT_BEFORE - needed - 1)).state).toBe('pending')
     expect(await see(locked, htlc, {}, REFUND_NOT_BEFORE - needed)).toEqual({
       state: 'unusable',
