@@ -1,5 +1,5 @@
 import type { Timestamp } from '../domain/shared/time.js'
-import { LegState, ObservedState, Side, type Observation } from '../domain/swap/leg.js'
+import { ObservedState, type Observation } from '../domain/swap/leg.js'
 import {
   StepKind,
   FillRefusal,
@@ -20,14 +20,12 @@ export interface Decision {
   readonly observed: Observations
 }
 
-const UNOBSERVED: Observations = { from: { state: ObservedState.Unknown }, to: { state: ObservedState.Unknown } }
-
-const isOver = (state: LegState): boolean => state === LegState.Claimed || state === LegState.Refunded
+const UNREAD: Observation = { state: ObservedState.Unknown }
+const UNOBSERVED: Observations = { from: UNREAD, to: UNREAD }
 
 const NO_GATES: FillGates = { isApproved: async () => true, takeDeposit: async () => true }
 
-const hasMoved = (before: Swap, after: Swap): boolean =>
-  before.state !== after.state || before.from.state !== after.from.state || before.to.state !== after.to.state
+const REFUSE_DEPOSIT_TAKEN: Step = { kind: StepKind.Refuse, reason: FillRefusal.DepositTakenElsewhere }
 
 export class SwapService {
   constructor(
@@ -41,30 +39,26 @@ export class SwapService {
    * A pass that learned something new only records it; the step waits for the next one, which reads again.
    */
   async decide(swap: Swap, now: Timestamp): Promise<Decision> {
-    const { legs, windows, gates } = this
     if (SwapState.isTerminal(swap.state)) return { swap, step: WAIT, observed: UNOBSERVED }
-    const { from, to } = swap
-    const UNREAD: Observation = { state: ObservedState.Unknown }
-    // Our payout is read only once the deposit is locked or a fill was started.
-    const canPayoutBeOut = to.state !== LegState.Pending || from.state === LegState.Locked
-    const payout = !isOver(to.state) && canPayoutBeOut ? await legs.to.observe(swap, now) : UNREAD
-    const isFillUnrecorded =
-      to.state === LegState.Pending && (payout.state === ObservedState.Locked || payout.state === ObservedState.Claimed)
-    const isFillInFlight = to.state === LegState.Locking
-    const canResendFill = payout.state === ObservedState.Pending && payout.canResend === true
-    const isDepositNeeded = !isOver(from.state) && !isFillUnrecorded && (!isFillInFlight || canResendFill)
-    const deposit = isDepositNeeded ? await legs.from.observe(swap, now) : UNREAD
-    const observed: Observations = { from: deposit, to: payout }
-    const recorded = swap.record(Side.From, observed.from, now).record(Side.To, observed.to, now)
-    if (hasMoved(swap, recorded)) return { swap: recorded, step: waitingOn(observed), observed }
-    const step = recorded.nextStep(observed, now, windows)
-    if (step.kind !== StepKind.Fill) return { swap: recorded, step, observed }
-    if (!(await gates.isApproved(recorded))) return { swap: recorded, step: WAIT, observed }
-    const isDepositTaken = await gates.takeDeposit(recorded)
-    return {
-      swap: recorded,
-      step: isDepositTaken ? step : { kind: StepKind.Refuse, reason: FillRefusal.DepositTakenElsewhere },
-      observed,
-    }
+
+    const observed = await this.observe(swap, now)
+    const recorded = swap.recordAll(observed, now)
+    if (recorded.hasMovedSince(swap)) return { swap: recorded, step: waitingOn(observed), observed }
+
+    const step = recorded.nextStep(observed, now, this.windows)
+    return { swap: recorded, step: await this.throughGates(recorded, step), observed }
+  }
+
+  private async observe(swap: Swap, now: Timestamp): Promise<Observations> {
+    const to = swap.isPayoutWorthReading ? await this.legs.to.observe(swap, now) : UNREAD
+    const from = swap.isDepositWorthReading(to) ? await this.legs.from.observe(swap, now) : UNREAD
+    return { from, to }
+  }
+
+  private async throughGates(swap: Swap, step: Step): Promise<Step> {
+    if (step.kind !== StepKind.Fill) return step
+    if (!(await this.gates.isApproved(swap))) return WAIT
+    if (!(await this.gates.takeDeposit(swap))) return REFUSE_DEPOSIT_TAKEN
+    return step
   }
 }

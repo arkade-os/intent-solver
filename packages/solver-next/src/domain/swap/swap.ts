@@ -68,6 +68,8 @@ const isSameMoment = (a: Timestamp | null, b: Timestamp | null): boolean =>
 const toRecordedState = (observation: Readable): OnRecord =>
   observation.state === ObservedState.Refundable ? { ...observation, state: ObservedState.Locked } : observation
 
+const isOver = (state: LegState): boolean => state === LegState.Claimed || state === LegState.Refunded
+
 export class Swap {
   private constructor(
     readonly id: SwapId,
@@ -295,6 +297,30 @@ export class Swap {
       return FillRefusal.UnilateralRefundTooLate
     }
     return null
+  }
+
+  recordAll(observed: Observations, at: Timestamp): Swap {
+    return this.record(Side.From, observed.from, at).record(Side.To, observed.to, at)
+  }
+
+  hasMovedSince(before: Swap): boolean {
+    return this.state !== before.state || this.from.state !== before.from.state || this.to.state !== before.to.state
+  }
+
+  /** Our payout can be out only once the deposit is locked or a fill was started. */
+  get isPayoutWorthReading(): boolean {
+    const canBeOut = this.to.state !== LegState.Pending || this.from.state === LegState.Locked
+    return !isOver(this.to.state) && canBeOut
+  }
+
+  /** The deposit is not read while a fill is in flight, unless the rail says the fill may be sent again. */
+  isDepositWorthReading(payout: Observation): boolean {
+    const isFillUnrecorded =
+      this.to.state === LegState.Pending &&
+      (payout.state === ObservedState.Locked || payout.state === ObservedState.Claimed)
+    const isFillInFlight = this.to.state === LegState.Locking
+    const canResendFill = payout.state === ObservedState.Pending && payout.canResend === true
+    return !isOver(this.from.state) && !isFillUnrecorded && (!isFillInFlight || canResendFill)
   }
 
   /** The one decision, for every pair of rails. Record what the rails show first. */
