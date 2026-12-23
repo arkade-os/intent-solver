@@ -1,5 +1,5 @@
 import { RuleViolated } from '../../domain/shared/error.js'
-import { UnixSeconds } from '../../domain/shared/time.js'
+import { Timestamp } from '../../domain/shared/time.js'
 import { LegState, ObservedState, type Observation } from '../../domain/swap/leg.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import { HoldStatus, type HoldInvoiceNode } from '../../ports/lightning.js'
@@ -8,14 +8,14 @@ import type { FromLeg } from '../../ports/leg.js'
 export interface Hold {
   readonly status: HoldStatus
   /** When the held HTLC fails back to its payer. Null when the node gives no usable time: then it must not be filled against. */
-  readonly htlcExpiresAt: UnixSeconds | null
+  readonly htlcExpiresAt: Timestamp | null
 }
 
-const hold = (status: HoldStatus, htlcExpiresAt: UnixSeconds | null = null): Hold => ({ status, htlcExpiresAt })
+const hold = (status: HoldStatus, htlcExpiresAt: Timestamp | null = null): Hold => ({ status, htlcExpiresAt })
 
-const timeFrom = (seconds: number | null): UnixSeconds | null => {
+const timeFrom = (seconds: number | null): Timestamp | null => {
   const whole = seconds === null ? null : Math.floor(seconds)
-  return whole !== null && Number.isSafeInteger(whole) && whole >= 0 ? UnixSeconds.of(whole) : null
+  return whole !== null && Number.isSafeInteger(whole) && whole >= 0 ? Timestamp.ofUnixSeconds(whole) : null
 }
 
 /** The `from` leg of a Lightning receive: our node holds the payer's payment until we settle it with the preimage. */

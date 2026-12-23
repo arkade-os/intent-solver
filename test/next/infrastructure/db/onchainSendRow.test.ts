@@ -4,7 +4,7 @@ import {
   type OnchainSendSwapRecord,
 } from '@arkade-os/solver-next/infrastructure/db/onchain_send_row.js'
 import { Hashlock } from '@arkade-os/solver-next/domain/swap/hashlock.js'
-import { SECRET } from '../../domain/support.js'
+import { SECRET, t } from '../../domain/support.js'
 
 const HASH = Hashlock.ofPreimage(SECRET)
 const MINUTE = 60
@@ -89,17 +89,17 @@ describe('an onchain send row read as a swap', () => {
 
   it('knows when the client can take the lockup back, and when a funding was started', () => {
     const swap = swapFromOnchainSendRow(row({ state: 'funding_onchain', ...STARTED }))
-    expect([swap.from.refundOpensAt, swap.to.since, swap.to.refundOpensAt]).toEqual([90_000, 1_100, null])
+    expect([swap.from.refundOpensAt, swap.to.since, swap.to.refundOpensAt]).toEqual([t(90_000), t(1_100), null])
   })
 
   it('knows when our refund opens only once the HTLC is funded', () => {
     const opens = (override: Partial<OnchainSendSwapRecord>) => swapFromOnchainSendRow(row(override)).to.refundOpensAt
     expect(opens({ state: 'funded', ...LOCKED })).toBeNull()
-    expect(opens({ state: 'awaiting_claim', ...FUNDED })).toBe(HTLC_LOCKTIME + 90 * MINUTE)
-    expect(opens({ state: 'refunding_onchain', ...FUNDED })).toBe(HTLC_LOCKTIME + 90 * MINUTE)
+    expect(opens({ state: 'awaiting_claim', ...FUNDED })).toEqual(t(HTLC_LOCKTIME + 90 * MINUTE))
+    expect(opens({ state: 'refunding_onchain', ...FUNDED })).toEqual(t(HTLC_LOCKTIME + 90 * MINUTE))
     const delayed = { state: 'awaiting_claim', ...FUNDED, htlcRefundDelay: DELAY } as const
     expect(opens(delayed)).toBeNull()
-    expect(opens({ ...delayed, fundingConfirmedAt: 2_000 })).toBe(2_000 + DELAY + 20 * MINUTE)
+    expect(opens({ ...delayed, fundingConfirmedAt: 2_000 })).toEqual(t(2_000 + DELAY + 20 * MINUTE))
   })
 
   it('keeps the preimage only on a row that says the HTLC was claimed', () => {

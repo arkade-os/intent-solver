@@ -1,15 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import { decide } from '@arkade-os/solver-next/application/decide.js'
-import { Seconds } from '@arkade-os/solver-next/domain/shared/time.js'
+import { Duration } from '@arkade-os/solver-next/domain/shared/time.js'
 import type { FillGates } from '@arkade-os/solver-next/ports/gates.js'
 import type { Observation } from '@arkade-os/solver-next/domain/swap/leg.js'
 import type { FillWindows } from '@arkade-os/solver-next/domain/swap/next_step.js'
 import { quoted, t } from '../domain/support.js'
 
 const WINDOWS: FillWindows = {
-  timeToSettle: Seconds.of(600),
-  spareAfterRefundOpens: Seconds.of(100),
-  spareAfterRefundAlone: Seconds.of(200),
+  timeToSettle: Duration.seconds(600),
+  spareAfterRefundOpens: Duration.seconds(100),
+  spareAfterRefundAlone: Duration.seconds(200),
 }
 const DEPOSIT: Observation = { state: 'locked', units: 10_000n, refundOpensAt: t(4_000) }
 const PAYOUT: Observation = { state: 'pending', refundOpensAt: t(3_000) }

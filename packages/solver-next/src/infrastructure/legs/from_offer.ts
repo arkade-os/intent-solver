@@ -1,4 +1,4 @@
-import type { UnixSeconds } from '../../domain/shared/time.js'
+import type { Timestamp } from '../../domain/shared/time.js'
 import { LegState, Reference, ObservedState, type Observation } from '../../domain/swap/leg.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import type { OfferDeposit, OfferDeposits, Offers } from '../../ports/arkade.js'
@@ -21,7 +21,7 @@ export class FromOffer implements LegReader {
     private readonly deposits: OfferDeposits,
   ) {}
 
-  async observe(swap: Swap, now: UnixSeconds): Promise<Observation> {
+  async observe(swap: Swap, now: Timestamp): Promise<Observation> {
     const noDepositOnRecord = swap.from.state === LegState.Pending
     if (!noDepositOnRecord && swap.from.state !== LegState.Locked) return { state: ObservedState.Unknown }
     const tooLateToTakeANewDeposit = noDepositOnRecord && swap.quote.expiredAt(now)

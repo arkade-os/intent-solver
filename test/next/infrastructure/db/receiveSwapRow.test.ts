@@ -4,7 +4,7 @@ import {
   type ReceiveSwapRecord,
 } from '@arkade-os/solver-next/infrastructure/db/receive_swap_row.js'
 import { Hashlock } from '@arkade-os/solver-next/domain/swap/hashlock.js'
-import { SECRET } from '../../domain/support.js'
+import { SECRET, t } from '../../domain/support.js'
 
 const HASH = Hashlock.ofPreimage(SECRET)
 
@@ -58,13 +58,13 @@ describe('a receive_swap row read as a swap', () => {
     const swap = swapFromReceiveRow(row({ state: 'refunded', ...FUNDED, refundArkTxid: 'back', rfqId: 'rfq-7' }))
     expect([swap.id, swap.rfqId, swap.hashlock, swap.version]).toEqual(['swap-1', 'rfq-7', HASH, 1_000])
     expect([swap.from.amount.units, swap.to.amount.units, swap.quote.pricing.fee.units]).toEqual([5_000n, 4_950n, 50n])
-    expect([swap.quote.validUntil, swap.from.refundOpensAt, swap.to.since]).toEqual([2_000, 9_000, 1_000])
+    expect([swap.quote.validUntil, swap.from.refundOpensAt, swap.to.since]).toEqual([t(2_000), t(9_000), t(1_000)])
     expect([swap.to.fact('funding'), swap.to.fact('refund')]).toEqual(['pay:2', 'back'])
   })
 
   it('times a fill in flight from when it was started, not from the last write', () => {
     const swap = swapFromReceiveRow(row({ state: 'armed', ...ARMED, fundStartedAt: 1_100, updatedAt: 1_300 }))
-    expect([swap.to.since, swap.from.since]).toEqual([1_100, 1_300])
+    expect([swap.to.since, swap.from.since]).toEqual([t(1_100), t(1_300)])
   })
 
   it('keeps a lockup recorded without its output index as a bare txid, and guesses nothing', () => {

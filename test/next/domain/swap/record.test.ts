@@ -43,10 +43,10 @@ describe('recording what a rail shows', () => {
   })
 
   it('keeps the newest expiry a rail shows, also on a leg that has not moved', () => {
-    expect(funded().record('from', locked(FULL, 8_000), t(1_200)).from.refundOpensAt).toBe(8_000)
+    expect(funded().record('from', locked(FULL, 8_000), t(1_200)).from.refundOpensAt).toEqual(t(8_000))
     const pending = quoted().record('to', { state: 'pending', refundOpensAt: t(5_000) }, t(1_100))
     expect(pending.to.state).toBe('pending')
-    expect(pending.to.refundOpensAt).toBe(5_000)
+    expect(pending.to.refundOpensAt).toEqual(t(5_000))
   })
 
   it('never moves a leg back when the rail lags behind the record', () => {

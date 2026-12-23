@@ -79,7 +79,7 @@ describe('an asset swap row read as a swap', () => {
 
   it('dates a fill in flight by when it began, so that a later pass finds it overdue', () => {
     const filling = swapFromAssetRfqRow(row({ state: 'filling', ...DEPOSITED, updatedAt: 1_200 }))
-    expect(filling.to.refundOpensAt).toBe(1_200)
+    expect(filling.to.refundOpensAt).toEqual(t(1_200))
     expect(swapFromAssetRfqRow(row({ state: 'funded', ...DEPOSITED })).to.refundOpensAt).toBeNull()
   })
 

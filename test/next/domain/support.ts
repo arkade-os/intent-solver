@@ -1,7 +1,7 @@
 import { Binding } from '@arkade-os/solver-next/domain/swap/binding.js'
 import { Amount } from '@arkade-os/solver-next/domain/shared/amount.js'
 import { Asset } from '@arkade-os/solver-next/domain/shared/asset.js'
-import { UnixSeconds } from '@arkade-os/solver-next/domain/shared/time.js'
+import { Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
 import { RfqId, SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
 import { Hashlock, Preimage } from '@arkade-os/solver-next/domain/swap/hashlock.js'
 import { Reference } from '@arkade-os/solver-next/domain/swap/leg.js'
@@ -10,7 +10,7 @@ import { Swap, type NewSwap } from '@arkade-os/solver-next/domain/swap/swap.js'
 
 export const BTC = Asset.of('BTC')
 export const btc = (units: bigint): Amount => Amount.of(BTC, units)
-export const t = (seconds: number): UnixSeconds => UnixSeconds.of(seconds)
+export const t = (seconds: number): Timestamp => Timestamp.ofUnixSeconds(seconds)
 export const ref = (value: string): Reference => Reference.of(value)
 
 export const SECRET = Preimage.of('11'.repeat(32))

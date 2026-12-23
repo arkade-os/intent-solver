@@ -4,7 +4,7 @@ import { Rail } from '../../domain/shared/endpoint.js'
 import { Amount } from '../../domain/shared/amount.js'
 import { Asset } from '../../domain/shared/asset.js'
 import { RfqId, SwapId } from '../../domain/shared/ids.js'
-import { UnixSeconds } from '../../domain/shared/time.js'
+import { Timestamp } from '../../domain/shared/time.js'
 import { Binding } from '../../domain/swap/binding.js'
 import { Hashlock, Preimage } from '../../domain/swap/hashlock.js'
 import { ContractKind, ContractVersion, Leg, LegState, Reference, Side } from '../../domain/swap/leg.js'
@@ -113,7 +113,7 @@ const NO_QUOTE_EXPIRY = null
 /** The row has no revision column. Every write moves `updated_at` forward. */
 const updatedAtServingAsRevision = (row: { readonly updatedAt: number }): number => row.updatedAt
 
-const time = (seconds: number | null): UnixSeconds | null => (seconds === null ? null : UnixSeconds.of(seconds))
+const time = (seconds: number | null): Timestamp | null => (seconds === null ? null : Timestamp.ofUnixSeconds(seconds))
 
 // A row can hold any text: an operator may have typed it.
 const preimageThatOpens = (hashlock: Hashlock, text: string | null): Preimage | null => {
@@ -133,13 +133,14 @@ export const swapFromOnchainSendRow = (row: OnchainSendSwapRecord): Swap => {
   const [from, to] = claimedBeforeFailing
     ? ([LegState.Locked, LegState.Claimed] as const)
     : legsAt(row, failed ? lastProven(row) : row.state)
-  const changed = UnixSeconds.of(row.updatedAt)
+  const changed = Timestamp.ofUnixSeconds(row.updatedAt)
   const startedAt = to === LegState.Locking ? time(row.fundStartedAt) : null
   const fundedAndOurs = to === LegState.Locked || to === LegState.Refunding
   const refundOpens = fundedAndOurs
     ? refundOpensAt(
         refundTerms(row.htlcLocktime, row.htlcRefundDelay ?? null),
-        (row.fundingConfirmedAt ?? null) as UnixSeconds | null,
+        // The row's number becomes a time as it is; the result is checked below.
+        row.fundingConfirmedAt == null ? null : Timestamp.unchecked(row.fundingConfirmedAt),
       )
     : null
   return Swap.restore(
@@ -166,7 +167,7 @@ export const swapFromOnchainSendRow = (row: OnchainSendSwapRecord): Swap => {
           refund: references(row.refundArkTxid),
         },
         changed,
-        UnixSeconds.of(row.refundLocktime),
+        Timestamp.ofUnixSeconds(row.refundLocktime),
       ),
       to: Leg.restore(
         Side.To,
@@ -183,7 +184,7 @@ export const swapFromOnchainSendRow = (row: OnchainSendSwapRecord): Swap => {
           refund: references(...[...row.onchainRefundPriorTxids].reverse(), row.onchainRefundTxid),
         },
         startedAt ?? changed,
-        time(refundOpens),
+        refundOpens?.validated() ?? null,
       ),
       outcome: failed ? (row.state === OnchainSendRowState.Refused ? SwapOutcome.Refused : SwapOutcome.Stuck) : null,
       outcomeReason: failed ? row.failureReason : null,

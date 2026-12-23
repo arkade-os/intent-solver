@@ -15,6 +15,7 @@ import type {
   SendHtlcState,
 } from '@arkade-os/solver-next/ports/lightning.js'
 import { FakeLightningBackend } from '@arkade-os/solver-rails-fake/ln/fake/backend.js'
+import { Duration } from '@arkade-os/solver-next/domain/shared/time.js'
 import { btc, quoted, ref, SECRET, t } from '../../domain/support.js'
 
 const HASH = Hashlock.ofPreimage(SECRET)
@@ -205,7 +206,7 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
   it('is pending, with the shortest HTLC the invoice can be paid with as the time our money could be out', async () => {
     expect(await legWith().observe(funded(), t(1_500))).toEqual({
       state: 'pending',
-      refundOpensAt: 1_500 + (40 + 18 + 1) * 600,
+      refundOpensAt: t(1_500 + (40 + 18 + 1) * 600),
       refundAloneAfter: undefined,
     })
   })
@@ -213,8 +214,8 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
   it('counts the worst route hint and the whole route budget for a node that cannot cap the route', async () => {
     expect(await legWith({ ...BLOCKS, nodeCapsTheRoute: false }).observe(funded(), t(1_500))).toEqual({
       state: 'pending',
-      refundOpensAt: 1_500 + (40 + 144 + 1) * 600,
-      refundAloneAfter: (40 + 144 + 432) * 600,
+      refundOpensAt: t(1_500 + (40 + 144 + 1) * 600),
+      refundAloneAfter: Duration.seconds((40 + 144 + 432) * 600),
     })
   })
 
@@ -237,7 +238,7 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
   it('may be sent again when the node cannot be asked about it by its hash', async () => {
     expect(await legWith().observe(filling(), t(1_500))).toEqual({
       state: 'pending',
-      refundOpensAt: 1_500 + (40 + 18 + 1) * 600,
+      refundOpensAt: t(1_500 + (40 + 18 + 1) * 600),
       refundAloneAfter: undefined,
       mayResend: true,
     })

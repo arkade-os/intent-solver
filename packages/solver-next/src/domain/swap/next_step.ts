@@ -1,5 +1,5 @@
 import type { ValueOf } from '../shared/brand.js'
-import type { Seconds, UnixSeconds } from '../shared/time.js'
+import type { Duration, Timestamp } from '../shared/time.js'
 import { LegState, ObservedState, type Observation, type Warning } from './leg.js'
 import type { Swap } from './swap.js'
 import { SwapState } from './swap_state.js'
@@ -42,9 +42,9 @@ export interface Observations {
 
 /** How long the deposit must outlast each moment the fill depends on. */
 export interface FillWindows {
-  readonly timeToSettle: Seconds
-  readonly spareAfterRefundOpens: Seconds
-  readonly spareAfterRefundAlone: Seconds
+  readonly timeToSettle: Duration
+  readonly spareAfterRefundOpens: Duration
+  readonly spareAfterRefundAlone: Duration
 }
 
 const WAIT: Step = { kind: StepKind.Wait }
@@ -63,8 +63,8 @@ export const waitingOn = (observed: Observations): Step => {
 export const whatStopsTheFill = (
   swap: Swap,
   deposit: Observation,
-  payout: { readonly refundOpensAt: UnixSeconds; readonly refundAloneAfter?: Seconds },
-  now: UnixSeconds,
+  payout: { readonly refundOpensAt: Timestamp; readonly refundAloneAfter?: Duration },
+  now: Timestamp,
   windows: FillWindows,
 ): FillRefusal | null => {
   if (swap.quote.expiredAt(now)) return FillRefusal.QuoteExpired
@@ -72,21 +72,23 @@ export const whatStopsTheFill = (
   if (!lockedInFull || deposit.refundOpensAt === undefined) return FillRefusal.DepositNotLocked
   const depositRefundOpensAt = deposit.refundOpensAt
   const { refundAloneAfter } = payout
-  if (depositRefundOpensAt < now + windows.timeToSettle) return FillRefusal.TooLittleTimeToSettle
-  if (depositRefundOpensAt < payout.refundOpensAt + windows.spareAfterRefundOpens) return FillRefusal.RefundOpensTooLate
-  const aloneOpensAt = refundAloneAfter === undefined ? undefined : now + refundAloneAfter
-  if (aloneOpensAt !== undefined && depositRefundOpensAt < aloneOpensAt + windows.spareAfterRefundAlone) {
+  if (depositRefundOpensAt.isBefore(now.plus(windows.timeToSettle))) return FillRefusal.TooLittleTimeToSettle
+  if (depositRefundOpensAt.isBefore(payout.refundOpensAt.plus(windows.spareAfterRefundOpens))) {
+    return FillRefusal.RefundOpensTooLate
+  }
+  const aloneOpensAt = refundAloneAfter === undefined ? undefined : now.plus(refundAloneAfter)
+  if (aloneOpensAt !== undefined && depositRefundOpensAt.isBefore(aloneOpensAt.plus(windows.spareAfterRefundAlone))) {
     return FillRefusal.RefundAloneOpensTooLate
   }
   return null
 }
 
 /** The one decision, for every pair of rails. Record what the rails show first. */
-export const nextStep = (swap: Swap, observed: Observations, now: UnixSeconds, windows: FillWindows): Step => {
+export const nextStep = (swap: Swap, observed: Observations, now: Timestamp, windows: FillWindows): Step => {
   if (SwapState.isTerminal(swap.state)) return WAIT
   const { from, to } = swap
   const waiting = waitingOn(observed)
-  const pastExpiry = to.refundOpensAt !== null && now >= to.refundOpensAt
+  const pastExpiry = to.refundOpensAt !== null && now.isAtOrAfter(to.refundOpensAt)
 
   // Order matters: getting paid comes before taking ours back.
   const depositIsOursToCollect =

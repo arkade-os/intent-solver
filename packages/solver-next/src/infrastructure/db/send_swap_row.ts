@@ -3,7 +3,7 @@ import { Rail } from '../../domain/shared/endpoint.js'
 import { Amount } from '../../domain/shared/amount.js'
 import { Asset } from '../../domain/shared/asset.js'
 import { RfqId, SwapId } from '../../domain/shared/ids.js'
-import { UnixSeconds } from '../../domain/shared/time.js'
+import { Timestamp } from '../../domain/shared/time.js'
 import { Binding } from '../../domain/swap/binding.js'
 import { Hashlock, Preimage } from '../../domain/swap/hashlock.js'
 import { ContractKind, ContractVersion, Leg, LegState, Reference, Side } from '../../domain/swap/leg.js'
@@ -83,7 +83,7 @@ const isFailed = (state: Lived | Failed): state is Failed =>
 const references = (...values: (string | null)[]): Reference[] =>
   values.filter((value): value is string => value !== null).map(Reference.of)
 
-const time = (seconds: number | null): UnixSeconds | null => (seconds === null ? null : UnixSeconds.of(seconds))
+const time = (seconds: number | null): Timestamp | null => (seconds === null ? null : Timestamp.ofUnixSeconds(seconds))
 
 // A row can hold any text: an operator may have typed it.
 const preimageThatOpens = (hashlock: Hashlock, text: string | null): Preimage | null => {
@@ -109,7 +109,7 @@ export const swapFromSendRow = (row: SendSwapRecord): Swap => {
   const paidFor = preimage !== null && from === LegState.Locked
   const to = paidFor ? LegState.Claimed : written
   // The row keeps one timestamp for both legs; only the payment attempt has its own.
-  const changed = UnixSeconds.of(row.updatedAt)
+  const changed = Timestamp.ofUnixSeconds(row.updatedAt)
   const sentAt = to === LegState.Locking ? time(row.payAttemptedAt) : null
   const lockup =
     row.lockupTxid === null || row.lockupVout === null ? row.lockupTxid : `${row.lockupTxid}:${row.lockupVout}`
@@ -117,7 +117,7 @@ export const swapFromSendRow = (row: SendSwapRecord): Swap => {
     {
       id: SwapId.of(row.id),
       rfqId: row.rfqId === null ? null : RfqId.of(row.rfqId),
-      quote: Quote.of(UnixSeconds.of(row.invoiceExpiresAt), {
+      quote: Quote.of(Timestamp.ofUnixSeconds(row.invoiceExpiresAt), {
         fee: Amount.of(BTC, BigInt(Math.max(0, row.amountSats - row.invoiceSats))),
         spreadBps: 0,
       }),

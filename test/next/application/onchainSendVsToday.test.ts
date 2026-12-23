@@ -229,7 +229,7 @@ const intended = async (s: Situation, old: Old, ours: OnchainSendStep): Promise<
     return 'short lockup on a held swap: refused without waiting for the approval'
   }
   if (fundingAsked && fillOrHeld && ours.kind === 'fail') {
-    const deadline = await FROM.payDeadline(before, t(s.refundLocktime), t(NOW))
+    const deadline = (await FROM.payDeadline(before, t(s.refundLocktime), t(NOW))).toUnixSeconds()
     const byBatch = deadline < s.refundLocktime && deadline !== NOW
     if (why === ONCHAIN_REFUND_WINDOW_CLOSING && deadline === NOW) {
       return 'the lockup is no longer the outputs adopted: nothing is funded against it'

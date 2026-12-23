@@ -5,7 +5,7 @@ import { checkBps } from '@arkade-os/solver-next/domain/shared/bps.js'
 import { Endpoint, Rail } from '@arkade-os/solver-next/domain/shared/endpoint.js'
 import { DomainError, ErrorCode, InvalidValue } from '@arkade-os/solver-next/domain/shared/error.js'
 import { RfqId, RouteId, SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
-import { Seconds, UnixSeconds } from '@arkade-os/solver-next/domain/shared/time.js'
+import { Duration, Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
 
 const BTC = Asset.of('BTC')
 const USDT = Asset.of('usdt')
@@ -65,20 +65,53 @@ describe('checkBps', () => {
   })
 })
 
-describe('UnixSeconds', () => {
-  it('is a whole, non-negative, safe number of seconds', () => {
-    expect(UnixSeconds.of(1_800_000_000)).toBe(1_800_000_000)
+describe('Timestamp and Duration', () => {
+  it('are whole, non-negative, safe numbers of seconds', () => {
+    expect(Timestamp.ofUnixSeconds(1_800_000_000).toUnixSeconds()).toBe(1_800_000_000)
     for (const bad of [-1, 1.5, Number.NaN, Number.MAX_SAFE_INTEGER + 1]) {
-      expect(() => UnixSeconds.of(bad)).toThrow(InvalidValue)
+      expect(() => Timestamp.ofUnixSeconds(bad)).toThrow(InvalidValue)
+      expect(() => Duration.seconds(bad)).toThrow(InvalidValue)
     }
+    expect(() => Timestamp.unchecked(-1).validated()).toThrow(InvalidValue)
   })
 
   it('moves by durations and picks the earliest', () => {
-    const at = UnixSeconds.of(1_000)
-    const [minute, hour] = [Seconds.of(60), Seconds.of(3_600)]
-    expect(UnixSeconds.after(at, minute, hour)).toBe(4_660)
-    expect(UnixSeconds.before(UnixSeconds.of(5_000), minute, hour)).toBe(1_340)
-    expect(UnixSeconds.earliest(UnixSeconds.of(5_000), at)).toBe(1_000)
+    const at = Timestamp.ofUnixSeconds(1_000)
+    const [minute, hour] = [Duration.minutes(1), Duration.hours(1)]
+    expect(at.plus(minute).plus(hour).toUnixSeconds()).toBe(4_660)
+    expect(Timestamp.ofUnixSeconds(5_000).minus(minute).minus(hour).toUnixSeconds()).toBe(1_340)
+    expect(Timestamp.earliest(Timestamp.ofUnixSeconds(5_000), at)).toEqual(at)
+    expect(Timestamp.ofUnixSeconds(5_000).since(at)).toEqual(Duration.seconds(4_000))
+  })
+
+  it('compares strictly unless the name says otherwise', () => {
+    const [early, late] = [Timestamp.ofUnixSeconds(1), Timestamp.ofUnixSeconds(2)]
+    expect([early.isBefore(late), early.isBefore(early), late.isAfter(early), late.isAfter(late)]).toEqual([
+      true,
+      false,
+      true,
+      false,
+    ])
+    expect([early.isAtOrAfter(early), early.isAtOrAfter(late), early.equals(early)]).toEqual([true, false, true])
+    const [short, long] = [Duration.seconds(1), Duration.seconds(2)]
+    expect([short.isShorterThan(long), short.isShorterThan(short), long.isLongerThan(long)]).toEqual([
+      true,
+      false,
+      false,
+    ])
+    expect([short.isAtMost(short), long.isAtMost(short), short.isAtLeast(short), short.isAtLeast(long)]).toEqual([
+      true,
+      false,
+      true,
+      false,
+    ])
+  })
+
+  it('counts in units of seconds', () => {
+    expect([Duration.minutes(2), Duration.hours(1), Duration.days(1)].map((d) => d.toSeconds())).toEqual([
+      120, 3_600, 86_400,
+    ])
+    expect(Duration.minutes(2).times(3).minus(Duration.ZERO).equals(Duration.minutes(6))).toBe(true)
   })
 })
 

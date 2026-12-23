@@ -2,7 +2,7 @@ import type { Amount } from '../shared/amount.js'
 import { nonEmpty, type Brand, type ValueOf } from '../shared/brand.js'
 import type { Rail } from '../shared/endpoint.js'
 import { IllegalTransition, InvalidValue } from '../shared/error.js'
-import type { Seconds, UnixSeconds } from '../shared/time.js'
+import type { Duration, Timestamp } from '../shared/time.js'
 import type { Preimage } from './hashlock.js'
 
 export const Side = {
@@ -93,9 +93,9 @@ interface Held<S> {
   readonly state: S
   readonly units?: bigint
   /** When whoever put the value up can take it back. An estimate where the contract counts blocks. */
-  readonly refundOpensAt?: UnixSeconds
+  readonly refundOpensAt?: Timestamp
   /** From funding until they can take it back with nobody's help. Absent when that is not asked for. */
-  readonly refundAloneAfter?: Seconds
+  readonly refundAloneAfter?: Duration
   readonly reference?: Reference
   /** With `pending`: the rail is certain a fill we started never left. */
   readonly nothingWentOut?: boolean
@@ -161,11 +161,11 @@ export class Leg {
     readonly terms: LegTerms,
     readonly state: LegState,
     readonly facts: FactHistory,
-    readonly since: UnixSeconds,
-    readonly refundOpensAt: UnixSeconds | null,
+    readonly since: Timestamp,
+    readonly refundOpensAt: Timestamp | null,
   ) {}
 
-  static open(side: Side, terms: LegTerms, at: UnixSeconds): Leg {
+  static open(side: Side, terms: LegTerms, at: Timestamp): Leg {
     if (terms.amount.isZero) throw new InvalidValue(`${side} leg amount must be positive`)
     return new Leg(side, terms, Pending, NO_FACTS, at, null)
   }
@@ -175,8 +175,8 @@ export class Leg {
     terms: LegTerms,
     state: LegState,
     facts: FactHistory,
-    since: UnixSeconds,
-    refundOpensAt: UnixSeconds | null = null,
+    since: Timestamp,
+    refundOpensAt: Timestamp | null = null,
   ): Leg {
     return new Leg(side, terms, state, facts, since, refundOpensAt)
   }
@@ -210,13 +210,13 @@ export class Leg {
     return Leg.canTransition(this, this.state, state)
   }
 
-  moveTo(state: LegState, at: UnixSeconds, facts: LegFacts = {}, refundOpensAt: UnixSeconds | null = null): Leg {
+  moveTo(state: LegState, at: Timestamp, facts: LegFacts = {}, refundOpensAt: Timestamp | null = null): Leg {
     if (!this.canMoveTo(state)) throw new IllegalTransition(`${this.side} leg cannot go ${this.state} -> ${state}`)
     const opensAt = refundOpensAt ?? this.refundOpensAt
     return new Leg(this.side, this.terms, state, withFacts(this.facts, facts), at, opensAt)
   }
 
-  record(facts: LegFacts, refundOpensAt: UnixSeconds | null = this.refundOpensAt): Leg {
+  record(facts: LegFacts, refundOpensAt: Timestamp | null = this.refundOpensAt): Leg {
     return new Leg(this.side, this.terms, this.state, withFacts(this.facts, facts), this.since, refundOpensAt)
   }
 }

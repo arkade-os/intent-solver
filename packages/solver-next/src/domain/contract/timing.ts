@@ -1,6 +1,9 @@
-import { Seconds } from '../shared/time.js'
+import { Duration } from '../shared/time.js'
 
-const MINUTE = 60
+export const BLOCK_TIME = Duration.minutes(10)
+export const SHORTEST_INVOICE_LIFE_LEFT = Duration.minutes(2)
 
-export const SECONDS_PER_BLOCK = Seconds.of(10 * MINUTE)
-export const SHORTEST_INVOICE_LIFE_LEFT = Seconds.of(2 * MINUTE)
+export const blocksToDuration = (blocks: number): Duration => BLOCK_TIME.times(blocks)
+
+export const durationToBlocks = (duration: Duration): number =>
+  Math.floor(duration.toSeconds() / BLOCK_TIME.toSeconds())

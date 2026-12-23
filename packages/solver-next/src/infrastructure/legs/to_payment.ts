@@ -1,4 +1,4 @@
-import type { UnixSeconds } from '../../domain/shared/time.js'
+import type { Timestamp } from '../../domain/shared/time.js'
 import { LegState, ObservedState, type Observation } from '../../domain/swap/leg.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import { FillPhase, type Inventory, type Offers } from '../../ports/arkade.js'
@@ -13,7 +13,7 @@ export class ToPayment implements LegReader {
     private readonly inventory: Inventory,
   ) {}
 
-  async observe(swap: Swap, now: UnixSeconds): Promise<Observation> {
+  async observe(swap: Swap, now: Timestamp): Promise<Observation> {
     const { payoutAssetId, payoutAmount, fillPhase } = await this.offers.offer(swap.id)
     switch (swap.to.state) {
       case LegState.Pending: {

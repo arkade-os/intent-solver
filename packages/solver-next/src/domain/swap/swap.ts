@@ -1,6 +1,6 @@
 import { type DomainError, IllegalTransition, InvalidValue, RuleViolated } from '../shared/error.js'
 import type { RfqId, SwapId } from '../shared/ids.js'
-import type { UnixSeconds } from '../shared/time.js'
+import type { Timestamp } from '../shared/time.js'
 import { Binding, BindingKind } from './binding.js'
 import { Preimage, type Hashlock } from './hashlock.js'
 import {
@@ -36,7 +36,7 @@ export interface NewSwap {
   readonly binding: Binding
   readonly from: LegTerms
   readonly to: LegTerms
-  readonly at: UnixSeconds
+  readonly at: Timestamp
 }
 
 const noted = (fact: FactKind, reference?: Reference): LegFacts =>
@@ -51,6 +51,9 @@ const FACT_SEEN = {
 
 type Readable = Exclude<Observation, { readonly state: typeof ObservedState.Unknown }>
 type OnRecord = Exclude<Readable, { readonly state: typeof ObservedState.Refundable }>
+
+const isSameMoment = (a: Timestamp | null, b: Timestamp | null): boolean =>
+  a === null || b === null ? a === b : a.equals(b)
 
 const lockedOnRecordEvenIfRefundable = (observation: Readable): OnRecord =>
   observation.state === ObservedState.Refundable ? { ...observation, state: ObservedState.Locked } : observation
@@ -124,7 +127,7 @@ export class Swap {
   }
 
   /** The payer deposits elsewhere than quoted: the one our hold invoice names turned out to be our own client. */
-  depositComesFrom(terms: LegTerms, at: UnixSeconds): Swap {
+  depositComesFrom(terms: LegTerms, at: Timestamp): Swap {
     if (!this.nothingMovedYet) throw this.illegal('the deposit can only change before anything has moved')
     const depositIsAnOffer = terms.contract === ContractKind.Offer
     if (depositIsAnOffer !== (this.binding.kind === BindingKind.Atomic)) {
@@ -134,7 +137,7 @@ export class Swap {
   }
 
   /** Call this before sending on the rail, so a crash in between still leaves the payout on record. */
-  startFill(at: UnixSeconds, funding?: Reference): Swap {
+  startFill(at: Timestamp, funding?: Reference): Swap {
     return this.move(Side.To, LegState.Locking, at, noted(FactKind.Funding, funding))
   }
 
@@ -145,21 +148,21 @@ export class Swap {
     return to.state === LegState.Locking && (canFailForGood || noTransactionThatCouldStillLand)
   }
 
-  abortFill(at: UnixSeconds): Swap {
+  abortFill(at: Timestamp): Swap {
     if (this.to.state !== LegState.Locking) throw this.illegal(`to leg is ${this.to.state}, not locking`)
     if (!this.canAbortFill) throw this.againstRule('to leg has a transaction that may still land')
     return this.move(Side.To, LegState.Pending, at)
   }
 
-  startSettle(at: UnixSeconds, claim?: Reference): Swap {
+  startSettle(at: Timestamp, claim?: Reference): Swap {
     return this.move(Side.From, LegState.Claiming, at, noted(FactKind.Claim, claim))
   }
 
-  startRefund(at: UnixSeconds, refund?: Reference): Swap {
+  startRefund(at: Timestamp, refund?: Reference): Swap {
     return this.move(Side.To, LegState.Refunding, at, noted(FactKind.Refund, refund))
   }
 
-  startClientRefund(at: UnixSeconds, refund?: Reference): Swap {
+  startClientRefund(at: Timestamp, refund?: Reference): Swap {
     return this.move(Side.From, LegState.Refunding, at, noted(FactKind.Refund, refund))
   }
 
@@ -167,7 +170,7 @@ export class Swap {
    * A leg never goes back: a rail behind us is lagging. A rail that contradicts the record sticks the swap
    * instead of throwing, since a throw would repeat on every pass.
    */
-  record(side: Side, observation: Observation, at: UnixSeconds): Swap {
+  record(side: Side, observation: Observation, at: Timestamp): Swap {
     if (observation.state === ObservedState.Unknown) return this
     const seen = lockedOnRecordEvenIfRefundable(observation)
     const ourFillNeverLeft =
@@ -180,7 +183,7 @@ export class Swap {
     const refundOpensAt = 'refundOpensAt' in seen ? (seen.refundOpensAt ?? leg.refundOpensAt) : leg.refundOpensAt
     const refundBegunNotYetLanded = seen.state === ObservedState.Locked && leg.state === LegState.Refunding
     if (seen.state === ObservedState.Pending || seen.state === leg.state || refundBegunNotYetLanded) {
-      const nothingNew = leg.knows(facts) && refundOpensAt === leg.refundOpensAt
+      const nothingNew = leg.knows(facts) && isSameMoment(refundOpensAt, leg.refundOpensAt)
       return nothingNew ? this : this.with({ [side]: leg.record(facts, refundOpensAt) })
     }
     const clientMayStillTopUp =
@@ -286,7 +289,7 @@ export class Swap {
     return this.legsState === null ? this.againstRule(`legs ${this.from.state}/${this.to.state} make no sense`) : null
   }
 
-  private move(side: Side, state: LegState, at: UnixSeconds, facts: LegFacts = {}): Swap {
+  private move(side: Side, state: LegState, at: Timestamp, facts: LegFacts = {}): Swap {
     const blocked = this.blocked(side, state)
     if (blocked !== null) throw blocked
     return this.with({ [side]: this[side].moveTo(state, at, facts) })

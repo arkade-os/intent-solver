@@ -1,12 +1,9 @@
-import { Seconds, type UnixSeconds } from '../shared/time.js'
-import { SECONDS_PER_BLOCK } from './timing.js'
+import { Duration, type Timestamp } from '../shared/time.js'
+import { durationToBlocks } from './timing.js'
 
-const MINUTE = 60
-const HOUR = 60 * MINUTE
-
-export const SPARE_TIME_BEFORE_THE_REFUND = Seconds.of(2 * HOUR)
+export const SPARE_TIME_BEFORE_THE_REFUND = Duration.hours(2)
 export const SMALLEST_ROUTING_FEE_CAP_SATS = 25
-export const SECONDS_A_NEW_PAYMENT_MAY_BE_MISSING = Seconds.of(60)
+export const SECONDS_A_NEW_PAYMENT_MAY_BE_MISSING = Duration.minutes(1)
 
 /** How many blocks the payment's HTLC can take, as the invoice asks and the node allows. */
 export interface HtlcBlocks {
@@ -25,15 +22,15 @@ export const shortestRouteBlocks = (blocks: HtlcBlocks): number => blocks.finalH
 
 const mostBlocksTheHtlcCouldTake = (blocks: HtlcBlocks): number => shortestRouteBlocks(blocks) + blocks.routeBudget
 
-export const blocksThePaymentMayTake = (blocks: HtlcBlocks, refundOpensAt: UnixSeconds, now: UnixSeconds): number =>
+export const blocksThePaymentMayTake = (blocks: HtlcBlocks, refundOpensAt: Timestamp, now: Timestamp): number =>
   Math.min(
     mostBlocksTheHtlcCouldTake(blocks),
-    Math.floor((refundOpensAt - now - SPARE_TIME_BEFORE_THE_REFUND) / SECONDS_PER_BLOCK),
+    durationToBlocks(refundOpensAt.since(now).minus(SPARE_TIME_BEFORE_THE_REFUND)),
   )
 
 export const routingFeeCapSats = (amountSats: number): number =>
   Math.max(SMALLEST_ROUTING_FEE_CAP_SATS, Math.ceil(amountSats * 0.005))
 
 /** A node may not show a payment it was sent moments ago. Until then "no record" does not mean it failed. */
-export const tooSoonToBelieveNoRecord = (sentAt: UnixSeconds | null, now: UnixSeconds): boolean =>
-  sentAt !== null && now - sentAt < SECONDS_A_NEW_PAYMENT_MAY_BE_MISSING
+export const tooSoonToBelieveNoRecord = (sentAt: Timestamp | null, now: Timestamp): boolean =>
+  sentAt !== null && now.since(sentAt).isShorterThan(SECONDS_A_NEW_PAYMENT_MAY_BE_MISSING)

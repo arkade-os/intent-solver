@@ -71,12 +71,12 @@ describe('Leg', () => {
   it('moves along its moves without changing the leg it came from', () => {
     const leg = open()
     const locked = leg.moveTo('locked', t(2), { funding: ref('txid') }, t(900))
-    expect([leg.state, leg.since, leg.fact('funding')]).toEqual(['pending', 1, null])
+    expect([leg.state, leg.since, leg.fact('funding')]).toEqual(['pending', t(1), null])
     expect([locked.state, locked.since, locked.fact('funding'), locked.refundOpensAt]).toEqual([
       'locked',
-      2,
+      t(2),
       'txid',
-      900,
+      t(900),
     ])
     expect(() => leg.moveTo('refunded', t(2))).toThrow(IllegalTransition)
     expect(() => leg.moveTo('refunded', t(2))).toThrow('from leg cannot go pending -> refunded')
@@ -84,7 +84,7 @@ describe('Leg', () => {
 
   it('keeps the lock expiry it was shown through later moves', () => {
     const refunding = open().moveTo('locked', t(2), {}, t(900)).moveTo('refunding', t(3))
-    expect(refunding.refundOpensAt).toBe(900)
+    expect(refunding.refundOpensAt).toEqual(t(900))
   })
 
   it('keeps every version of a reference, the last one current, without repeating it', () => {
@@ -94,14 +94,14 @@ describe('Leg', () => {
     const bumped = refunding.record({ refund: ref('refund-2') }).record({ refund: ref('refund-2') })
     expect(bumped.facts).toEqual({ funding: ['txid'], claim: [], refund: ['refund-1', 'refund-2'] })
     expect([bumped.fact('refund'), bumped.fact('claim')]).toEqual(['refund-2', null])
-    expect([bumped.state, refunding.since, bumped.since]).toEqual(['refunding', 3, 3])
+    expect([bumped.state, refunding.since, bumped.since]).toEqual(['refunding', t(3), t(3)])
   })
 
   it('restores what was stored without checking it again', () => {
     const stored = Leg.restore('to', terms, 'refunded', { funding: [ref('a')], claim: [], refund: [ref('b')] }, t(7))
     expect([stored.state, stored.since, stored.refundOpensAt, stored.fact('refund')]).toEqual([
       'refunded',
-      7,
+      t(7),
       null,
       'b',
     ])

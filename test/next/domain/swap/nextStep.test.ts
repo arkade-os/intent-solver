@@ -1,6 +1,6 @@
 import { Binding } from '@arkade-os/solver-next/domain/swap/binding.js'
 import { describe, expect, it } from 'vitest'
-import { Seconds } from '@arkade-os/solver-next/domain/shared/time.js'
+import { Duration } from '@arkade-os/solver-next/domain/shared/time.js'
 import type { Observation } from '@arkade-os/solver-next/domain/swap/leg.js'
 import {
   nextStep,
@@ -12,19 +12,19 @@ import { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
 import { quoted, SECRET, t } from '../support.js'
 
 const WINDOWS: FillWindows = {
-  timeToSettle: Seconds.of(600),
-  spareAfterRefundOpens: Seconds.of(100),
-  spareAfterRefundAlone: Seconds.of(200),
+  timeToSettle: Duration.seconds(600),
+  spareAfterRefundOpens: Duration.seconds(100),
+  spareAfterRefundAlone: Duration.seconds(200),
 }
 const REFUND_OPENS_AT = 3_000
 const DEPOSIT_EXPIRES_AT = 4_000
 
-const deposit = (refundOpensAt = DEPOSIT_EXPIRES_AT): Observation => ({
+const deposit = (refundOpensAt = t(DEPOSIT_EXPIRES_AT)): Observation => ({
   state: 'locked',
   units: 10_000n,
-  refundOpensAt: t(refundOpensAt),
+  refundOpensAt,
 })
-const ourRefund = (at = REFUND_OPENS_AT, refundAloneAfter?: Seconds): Observation => ({
+const ourRefund = (at = REFUND_OPENS_AT, refundAloneAfter?: Duration): Observation => ({
   state: 'pending',
   refundOpensAt: t(at),
   refundAloneAfter,
@@ -32,7 +32,9 @@ const ourRefund = (at = REFUND_OPENS_AT, refundAloneAfter?: Seconds): Observatio
 const OUT: Observation = { state: 'locked' }
 
 const funded = (refundOpensAt?: number): Swap =>
-  quoted().record('from', deposit(refundOpensAt), t(1_100)).record('to', ourRefund(), t(1_100))
+  quoted()
+    .record('from', deposit(refundOpensAt === undefined ? undefined : t(refundOpensAt)), t(1_100))
+    .record('to', ourRefund(), t(1_100))
 const filled = (): Swap =>
   funded()
     .startFill(t(1_200))
@@ -69,14 +71,15 @@ describe('the next step of a swap, whatever its rails', () => {
   })
 
   it('goes by the expiry the deposit shows now, not the one recorded earlier', () => {
-    expect(step(funded(), 1_200, { from: deposit(1_799) })).toEqual({
+    expect(step(funded(), 1_200, { from: deposit(t(1_799)) })).toEqual({
       kind: 'refuse',
       reason: 'settle_window_too_short',
     })
   })
 
   it('asks the deposit to outlast a refund we would have to make alone, where the rail names one', () => {
-    const alone = (seconds: number) => step(funded(), 1_200, { to: ourRefund(REFUND_OPENS_AT, Seconds.of(seconds)) })
+    const alone = (seconds: number) =>
+      step(funded(), 1_200, { to: ourRefund(REFUND_OPENS_AT, Duration.seconds(seconds)) })
     expect(alone(4_000 - 1_200 - 200)).toEqual({ kind: 'fill' })
     expect(alone(4_000 - 1_200 - 199)).toEqual({ kind: 'refuse', reason: 'refund_alone_opens_too_late' })
   })
@@ -91,7 +94,7 @@ describe('the next step of a swap, whatever its rails', () => {
 
   it('fills on the exact edge of both windows', () => {
     const stops = (refundOpensAt: number, now: number) =>
-      whatStopsTheFill(funded(), deposit(1_800), { refundOpensAt: t(refundOpensAt) }, t(now), WINDOWS)
+      whatStopsTheFill(funded(), deposit(t(1_800)), { refundOpensAt: t(refundOpensAt) }, t(now), WINDOWS)
     expect(stops(1_700, 1_200)).toBeNull()
     expect(stops(1_701, 1_200)).toBe('refund_opens_too_late')
     expect(stops(1_700, 1_201)).toBe('settle_window_too_short')

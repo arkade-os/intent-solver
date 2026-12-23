@@ -3,7 +3,7 @@ import { Rail } from '../../domain/shared/endpoint.js'
 import { Amount } from '../../domain/shared/amount.js'
 import { Asset } from '../../domain/shared/asset.js'
 import { RfqId, SwapId } from '../../domain/shared/ids.js'
-import { UnixSeconds } from '../../domain/shared/time.js'
+import { Timestamp } from '../../domain/shared/time.js'
 import { Binding } from '../../domain/swap/binding.js'
 import { Hashlock, Preimage } from '../../domain/swap/hashlock.js'
 import { ContractKind, ContractVersion, Leg, LegState, Reference, Side } from '../../domain/swap/leg.js'
@@ -90,7 +90,7 @@ const lockupOf = (row: ReceiveSwapRecord): Reference[] => {
   return [Reference.of(vout === null ? row.arkadeLockupTxid : `${row.arkadeLockupTxid}:${vout}`)]
 }
 
-const time = (seconds: number | null): UnixSeconds | null => (seconds === null ? null : UnixSeconds.of(seconds))
+const time = (seconds: number | null): Timestamp | null => (seconds === null ? null : Timestamp.ofUnixSeconds(seconds))
 
 /** The row has no revision column. Every write moves `updated_at` forward. */
 const updatedAtServingAsRevision = (row: { readonly updatedAt: number }): number => row.updatedAt
@@ -99,7 +99,7 @@ export const swapFromReceiveRow = (row: ReceiveSwapRecord): Swap => {
   const failed = isFailed(row.state)
   const [from, to] = legsAt(row, isFailed(row.state) ? lastProven(row) : row.state)
   // The row keeps one timestamp for both legs; only the fund lease has its own.
-  const changed = UnixSeconds.of(row.updatedAt)
+  const changed = Timestamp.ofUnixSeconds(row.updatedAt)
   const fillStarted = to === LegState.Locking ? time(row.fundStartedAt) : null
   const amount = Amount.of(BTC, BigInt(row.amountSats))
   const payout = Amount.of(BTC, BigInt(row.payoutSats))
@@ -110,7 +110,7 @@ export const swapFromReceiveRow = (row: ReceiveSwapRecord): Swap => {
     {
       id: SwapId.of(row.id),
       rfqId: row.rfqId === null ? null : RfqId.of(row.rfqId),
-      quote: Quote.of(UnixSeconds.of(row.invoiceExpiresAt), { fee, spreadBps: 0 }),
+      quote: Quote.of(Timestamp.ofUnixSeconds(row.invoiceExpiresAt), { fee, spreadBps: 0 }),
       // An empty preimage is how a row without one has been seen to say so. A row edited by hand can hold one
       // in a state that never had it; today's planner goes by the state, and so does the swap.
       binding: Binding.hashlock(

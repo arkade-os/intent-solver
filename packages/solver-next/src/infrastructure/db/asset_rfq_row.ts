@@ -3,7 +3,7 @@ import { Rail } from '../../domain/shared/endpoint.js'
 import { Amount } from '../../domain/shared/amount.js'
 import { Asset } from '../../domain/shared/asset.js'
 import { RfqId, SwapId } from '../../domain/shared/ids.js'
-import { UnixSeconds } from '../../domain/shared/time.js'
+import { Timestamp } from '../../domain/shared/time.js'
 import { Binding } from '../../domain/swap/binding.js'
 import { ContractKind, ContractVersion, Leg, LegState, Reference, Side } from '../../domain/swap/leg.js'
 import { Quote } from '../../domain/swap/quote.js'
@@ -83,7 +83,7 @@ const updatedAtServingAsRevision = (row: { readonly updatedAt: number }): number
 export const swapFromAssetRfqRow = (row: AssetRfqSwapRecord): Swap => {
   const [from, to] = legsAt(row)
   const outcome = OUTCOMES[row.state] ?? null
-  const changed = UnixSeconds.of(row.updatedAt)
+  const changed = Timestamp.ofUnixSeconds(row.updatedAt)
   const version = row.contractVersion ? ContractVersion.of(row.contractVersion) : null
   const deposit =
     row.depositTxid === null || row.depositVout === null ? row.depositTxid : `${row.depositTxid}:${row.depositVout}`
@@ -91,7 +91,7 @@ export const swapFromAssetRfqRow = (row: AssetRfqSwapRecord): Swap => {
     {
       id: SwapId.of(row.id),
       rfqId: RfqId.of(row.rfqId),
-      quote: Quote.of(UnixSeconds.of(firstSecondNoLongerFilled(row.validUntil)), {
+      quote: Quote.of(Timestamp.ofUnixSeconds(firstSecondNoLongerFilled(row.validUntil)), {
         fee: amount(row.fromAssetId, row.fromFlatFee ?? 0n),
         spreadBps: 0,
       }),

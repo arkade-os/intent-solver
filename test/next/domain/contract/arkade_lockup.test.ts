@@ -1,18 +1,18 @@
 import { describe, expect, it } from 'vitest'
 import { whatToDoWithTheLockup, type LockupRules } from '@arkade-os/solver-next/domain/contract/arkade_lockup.js'
-import { Seconds } from '@arkade-os/solver-next/domain/shared/time.js'
+import { Duration } from '@arkade-os/solver-next/domain/shared/time.js'
 import { t } from '../support.js'
 
 const MINUTE = 60
 const NOW = t(1_800_000_000)
-const after = (seconds: number) => t(NOW + seconds)
+const after = (seconds: number) => t(NOW.toUnixSeconds() + seconds)
 
 const rules = (override: Partial<LockupRules> = {}): LockupRules => ({
   amountSats: 10_000,
   maxOutputs: 4,
   quotedAt: after(-MINUTE),
   invoiceExpiresAt: after(30 * MINUTE),
-  longestWait: Seconds.of(15 * MINUTE),
+  longestWait: Duration.seconds(15 * MINUTE),
   ...override,
 })
 

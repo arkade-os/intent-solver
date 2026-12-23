@@ -1,9 +1,9 @@
 import type { ValueOf } from '../../domain/shared/brand.js'
 import { RuleViolated } from '../../domain/shared/error.js'
-import type { Seconds, UnixSeconds } from '../../domain/shared/time.js'
+import type { Timestamp } from '../../domain/shared/time.js'
 import { Preimage } from '../../domain/swap/hashlock.js'
 import { FactKind, LegState, Reference, ObservedState, type Observation } from '../../domain/swap/leg.js'
-import { SECONDS_PER_BLOCK, SHORTEST_INVOICE_LIFE_LEFT } from '../../domain/contract/timing.js'
+import { SHORTEST_INVOICE_LIFE_LEFT, blocksToDuration } from '../../domain/contract/timing.js'
 import {
   blocksThePaymentMayTake,
   routingFeeCapSats,
@@ -74,16 +74,17 @@ export class ToLightning implements ToLeg {
     private readonly backendName?: string,
   ) {}
 
-  async observe(swap: Swap, now: UnixSeconds): Promise<Observation> {
+  async observe(swap: Swap, now: Timestamp): Promise<Observation> {
     if (swap.to.state === LegState.Locking) return this.sent(swap, now)
     if (swap.to.state !== LegState.Pending) return { state: ObservedState.Unknown }
     return this.unsent(swap, now)
   }
 
-  private async unsent(swap: Swap, now: UnixSeconds): Promise<Observation> {
+  private async unsent(swap: Swap, now: Timestamp): Promise<Observation> {
     const { validUntil } = swap.quote
-    const lifeLeft = validUntil === null ? Infinity : validUntil - now
-    if (lifeLeft > 0 && lifeLeft < SHORTEST_INVOICE_LIFE_LEFT) {
+    const expiresSoon =
+      validUntil !== null && validUntil.isAfter(now) && validUntil.since(now).isShorterThan(SHORTEST_INVOICE_LIFE_LEFT)
+    if (expiresSoon) {
       return { state: ObservedState.Unusable, reason: SEND_INVOICE_EXPIRES_TOO_SOON }
     }
     const { blocks } = await this.invoices.of(swap)
@@ -92,14 +93,12 @@ export class ToLightning implements ToLeg {
     const longestHtlcAnUncappedRouteMayGet = shortestRouteBlocks(blocks) + routeBudget
     return {
       state: ObservedState.Pending,
-      refundOpensAt: (now + shortestHtlcThatPaysTheInvoice * SECONDS_PER_BLOCK) as UnixSeconds,
-      refundAloneAfter: nodeCapsTheRoute
-        ? undefined
-        : ((longestHtlcAnUncappedRouteMayGet * SECONDS_PER_BLOCK) as Seconds),
+      refundOpensAt: now.plus(blocksToDuration(shortestHtlcThatPaysTheInvoice)),
+      refundAloneAfter: nodeCapsTheRoute ? undefined : blocksToDuration(longestHtlcAnUncappedRouteMayGet),
     }
   }
 
-  private async sent(swap: Swap, now: UnixSeconds): Promise<Observation> {
+  private async sent(swap: Swap, now: Timestamp): Promise<Observation> {
     const byHashAlone = swap.to.fact(FactKind.Funding) === null
     const node = byHashAlone ? await this.nodeAnswering(swap) : null
     if (node?.other)
@@ -180,7 +179,7 @@ export class ToLightning implements ToLeg {
     }
   }
 
-  async fill(swap: Swap, now: UnixSeconds): Promise<Reference> {
+  async fill(swap: Swap, now: Timestamp): Promise<Reference> {
     const deadline = swap.from.refundOpensAt
     if (deadline === null) throw new RuleViolated(`swap ${swap.id}: the deposit has no deadline to pay within`)
     const { invoice, blocks, quotedRoutingFeeSats } = await this.invoices.of(swap)

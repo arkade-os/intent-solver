@@ -1,7 +1,7 @@
 import { hex } from '@scure/base'
 import type { ValueOf } from '../../domain/shared/brand.js'
 import { RuleViolated } from '../../domain/shared/error.js'
-import { UnixSeconds, type Seconds } from '../../domain/shared/time.js'
+import { Duration, Timestamp } from '../../domain/shared/time.js'
 import { Preimage } from '../../domain/swap/hashlock.js'
 import { FactKind, LegState, Reference, ObservedState, type Observation } from '../../domain/swap/leg.js'
 import type { Swap } from '../../domain/swap/swap.js'
@@ -16,7 +16,7 @@ import type {
 import type { ToLeg } from '../../ports/leg.js'
 
 /** How long a lockup may read as gone before that is believed: its claim is readable a little after the spend. */
-export const EMPTY_LOCKUP_GRACE = 120
+export const EMPTY_LOCKUP_GRACE = Duration.minutes(2)
 export const RECEIVE_LOCKUP_GONE = 'funded output gone during refunding with no matching claim found; needs review'
 
 export const LockupStatus = {
@@ -41,8 +41,8 @@ export interface Lockup {
 
 interface RefundTimes {
   readonly refundOpen: boolean
-  readonly refundOpensAt: UnixSeconds
-  readonly secondsToRefundAlone: Seconds
+  readonly refundOpensAt: Timestamp
+  readonly secondsToRefundAlone: Duration
 }
 
 const same =
@@ -74,7 +74,7 @@ export class ToArkade implements ToLeg {
     private readonly settings: { readonly acceptsNoRefundAlone: boolean } = { acceptsNoRefundAlone: false },
   ) {}
 
-  async observe(swap: Swap, now: UnixSeconds): Promise<Observation> {
+  async observe(swap: Swap, now: Timestamp): Promise<Observation> {
     const { from, to } = swap
     const fillOnRecord = to.state !== LegState.Pending && to.state !== LegState.Locking
     if (fillOnRecord && !this.hasOutpointOnRecord(swap)) {
@@ -100,8 +100,8 @@ export class ToArkade implements ToLeg {
     }
     if (lockup.status === LockupStatus.Refunded) return { state: ObservedState.Refunded, reference: lockup.refundTx! }
     // Giving up stops the read that could still recover the swap, so it waits while the hold can still be settled.
-    const holdStillOpen = from.refundOpensAt !== null && now < from.refundOpensAt
-    const claimMayNotBeReadableYet = now - to.since < EMPTY_LOCKUP_GRACE
+    const holdStillOpen = from.refundOpensAt !== null && now.isBefore(from.refundOpensAt)
+    const claimMayNotBeReadableYet = now.since(to.since).isShorterThan(EMPTY_LOCKUP_GRACE)
     return claimMayNotBeReadableYet || holdStillOpen
       ? { state: ObservedState.Unknown }
       : { state: ObservedState.Unusable, reason: RECEIVE_LOCKUP_GONE }
@@ -111,8 +111,8 @@ export class ToArkade implements ToLeg {
     const contract = await this.contracts.contract(swap.id)
     return {
       refundOpen: await this.arkade.refundOpen(contract),
-      refundOpensAt: UnixSeconds.of(await this.arkade.refundOpensAt(contract)),
-      secondsToRefundAlone: this.arkade.secondsToRefundAlone(contract) as Seconds,
+      refundOpensAt: Timestamp.ofUnixSeconds(await this.arkade.refundOpensAt(contract)),
+      secondsToRefundAlone: Duration.unchecked(this.arkade.secondsToRefundAlone(contract)),
     }
   }
 

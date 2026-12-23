@@ -1,4 +1,4 @@
-import type { UnixSeconds } from '../domain/shared/time.js'
+import type { Timestamp } from '../domain/shared/time.js'
 import { LegState, ObservedState, Side, type Observation } from '../domain/swap/leg.js'
 import {
   StepKind,
@@ -37,7 +37,7 @@ const moved = (before: Swap, after: Swap): boolean =>
 export const decide = async (
   swap: Swap,
   legs: { readonly from: LegReader; readonly to: LegReader },
-  now: UnixSeconds,
+  now: Timestamp,
   windows: FillWindows,
   gates: FillGates = NO_GATES,
 ): Promise<Decision> => {

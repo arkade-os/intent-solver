@@ -18,7 +18,7 @@ import { providerKeyCurrent } from '@arkade-os/solver-corridors/legs/arkadeLocku
 import type { OnchainSendReadsSeen } from '@arkade-os/solver-corridors/send/onchainReadsSeen.js'
 import { decide } from '@arkade-os/solver-next/application/decide.js'
 import { ONCHAIN_SEND_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
-import { UnixSeconds } from '@arkade-os/solver-next/domain/shared/time.js'
+import { Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
 import {
   OnchainSendRowState,
   swapFromOnchainSendRow,
@@ -231,16 +231,19 @@ export const createOnchainSendShadow = (deps: OnchainSendShadowDeps) => {
     }
     if (fundingAsked && fill && failed) {
       const { from } = legsOver(row, seen)
-      const deadline = await unlessNotRead(() =>
-        from.payDeadline(swapFromOnchainSendRow(row), UnixSeconds.of(row.refundLocktime), UnixSeconds.of(now)),
-      )
+      const deadline = await unlessNotRead(async () => {
+        const refundOpensAt = Timestamp.ofUnixSeconds(row.refundLocktime)
+        const at = Timestamp.ofUnixSeconds(now)
+        return (await from.payDeadline(swapFromOnchainSendRow(row), refundOpensAt, at)).toUnixSeconds()
+      })
       if (deadline !== null) {
         const byBatch = deadline < row.refundLocktime && deadline !== now
         const windowClosing = why === ONCHAIN_REFUND_WINDOW_CLOSING
         const endsTooSoon = why === ONCHAIN_LOCKUP_ENDS_TOO_SOON
         if (windowClosing && deadline === now) return OnPurpose.LockupChanged
         if ((windowClosing || endsTooSoon) && byBatch) return OnPurpose.BatchExpiresTooSoon
-        const tooClose = row.htlcLocktime + (row.htlcRefundDelay ?? 0) + ONCHAIN_SEND_WINDOWS.spareAfterRefundOpens
+        const tooClose =
+          row.htlcLocktime + (row.htlcRefundDelay ?? 0) + ONCHAIN_SEND_WINDOWS.spareAfterRefundOpens.toSeconds()
         if (endsTooSoon && row.refundLocktime < tooClose) return OnPurpose.RefundsTooClose
       }
     }
@@ -293,7 +296,7 @@ export const createOnchainSendShadow = (deps: OnchainSendShadowDeps) => {
           // get that far it is let through, so a fill only the model reaches shows as a difference.
           takeDeposit: async () => seen.ownsLockup ?? true,
         }
-        const at = UnixSeconds.of(now)
+        const at = Timestamp.ofUnixSeconds(now)
         const decision = await decide(before, legsOver(row, seen), at, ONCHAIN_SEND_WINDOWS, gates)
         const ours = onchainSendStep(before, decision, at)
         const said: OnchainSendStep = asOneFillAndRefund(old)

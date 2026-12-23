@@ -2,7 +2,7 @@ import type { Decision } from '../../application/decide.js'
 import { LOCKUP_EXPIRES_TOO_SOON, SEND_KEY_ROTATED } from '../legs/from_arkade.js'
 import { LOCKUP_ARRIVED_LATE } from '../../domain/contract/arkade_lockup.js'
 import { HtlcUnusable, HtlcWarning } from '../legs/to_onchain.js'
-import type { UnixSeconds } from '../../domain/shared/time.js'
+import type { Timestamp } from '../../domain/shared/time.js'
 import {
   FactKind,
   LegState,
@@ -159,7 +159,7 @@ const whyNotFilled = (before: Swap, reason: string, observed: Decision['observed
   }
 }
 
-const recorded = (before: Swap, { swap, observed }: Decision, now: UnixSeconds): OnchainSendStep | null => {
+const recorded = (before: Swap, { swap, observed }: Decision, now: Timestamp): OnchainSendStep | null => {
   if (swap.outcome !== before.outcome) {
     const held = observed.from.state === ObservedState.Unusable ? observed.from.units : undefined
     const fail = { kind: OnchainSendStepKind.Fail, reason: whyUnusable(before, swap.outcomeReason, observed) }
@@ -170,7 +170,7 @@ const recorded = (before: Swap, { swap, observed }: Decision, now: UnixSeconds):
   if (to.state === before.to.state) {
     const fundedAndOurs = to.state === LegState.Locked || to.state === LegState.Refunding
     const firstSeenConfirmed = fundedAndOurs && before.to.refundOpensAt === null && to.refundOpensAt !== null
-    return firstSeenConfirmed ? { kind: OnchainSendStepKind.RecordFillConfirmed, at: now } : null
+    return firstSeenConfirmed ? { kind: OnchainSendStepKind.RecordFillConfirmed, at: now.toUnixSeconds() } : null
   }
   switch (to.state) {
     case LegState.Locked: {
@@ -196,7 +196,7 @@ const recorded = (before: Swap, { swap, observed }: Decision, now: UnixSeconds):
 }
 
 /** One pass in the words of the `send_onchain_swap` planner: what the pass recorded, or else the step it chose. */
-export const onchainSendStep = (before: Swap, decision: Decision, now: UnixSeconds): OnchainSendStep => {
+export const onchainSendStep = (before: Swap, decision: Decision, now: Timestamp): OnchainSendStep => {
   const { step, observed } = decision
   const noted = recorded(before, decision, now)
   if (noted !== null) return noted

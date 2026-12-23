@@ -71,7 +71,7 @@ describe('a hold invoice on our Lightning node', () => {
   it('is pending until a payer pays, then armed until its HTLC expires', async () => {
     expect(await invoice.read(unfilled())).toEqual({ status: 'pending', htlcExpiresAt: null })
     node.armHold(HASH, HTLC_EXPIRES_AT)
-    expect(await invoice.read(unfilled())).toEqual({ status: 'armed', htlcExpiresAt: HTLC_EXPIRES_AT })
+    expect(await invoice.read(unfilled())).toEqual({ status: 'armed', htlcExpiresAt: t(HTLC_EXPIRES_AT) })
   })
 
   it('is settled with the preimage', async () => {
@@ -111,7 +111,10 @@ describe('the state of a hold', () => {
 
   it('gives the expiry only for an armed hold, and none when the node gives no usable one', async () => {
     expect(await saying('armed', null).invoice.read(unfilled())).toEqual({ status: 'armed', htlcExpiresAt: null })
-    expect(await saying('armed', 9_000.9).invoice.read(unfilled())).toEqual({ status: 'armed', htlcExpiresAt: 9_000 })
+    expect(await saying('armed', 9_000.9).invoice.read(unfilled())).toEqual({
+      status: 'armed',
+      htlcExpiresAt: t(9_000),
+    })
     for (const unusable of [-1, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1, 1e300]) {
       expect(await saying('armed', unusable).invoice.read(unfilled())).toEqual({
         status: 'armed',
@@ -215,7 +218,7 @@ describe('a hold invoice: what it shows the swap', () => {
     expect(await saying('armed', HTLC_EXPIRES_AT).invoice.observe(unfilled())).toEqual({
       state: 'locked',
       units: 5_000n,
-      refundOpensAt: HTLC_EXPIRES_AT,
+      refundOpensAt: t(HTLC_EXPIRES_AT),
     })
   })
 

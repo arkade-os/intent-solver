@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { swapFromSendRow, type SendSwapRecord } from '@arkade-os/solver-next/infrastructure/db/send_swap_row.js'
 import { Hashlock } from '@arkade-os/solver-next/domain/swap/hashlock.js'
-import { SECRET } from '../../domain/support.js'
+import { SECRET, t } from '../../domain/support.js'
 
 const HASH = Hashlock.ofPreimage(SECRET)
 
@@ -62,8 +62,8 @@ describe('a send row read as a swap', () => {
       'pay-1',
     ])
     expect([swap.hashlock, swap.preimage, swap.rfqId, swap.version]).toEqual([HASH, SECRET, 'rfq-9', 1_000])
-    expect(swap.from.refundOpensAt).toBe(90_000)
-    expect(swapFromSendRow(row({ state: 'paying', ...SENT })).to.since).toBe(1_100)
+    expect(swap.from.refundOpensAt).toEqual(t(90_000))
+    expect(swapFromSendRow(row({ state: 'paying', ...SENT })).to.since).toEqual(t(1_100))
   })
 
   it('keeps a lockup recorded without its output index as a bare txid', () => {

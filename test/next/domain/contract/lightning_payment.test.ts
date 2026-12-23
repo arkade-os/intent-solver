@@ -19,13 +19,13 @@ import {
   tooSoonToBelieveNoRecord,
 } from '@arkade-os/solver-next/domain/contract/lightning_payment.js'
 import type { HtlcBlocks } from '@arkade-os/solver-next/domain/contract/lightning_payment.js'
-import { Seconds } from '@arkade-os/solver-next/domain/shared/time.js'
+import { Duration } from '@arkade-os/solver-next/domain/shared/time.js'
 import { t } from '../support.js'
 
 const MINUTE = 60
 const HOUR = 60 * MINUTE
-const NOW = t(1_800_000_000)
-const after = (seconds: number) => t(NOW + seconds)
+const NOW = 1_800_000_000
+const after = (seconds: number) => NOW + seconds
 
 const BLOCKS: HtlcBlocks = {
   finalHop: 40,
@@ -37,14 +37,14 @@ const BLOCKS: HtlcBlocks = {
 
 describe('the payment of a Lightning send', () => {
   it('caps the payment so its HTLC is over two hours before the refund opens', () => {
-    expect(blocksThePaymentMayTake(BLOCKS, after(2 * HOUR + 100 * 10 * MINUTE), NOW)).toBe(100)
-    expect(blocksThePaymentMayTake(BLOCKS, after(1_000 * HOUR), NOW)).toBe(40 + 432)
+    expect(blocksThePaymentMayTake(BLOCKS, t(after(2 * HOUR + 100 * 10 * MINUTE)), t(NOW))).toBe(100)
+    expect(blocksThePaymentMayTake(BLOCKS, t(after(1_000 * HOUR)), t(NOW))).toBe(40 + 432)
   })
 
   it('does not believe a missing payment for a minute after sending it', () => {
-    expect(tooSoonToBelieveNoRecord(after(-59), NOW)).toBe(true)
-    expect(tooSoonToBelieveNoRecord(after(-60), NOW)).toBe(false)
-    expect(tooSoonToBelieveNoRecord(null, NOW)).toBe(false)
+    expect(tooSoonToBelieveNoRecord(t(after(-59)), t(NOW))).toBe(true)
+    expect(tooSoonToBelieveNoRecord(t(after(-60)), t(NOW))).toBe(false)
+    expect(tooSoonToBelieveNoRecord(null, t(NOW))).toBe(false)
   })
 })
 
@@ -101,21 +101,21 @@ describe('the Lightning send rules against production', () => {
       const refundOpensAt = after(around(next() < 0.7 ? untilRefund : 400 * HOUR))
       const invoiceExpiresAt = after(around(pick([0, 2 * MINUTE, 17 * MINUTE, HOUR, HOUR])))
       const cap = payableCltvBlocks(cltv, refundOpensAt, NOW)
-      same(blocksThePaymentMayTake(blocks, refundOpensAt, NOW), cap, `cap ${i}`)
+      same(blocksThePaymentMayTake(blocks, t(refundOpensAt), t(NOW)), cap, `cap ${i}`)
 
       const amountSats = pick([10_000, 1, 4_999, 5_001, 123_457, 1_000_000])
       same(routingFeeCapSats(amountSats), maxRoutingFeeSats(amountSats), `fee cap ${i}`)
 
       const quotedAt = after(-pick([0, MINUTE, 14 * MINUTE, 15 * MINUTE, 16 * MINUTE, HOUR]))
-      const longestWait = Seconds.of(pick([15 * MINUTE, 15 * MINUTE, 5 * MINUTE, 2 * HOUR]))
+      const longestWait = pick([15 * MINUTE, 15 * MINUTE, 5 * MINUTE, 2 * HOUR])
       same(
-        lockupDeadline(quotedAt, invoiceExpiresAt, longestWait),
+        lockupDeadline(t(quotedAt), t(invoiceExpiresAt), Duration.seconds(longestWait)).toUnixSeconds(),
         lockupDeadlineFor(quotedAt, invoiceExpiresAt, longestWait),
         `lockup deadline ${i}`,
       )
       const rawDelay = pick([512, 1_024, 4_096, 86_400 + 512, 144, 12])
       same(
-        clientMayRefundAloneEarly(Seconds.of(rawDelaySeconds(rawDelay)), refundOpensAt, quotedAt),
+        clientMayRefundAloneEarly(Duration.seconds(rawDelaySeconds(rawDelay)), t(refundOpensAt), t(quotedAt)),
         !refundWithoutReceiverDelayCovers(rawDelay, refundOpensAt, quotedAt),
         `refund alone ${i}`,
       )
@@ -132,8 +132,14 @@ describe('the Lightning send rules against production', () => {
         const old = await planSend(row as never, reads)
         const step = whatToDoWithTheLockup(
           { heldSats, spendableSats },
-          { amountSats: 10_000, maxOutputs, quotedAt, invoiceExpiresAt, longestWait },
-          NOW,
+          {
+            amountSats: 10_000,
+            maxOutputs,
+            quotedAt: t(quotedAt),
+            invoiceExpiresAt: t(invoiceExpiresAt),
+            longestWait: Duration.seconds(longestWait),
+          },
+          t(NOW),
         )
         const expected =
           old.do === 'fail'
@@ -153,7 +159,7 @@ describe('the Lightning send rules against production', () => {
       ] as const)
       const noRecord = polled.status === 'failed' && 'evidence' in polled && polled.evidence === 'no_record'
       same(
-        noRecord && tooSoonToBelieveNoRecord(sentAt, NOW),
+        noRecord && tooSoonToBelieveNoRecord(sentAt === null ? null : t(sentAt), t(NOW)),
         planPolledPayment({ payAttemptedAt: sentAt }, polled, () => NOW) === 'wait',
         `polled ${i}`,
       )

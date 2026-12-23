@@ -5,6 +5,7 @@ import { RECEIVE_LOCKUP_GONE, ToArkade } from '@arkade-os/solver-next/infrastruc
 import { Hashlock } from '@arkade-os/solver-next/domain/swap/hashlock.js'
 import type { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
 import type { ArkadeLockups, LockupContract, LockupOutpoint } from '@arkade-os/solver-next/ports/arkade.js'
+import { Duration } from '@arkade-os/solver-next/domain/shared/time.js'
 import { btc, quoted, ref, SECRET, t } from '../../domain/support.js'
 
 const PAYOUT = 4_950
@@ -399,11 +400,11 @@ describe('our lockup on Arkade: what it shows the swap', () => {
   it('is pending while nothing is there, with when our refund would open and how long refunding alone takes', async () => {
     expect(await lockup.observe(armed(), t(2_000))).toEqual({
       state: 'pending',
-      refundOpensAt: 9_000,
-      refundAloneAfter: 1_536,
+      refundOpensAt: t(9_000),
+      refundAloneAfter: Duration.seconds(1_536),
     })
     const lenient = new ToArkade({ contract: async () => CONTRACT }, arkade(), { acceptsNoRefundAlone: true })
-    expect(await lenient.observe(armed(), t(2_000))).toEqual({ state: 'pending', refundOpensAt: 9_000 })
+    expect(await lenient.observe(armed(), t(2_000))).toEqual({ state: 'pending', refundOpensAt: t(9_000) })
   })
 
   it('shows a fill it finds before the swap has it on record, as locked and nothing more', async () => {
@@ -414,11 +415,11 @@ describe('our lockup on Arkade: what it shows the swap', () => {
 
   it('is locked until the server says our refund is open, whatever the estimate of when says', async () => {
     world.history = [output('pay')]
-    const closed = { state: 'locked', refundOpensAt: 9_000 }
+    const closed = { state: 'locked', refundOpensAt: t(9_000) }
     expect(await lockup.observe(toLocked(), t(2_000))).toEqual(closed)
     expect(await lockup.observe(toLocked(), t(9_500))).toEqual(closed)
     world.refundOpen = true
-    expect(await lockup.observe(toLocked(), t(2_000))).toEqual({ state: 'refundable', refundOpensAt: 9_000 })
+    expect(await lockup.observe(toLocked(), t(2_000))).toEqual({ state: 'refundable', refundOpensAt: t(9_000) })
   })
 
   it('is claimed once the claim shows the preimage', async () => {
