@@ -3769,3 +3769,133 @@ describe('the swept Arkade lockup', () => {
     await expect(service.refundNow(row.id)).rejects.toThrow(/no spend is provable/)
   })
 })
+
+describe('OnchainSendSwapService.tick — onPlanned', () => {
+  type Deps = ConstructorParameters<typeof OnchainSendSwapService>[0]
+  type OnPlanned = NonNullable<Deps['onPlanned']>
+  let deps: Awaited<ReturnType<typeof buildDeps>>
+
+  beforeEach(async () => {
+    now = 1_800_000_000
+    deps = await buildDeps()
+  })
+
+  const watched = (onPlanned?: OnPlanned, over: Partial<Deps> = {}) =>
+    new OnchainSendSwapService({
+      store: deps.store,
+      onchain: deps.onchain,
+      arkade: deps.arkade,
+      limits: { minSats: 1_000, maxSats: 1_000_000 },
+      maxExposedSats: 1_000_000,
+      totalCommitted: () => deps.store.committedSats(),
+      admission: new AdmissionControl(),
+      network: 'regtest',
+      signer,
+      refundDestinationScript,
+      now: clock,
+      onPlanned,
+      ...over,
+    })
+  const funded = async (svc: OnchainSendSwapService) => {
+    const quoted = await svc.quote({
+      paymentHash,
+      amountSats: 50_000,
+      payoutPubkey,
+      refundAddress: REFUND_ADDRESS,
+      clientRefundPubkey,
+    })
+    if (!quoted.accepted) throw new Error(`fixture quote refused: ${quoted.reason}`)
+    deps.outputs.set(quoted.swap.pkScript, [{ txid: 'lockup-tx', vout: 0, value: 50_000 }])
+    return quoted.swap.id
+  }
+  const withoutIds = ({ id: _id, createdAt: _at, ...row }: OnchainSendSwapRow) => row
+
+  it('is told each step once with the reads behind it, before the step is carried out', async () => {
+    const told: unknown[] = []
+    const svc = watched(async (row, next, seen) => {
+      const fundings = (await deps.onchain.findOutputs({ address: row.onchainAddress })).length
+      told.push([row.state, next.do, Object.keys(seen).sort().join(), fundings])
+    })
+    expect((await svc.tick(await funded(svc))).state).toBe('awaiting_claim')
+    expect(told).toEqual([
+      ['quoted', 'adopt_lockup', 'available,lockups,now', 0],
+      ['funded', 'enter_funding', 'approved,available,lockupHeld,now,ownsLockup,providerKeyCurrent', 0],
+      ['awaiting_claim', 'wait', 'now,spend', 1],
+    ])
+  })
+
+  it('hands over what each read answered, and leaves a read the planner did not make absent', async () => {
+    const seenAt: Record<string, Parameters<OnPlanned>[2]> = {}
+    const svc = watched(async (row, _next, seen) => void (seenAt[row.state] = seen))
+    await svc.tick(await funded(svc))
+    expect(seenAt.quoted).toMatchObject({
+      lockups: { held: 50_000, spendable: [{ value: 50_000 }] },
+      available: [{ txid: 'lockup-tx', vout: 0, value: 50_000 }],
+    })
+    expect(seenAt.funded).toMatchObject({ approved: true, lockupHeld: 50_000, ownsLockup: true, now })
+    expect(seenAt.awaiting_claim).toMatchObject({ spend: null })
+    expect(seenAt.awaiting_claim).not.toHaveProperty('fundingOutcome')
+    expect(seenAt.awaiting_claim).not.toHaveProperty('available')
+  })
+
+  it('makes the same reads in the same order with a listener as without one', async () => {
+    const drive = async (onPlanned?: OnPlanned) => {
+      deps = await buildDeps()
+      const made: string[] = []
+      const findLockups = deps.arkade.findLockups
+      deps.arkade.findLockups = async (pkScript) => (made.push('findLockups'), findLockups(pkScript))
+      const findSpend = deps.onchain.findSpend.bind(deps.onchain)
+      deps.onchain.findSpend = async (outpoint) => (made.push('findSpend'), findSpend(outpoint))
+      const svc = watched(onPlanned)
+      const id = await funded(svc)
+      await svc.tick(id)
+      now += 30 * 3_600
+      return { made, row: await svc.tick(id) }
+    }
+    const alone = await drive()
+    now = 1_800_000_000
+    const listened = await drive(async () => undefined)
+    expect(alone.made).toEqual(['findLockups', 'findLockups', 'findLockups', 'findSpend', 'findSpend', 'findSpend'])
+    expect(listened.made).toEqual(alone.made)
+    expect([listened.row.state, listened.row.failureReason]).toEqual([alone.row.state, alone.row.failureReason])
+  })
+
+  it.each([
+    ['rejects', async () => Promise.reject(new Error('listener broke'))],
+    [
+      'throws before it returns',
+      () => {
+        throw new Error('listener broke')
+      },
+    ],
+  ])('goes on as planned when the listener %s', async (_how, onPlanned) => {
+    const svc = watched(onPlanned as OnPlanned)
+    expect((await svc.tick(await funded(svc))).state).toBe('awaiting_claim')
+  })
+
+  it('stops waiting for a listener that never answers', async () => {
+    const silent = watched(() => new Promise<void>(() => {}))
+    const id = await funded(silent)
+    vi.useFakeTimers()
+    try {
+      const ticked = silent.tick(id)
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect((await ticked).state).toBe('awaiting_claim')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('tells of a lockup another swap took, and refuses as it does with no listener', async () => {
+    const told: unknown[] = []
+    const taken = { claimCollateral: async () => false }
+    const svc = watched(async (row, next, seen) => void told.push([row.state, next, seen.ownsLockup]), taken)
+    const row = await svc.tick(await funded(svc))
+    expect(told.at(-1)).toEqual(['funded', { do: 'fail', reason: COLLATERAL_ALREADY_ASSIGNED }, false])
+
+    deps = await buildDeps()
+    const alone = watched(undefined, taken)
+    expect(withoutIds(await alone.tick(await funded(alone)))).toEqual(withoutIds(row))
+    expect(row).toMatchObject({ state: 'refused', failureReason: COLLATERAL_ALREADY_ASSIGNED, fundingTxid: null })
+  })
+})
