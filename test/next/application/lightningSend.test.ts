@@ -1,0 +1,322 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { betterSqliteDriver } from '@arkade-os/solver-corridors/db/driver.js'
+import { SwapStore, type SendSwapRow } from '@arkade-os/solver-corridors/db/swaps.js'
+import { Route } from '@arkade-os/solver-next/application/route.js'
+import { SEND_ENDS, SEND_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
+import { SwapService, type Pass } from '@arkade-os/solver-next/application/swap_service.js'
+import { StaleSwap } from '@arkade-os/solver-next/domain/shared/error.js'
+import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
+import { Hashlock } from '@arkade-os/solver-next/domain/swap/hashlock.js'
+import { SendSwapRepository } from '@arkade-os/solver-next/infrastructure/db/send_swap_repository.js'
+import { Cover } from '@arkade-os/solver-next/infrastructure/legs/from_arkade.js'
+import { FromArkadeLeg } from '@arkade-os/solver-next/infrastructure/legs/from_arkade_leg.js'
+import { ToLightning } from '@arkade-os/solver-next/infrastructure/legs/to_lightning.js'
+import type { ClientLockupOutput, ClientLockupSpends } from '@arkade-os/solver-next/ports/arkade.js'
+import {
+  PaymentNotStarted,
+  type PayingNode,
+  type PaymentResult,
+  type SendHtlcState,
+} from '@arkade-os/solver-next/ports/lightning.js'
+import type { SwapRepository } from '@arkade-os/solver-next/ports/swap_repository.js'
+import { SECRET, t } from '../domain/support.js'
+
+const QUOTED_AT = 1_800_000_000
+const ID = SwapId.of('swap-1')
+const HASH = Hashlock.ofPreimage(SECRET)
+const GIVE = 10_030
+const LOCKUP: ClientLockupOutput[] = [
+  { txid: 'a', vout: 0, value: 6_030 },
+  { txid: 'b', vout: 1, value: 4_000 },
+]
+const MAX_PASSES = 8
+
+/** What the node does with the payment once it has it. */
+type Fate = 'settles' | 'fails' | 'never starts' | 'stays in flight'
+
+let now: number
+let store: SwapStore
+let repository: SendSwapRepository
+let atLockup: ClientLockupOutput[]
+let fate: Fate
+let sent: string[]
+let spends: string[]
+
+const row = (): Promise<SendSwapRow> => store.get(ID)
+
+const node: PayingNode = {
+  payInvoice: async ({ idempotencyKey }) => {
+    if (fate === 'never starts') {
+      throw new PaymentNotStarted('insufficient balance')
+    }
+    sent.push(idempotencyKey)
+    return { id: 'pay-1', status: 'pending' }
+  },
+  getPayment: async (id): Promise<PaymentResult> => {
+    if (fate === 'settles') {
+      return { id, status: 'succeeded', preimage: SECRET }
+    }
+    return { id, status: fate === 'fails' ? 'failed' : 'pending' }
+  },
+  getSendHtlcState: async (): Promise<SendHtlcState | null> => {
+    if (sent.length === 0) {
+      return null
+    }
+    return fate === 'settles' ? { status: 'settled', preimage: SECRET } : { status: 'committed' }
+  },
+  getOwnInvoiceState: async () => null,
+}
+
+const spend = (verb: string, outputs: readonly ClientLockupOutput[]) => {
+  spends.push(`${verb} ${outputs.map(({ txid }) => txid).join('+')}`)
+  atLockup = atLockup.filter((held) => !outputs.some(({ txid }) => txid === held.txid))
+  return { txid: `${verb}-tx`, spent: [...outputs] }
+}
+const lockupSpends: ClientLockupSpends = {
+  isRefundOpen: async () => now >= QUOTED_AT + 90_000,
+  isSpendProven: async () => spends.length > 0,
+  claim: async (_contract, outputs) => spend('claim', outputs),
+  uncollected: async () => atLockup.filter(({ txid }) => LOCKUP.some((o) => o.txid === txid)).map(({ txid }) => txid),
+  finalizePendingClaim: async () => null,
+  refund: async (_contract, outputs) => spend('refund', outputs),
+}
+
+const serviceOver = (swaps: SwapRepository): SwapService => {
+  const contracts = {
+    contract: async () => {
+      const held = await row()
+      return {
+        id: held.id,
+        pkScript: held.pkScript,
+        amountSats: held.amountSats,
+        lockedSats: held.lockupValue,
+        adopted: held.lockupOutpoints === null ? null : JSON.parse(held.lockupOutpoints),
+        quotedAt: held.createdAt,
+        quotedRefundOpensAt: held.quotedRefundDeadline,
+        refundLocktime: held.refundLocktime,
+        refundWithoutReceiverDelay: held.refundWithoutReceiverDelay,
+      }
+    },
+  }
+  const arkade = {
+    available: async () => atLockup,
+    isClaimKeyCurrent: () => true,
+    canClaimExpiredBatch: () => false,
+    refundOpensAt: async () => QUOTED_AT + 90_000,
+    unilateralRefundDelay: () => 100_000,
+  }
+  const settings = {
+    maxLockupOutputs: 4,
+    maxLockupWait: 900,
+    isExpiryRequired: true,
+    cover: Cover.AllOutputs,
+    neededUntil: null,
+  }
+  const invoices = {
+    of: async () => {
+      const held = await row()
+      return {
+        invoice: held.invoice,
+        quotedRoutingFeeSats: held.quotedRoutingFeeSats,
+        idempotencyKey: held.idempotencyKey,
+        blocks: {
+          finalCltvDelta: 40,
+          maxRouteHintCltvDelta: 144,
+          minRouteHintCltvDelta: 18,
+          routeCltvBudget: 432,
+          enforcesRouteCltv: true,
+        },
+      }
+    },
+  }
+  const legs = {
+    from: new FromArkadeLeg(contracts, arkade, settings, lockupSpends),
+    to: new ToLightning(node, invoices),
+  }
+  return new SwapService([new Route(SEND_ENDS, legs, SEND_WINDOWS)], swaps)
+}
+
+/** Advances as a tick would: pass after pass while the swap moves, a second apart. */
+const advanceOver = async (swaps: SwapRepository = repository): Promise<Pass> => {
+  const service = serviceOver(swaps)
+  for (let pass = 0; pass < MAX_PASSES; pass++) {
+    const last = await service.advance(ID, t(now))
+    if (!last.hasMoved) {
+      return last
+    }
+    now += 1
+  }
+  throw new Error(`still moving after ${MAX_PASSES} passes`)
+}
+
+/** A repository whose process dies on the first save that `dies` picks, before anything is written. */
+const dyingAt = (dies: (row: SendSwapRow) => boolean): SwapRepository => {
+  let hasDied = false
+  return {
+    load: (id) => repository.load(id),
+    save: async (swap) => {
+      if (!hasDied && dies(await row())) {
+        hasDied = true
+        throw new Error('process died')
+      }
+      return repository.save(swap)
+    },
+  }
+}
+
+beforeEach(async () => {
+  now = QUOTED_AT + 10
+  atLockup = [...LOCKUP]
+  fate = 'settles'
+  sent = []
+  spends = []
+  const driver = betterSqliteDriver(':memory:')
+  store = await SwapStore.open(driver, () => QUOTED_AT)
+  repository = new SendSwapRepository(
+    driver,
+    () => t(now),
+    () => 10_000,
+    async () => ({ backend: 'node-a', wallet: null }),
+  )
+  await store.insertQuote({
+    id: ID,
+    invoice: 'lnbcrt100u1...',
+    paymentHash: HASH,
+    amountSats: GIVE,
+    invoiceExpiresAt: QUOTED_AT + 3_600,
+    quotedRefundDeadline: QUOTED_AT + 90_000,
+    refundLocktime: QUOTED_AT + 90_000,
+    senderPubkey: '22'.repeat(32),
+    receiverPubkey: '33'.repeat(32),
+    serverPubkey: '44'.repeat(32),
+    claimDelay: 512,
+    refundDelay: 1_024,
+    refundWithoutReceiverDelay: 1_536,
+    pkScript: '66'.repeat(34),
+    lockupAddress: 'tark1lockup',
+    nonInteractiveParameters: true,
+  })
+})
+
+afterEach(() => store.close())
+
+describe('a Lightning send, advanced over the table production keeps it in', () => {
+  it('adopts the lockup, pays the invoice once and claims the lockup with the preimage', async () => {
+    await advanceOver()
+    expect(await row()).toMatchObject({
+      state: 'claimed',
+      lockupValue: GIVE,
+      lockupOutpoints: JSON.stringify(LOCKUP),
+      paymentId: 'pay-1',
+      preimage: SECRET,
+      claimArkTxid: 'claim-tx',
+    })
+    expect([sent, spends]).toEqual([[`swap-${HASH}`], ['claim a+b']])
+    expect((await store.history(ID)).flatMap(({ from, to, detail }) => (detail ? [] : [`${from} -> ${to}`]))).toEqual([
+      'null -> quoted',
+      'quoted -> funded',
+      'funded -> paying',
+      'paying -> paid',
+      'paid -> claiming',
+      'claiming -> claimed',
+    ])
+  })
+
+  it('waits while the payment is in flight, and leaves the lockup alone', async () => {
+    fate = 'stays in flight'
+    const last = await advanceOver()
+    expect([last.swap.state, (await row()).state, spends]).toEqual(['filling', 'paid', []])
+  })
+
+  it('hands the lockup back when the payment fails for good', async () => {
+    fate = 'fails'
+    await advanceOver()
+    now += 120
+    await advanceOver()
+    expect(await row()).toMatchObject({
+      state: 'refused',
+      failureReason: 'lightning payment failed terminally',
+      refundArkTxid: 'refund-tx',
+      refundOutcome: 'pushed',
+    })
+    expect([sent.length, spends, atLockup]).toEqual([1, ['refund a+b'], []])
+  })
+
+  it('hands the lockup back when the node says the payment never started', async () => {
+    fate = 'never starts'
+    await advanceOver()
+    expect(await row()).toMatchObject({
+      state: 'refused',
+      failureReason: 'refused before Lightning submission',
+      refundOutcome: 'pushed',
+    })
+    expect([sent, spends]).toEqual([[], ['refund a+b']])
+  })
+
+  it('hands the lockup back when the invoice ran out before the fill', async () => {
+    await serviceOver(repository).advance(ID, t(now))
+    now = QUOTED_AT + 3_600
+    await advanceOver()
+    expect(await row()).toMatchObject({ state: 'refused', refundOutcome: 'pushed' })
+    expect([sent, spends]).toEqual([[], ['refund a+b']])
+  })
+})
+
+describe('a Lightning send whose process dies between saving what it will do and having done it', () => {
+  it('does not pay again when it died after the node took the payment and before its id was saved', async () => {
+    const dying = dyingAt((held) => held.state === 'paying' && sent.length === 1)
+    await expect(advanceOver(dying)).rejects.toThrow('process died')
+    expect(await row()).toMatchObject({ state: 'paying', paymentId: null })
+
+    await advanceOver()
+    expect([(await row()).state, sent.length, spends]).toEqual(['claimed', 1, ['claim a+b']])
+  })
+
+  it('pays once when it died before the payment left: the node says it holds nothing, a minute on', async () => {
+    fate = 'never starts'
+    const dying: SwapRepository = {
+      load: (id) => repository.load(id),
+      save: async (swap) => {
+        const saved = await repository.save(swap)
+        if (saved.to.state === 'locking') {
+          throw new Error('process died')
+        }
+        return saved
+      },
+    }
+    await expect(advanceOver(dying)).rejects.toThrow('process died')
+    expect([(await row()).state, sent]).toEqual(['paying', []])
+
+    fate = 'settles'
+    expect((await advanceOver()).swap.state).toBe('filling')
+    now += 60
+    await advanceOver()
+    expect([(await row()).state, sent.length]).toEqual(['claimed', 1])
+  })
+
+  it('claims once when it died after the claim was sent and before it was saved: the swap is left to a person', async () => {
+    const dying = dyingAt((held) => held.state === 'claiming' && spends.length === 1)
+    await expect(advanceOver(dying)).rejects.toThrow('process died')
+
+    await advanceOver()
+    expect(await row()).toMatchObject({
+      state: 'stuck',
+      failureReason: `lockup holds 0 < amount ${GIVE} while claiming; no claim txid recorded; needs review`,
+    })
+    expect(spends).toEqual(['claim a+b'])
+  })
+})
+
+describe('two passes over one Lightning send at once', () => {
+  it('pay once: the pass that saves second is told the swap is stale', async () => {
+    await serviceOver(repository).advance(ID, t(now))
+    expect([(await row()).state, sent]).toEqual(['funded', []])
+    const both = await Promise.allSettled([
+      serviceOver(repository).advance(ID, t(now)),
+      serviceOver(repository).advance(ID, t(now)),
+    ])
+    expect(both.map(({ status }) => status).sort()).toEqual(['fulfilled', 'rejected'])
+    expect(both.find(({ status }) => status === 'rejected')).toMatchObject({ reason: expect.any(StaleSwap) })
+    expect(sent.length).toBe(1)
+  })
+})
