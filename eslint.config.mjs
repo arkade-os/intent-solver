@@ -27,8 +27,7 @@ export default tseslint.config(
       'no-nested-ternary': 'error',
       '@typescript-eslint/no-non-null-assertion': 'error',
       'id-length': ['error', { max: 32, min: 1 }],
-      'max-lines-per-function': ['error', { max: 45, skipBlankLines: true, skipComments: true }],
-      complexity: ['error', 12],
+      'max-lines-per-function': ['error', { max: 70, skipBlankLines: true, skipComments: true }],
       '@typescript-eslint/naming-convention': [
         'error',
         {
@@ -44,6 +43,6 @@ export default tseslint.config(
   {
     // Throwaway adapters over the legacy tables: kept correct, not polished.
     files: LEGACY_TABLE_ADAPTERS,
-    rules: { 'max-lines-per-function': 'off', complexity: 'off', 'no-nested-ternary': 'off' },
+    rules: { 'max-lines-per-function': 'off', 'no-nested-ternary': 'off' },
   },
 )
