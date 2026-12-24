@@ -65,7 +65,7 @@ describe('swaps kept in the send_onchain_swap table', () => {
 
     now += 10
     const started = await swaps.save(locked.startFill(t(now)))
-    expect(await row()).toMatchObject({ state: 'funding_onchain', fundStartedAt: now, fundingTxid: null })
+    expect(await row()).toMatchObject({ state: 'funding_onchain', fundStartedAt: null, fundingTxid: null })
 
     const sent = await swaps.save(started.recordFact('to', 'funding', ref('fund:1')))
     expect(await row()).toMatchObject({ state: 'funding_onchain', fundingTxid: 'fund', fundingVout: 1 })
@@ -259,11 +259,11 @@ describe('a save over an onchain send someone else changed', () => {
     await expect(swaps.save(mine.startFill(t(now)))).rejects.toBeInstanceOf(StaleSwap)
   })
 
-  it('throws StaleSwap when production took the funding over', async () => {
+  it("saves over a fund lease taken since the load: the lease is the payout leg's, not the swap's", async () => {
     const mine = await funding()
-    now += 700
     expect(await store.claimFundLease(ID, 'funding_onchain')).toBe(true)
-    await expect(swaps.save(mine.recordFact('to', 'funding', ref('fund:1')))).rejects.toBeInstanceOf(StaleSwap)
+    await swaps.save(mine.recordFact('to', 'funding', ref('fund:1')))
+    expect(await row()).toMatchObject({ fundingTxid: 'fund', fundStartedAt: now })
   })
 
   it('lets only one of two passes start the funding', async () => {

@@ -6,6 +6,7 @@ import type { Swap } from '../../domain/swap/swap.js'
 import { TxOutcome, type HtlcSpend, type PayoutChain, type PayoutHtlc, type PayoutHtlcs } from '../../ports/onchain.js'
 import type { LegReader } from '../../ports/leg.js'
 import {
+  FUND_LEASE_TIME,
   MAX_UNCONFIRMED_FUNDING_TIME,
   RefundKind,
   DEPOSIT_CLAIM_TIME,
@@ -108,6 +109,11 @@ export class ToOnchainReader implements LegReader {
       if (ours) {
         return Observation.locked({ reference: fundingReference(ours) })
       }
+    }
+    // Another pass may be signing right now: nothing is weighed or sent until it saved a funding or its lease ran out.
+    const leasedAt = htlc.isFundingSigned ? null : timeOrNull(htlc.fundingStartedAt)
+    if (leasedAt !== null && now.isBefore(leasedAt.plus(FUND_LEASE_TIME))) {
+      return Observation.pending()
     }
     const again = this.observeUnfunded(htlc, now)
     return again.state === ObservedState.Pending ? Observation.pendingResendable(again) : again

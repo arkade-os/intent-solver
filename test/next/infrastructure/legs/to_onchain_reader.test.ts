@@ -131,6 +131,16 @@ describe('an HTLC on Bitcoin while its funding is being sent', () => {
     expect(asked).toEqual([])
   })
 
+  it('is not sent again while the pass that may be signing it holds its lease, even past its window', async () => {
+    const LEASE = 10 * MINUTE
+    const leased = { ...HTLC, fundingStartedAt: NOW - LEASE + 1 }
+    const late = await see(funding, { ...leased, refundLocktime: NOW + HOUR }, { outputs: [] })
+    expect(late).toEqual({ state: 'pending', canResend: false, wasNotSent: false })
+    const stale = { ...leased, fundingStartedAt: NOW - LEASE }
+    expect(await see(funding, stale, { outputs: [] })).toMatchObject({ canResend: true })
+    expect(await see(funding, { ...leased, isFundingSigned: true })).toMatchObject({ canResend: true })
+  })
+
   it('is unusable, not sent again, once a claim would no longer fit', async () => {
     const late = await see(funding, { ...HTLC, isFundingSigned: true }, {}, REFUND_NOT_BEFORE - HOUR)
     expect(late).toMatchObject({ state: 'unusable', reason: 'claim_window_too_short' })

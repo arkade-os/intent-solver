@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { StaleSwap } from '@arkade-os/solver-next/domain/shared/error.js'
 import { Observation } from '@arkade-os/solver-next/domain/swap/leg.js'
 import { ToOnchain } from '@arkade-os/solver-next/infrastructure/legs/to_onchain.js'
 import {
@@ -39,6 +40,8 @@ interface World {
   estimate?: number
   fundingOnRecord?: SignedFunding
   isAnotherFundingSaved?: boolean
+  isLeaseHeld?: boolean
+  isSigningDown?: boolean
   refundOnRecord?: RefundSent
   refundOnChain?: TxOutcome
   seenByWallet?: readonly string[]
@@ -57,13 +60,24 @@ const legIn = (world: World = {}) => {
   }
   const wallet: PayoutWallet = {
     feeRate: async () => world.estimate ?? 2,
-    signFunding: async (_htlc, feeRate) => (log.push(`sign funding at ${feeRate}`), SIGNED),
+    signFunding: async (_htlc, feeRate) => {
+      if (world.isSigningDown) {
+        throw new Error('wallet down')
+      }
+      log.push(`sign funding at ${feeRate}`)
+      return SIGNED
+    },
     refundVsize: async () => 100,
     signRefund: async (_htlc, feeSats) => (log.push(`sign refund paying ${feeSats}`), { tx: 'hex', txid: 'refund' }),
     outcome: async (txid) => ((world.seenByWallet ?? []).includes(txid) ? TxOutcome.Mempool : TxOutcome.Unknown),
     broadcast: async (tx) => void log.push(`send ${tx}`),
   }
   const sends: PayoutSends = {
+    takeFundLease: async (_id, at, staleBefore) => {
+      log.push(`lease at ${at.toUnixSeconds() - NOW}, stale before ${staleBefore.toUnixSeconds() - NOW}`)
+      return !world.isLeaseHeld
+    },
+    releaseFundLease: async () => void log.push('release lease'),
     signedFunding: async () => world.fundingOnRecord ?? null,
     saveSignedFunding: async (_id, { txid }) => (log.push(`save ${txid}`), !world.isAnotherFundingSaved),
     latestRefund: async () => world.refundOnRecord ?? null,
@@ -79,26 +93,38 @@ const refunding = filling.record('to', Observation.locked({ reference: ref('fund
 describe('funding an HTLC on Bitcoin', () => {
   it('signs at a whole fee rate, saves the transaction, and only then sends it', async () => {
     const { leg, log } = legIn({ estimate: 2.6 })
-    expect(await leg.fill(filling)).toBe('fund:1')
-    expect(log).toEqual(['sign funding at 3', 'save fund', 'send fund-hex'])
+    expect(await leg.fill(filling, t(NOW))).toBe('fund:1')
+    expect(log).toEqual(['lease at 0, stale before -600', 'sign funding at 3', 'save fund', 'send fund-hex'])
+  })
+
+  it('signs nothing while another pass holds the lease', async () => {
+    const { leg, log } = legIn({ isLeaseHeld: true })
+    await expect(leg.fill(filling, t(NOW))).rejects.toBeInstanceOf(StaleSwap)
+    expect(log).toEqual(['lease at 0, stale before -600'])
+  })
+
+  it('gives the lease back when signing fails', async () => {
+    const { leg, log } = legIn({ isSigningDown: true })
+    await expect(leg.fill(filling, t(NOW))).rejects.toThrow('wallet down')
+    expect(log).toEqual(['lease at 0, stale before -600', 'release lease'])
   })
 
   it('sends again the funding on record and signs no other', async () => {
     const { leg, log } = legIn({ fundingOnRecord: SIGNED })
-    expect(await leg.fill(filling)).toBe('fund:1')
+    expect(await leg.fill(filling, t(NOW))).toBe('fund:1')
     expect(log).toEqual(['send fund-hex'])
   })
 
   it('sends nothing the wallet already has', async () => {
     const { leg, log } = legIn({ fundingOnRecord: SIGNED, seenByWallet: ['fund'] })
-    expect(await leg.fill(filling)).toBe('fund:1')
+    expect(await leg.fill(filling, t(NOW))).toBe('fund:1')
     expect(log).toEqual([])
   })
 
   it('does not send a funding signed after another was saved', async () => {
     const { leg, log } = legIn({ isAnotherFundingSaved: true })
-    await expect(leg.fill(filling)).rejects.toThrow('another funding was signed first')
-    expect(log).toEqual(['sign funding at 2', 'save fund'])
+    await expect(leg.fill(filling, t(NOW))).rejects.toThrow('another funding was signed first')
+    expect(log).toEqual(['lease at 0, stale before -600', 'sign funding at 2', 'save fund'])
   })
 
   it('is seen as funded once the wallet has the transaction on record, whoever sent it', async () => {

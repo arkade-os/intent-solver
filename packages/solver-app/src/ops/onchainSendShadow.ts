@@ -13,7 +13,7 @@ import {
   type OnchainSendReads,
 } from '@arkade-os/solver-core/core/onchainSendPlan.js'
 import { rawDelaySeconds } from '@arkade-os/solver-core/core/timelocks.js'
-import type { OnchainSendSwapRow } from '@arkade-os/solver-corridors/db/onchainSwaps.js'
+import { FUND_LEASE_TTL_SECONDS, type OnchainSendSwapRow } from '@arkade-os/solver-corridors/db/onchainSwaps.js'
 import { providerKeyCurrent } from '@arkade-os/solver-corridors/legs/arkadeLockup.js'
 import type { OnchainSendReadsSeen } from '@arkade-os/solver-corridors/send/onchainReadsSeen.js'
 import { Route } from '@arkade-os/solver-next/application/route.js'
@@ -133,6 +133,8 @@ export const OnPurpose = {
   BatchExpiresTooSoon: 'the batch of the lockup expires too soon: weighed at funding too, not only at adoption',
   RefundsTooClose: 'the client refund opens under 4h after ours: the order of the timelocks is checked at funding too',
   ResendParked: 'a funding sent again after the gates closed is parked: the orchestrator does that after the planner',
+  FundingLeased:
+    'a funding another pass may be signing waits out its lease: the orchestrator yields there after the planner',
   RefundRecordedAtOnce: 'a confirmed refund that anyone may send is recorded at once, not a pass later',
   RefundWaitsAsLater:
     'an unconfirmed refund that anyone may send, before ours is due: waits as today does one pass later',
@@ -243,6 +245,11 @@ export const createOnchainSendShadow = (deps: OnchainSendShadowDeps) => {
         const tooClose = row.htlcLocktime + (row.htlcRefundDelay ?? 0) + ONCHAIN_SEND_WINDOWS.refundMargin.toSeconds()
         if (endsTooSoon && row.refundLocktime < tooClose) return OnPurpose.RefundsTooClose
       }
+    }
+    if (state === OnchainSendRowState.FundingOnchain && old.do === OnchainSendWay.SubmitFunding) {
+      const leasedAt = row.fundingTx === null ? row.fundStartedAt : null
+      const isLeased = leasedAt !== null && now < leasedAt + FUND_LEASE_TTL_SECONDS
+      if (isLeased && ours.kind === OnchainSendStepKind.Wait) return OnPurpose.FundingLeased
     }
     if (state === OnchainSendRowState.FundingOnchain && FILLS.includes(old.do) && failed && why !== null) {
       const shortfall = seen.available ? lockupShortfall(row, plainSats(seen.available)) : null

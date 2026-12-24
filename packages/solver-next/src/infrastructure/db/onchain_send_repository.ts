@@ -25,7 +25,6 @@ interface Written {
   readonly onchain_lockup_vout: number | null
   readonly onchain_lockup_value: number | null
   readonly lockup_outpoints: string | null
-  readonly fund_started_at: number | null
   readonly funding_txid: string | null
   readonly funding_vout: number | null
   readonly funding_confirmed_at: number | null
@@ -39,7 +38,8 @@ interface Written {
 
 /**
  * The columns a swap's version is made of. Left out: `updated_at` and the refund's txid, which the payout leg
- * saves on its own before it sends, between a load and the save that follows.
+ * saves on its own before it sends, between a load and the save that follows. The fund lease and the signed
+ * funding are the leg's alone, and are not written here at all.
  */
 const VERSIONED = [
   'state',
@@ -47,7 +47,6 @@ const VERSIONED = [
   'onchain_lockup_vout',
   'onchain_lockup_value',
   'lockup_outpoints',
-  'fund_started_at',
   'funding_txid',
   'funding_vout',
   'funding_confirmed_at',
@@ -215,14 +214,12 @@ const refundOutcomeOf = (swap: Swap, held: Written): string | null => {
  */
 const written = (swap: Swap, held: Stored, at: number): Written => {
   const state = stateOf(swap)
-  const isFundingStarted = held.state === OnchainSendRowState.Funded && state === OnchainSendRowState.FundingOnchain
   // While it is out the payout leg keeps the refund's txid; the one that confirmed is written here.
   const refunded = swap.to.state === LegState.Refunded ? swap.to.fact(FactKind.Refund) : null
   const next: Written = {
     ...held,
     state,
     ...adoptionOf(swap, held),
-    fund_started_at: isFundingStarted ? swap.to.since.toUnixSeconds() : held.fund_started_at,
     ...fundingOf(swap),
     funding_confirmed_at: confirmedAt(swap, held),
     preimage: swap.preimage ?? held.preimage,

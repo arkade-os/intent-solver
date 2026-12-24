@@ -5,7 +5,8 @@ import {
   fundingFeeRate,
   isBumpDue,
 } from '../../domain/contract/onchain_refund.js'
-import { RuleViolated } from '../../domain/shared/error.js'
+import { FUND_LEASE_TIME } from '../../domain/contract/onchain_htlc.js'
+import { RuleViolated, StaleSwap } from '../../domain/shared/error.js'
 import { Timestamp } from '../../domain/shared/time.js'
 import { LegState, Observation, ObservedState, Reference } from '../../domain/swap/leg.js'
 import type { Swap } from '../../domain/swap/swap.js'
@@ -84,17 +85,27 @@ export class ToOnchain implements ToLeg {
   }
 
   /** Only the funding on record is ever sent, so sending again cannot pay the HTLC twice. */
-  async fill(swap: Swap): Promise<Reference> {
+  async fill(swap: Swap, now: Timestamp): Promise<Reference> {
     const htlc = await this.htlcs.htlc(swap.id)
-    const funding = (await this.sends.signedFunding(swap.id)) ?? (await this.signFunding(htlc))
+    const funding = (await this.sends.signedFunding(swap.id)) ?? (await this.signFunding(htlc, now))
     if ((await this.wallet.outcome(funding.txid)) === TxOutcome.Unknown) {
       await this.wallet.broadcast(funding.tx)
     }
     return fundingReference(funding)
   }
 
-  private async signFunding(htlc: PayoutHtlc): Promise<SignedFunding> {
-    const signed = await this.wallet.signFunding(htlc, fundingFeeRate(await this.wallet.feeRate()))
+  // Saving the signed funding lets one of two be sent. The lease lets one of two passes sign at all.
+  private async signFunding(htlc: PayoutHtlc, now: Timestamp): Promise<SignedFunding> {
+    if (!(await this.sends.takeFundLease(htlc.id, now, now.minus(FUND_LEASE_TIME)))) {
+      throw new StaleSwap(`swap ${htlc.id}: another pass is signing its funding`)
+    }
+    let signed: SignedFunding
+    try {
+      signed = await this.wallet.signFunding(htlc, fundingFeeRate(await this.wallet.feeRate()))
+    } catch (error) {
+      await this.sends.releaseFundLease(htlc.id)
+      throw error
+    }
     if (!(await this.sends.saveSignedFunding(htlc.id, signed))) {
       throw new RuleViolated(`swap ${htlc.id}: another funding was signed first, so this one is not sent`)
     }

@@ -131,6 +131,8 @@ const wallet: PayoutWallet = {
 }
 
 const sends: PayoutSends = {
+  takeFundLease: () => store.claimFundLease(ID, 'funding_onchain'),
+  releaseFundLease: () => store.releaseFundLease(ID),
   signedFunding: async () => {
     const [txid = '', vout] = (await row()).fundingTx?.split('|') ?? []
     return vout === undefined ? null : { tx: `${txid}|${vout}`, txid, vout: Number(vout) }
@@ -464,6 +466,58 @@ describe('two passes over one onchain send at once', () => {
     ])
     expect(both.map(({ status }) => status).sort()).toEqual(['fulfilled', 'rejected'])
     expect(both.find(({ status }) => status === 'rejected')).toMatchObject({ reason: expect.any(StaleSwap) })
+    expect(calls).toEqual(['sign funding', 'send fund-1'])
+  })
+
+  it('sign once when both find the funding started and unsigned', async () => {
+    await serviceOver(dyingAt((held) => held.state === 'funding_onchain')).advance(ID, t(now))
+    await driver.exec(`UPDATE send_onchain_swap SET state = 'funding_onchain'`)
+    const both = await Promise.allSettled([
+      serviceOver(repository).advance(ID, t(now)),
+      serviceOver(repository).advance(ID, t(now)),
+    ])
+    expect(both.map(({ status }) => status).sort()).toEqual(['fulfilled', 'rejected'])
+    expect(both.find(({ status }) => status === 'rejected')).toMatchObject({ reason: expect.any(StaleSwap) })
+    expect([calls, (await row()).fundStartedAt]).toEqual([['sign funding', 'send fund-1'], now])
+  })
+})
+
+describe('the right to sign the funding of an onchain send', () => {
+  const LEASE = 10 * 60
+  const leasedBy = async (startedAt: number): Promise<void> => {
+    await serviceOver(repository).advance(ID, t(now))
+    await driver.exec(`UPDATE send_onchain_swap SET state = 'funding_onchain', fund_started_at = ${startedAt}`)
+  }
+
+  it('is left with the pass that holds it for ten minutes, then taken over, and one funding is signed', async () => {
+    const startedAt = now
+    await leasedBy(startedAt)
+    now = startedAt + LEASE - 1
+    await advanceOver()
+    expect([(await row()).state, calls, steps]).toEqual(['funding_onchain', [], ['wait']])
+
+    now = startedAt + LEASE
+    await advanceOver()
+    await funded()
+    expect([calls, (await row()).fundStartedAt]).toEqual([['sign funding', 'send fund-1'], startedAt + LEASE])
+  })
+
+  it('is given back when signing fails, so the next pass signs at once', async () => {
+    isFeeKnown = false
+    await expect(advanceOver()).rejects.toThrow('fee estimate unavailable')
+    expect(await row()).toMatchObject({ state: 'funding_onchain', fundStartedAt: null })
+    isFeeKnown = true
+    await advanceOver()
+    await funded()
+    expect(calls).toEqual(['sign funding', 'send fund-1'])
+  })
+
+  it('does not hold back a funding already signed: that one is sent again as it is', async () => {
+    diesAt = 'send fund'
+    await expect(advanceOver()).rejects.toThrow('process died')
+    expect((await row()).fundStartedAt).toBe(now)
+    await advanceOver()
+    await funded()
     expect(calls).toEqual(['sign funding', 'send fund-1'])
   })
 })

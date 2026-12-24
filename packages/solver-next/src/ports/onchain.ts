@@ -1,4 +1,5 @@
 import type { ValueOf } from '../domain/shared/brand.js'
+import type { Timestamp } from '../domain/shared/time.js'
 import type { Outpoint } from './arkade.js'
 
 export const TxOutcome = {
@@ -22,6 +23,7 @@ export interface PayoutHtlc {
   readonly funding: { readonly txid: string; readonly vout: number | null } | null
   /** A signed funding is on record: it is sent again as it is, never signed anew. */
   readonly isFundingSigned: boolean
+  /** When a pass last took the right to sign the funding. Null when none holds it. */
   readonly fundingStartedAt: number | null
   /** When the funding was first seen confirmed. Kept only where `refundCsvDelay` counts from it. */
   readonly fundingConfirmedAt: number | null
@@ -78,6 +80,10 @@ export interface RefundSent {
 
 /** What is on record about sending the funding and our refund. Each is saved before it is sent. */
 export interface PayoutSends {
+  /** The right to sign a funding, in one write. False while another pass has held it since after `staleBefore`. */
+  takeFundLease(swapId: string, at: Timestamp, staleBefore: Timestamp): Promise<boolean>
+  /** Given back when nothing was signed, so the next pass need not wait. */
+  releaseFundLease(swapId: string): Promise<void>
   signedFunding(swapId: string): Promise<SignedFunding | null>
   /** False when another funding is already on record: this one must not be sent. */
   saveSignedFunding(swapId: string, funding: SignedFunding): Promise<boolean>

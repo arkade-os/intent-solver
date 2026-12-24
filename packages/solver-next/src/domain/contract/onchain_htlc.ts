@@ -14,6 +14,8 @@ export const MIN_FUNDING_WINDOW = Duration.minutes(90)
 // Twice the client SDK's ordering margin; the client checks the same.
 export const DEPOSIT_REFUND_MARGIN = Duration.hours(4)
 export const MAX_UNCONFIRMED_FUNDING_TIME = Duration.minutes(20)
+/** How long one pass keeps the right to sign the funding. Past it the pass is taken for dead and another signs. */
+export const FUND_LEASE_TIME = Duration.minutes(10)
 /** What a funding that confirms late must still leave for our refund to confirm in. */
 export const MIN_REFUND_CONFIRM_TIME = blocksToDuration(3)
 

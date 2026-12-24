@@ -252,6 +252,10 @@ const intended = async (s: Situation, old: Old, ours: OnchainSendStep): Promise<
     }
   }
   if (s.state === 'funding_onchain' && isFill(old)) {
+    const isLeased = s.fundingTx === null && s.fundStartedAt !== null && NOW < s.fundStartedAt + 10 * MINUTE
+    if (ours.kind === 'wait' && old.do === 'submit_funding' && isLeased) {
+      return 'a funding another pass may be signing waits out its lease: the orchestrator yields there after the planner'
+    }
     if (ours.kind === 'wait' && !s.approved) {
       return 'a held swap is not sent again either'
     }
@@ -546,8 +550,9 @@ describe('the onchain send decision', () => {
     expect(onPurpose).toMatchInlineSnapshot(`
       {
         "a confirmed refund that anyone may send is recorded at once, not a pass later": 59,
-        "a funding sent again after the gates closed is parked: the orchestrator does that after the planner": 396,
-        "a held swap is not sent again either": 31,
+        "a funding another pass may be signing waits out its lease: the orchestrator yields there after the planner": 72,
+        "a funding sent again after the gates closed is parked: the orchestrator does that after the planner": 361,
+        "a held swap is not sent again either": 29,
         "a late claim found while refunding is warned too": 41,
         "a refund not open yet is not sent: it is not final": 122,
         "an unconfirmed refund that anyone may send, before ours is due: waits as today does one pass later": 101,
@@ -555,10 +560,10 @@ describe('the onchain send decision', () => {
         "claiming without a preimage fails, as the orchestrator fails it": 105,
         "short lockup on a held swap: refused without waiting for the approval": 16,
         "short lockup with the refund window closed: named by the lockup": 17,
-        "the batch of the lockup expires too soon: weighed at funding too, not only at adoption": 69,
-        "the client could refund alone before the quoted refund: refused as a Lightning send is": 159,
-        "the client refund opens under 4h after ours: the order of the timelocks is checked at funding too": 125,
-        "the lockup is no longer the outputs adopted: nothing is funded against it": 56,
+        "the batch of the lockup expires too soon: weighed at funding too, not only at adoption": 67,
+        "the client could refund alone before the quoted refund: refused as a Lightning send is": 156,
+        "the client refund opens under 4h after ours: the order of the timelocks is checked at funding too": 124,
+        "the lockup is no longer the outputs adopted: nothing is funded against it": 54,
       }
     `)
   }, 120_000)

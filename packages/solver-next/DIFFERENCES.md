@@ -55,12 +55,13 @@ because the planner decides them without a read the model needs.
 
 The model says in one place what today takes two.
 
-| Difference                                                                                          | Leans | Status |
-| --------------------------------------------------------------------------------------------------- | ----- | ------ |
-| a funding sent again after the gates closed is parked: the orchestrator does that after the planner | same  | open   |
-| claiming without a preimage fails, as the orchestrator fails it                                     | same  | open   |
-| a confirmed refund that anyone may send is recorded at once, not a pass later                       | same  | open   |
-| an unconfirmed refund that anyone may send, before ours is due: waits as today does one pass later  | same  | open   |
+| Difference                                                                                                 | Leans | Status |
+| ---------------------------------------------------------------------------------------------------------- | ----- | ------ |
+| a funding sent again after the gates closed is parked: the orchestrator does that after the planner        | same  | open   |
+| a funding another pass may be signing waits out its lease: the orchestrator yields there after the planner | same  | open   |
+| claiming without a preimage fails, as the orchestrator fails it                                            | same  | open   |
+| a confirmed refund that anyone may send is recorded at once, not a pass later                              | same  | open   |
+| an unconfirmed refund that anyone may send, before ours is due: waits as today does one pass later         | same  | open   |
 
 ### A rule checked at the quote is checked again before funding
 
