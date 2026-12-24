@@ -70,13 +70,25 @@ export class FromArkade implements FromLeg {
       throw new RuleViolated(`swap ${swap.id}: no preimage to claim the lockup with`)
     }
     const contract = await this.contracts.contract(swap.id)
-    const outputs = claimableOf(contract, await this.arkade.available(contract))
+    const all = await this.arkade.available(contract)
+    const outputs = claimableOf(contract, all)
     const heldSats = total(outputs)
     if (heldSats < contract.amountSats) {
       return this.settleShort(contract, preimage, heldSats)
     }
     const { txid, spent } = await this.spends.claim(contract, outputs, preimage)
+    await this.returnUnadopted(contract, all)
     return this.transferOf(contract, Reference.of(txid), outputs, spent)
+  }
+
+  // A payment that reached the address after adoption is the client's: it goes back with the claim, not at the
+  // refund deadline. A refund that fails must not undo a claim that is out, so the deadline is left to return it.
+  private async returnUnadopted(contract: ClientLockupContract, all: readonly ClientLockupOutput[]): Promise<void> {
+    const adoptedKeys = new Set((contract.adopted ?? all).map(key))
+    const later = all.filter((output) => !adoptedKeys.has(key(output)))
+    if (later.length > 0) {
+      await this.spends.refund(contract, later).catch(() => undefined)
+    }
   }
 
   // Our own claim may be the reason the lockup reads short: the server took it and its answer was lost.

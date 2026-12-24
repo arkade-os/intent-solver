@@ -47,6 +47,7 @@ interface World {
   isRefundOpen?: boolean
   isSpendProven?: boolean
   canRefundNow?: boolean
+  isRefundFailing?: boolean
   pendingClaim?: string | null
   left?: string[] | Error
   /** The outputs a spend leaves out, as a wallet does with one about to expire. */
@@ -72,7 +73,12 @@ const legOn = (world: World) => {
       return world.left ?? [A, B].filter((o) => !spentNow.some((s) => s.txid === o.txid)).map((o) => `${o.txid}:0`)
     },
     finalizePendingClaim: async () => world.pendingClaim ?? null,
-    refund: async (_contract, outputs) => spend('refund', outputs),
+    refund: async (_contract, outputs) => {
+      if (world.isRefundFailing) {
+        throw new Error('server refused the refund')
+      }
+      return spend('refund', outputs)
+    },
   }
   const arkade = {
     available: async () => world.at,
@@ -137,9 +143,20 @@ describe('a client lockup once the payment is out: what it shows', () => {
 })
 
 describe('claiming a client lockup', () => {
-  it('spends what was adopted and nothing paid to the address later', async () => {
+  it('spends what was adopted, and sends a payment that came later back to the client', async () => {
     const { leg, calls } = legOn({ at: [A, B, out('later', 500)] })
     expect(await leg.settle(paid())).toEqual({ reference: 'claim-tx', isFinal: true })
+    expect(calls).toEqual(['claim a+b', 'refund later'])
+  })
+
+  it('keeps the claim when sending the later payment back fails', async () => {
+    const { leg } = legOn({ at: [A, B, out('later', 500)], isRefundFailing: true })
+    expect(await leg.settle(paid())).toEqual({ reference: 'claim-tx', isFinal: true })
+  })
+
+  it('sends nothing back where the row names no adopted outputs: nothing tells a later payment apart', async () => {
+    const { leg, calls } = legOn({ at: [A, B], contract: { ...CONTRACT, adopted: null } })
+    await leg.settle(paid())
     expect(calls).toEqual(['claim a+b'])
   })
 
