@@ -1,9 +1,9 @@
 import type { ValueOf } from '../../domain/shared/brand.js'
-import { RuleViolated } from '../../domain/shared/error.js'
+import { FillBlocked, RuleViolated } from '../../domain/shared/error.js'
 import type { Timestamp } from '../../domain/shared/time.js'
 import { Preimage } from '../../domain/swap/hashlock.js'
-import { FactKind, LegState, Reference, ObservedState, Observation } from '../../domain/swap/leg.js'
-import { MIN_INVOICE_LIFE, blocksToDuration } from '../../domain/contract/timing.js'
+import { FactKind, LegState, Reference, ObservedState, Observation, type FillTerms } from '../../domain/swap/leg.js'
+import { MAX_ORPHANED_REGISTRATION, MIN_INVOICE_LIFE, blocksToDuration } from '../../domain/contract/timing.js'
 import { LightningPayment, feeLimitSats, isWithinLookupGrace } from '../../domain/contract/lightning_payment.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import {
@@ -11,6 +11,7 @@ import {
   PaymentResultStatus,
   SendHtlcStatus,
   PaymentEvidence,
+  PaymentHashRegistered,
   PaymentNotStarted,
   type PayingNode,
   type PaymentResult,
@@ -52,6 +53,11 @@ export const PaymentUnusable = { NoIdempotencyKey: 'paying state with no idempot
 
 // The key production already sends, so a payment started by today's code is not paid again.
 export const idempotencyKeyOf = (swap: Swap): string => `swap-${swap.hashlock}`
+
+// The words of the send orchestrator: an operator finds such a row by them.
+const orphanedRegistration = (error: Error): string =>
+  `orphaned registration: ${error.message}, yet it reports no commitment for this hash — ` +
+  'unpayable and unclearable by retrying. Read the wallet transfers before refunding or claiming.'
 
 const parsePreimage = (revealed: string): Preimage | null => {
   try {
@@ -95,12 +101,16 @@ export class ToLightning implements ToLeg {
     if (isExpiringSoon) {
       return Observation.unusable('refused to pay: invoice_expires_too_soon')
     }
+    return Observation.pending(await this.fillTerms(swap, now))
+  }
+
+  private async fillTerms(swap: Swap, now: Timestamp): Promise<FillTerms> {
     const { blocks } = await this.invoices.of(swap)
     const payment = LightningPayment.of(blocks)
-    return Observation.pending({
+    return {
       refundOpensAt: now.plus(blocksToDuration(payment.minCltvDelta() + 1)),
       unilateralRefundAfter: blocks.enforcesRouteCltv ? null : blocksToDuration(payment.maxCltvDelta()),
-    })
+    }
   }
 
   private async observeSent(swap: Swap, now: Timestamp): Promise<Observation> {
@@ -152,8 +162,9 @@ export class ToLightning implements ToLeg {
     if (idempotencyKey === null) {
       return Observation.unusable(PaymentUnusable.NoIdempotencyKey)
     }
+    // Sent again from where it stands, as today: an invoice about to lapse is the node's to turn down.
     if (!canOnlyResend) {
-      return Observation.pendingNotSent()
+      return Observation.pendingNotSent(await this.fillTerms(swap, now))
     }
     const again = await this.observeUnsent(swap, now)
     return again.state === ObservedState.Pending ? Observation.pendingResendable(again) : again
@@ -256,8 +267,15 @@ export class ToLightning implements ToLeg {
       if (error instanceof PaymentNotStarted) {
         return null
       }
-      throw error
+      throw this.isOrphanedRegistration(swap, now, error) ? new FillBlocked(orphanedRegistration(error)) : error
     }
+  }
+
+  // The node refuses the hash yet holds nothing for it. Counted from the start of the fill, which is on record,
+  // so a restart does not start the count again. A node that cannot be asked by hash has contradicted nothing.
+  private isOrphanedRegistration(swap: Swap, now: Timestamp, error: unknown): error is PaymentHashRegistered {
+    const isBlocked = error instanceof PaymentHashRegistered && this.node.getSendHtlcState !== undefined
+    return isBlocked && now.since(swap.to.since).isAtLeast(MAX_ORPHANED_REGISTRATION)
   }
 
   /** A failed Lightning payment returns to us without a refund transaction. */

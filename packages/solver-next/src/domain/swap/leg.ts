@@ -103,7 +103,7 @@ interface Pending extends Held<typeof ObservedState.Pending> {
   readonly unilateralRefundAfter?: Duration
   /** The rail is certain a fill we started never left. */
   readonly wasNotSent: boolean
-  /** The rail cannot say whether a fill we started left, and sending it again is safe. */
+  /** Sending the fill we started again is safe: the rail cannot say whether it left, or is certain it did not. */
   readonly canResend: boolean
 }
 
@@ -164,7 +164,13 @@ export const Observation = {
     wasNotSent: false,
     canResend: false,
   }),
-  pendingNotSent: (): Seen<'Pending'> => ({ state: ObservedState.Pending, wasNotSent: true, canResend: false }),
+  /** With terms the fill stays started and is sent again under them. Without, it is taken back. */
+  pendingNotSent: (fill?: FillTerms): Seen<'Pending'> => ({
+    state: ObservedState.Pending,
+    ...termsOf(fill),
+    wasNotSent: true,
+    canResend: fill !== undefined,
+  }),
   pendingResendable: (pending: Seen<'Pending'>): Seen<'Pending'> => ({ ...pending, canResend: true }),
   locked: (held: HeldDetails = {}): Seen<'Locked'> => ({ state: ObservedState.Locked, ...held }),
   refundable: (held: HeldDetails = {}): Seen<'Refundable'> => ({ state: ObservedState.Refundable, ...held }),

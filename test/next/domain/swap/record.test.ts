@@ -141,6 +141,8 @@ describe('recording what a rail shows', () => {
     const filling = paying.record('from', locked(), t(1_100)).startFill(t(1_200))
     const back = filling.record('to', Observation.pendingNotSent(), t(1_300))
     expect(states(back)).toBe('locked/pending/funded')
+    const terms = { refundOpensAt: t(3_000), unilateralRefundAfter: null }
+    expect(states(filling.record('to', Observation.pendingNotSent(terms), t(1_300)))).toBe('locked/locking/filling')
     expect(states(filling.record('to', Observation.pending(), t(1_300)))).toBe('locked/locking/filling')
   })
 

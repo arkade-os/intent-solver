@@ -3,7 +3,7 @@ import { Route } from '@arkade-os/solver-next/application/route.js'
 import { RouteRegistry } from '@arkade-os/solver-next/application/route_registry.js'
 import { ONCHAIN_SEND_ENDS, SEND_ENDS } from '@arkade-os/solver-next/application/routes.js'
 import { SwapService } from '@arkade-os/solver-next/application/swap_service.js'
-import { StaleSwap, SwapNotFound, UnknownRoute } from '@arkade-os/solver-next/domain/shared/error.js'
+import { FillBlocked, StaleSwap, SwapNotFound, UnknownRoute } from '@arkade-os/solver-next/domain/shared/error.js'
 import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
 import { Duration } from '@arkade-os/solver-next/domain/shared/time.js'
 import { Observation } from '@arkade-os/solver-next/domain/swap/leg.js'
@@ -21,7 +21,8 @@ const WINDOWS: FillWindows = {
 }
 const ID = SwapId.of('swap-1')
 const DEPOSIT = Observation.locked({ units: 10_000n, refundOpensAt: t(4_000) })
-const PAYOUT = Observation.pending({ refundOpensAt: t(3_000), unilateralRefundAfter: null })
+const TERMS = { refundOpensAt: t(3_000), unilateralRefundAfter: null }
+const PAYOUT = Observation.pending(TERMS)
 const UNKNOWN = Observation.unknown()
 
 const send = (): Swap =>
@@ -159,6 +160,51 @@ describe('a fill the rail did not take', () => {
     const pass = await service.advance(ID, t(1_301))
     expect(states().slice(1)).toEqual(['funded locked/pending', 'filling locked/locking', 'filling locked/locking'])
     expect([calls.length, pass.swap.to.fact('funding')]).toEqual([2, 'pay-1'])
+  })
+})
+
+describe('a fill that never left and is sent again as it stands', () => {
+  const neverLeft = Observation.pendingNotSent(TERMS)
+
+  it('keeps the moment it started, and is not started a second time', async () => {
+    const { service, states, calls } = world(filling(), { from: DEPOSIT, to: neverLeft })
+    const pass = await service.advance(ID, t(1_300))
+    expect([calls, states()]).toEqual([['fill after 0 saves'], ['filling locked/locking']])
+    expect([pass.swap.to.since, pass.swap.to.fact('funding')]).toEqual([t(1_150), 'pay-1'])
+  })
+
+  it('is refused and the deposit handed back when the rail says this send did not start either', async () => {
+    const { service, states } = world(filling(), { from: DEPOSIT, to: neverLeft, fill: async () => null })
+    const pass = await service.advance(ID, t(1_300))
+    expect(states()).toEqual(['refused locked/pending', 'refused refunded/pending'])
+    expect(pass.swap.outcomeReason).toBe('fill_not_sent')
+  })
+
+  it('is refused where it could not be sent now, and nothing is sent', async () => {
+    const late = Observation.locked({ units: 10_000n, refundOpensAt: t(3_050) })
+    const { service, calls } = world(filling(), { from: late, to: neverLeft })
+    const pass = await service.advance(ID, t(1_300))
+    expect([pass.step, pass.swap.state]).toEqual([{ kind: 'refuse', reason: 'refund_opens_too_late' }, 'refused'])
+    expect(calls.filter((call) => call.startsWith('fill'))).toEqual([])
+  })
+
+  it('is neither sent nor ended while its deposit backs another swap', async () => {
+    const gates = { isApproved: async () => true, takeDeposit: async () => false }
+    const { service, swaps, calls } = world(filling(), { from: DEPOSIT, to: neverLeft, gates })
+    await expect(service.advance(ID, t(1_300))).rejects.toThrow('the deposit backs another swap')
+    expect([calls, swaps.saved]).toEqual([[], []])
+  })
+
+  it('halts, and hands nothing back, once the rail will never take it', async () => {
+    const blocked = async () => Promise.reject(new FillBlocked('orphaned registration: left to a person'))
+    const { service, states, calls } = world(filling(), { from: DEPOSIT, to: neverLeft, fill: blocked })
+    const pass = await service.advance(ID, t(2_500))
+    await service.advance(ID, t(2_600))
+    expect([pass.swap.outcomeReason, states(), calls]).toEqual([
+      'orphaned registration: left to a person',
+      ['stuck locked/locking'],
+      ['fill after 0 saves'],
+    ])
   })
 })
 

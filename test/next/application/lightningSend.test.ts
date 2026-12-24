@@ -13,6 +13,7 @@ import { FromArkade } from '@arkade-os/solver-next/infrastructure/legs/from_arka
 import { ToLightning } from '@arkade-os/solver-next/infrastructure/legs/to_lightning.js'
 import type { ClientLockupOutput, ClientLockupSpends } from '@arkade-os/solver-next/ports/arkade.js'
 import {
+  PaymentHashRegistered,
   PaymentNotStarted,
   type PayingNode,
   type PaymentResult,
@@ -32,7 +33,7 @@ const LOCKUP: ClientLockupOutput[] = [
 const MAX_PASSES = 8
 
 /** What the node does with the payment once it has it. */
-type Fate = 'settles' | 'fails' | 'never starts' | 'stays in flight'
+type Fate = 'settles' | 'fails' | 'never starts' | 'registered' | 'stays in flight'
 
 let now: number
 let store: SwapStore
@@ -48,6 +49,9 @@ const node: PayingNode = {
   payInvoice: async ({ idempotencyKey }) => {
     if (fate === 'never starts') {
       throw new PaymentNotStarted('insufficient balance')
+    }
+    if (fate === 'registered') {
+      throw new PaymentHashRegistered('hash already registered')
     }
     sent.push(idempotencyKey)
     return { id: 'pay-1', status: 'pending' }
@@ -291,6 +295,8 @@ describe('a Lightning send whose process dies between saving what it will do and
     expect((await advanceOver()).swap.state).toBe('filling')
     now += 60
     await advanceOver()
+    expect(await row()).toMatchObject({ state: 'paid', payAttemptedAt: now })
+    await advanceOver()
     expect([(await row()).state, sent.length]).toEqual(['claimed', 1])
   })
 
@@ -304,6 +310,29 @@ describe('a Lightning send whose process dies between saving what it will do and
       failureReason: `lockup holds 0 < amount ${GIVE} while claiming; no claim txid recorded; needs review`,
     })
     expect(spends).toEqual(['claim a+b'])
+  })
+})
+
+describe('a Lightning send whose hash the node refuses while it holds nothing for it', () => {
+  const HOUR = 3_600
+
+  it('is left to a person an hour after the fill started, and its lockup is never handed back', async () => {
+    fate = 'registered'
+    await expect(advanceOver()).rejects.toThrow('hash already registered')
+    const startedAt = (await row()).payAttemptedAt!
+
+    // The invoice runs out in between: a send that never started would be refused on that, and refunded.
+    now = QUOTED_AT + 3_600 + 5
+    await expect(advanceOver()).rejects.toThrow('hash already registered')
+    expect(await row()).toMatchObject({ state: 'paying', payAttemptedAt: startedAt })
+
+    now = startedAt + HOUR
+    await advanceOver()
+    now += 10 * HOUR
+    await advanceOver()
+    expect(await row()).toMatchObject({ state: 'stuck', refundArkTxid: null, refundOutcome: null })
+    expect((await row()).failureReason).toMatch(/^orphaned registration: hash already registered, yet it reports/)
+    expect([sent, spends, atLockup]).toEqual([[], [], LOCKUP])
   })
 })
 

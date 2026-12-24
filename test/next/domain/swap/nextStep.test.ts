@@ -22,6 +22,7 @@ const deposit = (refundOpensAt = t(DEPOSIT_EXPIRES_AT)): Observation => ({
 const ourRefund = (at = REFUND_OPENS_AT, unilateralRefundAfter: Duration | null = null): Observation =>
   Observation.pending({ refundOpensAt: t(at), unilateralRefundAfter })
 const OUT: Observation = { state: 'locked' }
+const TERMS = { refundOpensAt: t(REFUND_OPENS_AT), unilateralRefundAfter: null }
 
 const funded = (refundOpensAt?: number): Swap =>
   quoted()
@@ -151,6 +152,26 @@ describe('the next step of a swap, whatever its rails', () => {
     expect(step(funded(REFUND_OPENS_AT + 99).startFill(t(1_200)), 1_300, again)).toEqual({
       kind: 'halt',
       reason: 'refund_opens_too_late',
+    })
+  })
+
+  it('sends a fill that never left again as it stands, and refuses it where it could not be sent now', () => {
+    const filling = funded().startFill(t(1_200))
+    const neverLeft = { to: Observation.pendingNotSent(TERMS) }
+    expect(step(filling, 1_300, neverLeft)).toEqual({ kind: 'fill' })
+    expect(step(funded(REFUND_OPENS_AT + 99).startFill(t(1_200)), 1_300, neverLeft)).toEqual({
+      kind: 'refuse',
+      reason: 'refund_opens_too_late',
+    })
+  })
+
+  it('does not hold a fill sent again to the quote: it was live when the fill started', () => {
+    const filling = funded().startFill(t(1_200))
+    const neverLeft = { to: Observation.pendingNotSent(TERMS) }
+    expect(step(filling, 2_500, neverLeft)).toEqual({ kind: 'fill' })
+    expect(step(filling, 2_500, { to: Observation.pendingResendable(Observation.pending(TERMS)) })).toEqual({
+      kind: 'halt',
+      reason: 'quote_expired',
     })
   })
 

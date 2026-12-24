@@ -4,11 +4,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { ToLightning } from '@arkade-os/solver-next/infrastructure/legs/to_lightning.js'
-import { RuleViolated } from '@arkade-os/solver-next/domain/shared/error.js'
+import { FillBlocked, RuleViolated } from '@arkade-os/solver-next/domain/shared/error.js'
 import { Hashlock } from '@arkade-os/solver-next/domain/swap/hashlock.js'
 import { Observation } from '@arkade-os/solver-next/domain/swap/leg.js'
 import type { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
 import {
+  PaymentHashRegistered,
   PaymentNotStarted,
   type HoldState,
   type PayInvoiceParams,
@@ -75,6 +76,12 @@ const nodeSaying = (answers: { payment?: Partial<PaymentResult> | Error; htlc?: 
   return { leg: new ToLightning(node, toPay()), asked, orders }
 }
 const DOWN = new Error('node unreachable')
+const neverLeftAt = (now: number) => ({
+  state: 'pending',
+  refundOpensAt: t(now + (40 + 18 + 1) * 600),
+  wasNotSent: true,
+  canResend: true,
+})
 
 describe('a payment from our Lightning node', () => {
   let dir: string
@@ -143,6 +150,28 @@ describe('paying', () => {
   it('answers null when the node is certain that the call sent nothing', async () => {
     const { leg } = nodeSaying({ payment: new PaymentNotStarted('insufficient balance') })
     expect(await leg.fill(filling(), t(1_002))).toBeNull()
+  })
+
+  describe('a hash the node refuses while it holds nothing for it', () => {
+    const registered = new PaymentHashRegistered('hash already registered')
+    const blocked = (htlc?: null) => nodeSaying({ payment: registered, ...(htlc === null ? { htlc } : {}) }).leg
+    const HOUR = 3_600
+
+    it('is tried again for an hour from the start of the fill, then left to a person in the words of today', async () => {
+      await expect(blocked(null).fill(filling(), t(1_002 + HOUR - 1))).rejects.toBe(registered)
+      const halted = await blocked(null)
+        .fill(filling(), t(1_002 + HOUR))
+        .catch((error: unknown) => error)
+      expect(halted).toBeInstanceOf(FillBlocked)
+      expect((halted as Error).message).toBe(
+        'orphaned registration: hash already registered, yet it reports no commitment for this hash — ' +
+          'unpayable and unclearable by retrying. Read the wallet transfers before refunding or claiming.',
+      )
+    })
+
+    it('is tried again for good on a node that cannot be asked by the hash: it has contradicted nothing', async () => {
+      await expect(blocked().fill(filling(), t(1_002 + 10 * HOUR))).rejects.toBe(registered)
+    })
   })
 
   it('has nothing to take back: a payment that fails returns by itself', async () => {
@@ -271,11 +300,12 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
   it('never left, once the node says it holds nothing on the hash and a minute has passed', async () => {
     const { leg } = nodeSaying({ htlc: null })
     expect(await leg.observe(filling(), t(1_002 + 59))).toEqual({ state: 'unknown' })
-    expect(await leg.observe(filling(), t(1_002 + 60))).toEqual({
-      state: 'pending',
-      wasNotSent: true,
-      canResend: false,
-    })
+    expect(await leg.observe(filling(), t(1_002 + 60))).toEqual(neverLeftAt(1_002 + 60))
+  })
+
+  it('never left is sent again as it stands, with nothing asked of the invoice: the node turns down a lapsed one', async () => {
+    const { leg } = nodeSaying({ htlc: null })
+    expect(await leg.observe(filling(), t(1_881))).toEqual(neverLeftAt(1_881))
   })
 
   it('is left to a person, not sent again, when the row kept no idempotency key', async () => {
@@ -326,7 +356,7 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
     })
 
     it('is read as usual on the same node, and where the side answering kept no name to compare', async () => {
-      const neverLeft = { state: 'pending', wasNotSent: true, canResend: false }
+      const neverLeft = neverLeftAt(1_500)
       expect(await legOn('node-a', 'wallet-a').observe(filling(), t(1_500))).toEqual(neverLeft)
       expect(await legOn(undefined, 'wallet-a').observe(filling(), t(1_500))).toEqual(neverLeft)
     })

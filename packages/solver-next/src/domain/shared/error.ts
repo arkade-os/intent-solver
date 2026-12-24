@@ -7,6 +7,7 @@ export const ErrorCode = {
   StaleSwap: 'stale_swap',
   SwapNotFound: 'swap_not_found',
   UnknownRoute: 'unknown_route',
+  FillBlocked: 'fill_blocked',
 } as const
 
 export type ErrorCode = ValueOf<typeof ErrorCode>
@@ -43,4 +44,9 @@ export class SwapNotFound extends DomainError {
 
 export class UnknownRoute extends DomainError {
   readonly code = ErrorCode.UnknownRoute
+}
+
+/** The rail will not take the fill and trying again cannot change that. The swap is left to a person. */
+export class FillBlocked extends DomainError {
+  readonly code = ErrorCode.FillBlocked
 }

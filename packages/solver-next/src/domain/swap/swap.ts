@@ -222,9 +222,9 @@ export class Swap {
   }
 
   private isFillNeverSent(side: Side, seen: OnRecord): boolean {
-    const wasNotSent =
-      (seen.state === ObservedState.Pending || seen.state === ObservedState.Unusable) && seen.wasNotSent
-    return wasNotSent && side === Side.To && this.canAbortFill
+    const isTakenBack =
+      seen.state === ObservedState.Unusable || (seen.state === ObservedState.Pending && !seen.canResend)
+    return isTakenBack && seen.wasNotSent && side === Side.To && this.canAbortFill
   }
 
   private recordStanding(side: Side, seen: Standing, at: Timestamp): Swap {
@@ -335,9 +335,16 @@ export class Swap {
     now: Timestamp,
     windows: FillWindows,
   ): FillRefusal | null {
-    if (this.quote.expiredAt(now)) {
-      return FillRefusal.QuoteExpired
-    }
+    return this.quote.expiredAt(now) ? FillRefusal.QuoteExpired : this.resendRefusal(deposit, payout, now, windows)
+  }
+
+  /** A fill sent again is held to everything but the quote, which was live when the fill started. */
+  private resendRefusal(
+    deposit: Observation,
+    payout: { readonly refundOpensAt: Timestamp; readonly unilateralRefundAfter?: Duration },
+    now: Timestamp,
+    windows: FillWindows,
+  ): FillRefusal | null {
     const isLockedInFull = deposit.state === ObservedState.Locked && (deposit.units ?? 0n) >= this.from.amount.units
     if (!isLockedInFull || deposit.refundOpensAt === undefined) {
       return FillRefusal.DepositNotLocked
@@ -432,26 +439,39 @@ export class Swap {
 
   private stepWhileFilling(observed: Observations, now: Timestamp, windows: FillWindows): Step {
     const payout = observed.to
-    const refusal = this.fillRefusalNow(observed, now, windows)
     const canResend = payout.state === ObservedState.Pending && payout.canResend
-    // Halt, not refuse: the first attempt may already be sent.
+    const isCertainNothingLeft = canResend && payout.wasNotSent
+    const refusal = this.fillRefusalNow(observed, now, windows, isCertainNothingLeft)
     if (canResend && refusal !== TERMS_UNKNOWN) {
-      return refusal === null ? Step.fill() : Step.halt(refusal)
+      return this.stepToResend(refusal, isCertainNothingLeft)
     }
     const { refundOpensAt } = this.to
     const isRefundDue = refundOpensAt !== null && now.isAtOrAfter(refundOpensAt)
     return isRefundDue ? Step.halt(HaltReason.FillNeverSeen) : waitingOn(observed)
   }
 
+  // Halt where the first attempt may already be sent. Refuse only where the rail is certain that none left.
+  private stepToResend(refusal: FillRefusal | null, isCertainNothingLeft: boolean): Step {
+    if (refusal === null) {
+      return Step.fill()
+    }
+    return isCertainNothingLeft ? Step.refuse(refusal) : Step.halt(refusal)
+  }
+
   private fillRefusalNow(
     observed: Observations,
     now: Timestamp,
     windows: FillWindows,
+    isResendOfUnsent = false,
   ): FillRefusal | null | typeof TERMS_UNKNOWN {
     const payout = observed.to
-    return payout.state === ObservedState.Pending && payout.refundOpensAt !== undefined
-      ? this.fillRefusal(observed.from, { ...payout, refundOpensAt: payout.refundOpensAt }, now, windows)
-      : TERMS_UNKNOWN
+    if (payout.state !== ObservedState.Pending || payout.refundOpensAt === undefined) {
+      return TERMS_UNKNOWN
+    }
+    const terms = { ...payout, refundOpensAt: payout.refundOpensAt }
+    return isResendOfUnsent
+      ? this.resendRefusal(observed.from, terms, now, windows)
+      : this.fillRefusal(observed.from, terms, now, windows)
   }
 
   private fail(outcome: SwapOutcome, reason: string): Swap {

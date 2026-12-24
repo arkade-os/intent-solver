@@ -82,6 +82,14 @@ export class PaymentNotStarted extends Error {
   }
 }
 
+/** Thrown by `payInvoice` when the node refuses the hash because it already holds something against it. */
+export class PaymentHashRegistered extends Error {
+  constructor(reason: string) {
+    super(reason)
+    this.name = new.target.name
+  }
+}
+
 export interface PayingNode {
   payInvoice(params: PayInvoiceParams): Promise<PaymentResult>
   getPayment(id: string): Promise<PaymentResult>

@@ -1,6 +1,7 @@
 import type { SwapId } from '../domain/shared/ids.js'
 import type { Timestamp } from '../domain/shared/time.js'
-import { FactKind, LegState, Observation, ObservedState, Side } from '../domain/swap/leg.js'
+import { FillBlocked, RuleViolated } from '../domain/shared/error.js'
+import { FactKind, LegState, Observation, ObservedState, Side, type Reference } from '../domain/swap/leg.js'
 import { FillRefusal, HaltReason, StepKind } from '../domain/swap/next_step.js'
 import type { Swap } from '../domain/swap/swap.js'
 import type { Transfer } from '../ports/leg.js'
@@ -49,11 +50,11 @@ export class SwapService {
       case StepKind.Wait:
         return Promise.resolve(swap)
       case StepKind.Refuse:
-        return this.swaps.save(swap.refuse(step.reason))
+        return this.swaps.save(this.refused(swap, step.reason, now))
       case StepKind.Halt:
         return this.swaps.save(swap.halt(step.reason))
       case StepKind.Fill:
-        return this.fill(route, swap, now)
+        return this.fill(route, decision, now)
       case StepKind.Settle:
         return this.settle(route, decision, now)
       case StepKind.Refund:
@@ -61,18 +62,39 @@ export class SwapService {
     }
   }
 
-  private async fill(route: ActingRoute, swap: Swap, now: Timestamp): Promise<Swap> {
+  // A refusal while the fill is started comes only where the rail is certain that it never left.
+  private refused(swap: Swap, reason: string, now: Timestamp): Swap {
+    if (swap.to.state !== LegState.Locking) {
+      return swap.refuse(reason)
+    }
+    // As today: a fill whose deposit went to another swap is not sent again, and not ended either.
+    if (reason === FillRefusal.DepositTakenElsewhere) {
+      throw new RuleViolated(`swap ${swap.id}: the deposit backs another swap, the fill is not sent again`)
+    }
+    return swap.abortFill(now).refuse(reason)
+  }
+
+  private async fill(route: ActingRoute, { swap, observed }: Decision, now: Timestamp): Promise<Swap> {
     const isResend = swap.to.state === LegState.Locking
     const started = isResend ? swap : await this.swaps.save(swap.startFill(now))
-    const reference = await route.legs.to.fill(started, now)
+    let reference: Reference | null
+    try {
+      reference = await route.legs.to.fill(started, now)
+    } catch (error) {
+      if (error instanceof FillBlocked) {
+        return this.swaps.save(started.halt(error.message))
+      }
+      throw error
+    }
     if (reference !== null) {
       return this.swaps.save(started.recordFact(Side.To, FactKind.Funding, reference))
     }
-    // A resend that sent nothing says nothing of the send before it.
-    if (isResend || !started.canAbortFill) {
+    // A resend that sent nothing says nothing of the send before it, unless the rail was certain of that too.
+    const isNothingOut = !isResend || (observed.to.state === ObservedState.Pending && observed.to.wasNotSent)
+    if (!isNothingOut || !started.canAbortFill) {
       return started
     }
-    return this.swaps.save(started.abortFill(now).refuse(FillRefusal.NotSent))
+    return this.swaps.save(this.refused(started, FillRefusal.NotSent, now))
   }
 
   private async settle(route: ActingRoute, { swap, observed }: Decision, now: Timestamp): Promise<Swap> {
