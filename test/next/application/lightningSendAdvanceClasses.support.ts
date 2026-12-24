@@ -1,4 +1,12 @@
-import { Leans, type DifferenceClass, type Parting } from './lightningSendAdvanceDifference.support.js'
+import {
+  CLAIM_SENT_AGAIN_SAME_TICK,
+  KEPT_OUT_CLAIMED_AGAIN,
+  KEPT_OUT_HALTS_AT_DEADLINE,
+  LEFT_OUT_WAITED_FOR,
+  Leans,
+  type DifferenceClass,
+  type Parting,
+} from './advanceDifference.support.js'
 
 const PROBE_NOT_ASKED = 'lightning payment failed terminally; the self-payment probe could not be asked'
 const REFUNDED_PROBE_NOT_ASKED =
@@ -139,27 +147,8 @@ export const KNOWN: readonly DifferenceClass[] = [
       model.row.state === 'refused' &&
       today.calls.length + model.calls.length === 0,
   },
-  {
-    name: 'an output the wallet kept out of the claim: claimed again, where production cannot read it and is done',
-    leans: Leans.Safer,
-    isInRegister: false,
-    explains: ({ today, model }) =>
-      today.row.state === 'claimed' &&
-      model.row.state === 'claiming' &&
-      model.row.claimArkTxid !== null &&
-      today.calls.length === 1 &&
-      model.calls.every((call) => call === today.calls[0]),
-  },
-  {
-    name: 'an output the wallet kept out of the claim, at the deadline: halts, where production cannot read it',
-    leans: Leans.Safer,
-    isInRegister: false,
-    explains: (parting) =>
-      parting.today.row.state === 'claimed' &&
-      parting.model.row.state === 'stuck' &&
-      LEFT_AT_DEADLINE.test(reasonOf(parting.model.row)) &&
-      callsAlike(parting),
-  },
+  KEPT_OUT_CLAIMED_AGAIN,
+  KEPT_OUT_HALTS_AT_DEADLINE,
   {
     name: 'a payment sent again though the lockup no longer covers it: the model halts instead',
     leans: Leans.Safer,
@@ -194,18 +183,7 @@ export const KNOWN: readonly DifferenceClass[] = [
       model.row.state === 'stuck' &&
       model.calls.length === 0,
   },
-  {
-    name: 'an output the claim left out: the claim is sent again on the pass after, in the same tick',
-    leans: Leans.Same,
-    isInRegister: false,
-    explains: (parting) =>
-      differing(parting).length === 0 &&
-      parting.today.calls.length === 1 &&
-      parting.today.calls[0]!.startsWith('ark.claim') &&
-      parting.model.calls.join() === [parting.today.calls[0], parting.today.calls[0]].join() &&
-      NOT_YET_COLLECTED.test(parting.today.threw ?? '') &&
-      parting.model.threw === null,
-  },
+  CLAIM_SENT_AGAIN_SAME_TICK,
   {
     name: 'a row that names its payment: paying on one side, paid on the other',
     leans: Leans.Same,
@@ -278,16 +256,7 @@ export const KNOWN: readonly DifferenceClass[] = [
       NO_SPEND_PROVABLE.test(parting.today.threw ?? '') &&
       NO_SPEND_PROVABLE.test(parting.model.threw ?? ''),
   },
-  {
-    name: 'an output a claim left out: waited for without an error each pass',
-    leans: Leans.Same,
-    isInRegister: false,
-    explains: (parting) =>
-      differing(parting).length === 0 &&
-      callsAlike(parting) &&
-      NOT_YET_COLLECTED.test(parting.today.threw ?? '') &&
-      parting.model.threw === null,
-  },
+  LEFT_OUT_WAITED_FOR,
   {
     name: 'an error of the refund sweep is thrown, where production reports it and goes on',
     leans: Leans.Same,

@@ -28,36 +28,12 @@ import type { ClientLockupContract, ClientLockupSpends, ClientLockups } from '@a
 import type { FillGates } from '@arkade-os/solver-next/ports/gates.js'
 import { PaymentHashRegistered, PaymentNotStarted, type PayingNode } from '@arkade-os/solver-next/ports/lightning.js'
 import { forgeInvoice } from '@arkade-os/solver-rails-fake/ln/fake/bolt11.js'
+import { Side, seeded, sideAt, type Drive, type Tick, type Trace } from './advanceDifference.support.js'
 
-export const Side = { Today: 'today', Model: 'model' } as const
-export type Side = (typeof Side)[keyof typeof Side]
-
-/** One side throughout, or the model up to a tick and production from there: production put in the model's place. */
-export type Drive = Side | { readonly modelUntil: number }
-
-const sideAt = (drive: Drive, tick: number): Side => {
-  if (typeof drive === 'string') {
-    return drive
-  }
-  return tick < drive.modelUntil ? Side.Model : Side.Today
-}
-
-/** One tick of one side: the calls that move money, in order, what it threw, and the row it left. */
-export interface Tick {
-  readonly at: number
-  readonly calls: readonly string[]
-  readonly threw: string | null
-  /** The row the tick started from: an edit by hand lands between two ticks. */
-  readonly loaded: Readonly<Record<string, string | number | null>>
-  readonly row: Readonly<Record<string, string | number | null>>
-}
-
-export interface Trace {
+export interface LightningTrace extends Trace {
   readonly quoted: boolean
   /** A receive swap of our own on the same hash was met: out of scope. */
   readonly coupled: boolean
-  readonly events: readonly string[]
-  readonly ticks: readonly Tick[]
   /** Calls to `payInvoice` that the node answered, so a payment exists for each. */
   readonly paymentsTaken: number
 }
@@ -88,13 +64,6 @@ const REFUND_ADDRESS = new CovenantSwapScript({
   .address('ark', keyBytes(3))
   .encode()
 const START = 1_800_000_000
-
-const seeded = (seed: number) => (): number => {
-  seed = (seed + 0x6d2b79f5) | 0
-  let t = Math.imul(seed ^ (seed >>> 15), 1 | seed)
-  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
-  return ((t ^ (t >>> 14)) >>> 0) / 4294967296
-}
 
 type Out = { txid: string; vout: number; value: number; expiresAt?: number; assets?: unknown[] }
 type Answer = { id: string; status: string; preimage?: string }
@@ -136,7 +105,7 @@ const inPortWords = (error: unknown): never => {
  * A tick of today is its `tick` and then its refund sweep. A tick of the model is `advance` until nothing changes,
  * and one pass only over a swap already refused, as the sweep takes one.
  */
-export const runScenario = async (seed: number, drive: Drive): Promise<Trace> => {
+export const runScenario = async (seed: number, drive: Drive): Promise<LightningTrace> => {
   const rand = seeded(seed)
   const pick = <T>(items: readonly T[]): T => items[Math.floor(rand() * items.length)]!
   const chance = (p: number) => rand() < p
@@ -343,7 +312,7 @@ export const runScenario = async (seed: number, drive: Drive): Promise<Trace> =>
   const unified = chance(0.4)
   const service = new SendSwapService(serviceDeps as never)
 
-  const closed = async (trace: Pick<Trace, 'quoted' | 'coupled'>): Promise<Trace> => {
+  const closed = async (trace: Pick<LightningTrace, 'quoted' | 'coupled'>): Promise<LightningTrace> => {
     await store.close()
     return { ...trace, events, ticks, paymentsTaken: w.paymentsTaken }
   }
