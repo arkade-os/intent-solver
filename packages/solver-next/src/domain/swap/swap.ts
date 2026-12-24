@@ -216,7 +216,7 @@ export class Swap {
     const isFillNeverSent = this.isFillNeverSent(side, seen)
     const swap = isFillNeverSent ? this.with({ to: this.to.moveTo(LegState.Pending, at) }) : this
     if (seen.state === ObservedState.Unusable) {
-      return swap.endedOn(seen.reason)
+      return swap.holding(side, seen.reference).endedOn(seen.reason)
     }
     return isFillNeverSent ? swap : this.recordStanding(side, seen, at)
   }
@@ -225,6 +225,15 @@ export class Swap {
     const isTakenBack =
       seen.state === ObservedState.Unusable || (seen.state === ObservedState.Pending && !seen.canResend)
     return isTakenBack && seen.wasNotSent && side === Side.To && this.canAbortFill
+  }
+
+  // Value that cannot be used as agreed still sits at the contract: locked, though the swap is about to end.
+  private holding(side: Side, reference: Reference | undefined): Swap {
+    const leg = this[side]
+    if (reference === undefined || leg.state !== LegState.Pending) {
+      return this
+    }
+    return this.with({ [side]: leg.moveTo(LegState.Locked, leg.since, factOf(FactKind.Funding, reference)) })
   }
 
   private recordStanding(side: Side, seen: Standing, at: Timestamp): Swap {

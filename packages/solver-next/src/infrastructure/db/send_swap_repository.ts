@@ -149,11 +149,15 @@ const namesItsPayment = (swap: Swap, held: Written): boolean =>
 type Adoption = Pick<Written, 'lockup_txid' | 'lockup_vout' | 'lockup_value' | 'lockup_outpoints'>
 
 // Only the pass that adopts the lockup holds every output: a swap read back from the row names the first alone.
-const adoptionOf = (swap: Swap): Adoption | null => {
+const adoptionOf = (swap: Swap, held: Written): Partial<Adoption> | null => {
   const adopted = AdoptedOutputs.parse(swap.from.fact(FactKind.Funding))
   const first = adopted?.outputs[0]
   if (adopted === null || first === undefined) {
     return null
+  }
+  // As today: a lockup refused before it was adopted leaves only what it holds, for the refund sweep.
+  if (swap.outcome === SwapOutcome.Refused && held.lockup_txid === null) {
+    return { lockup_value: adopted.totalSats }
   }
   return {
     lockup_txid: first.txid,
@@ -187,7 +191,7 @@ const written = (swap: Swap, held: Written, at: number, node: PayingNodeNow | nu
   const next: Written = {
     ...held,
     state: stateOf(swap, held),
-    ...adoptionOf(swap),
+    ...adoptionOf(swap, held),
     pay_attempted_at: payAttemptedAt(swap, held, at),
     idempotency_key: startsPaying(swap, held) ? idempotencyKeyOf(swap) : held.idempotency_key,
     payment_id: swap.to.fact(FactKind.Funding) ?? held.payment_id,
@@ -282,6 +286,7 @@ export class SendSwapRepository implements SwapRepository {
       quotedRefundDeadline: numberOrNull(row.quoted_refund_deadline),
       lockupTxid: textOrNull(row.lockup_txid),
       lockupVout: numberOrNull(row.lockup_vout),
+      lockupValue: numberOrNull(row.lockup_value),
       payAttemptedAt: numberOrNull(row.pay_attempted_at),
       paymentId: textOrNull(row.payment_id),
       preimage: textOrNull(row.preimage),

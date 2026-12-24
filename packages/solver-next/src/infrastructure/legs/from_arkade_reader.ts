@@ -1,7 +1,7 @@
 import { RuleViolated } from '../../domain/shared/error.js'
 import { Duration, Timestamp } from '../../domain/shared/time.js'
 import type { ValueOf } from '../../domain/shared/brand.js'
-import { LegState, Observation } from '../../domain/swap/leg.js'
+import { LegState, Observation, type Reference } from '../../domain/swap/leg.js'
 import {
   LockupStepKind,
   canClientRefundUnilaterally,
@@ -22,6 +22,8 @@ import { AdoptedOutputs } from './adopted_outputs.js'
 export interface ClientLockup extends ClientLockupSeen {
   /** The outputs a claim can spend. These are what gets adopted. */
   readonly spendable: readonly ClientLockupOutput[]
+  /** Everything at the address, an output a claim cannot spend too. */
+  readonly all: readonly ClientLockupOutput[]
 }
 
 export const LockupUnusable = {
@@ -52,6 +54,10 @@ export interface ClientLockupSettings {
 
 const total = (outputs: readonly { value: number }[]): number => outputs.reduce((sum, output) => sum + output.value, 0)
 const key = (output: Outpoint): string => `${output.txid}:${output.vout}`
+
+// As today: a refused lockup that holds something is written down, so that a later pass hands it back.
+const referenceOf = ({ all }: ClientLockup): { reference?: Reference } =>
+  all.length === 0 ? {} : { reference: AdoptedOutputs.of(all).reference }
 
 const isLockupUnchanged = (contract: ClientLockupContract, outputs: readonly ClientLockupOutput[]): boolean => {
   const { adopted, amountSats } = contract
@@ -130,8 +136,10 @@ export class FromArkadeReader implements LegReader {
     if (step.kind === LockupStepKind.Wait) {
       return Observation.pending()
     }
-    const units = step.heldSats === null ? undefined : BigInt(step.heldSats)
-    return Observation.unusable(step.reason, { units })
+    if (step.heldSats === null) {
+      return Observation.unusable(step.reason)
+    }
+    return Observation.unusable(step.reason, { units: BigInt(step.heldSats), ...referenceOf(lockup) })
   }
 
   private async batchExpiryRefusal(
@@ -153,13 +161,14 @@ export class FromArkadeReader implements LegReader {
     return Observation.unusable(LockupUnusable.ExpiresTooSoon, {
       figures: { expiresAt: Math.min(...early), neededUntil: until },
       units: BigInt(lockup.heldSats),
+      ...referenceOf(lockup),
     })
   }
 
   async read(swap: Swap): Promise<ClientLockup> {
     const all = await this.arkade.available(await this.contracts.contract(swap.id))
     const spendable = all.filter((output) => !output.assets?.length)
-    return { heldSats: total(all), spendableSats: spendable.map((output) => output.value), spendable }
+    return { heldSats: total(all), spendableSats: spendable.map((output) => output.value), spendable, all }
   }
 
   /** The moment a payment against this lockup must be over by. */

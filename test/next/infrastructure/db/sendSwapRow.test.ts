@@ -16,6 +16,7 @@ const row = (override: Partial<SendSwapRecord> = {}): SendSwapRecord => ({
   quotedRefundDeadline: 90_000,
   lockupTxid: null,
   lockupVout: null,
+  lockupValue: null,
   payAttemptedAt: null,
   paymentId: null,
   preimage: null,
@@ -83,6 +84,25 @@ describe('a send row read as a swap', () => {
     expect(failed({ ...FUNDED, paymentId: 'pay-1' })).toEqual(['stuck', 'why', 'locked', 'locking'])
     expect(failed(PAID)).toEqual(['stuck', 'why', 'locked', 'claimed'])
     expect(swapFromSendRow(row({ state: 'refused', failureReason: 'late' })).state).toBe('refused')
+  })
+
+  it('reads a refused row as the refund sweep does: it holds what it wrote down, until that is given back', () => {
+    const refused = { state: 'refused', failureReason: 'late' } as const
+    const owed = (override: Partial<SendSwapRecord>) =>
+      swapFromSendRow(row({ ...refused, ...override })).hasDepositToReturn
+    expect(read({ ...refused, lockupValue: 10_031 })).toEqual(['refused', 'locked', 'pending'])
+    expect([owed({}), owed({ lockupValue: 10_031 }), owed({ ...SENT, lockupValue: 10_030 })]).toEqual([
+      false,
+      true,
+      true,
+    ])
+    expect(owed({ ...FUNDED })).toBe(false)
+    expect(read({ ...refused, lockupValue: 10_031, refundOutcome: 'pushed' })).toEqual([
+      'refused',
+      'refunded',
+      'pending',
+    ])
+    expect(owed({ ...PAID, lockupValue: 10_030 })).toBe(false)
   })
 
   it('takes an empty preimage as none, and never charges a negative fee', () => {

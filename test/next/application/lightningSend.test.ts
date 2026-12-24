@@ -271,6 +271,17 @@ describe('a Lightning send, advanced over the table production keeps it in', () 
     expect([sent, spends]).toEqual([[], ['refund a+b']])
   })
 
+  it('hands back everything at a lockup it refused to adopt, on a pass after that one', async () => {
+    atLockup = [{ txid: 'a', vout: 0, value: GIVE + 1 }]
+    const service = serviceOver(repository)
+    await service.advance(ID, t(now))
+    expect(await row()).toMatchObject({ state: 'refused', lockupValue: GIVE + 1, lockupTxid: null })
+    expect(spends).toEqual([])
+    await service.advance(ID, t(now))
+    expect(await row()).toMatchObject({ refundArkTxid: 'refund-tx', refundOutcome: 'pushed' })
+    expect([spends, atLockup]).toEqual([['refund a'], []])
+  })
+
   it('hands a refused lockup back only once the contract lets a refund through', async () => {
     canRefundNow = false
     await serviceOver(repository).advance(ID, t(now))

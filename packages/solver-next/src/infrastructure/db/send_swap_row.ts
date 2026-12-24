@@ -42,6 +42,8 @@ export interface SendSwapRecord {
   readonly quotedRefundDeadline: number | null
   readonly lockupTxid: string | null
   readonly lockupVout: number | null
+  /** What the lockup held when it was adopted, or when it was refused. */
+  readonly lockupValue: number | null
   readonly payAttemptedAt: number | null
   readonly paymentId: string | null
   readonly preimage: string | null
@@ -81,6 +83,9 @@ const lastProvenState = (row: SendSwapRecord): Lived => {
   return row.lockupTxid !== null ? SendRowState.Funded : SendRowState.Quoted
 }
 
+const heldByRefused = (row: SendSwapRecord): LegState =>
+  (row.lockupValue ?? 0) > 0 ? LegState.Locked : LegState.Pending
+
 const isFailed = (state: Lived | Failed): state is Failed =>
   state === SendRowState.Refused || state === SendRowState.Stuck
 
@@ -110,7 +115,9 @@ export const swapFromSendRow = (row: SendSwapRecord): Swap => {
   const hashlock = Hashlock.of(row.paymentHash)
   const preimage = validPreimage(hashlock, row.preimage)
   const isRefused = row.state === SendRowState.Refused
-  const [held, sent] = legsAt(row, hasFailed ? lastProvenState(row) : row.state)
+  const [lived, sent] = legsAt(row, hasFailed ? lastProvenState(row) : row.state)
+  // As the refund sweep reads it: a refused row holds what it wrote down, adopted or not.
+  const held = isRefused ? heldByRefused(row) : lived
   const isReturned = isRefused && held === LegState.Locked && row.refundOutcome !== null
   const from = isReturned ? LegState.Refunded : held
   // A refused row vouches that no payment of ours is out, whatever attempt it still names.

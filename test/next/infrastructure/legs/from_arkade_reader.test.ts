@@ -74,12 +74,12 @@ const ADOPTED_WHOLE = { state: 'locked', units: 10_000n, reference: 'a:0:10000' 
 describe('a client lockup on Arkade', () => {
   it('reports everything held, and separately what a claim can spend', async () => {
     const plain = output('a', 6_000)
-    const leg = legOn([plain, output('b', 4_000, { assets: [{}] })])
-    expect(await leg.read(SWAP)).toEqual({ heldSats: 10_000, spendableSats: [6_000], spendable: [plain] })
+    const all = [plain, output('b', 4_000, { assets: [{}] })]
+    expect(await legOn(all).read(SWAP)).toEqual({ heldSats: 10_000, spendableSats: [6_000], spendable: [plain], all })
   })
 
   it('reports an empty address as holding nothing', async () => {
-    expect(await legOn([]).read(SWAP)).toEqual({ heldSats: 0, spendableSats: [], spendable: [] })
+    expect(await legOn([]).read(SWAP)).toEqual({ heldSats: 0, spendableSats: [], spendable: [], all: [] })
   })
 })
 
@@ -137,6 +137,7 @@ describe('a client lockup: what it shows the swap', () => {
       state: 'unusable',
       reason: 'overfunded lockup: 10001 > 10000 sats',
       units: 10_001n,
+      reference: 'a:0:10001',
       wasNotSent: false,
     })
   })
@@ -218,6 +219,7 @@ describe('a client lockup: what it shows the swap', () => {
       reason: 'lockup_expires_too_soon',
       figures: { expiresAt: until - 9, neededUntil: until },
       units: 10_000n,
+      reference: 'a:0:6000,b:0:3000,c:0:1000',
       wasNotSent: false,
     })
     expect((await leg(early, true).observe(fresh, t(NOW))).state).toBe('locked')

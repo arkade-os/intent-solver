@@ -117,6 +117,18 @@ describe('recording what a rail shows', () => {
     expect(stuck.record('to', Observation.unusable('again'), t(1_500))).toBe(stuck)
   })
 
+  it('keeps an unusable deposit the rail names as held, so that the refused swap can hand it back', () => {
+    const named = Observation.unusable('overfunded', { units: 10_001n, reference: ref('a:0:10001') })
+    const refused = quoted().record('from', named, t(1_100))
+    expect([states(refused), refused.from.fact('funding'), refused.hasDepositToReturn]).toEqual([
+      'locked/pending/refused',
+      'a:0:10001',
+      true,
+    ])
+    const unnamed = quoted().record('from', Observation.unusable('late', { units: 0n }), t(1_100))
+    expect([states(unnamed), unnamed.hasDepositToReturn]).toEqual(['pending/pending/refused', false])
+  })
+
   it('still records what the rails show on a stuck swap', () => {
     const stuck = filled().halt('needs a look')
     const claimed = stuck.record('to', { state: 'claimed', preimage: SECRET }, t(1_400))

@@ -225,6 +225,29 @@ describe('the lockup of a refused send', () => {
   })
 })
 
+describe('a lockup refused before it was adopted', () => {
+  const overfunded = Observation.unusable('overfunded lockup: 10031 > 10030 sats', {
+    units: 10_031n,
+    reference: ref('a:0:10031'),
+  })
+
+  it('leaves only what it holds on the row, and is handed back from there', async () => {
+    await swaps.save((await loaded()).record('from', overfunded, t(now)))
+    expect(await row()).toMatchObject({
+      state: 'refused',
+      lockupValue: 10_031,
+      lockupTxid: null,
+      lockupOutpoints: null,
+      failureReason: 'overfunded lockup: 10031 > 10030 sats',
+    })
+    const again = await loaded()
+    expect([again.from.state, again.hasDepositToReturn]).toEqual(['locked', true])
+    await swaps.save(again.record('from', Observation.refunded(ref('refund-tx')), t(now)))
+    expect(await row()).toMatchObject({ refundArkTxid: 'refund-tx', refundOutcome: 'pushed', lockupTxid: null })
+    expect((await loaded()).hasDepositToReturn).toBe(false)
+  })
+})
+
 describe('a save over a send someone else changed', () => {
   it('throws StaleSwap, even when both writes fall in the same second', async () => {
     const [mine, theirs] = [await loaded(), await loaded()]

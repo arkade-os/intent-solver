@@ -135,6 +135,8 @@ export type Observation =
       readonly reason: string
       readonly figures?: Figures
       readonly units?: bigint
+      /** Names what sits there. With it the swap keeps the value as held, so that it can be handed back. */
+      readonly reference?: Reference
       /** The rail is certain that nothing of ours is out on this leg, whatever the swap has on record. */
       readonly wasNotSent: boolean
     }
@@ -155,7 +157,7 @@ export const Observation = {
   unknown: (): Seen<'Unknown'> => ({ state: ObservedState.Unknown }),
   unusable: (
     reason: string,
-    details: { readonly figures?: Figures; readonly units?: bigint } = {},
+    details: { readonly figures?: Figures; readonly units?: bigint; readonly reference?: Reference } = {},
   ): Seen<'Unusable'> => ({ state: ObservedState.Unusable, reason, ...details, wasNotSent: false }),
   unusableNotSent: (reason: string): Seen<'Unusable'> => ({ state: ObservedState.Unusable, reason, wasNotSent: true }),
   pending: (fill?: FillTerms): Seen<'Pending'> => ({
