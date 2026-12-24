@@ -143,6 +143,18 @@ describe('an onchain send row read as a swap', () => {
     expect(read({ state: 'funded', ...STARTED })).toEqual(['funded', 'locked', 'pending'])
   })
 
+  it('reads a refused row that names a funding as still running, with the HTLC out', () => {
+    expect(read({ state: 'refused', failureReason: 'no', ...FUNDED })).toEqual(['awaiting_claim', 'locked', 'locked'])
+    expect(read({ state: 'refused', ...FUNDED, refundOutcome: 'pushed' })).toEqual([
+      'awaiting_claim',
+      'locked',
+      'locked',
+    ])
+    expect(read({ state: 'refused', ...FUNDED, onchainRefundTxid: 'refund-1' })[0]).toBe('refunding')
+    expect(read({ state: 'refused', ...STARTED, fundingTx: 'signed' })).toEqual(['filling', 'locked', 'locking'])
+    expect(swapFromOnchainSendRow(row({ state: 'refused', ...FUNDED })).hasDepositToReturn).toBe(false)
+  })
+
   it('reads a refused row as owing whatever its lockup holds until it left, unless a funding was signed', () => {
     const refused = (override: Partial<OnchainSendSwapRecord>) => {
       const swap = swapFromOnchainSendRow(row({ state: 'refused', failureReason: 'no', ...override }))

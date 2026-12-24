@@ -669,3 +669,63 @@ describe('a lockup another swap already took', () => {
     expect([steps, calls, atLockup]).toEqual([['halt', 'wait', 'wait'], [], LOCKUP])
   })
 })
+
+describe('an onchain send refused by hand after its HTLC went out', () => {
+  const refuse = (): Promise<void> =>
+    driver.exec(`UPDATE send_onchain_swap SET state = 'refused', failure_reason = 'refused by hand'`)
+
+  beforeEach(async () => {
+    await funded()
+    await refuse()
+    calls = []
+    steps = []
+  })
+
+  it('is not handed its lockup back, and has the HTLC refunded when its time comes', async () => {
+    await advanceOver()
+    expect([(await row()).state, calls, steps]).toEqual(['refused', [], ['wait']])
+
+    now = REFUND_OPENS_AT
+    await advanceOver()
+    expect([(await row()).state, sent('send refund').length]).toEqual(['refunding_onchain', 1])
+  })
+
+  it('has its lockup claimed when the client claims the HTLC', async () => {
+    htlcSpend = CLAIM
+    await advanceOver()
+    expect([(await row()).state, calls]).toEqual(['claimed', ['claim a+b']])
+  })
+
+  it('has the HTLC refunded even after its lockup was handed back', async () => {
+    await driver.exec(`UPDATE send_onchain_swap SET refund_outcome = 'pushed', refund_ark_txid = 'back'`)
+    atLockup = []
+    now = REFUND_OPENS_AT
+    await advanceOver()
+    expect([(await row()).state, sent('send refund').length]).toEqual(['refunding_onchain', 1])
+  })
+
+  it('is seen as funded by the transaction the wallet has, when the row kept only what was signed', async () => {
+    await driver.exec(`UPDATE send_onchain_swap SET funding_txid = NULL, funding_vout = NULL`)
+    await advanceOver()
+    expect([await row(), calls]).toEqual([
+      expect.objectContaining({ state: 'awaiting_claim', fundingTxid: 'fund-1' }),
+      [],
+    ])
+  })
+
+  it('sends a signed funding no node has again only while every gate holds, and signs no other', async () => {
+    await driver.exec(`UPDATE send_onchain_swap SET funding_txid = NULL, funding_vout = NULL`)
+    onChain.clear()
+    atLockup = []
+    await advanceOver()
+    expect([await row(), calls]).toEqual([
+      expect.objectContaining({ state: 'stuck', failureReason: 'deposit_not_locked' }),
+      [],
+    ])
+
+    await refuse()
+    atLockup = [...LOCKUP]
+    await advanceOver()
+    expect([(await row()).state, calls]).toEqual(['funding_onchain', ['send fund-1']])
+  })
+})

@@ -107,15 +107,23 @@ const lastProvenState = (row: OnchainSendSwapRecord): Lived => {
 const isFailed = (state: Lived | Failed): state is Failed =>
   state === OnchainSendRowState.Refused || state === OnchainSendRowState.Stuck
 
-// A funding on the row is out, or may be, whatever a hand has since set the state back to.
-const isFundedBehindState = (row: OnchainSendSwapRecord): boolean => {
-  const isBeforeFunding = row.state === OnchainSendRowState.Quoted || row.state === OnchainSendRowState.Funded
-  return isBeforeFunding && (row.fundingTxid !== null || row.fundingTx !== null)
-}
+const STATES_WITH_NOTHING_OUT: readonly string[] = [
+  OnchainSendRowState.Quoted,
+  OnchainSendRowState.Funded,
+  OnchainSendRowState.Refused,
+]
+
+// A funding on the row is out, or may be, whatever state the row was since put in. Refused, it would be over
+// with our HTLC neither claimed nor refunded: it is read as still running instead.
+const isFundedBehindState = (row: OnchainSendSwapRecord): boolean =>
+  STATES_WITH_NOTHING_OUT.includes(row.state) && (row.fundingTxid !== null || row.fundingTx !== null)
 
 const legsOf = (row: OnchainSendSwapRecord): readonly [from: LegState, to: LegState] => {
+  if (isFundedBehindState(row)) {
+    return legsAt(row, lastProvenState(row))
+  }
   if (!isFailed(row.state)) {
-    return legsAt(row, isFundedBehindState(row) ? lastProvenState(row) : row.state)
+    return legsAt(row, row.state)
   }
   const [held, sent] = legsAt(row, lastProvenState(row))
   if (row.state !== OnchainSendRowState.Refused) {
@@ -124,8 +132,7 @@ const legsOf = (row: OnchainSendSwapRecord): readonly [from: LegState, to: LegSt
   // As the refund sweep reads it: whatever stands at the lockup of a refused row is owed back, adopted or not.
   const from = row.refundOutcome === null ? LegState.Locked : LegState.Refunded
   // A row is refused over a started funding only while none is signed, so the start alone names nothing sent.
-  const isNeverSigned = sent === LegState.Locking && row.fundingTx === null
-  return [from, isNeverSigned ? LegState.Pending : sent]
+  return [from, sent === LegState.Locking ? LegState.Pending : sent]
 }
 
 const references = (...values: (string | null)[]): Reference[] =>
@@ -150,7 +157,7 @@ const validPreimage = (hashlock: Hashlock, text: string | null): Preimage | null
 }
 
 export const swapFromOnchainSendRow = (row: OnchainSendSwapRecord): Swap => {
-  const hasFailed = isFailed(row.state)
+  const hasFailed = isFailed(row.state) && !isFundedBehindState(row)
   const hashlock = Hashlock.of(row.paymentHash)
   const preimage = validPreimage(hashlock, row.preimage)
   // The preimage is the client's own secret, so on the row it proves nothing was paid: only a funded HTLC that a
