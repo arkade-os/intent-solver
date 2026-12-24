@@ -53,3 +53,46 @@ export interface PayoutChain {
   /** The furthest any refund of ours got. */
   refundOutcome(htlc: PayoutHtlc): Promise<{ readonly outcome: TxOutcome; readonly txid: string | null }>
 }
+
+/** A funding as it was signed. It is sent again as it is, never signed anew. */
+export interface SignedFunding {
+  readonly tx: string
+  readonly txid: string
+  readonly vout: number
+}
+
+export interface SignedRefund {
+  readonly tx: string
+  readonly txid: string
+}
+
+/** The newest refund of ours on record. A later one outbids it and does not revoke it. */
+export interface RefundSent {
+  /** Null when only the refunds before it are still on record. */
+  readonly txid: string | null
+  /** Sats per vbyte. Null on a refund sent before its fee rate was kept. */
+  readonly feeRate: number | null
+  /** Unix seconds. */
+  readonly sentAt: number
+}
+
+/** What is on record about sending the funding and our refund. Each is saved before it is sent. */
+export interface PayoutSends {
+  signedFunding(swapId: string): Promise<SignedFunding | null>
+  /** False when another funding is already on record: this one must not be sent. */
+  saveSignedFunding(swapId: string, funding: SignedFunding): Promise<boolean>
+  latestRefund(swapId: string): Promise<RefundSent | null>
+  saveRefund(swapId: string, refund: RefundSent & { readonly txid: string; readonly feeRate: number }): Promise<void>
+}
+
+/** The wallet the payout is funded from and refunded to. */
+export interface PayoutWallet {
+  /** Sats per vbyte, as estimated now. */
+  feeRate(): Promise<number>
+  signFunding(htlc: PayoutHtlc, feeRate: number): Promise<SignedFunding>
+  refundVsize(htlc: PayoutHtlc): Promise<number>
+  /** Our refund of the funded output, paying `feeSats` out of it. */
+  signRefund(htlc: PayoutHtlc, feeSats: number): Promise<SignedRefund>
+  outcome(txid: string): Promise<TxOutcome>
+  broadcast(tx: string): Promise<void>
+}
