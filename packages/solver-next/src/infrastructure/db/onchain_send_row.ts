@@ -59,6 +59,8 @@ export interface OnchainSendSwapRecord {
   /** The refunds `onchainRefundTxid` replaced, newest first. */
   readonly onchainRefundPriorTxids: readonly string[]
   readonly refundArkTxid: string | null
+  /** Set once the lockup is back with the client, and never taken back. */
+  readonly refundOutcome: string | null
   readonly failureReason: string | null
   readonly rfqId: string | null
   /** Absent on rows written before contracts had versions. */
@@ -105,6 +107,26 @@ const lastProvenState = (row: OnchainSendSwapRecord): Lived => {
 const isFailed = (state: Lived | Failed): state is Failed =>
   state === OnchainSendRowState.Refused || state === OnchainSendRowState.Stuck
 
+// A funding on the row is out, or may be, whatever a hand has since set the state back to.
+const isFundedBehindState = (row: OnchainSendSwapRecord): boolean => {
+  const isBeforeFunding = row.state === OnchainSendRowState.Quoted || row.state === OnchainSendRowState.Funded
+  return isBeforeFunding && (row.fundingTxid !== null || row.fundingTx !== null)
+}
+
+const legsOf = (row: OnchainSendSwapRecord): readonly [from: LegState, to: LegState] => {
+  if (!isFailed(row.state)) {
+    return legsAt(row, isFundedBehindState(row) ? lastProvenState(row) : row.state)
+  }
+  const [held, sent] = legsAt(row, lastProvenState(row))
+  if (row.state !== OnchainSendRowState.Refused) {
+    return [held, sent]
+  }
+  const isReturned = held === LegState.Locked && row.refundOutcome !== null
+  // A row is refused over a started funding only while none is signed, so the start alone names nothing sent.
+  const isNeverSigned = sent === LegState.Locking && row.fundingTx === null
+  return [isReturned ? LegState.Refunded : held, isNeverSigned ? LegState.Pending : sent]
+}
+
 const references = (...values: (string | null)[]): Reference[] =>
   values.filter((value): value is string => value !== null).map(Reference.of)
 
@@ -133,9 +155,7 @@ export const swapFromOnchainSendRow = (row: OnchainSendSwapRecord): Swap => {
   // The preimage is the client's own secret, so on the row it proves nothing was paid: only a funded HTLC that a
   // failed row still names makes it a claim.
   const wasClaimed = hasFailed && preimage !== null && row.fundingTxid !== null
-  const [from, to] = wasClaimed
-    ? ([LegState.Locked, LegState.Claimed] as const)
-    : legsAt(row, hasFailed ? lastProvenState(row) : row.state)
+  const [from, to] = wasClaimed ? ([LegState.Locked, LegState.Claimed] as const) : legsOf(row)
   const updatedAt = Timestamp.ofUnixSeconds(row.updatedAt)
   const startedAt = to === LegState.Locking ? time(row.fundStartedAt) : null
   const isFunded = to === LegState.Locked || to === LegState.Refunding

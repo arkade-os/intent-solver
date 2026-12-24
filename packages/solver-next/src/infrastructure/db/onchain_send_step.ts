@@ -66,6 +66,9 @@ export interface OnchainSendStep {
 }
 
 export const OnchainSendFailure = {
+  KeyRotated: 'provider key rotated since quote; refusing to fund an unclaimable lockup',
+  ForeignSpend: 'onchain HTLC spent by something other than a matching claim',
+  LockupTaken: 'lockup already assigned to another swap',
   RefundWindowClosing: 'refused to fund: refund window closing',
   LockupEndsTooSoon: 'refused to fund: the lockup ends too soon after the HTLC refund opens',
   ClaimingNoPreimage: 'claiming state with no preimage',
@@ -108,7 +111,7 @@ const unusableReason = (before: Swap, reason: string | null, observed: Decision[
   const to = figuresOf(observed.to)
   switch (reason) {
     case LockupUnusable.KeyRotated:
-      return 'provider key rotated since quote; refusing to fund an unclaimable lockup'
+      return OnchainSendFailure.KeyRotated
     case LockupRefusal.ArrivedLate:
       return `lockup timeout with partial ${before.from.amount.units} sats`
     case LockupUnusable.ExpiresTooSoon:
@@ -128,7 +131,7 @@ const unusableReason = (before: Swap, reason: string | null, observed: Decision[
       return `${state} state with no funding txid/vout`
     }
     case HtlcUnusable.SpentByAnother:
-      return 'onchain HTLC spent by something other than a matching claim'
+      return OnchainSendFailure.ForeignSpend
     case HtlcUnusable.RefundedOffchain:
       return (
         `onchain HTLC refunded through a batch registration: the refund is an offchain VTXO at ${to.pkScript}, ` +
@@ -146,7 +149,7 @@ const refusalReason = (before: Swap, reason: string, observed: Decision['observe
     case FillRefusal.RefundOpensTooLate:
       return OnchainSendFailure.LockupEndsTooSoon
     case FillRefusal.DepositTakenElsewhere:
-      return 'lockup already assigned to another swap'
+      return OnchainSendFailure.LockupTaken
     case FillRefusal.DepositNotLocked: {
       const held = 'units' in observed.from ? (observed.from.units ?? 0n) : 0n
       return `lockup holds ${held} of ${before.from.amount.units} sats at funding: unrolled, swept or spent`

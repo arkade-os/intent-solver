@@ -116,6 +116,7 @@ const rowOf = (s: Situation) => {
     preimage: s.preimageOnRow,
     claimArkTxid: s.state === 'claimed' ? 'claim' : null,
     refundArkTxid: null,
+    refundOutcome: null,
     failureReason: s.state === 'refused' || s.state === 'stuck' ? 'gave up' : null,
     rfqId: null,
   } satisfies OnchainSendSwapRecord & OnchainSendPlanRow & Record<string, unknown>
