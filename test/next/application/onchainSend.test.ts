@@ -48,6 +48,9 @@ let onChain: Map<string, TxOutcome>
 let htlcSpend: HtlcSpend | null
 let isFeeKnown: boolean
 let isDepositOurs: boolean
+let isKeyCurrent: boolean
+let isApproved: boolean
+let signingTime: number
 /** The call that takes the process down, once. */
 let diesAt: string | null
 /** Everything that signs or sends, in order. */
@@ -115,6 +118,7 @@ const wallet: PayoutWallet = {
   },
   signFunding: async () => {
     act('sign funding')
+    now += signingTime
     return { tx: `fund-${sent('sign funding').length}|1`, txid: `fund-${sent('sign funding').length}`, vout: 1 }
   },
   refundVsize: async () => 100,
@@ -196,7 +200,7 @@ const serviceOver = (swaps: SwapRepository): SwapService => {
   }
   const arkade = {
     available: async () => atLockup,
-    isClaimKeyCurrent: () => true,
+    isClaimKeyCurrent: () => isKeyCurrent,
     canClaimExpiredBatch: () => false,
     refundOpensAt: async () => DEPOSIT_REFUND_OPENS_AT,
     unilateralRefundDelay: () => 100_000,
@@ -210,7 +214,7 @@ const serviceOver = (swaps: SwapRepository): SwapService => {
     neededUntil: (swap: Parameters<typeof to.depositNeededUntil>[0]) => to.depositNeededUntil(swap),
   }
   const from = new FromArkade(contracts, arkade, settings, lockupSpends)
-  const gates = { isApproved: async () => true, takeDeposit: async () => isDepositOurs }
+  const gates = { isApproved: async () => isApproved, takeDeposit: async () => isDepositOurs }
   return new SwapService([new OnchainSendRoute({ from, to }, gates)], swaps)
 }
 
@@ -267,6 +271,9 @@ beforeEach(async () => {
   htlcSpend = null
   isFeeKnown = true
   isDepositOurs = true
+  isKeyCurrent = true
+  isApproved = true
+  signingTime = 0
   diesAt = null
   calls = []
   steps = []
@@ -291,13 +298,13 @@ describe('an onchain send, advanced over the table production keeps it in', () =
     })
     expect([calls, steps]).toEqual([
       ['sign funding', 'send fund-1'],
-      ['wait', 'fill', 'wait', 'wait'],
+      ['wait', 'fill', 'fill', 'wait', 'wait'],
     ])
 
     htlcSpend = CLAIM
     await advanceOver()
     expect(await row()).toMatchObject({ state: 'claimed', preimage: SECRET, claimArkTxid: 'claim-tx' })
-    expect([calls.slice(2), steps.slice(4), atLockup]).toEqual([['claim a+b'], ['wait', 'settle', 'wait'], []])
+    expect([calls.slice(2), steps.slice(5), atLockup]).toEqual([['claim a+b'], ['wait', 'settle', 'wait'], []])
     expect((await store.history(ID)).map(({ from, to }) => `${from} -> ${to}`)).toEqual([
       'null -> quoted',
       'quoted -> funded',
@@ -375,7 +382,7 @@ describe('an onchain send whose process dies between saving what it will do and 
   })
 
   it('does not fund again when it died after the funding was sent and before its outpoint was saved', async () => {
-    const dying = dyingAt((held) => held.state === 'funding_onchain' && held.fundingTx !== null)
+    const dying = dyingAt(() => sent('send fund').length > 0)
     await expect(advanceOver(dying)).rejects.toThrow('process died')
     expect(await row()).toMatchObject({ state: 'funding_onchain', fundingTxid: null })
 
@@ -466,6 +473,8 @@ describe('two passes over one onchain send at once', () => {
     ])
     expect(both.map(({ status }) => status).sort()).toEqual(['fulfilled', 'rejected'])
     expect(both.find(({ status }) => status === 'rejected')).toMatchObject({ reason: expect.any(StaleSwap) })
+    expect(calls).toEqual(['sign funding'])
+    await funded()
     expect(calls).toEqual(['sign funding', 'send fund-1'])
   })
 
@@ -478,7 +487,68 @@ describe('two passes over one onchain send at once', () => {
     ])
     expect(both.map(({ status }) => status).sort()).toEqual(['fulfilled', 'rejected'])
     expect(both.find(({ status }) => status === 'rejected')).toMatchObject({ reason: expect.any(StaleSwap) })
-    expect([calls, (await row()).fundStartedAt]).toEqual([['sign funding', 'send fund-1'], now])
+    expect([calls, (await row()).fundStartedAt]).toEqual([['sign funding'], now])
+    await funded()
+    expect(calls).toEqual(['sign funding', 'send fund-1'])
+  })
+})
+
+describe('a funding whose signing takes time', () => {
+  it('is not sent when the time to fund ran out while it was signed', async () => {
+    signingTime = QUOTE.htlcLocktime - now
+    await advanceOver()
+    expect(await row()).toMatchObject({
+      state: 'stuck',
+      failureReason: 'claim_window_too_short',
+      fundingTx: 'fund-1|1',
+    })
+    expect(calls).toEqual(['sign funding'])
+  })
+
+  it.each([
+    ['the lockup went away', () => void (atLockup = [])],
+    ['the lockup came to back another swap', () => void (isDepositOurs = false)],
+    ['the claim key was rotated', () => void (isKeyCurrent = false)],
+  ])('is not sent when %s while it was signed', async (_gate, close) => {
+    await serviceOver(repository).advance(ID, t(now))
+    expect((await serviceOver(repository).advance(ID, t(now))).step.kind).toBe('fill')
+    close()
+    await advanceOver()
+    expect([(await row()).state, calls]).toEqual(['stuck', ['sign funding']])
+  })
+})
+
+describe('a funding signed and not yet sent, found by a later pass', () => {
+  beforeEach(async () => {
+    diesAt = 'send fund'
+    await expect(advanceOver()).rejects.toThrow('process died')
+    expect(await row()).toMatchObject({ state: 'funding_onchain', fundingTx: 'fund-1|1', fundingTxid: null })
+  })
+
+  const closed: [string, () => void, string][] = [
+    ['the time to fund has run out', () => void (now = QUOTE.htlcLocktime), 'claim_window_too_short'],
+    ['the lockup is gone', () => void (atLockup = []), 'deposit_not_locked'],
+    ['the lockup is no longer what was adopted', () => void (atLockup = [LOCKUP[0]!]), 'deposit_not_locked'],
+    ['the claim key was rotated', () => void (isKeyCurrent = false), 'provider key rotated since quote'],
+    ['the lockup backs another swap', () => void (isDepositOurs = false), 'lockup already assigned to another swap'],
+  ]
+
+  it.each(closed)('is left to a person, unsent, once %s', async (_gate, close, reason) => {
+    close()
+    await advanceOver()
+    expect(await row()).toMatchObject({ state: 'stuck', failureReason: expect.stringContaining(reason) })
+    expect(calls).toEqual(['sign funding'])
+  })
+
+  it('waits, unsent, while the approval is withheld, and is sent as it was signed once it is given', async () => {
+    isApproved = false
+    await advanceOver()
+    expect([(await row()).state, calls]).toEqual(['funding_onchain', ['sign funding']])
+
+    isApproved = true
+    await advanceOver()
+    await funded()
+    expect(calls).toEqual(['sign funding', 'send fund-1'])
   })
 })
 
@@ -515,8 +585,7 @@ describe('the right to sign the funding of an onchain send', () => {
   it('does not hold back a funding already signed: that one is sent again as it is', async () => {
     diesAt = 'send fund'
     await expect(advanceOver()).rejects.toThrow('process died')
-    expect((await row()).fundStartedAt).toBe(now)
-    await advanceOver()
+    expect((await row()).fundStartedAt).toBe(now - 1)
     await funded()
     expect(calls).toEqual(['sign funding', 'send fund-1'])
   })
@@ -611,7 +680,7 @@ describe('an onchain send whose state a hand set back to funded after the HTLC w
   })
 
   it('is seen as funded by the transaction the wallet has, when no outpoint reached the row', async () => {
-    const dying = dyingAt((held) => held.state === 'funding_onchain' && held.fundingTx !== null)
+    const dying = dyingAt(() => sent('send fund').length > 0)
     await expect(advanceOver(dying)).rejects.toThrow('process died')
     await setBack()
     now = DEPOSIT_REFUND_OPENS_AT - 5_000
@@ -726,6 +795,6 @@ describe('an onchain send refused by hand after its HTLC went out', () => {
     await refuse()
     atLockup = [...LOCKUP]
     await advanceOver()
-    expect([(await row()).state, calls]).toEqual(['funding_onchain', ['send fund-1']])
+    expect([(await row()).state, calls]).toEqual(['awaiting_claim', ['send fund-1']])
   })
 })

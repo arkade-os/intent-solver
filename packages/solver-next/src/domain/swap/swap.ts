@@ -370,8 +370,15 @@ export class Swap {
     return this.record(Side.From, observed.from, at).record(Side.To, observed.to, at)
   }
 
+  /** A fill whose transaction is newly on record counts: the next pass can read how it landed. */
   hasMovedSince(before: Swap): boolean {
-    return this.state !== before.state || this.from.state !== before.from.state || this.to.state !== before.to.state
+    const isFillTxNew = before.canAbortFill && !this.canAbortFill
+    return (
+      this.state !== before.state ||
+      this.from.state !== before.from.state ||
+      this.to.state !== before.to.state ||
+      isFillTxNew
+    )
   }
 
   /** Our payout can be out only once the deposit is locked or a fill was started. */

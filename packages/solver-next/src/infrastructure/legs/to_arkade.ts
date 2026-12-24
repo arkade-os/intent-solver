@@ -205,6 +205,11 @@ export class ToArkade implements ToLeg {
       : lockupAt(LockupStatus.Refunded, ours, { refundTx: Reference.of(provenRefund) })
   }
 
+  /** Funding our output is one call: nothing goes on record ahead of it. */
+  async prepareFill(): Promise<boolean> {
+    return false
+  }
+
   async fill(swap: Swap): Promise<Reference | null> {
     const txid = await this.arkade.fund(await this.contracts.contract(swap.id))
     return txid === null ? null : Reference.of(txid)

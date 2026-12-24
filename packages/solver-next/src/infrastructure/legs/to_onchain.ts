@@ -84,32 +84,41 @@ export class ToOnchain implements ToLeg {
       : Observation.unusable(unaffordableRefund(htlc.payoutSats, vsize))
   }
 
+  /**
+   * Signs the funding and saves it, unless one is on record. Signing takes time a window can close in, so the
+   * pass that signs sends nothing. Saving lets one of two be sent; the lease lets one of two passes sign at all.
+   */
+  async prepareFill(swap: Swap, now: Timestamp): Promise<boolean> {
+    if ((await this.sends.signedFunding(swap.id)) !== null) {
+      return false
+    }
+    if (!(await this.sends.takeFundLease(swap.id, now, now.minus(FUND_LEASE_TIME)))) {
+      throw new StaleSwap(`swap ${swap.id}: another pass is signing its funding`)
+    }
+    let signed: SignedFunding
+    try {
+      const htlc = await this.htlcs.htlc(swap.id)
+      signed = await this.wallet.signFunding(htlc, fundingFeeRate(await this.wallet.feeRate()))
+    } catch (error) {
+      await this.sends.releaseFundLease(swap.id)
+      throw error
+    }
+    if (!(await this.sends.saveSignedFunding(swap.id, signed))) {
+      throw new StaleSwap(`swap ${swap.id}: another funding was signed first, so this one is not sent`)
+    }
+    return true
+  }
+
   /** Only the funding on record is ever sent, so sending again cannot pay the HTLC twice. */
-  async fill(swap: Swap, now: Timestamp): Promise<Reference> {
-    const htlc = await this.htlcs.htlc(swap.id)
-    const funding = (await this.sends.signedFunding(swap.id)) ?? (await this.signFunding(htlc, now))
+  async fill(swap: Swap): Promise<Reference> {
+    const funding = await this.sends.signedFunding(swap.id)
+    if (funding === null) {
+      throw new RuleViolated(`swap ${swap.id}: no signed funding is on record to send`)
+    }
     if ((await this.wallet.outcome(funding.txid)) === TxOutcome.Unknown) {
       await this.wallet.broadcast(funding.tx)
     }
     return fundingReference(funding)
-  }
-
-  // Saving the signed funding lets one of two be sent. The lease lets one of two passes sign at all.
-  private async signFunding(htlc: PayoutHtlc, now: Timestamp): Promise<SignedFunding> {
-    if (!(await this.sends.takeFundLease(htlc.id, now, now.minus(FUND_LEASE_TIME)))) {
-      throw new StaleSwap(`swap ${htlc.id}: another pass is signing its funding`)
-    }
-    let signed: SignedFunding
-    try {
-      signed = await this.wallet.signFunding(htlc, fundingFeeRate(await this.wallet.feeRate()))
-    } catch (error) {
-      await this.sends.releaseFundLease(htlc.id)
-      throw error
-    }
-    if (!(await this.sends.saveSignedFunding(htlc.id, signed))) {
-      throw new RuleViolated(`swap ${htlc.id}: another funding was signed first, so this one is not sent`)
-    }
-    return signed
   }
 
   /** Sends our refund, or one that outbids the refund the mempool holds once that has waited long enough. */

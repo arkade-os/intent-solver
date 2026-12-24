@@ -108,6 +108,9 @@ export class SwapService {
   private async fill(route: ActingRoute, { swap, observed }: Decision, now: Timestamp): Promise<Swap> {
     const isResend = swap.to.state === LegState.Locking
     const started = isResend ? swap : await this.swaps.save(swap.startFill(now))
+    if (await route.legs.to.prepareFill(started, now)) {
+      return started
+    }
     let reference: Reference | null
     try {
       reference = await route.legs.to.fill(started, now)

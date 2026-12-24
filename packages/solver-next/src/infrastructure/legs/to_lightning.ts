@@ -261,6 +261,11 @@ export class ToLightning implements ToLeg {
     }
   }
 
+  /** A payment is one call to the node: nothing goes on record ahead of it. */
+  async prepareFill(): Promise<boolean> {
+    return false
+  }
+
   async fill(swap: Swap, now: Timestamp): Promise<Reference | null> {
     const deadline = swap.from.refundOpensAt
     if (deadline === null) {

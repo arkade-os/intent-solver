@@ -33,6 +33,11 @@ export interface FromLeg extends LegReader {
  * A throw means nothing is certain: observe again.
  */
 export interface ToLeg extends LegReader {
+  /**
+   * Puts on record what a fill needs before it can be sent. True when it did: nothing was sent, and the fill
+   * goes out on a later pass, once the gates were asked again at that pass's time.
+   */
+  prepareFill(swap: Swap, now: Timestamp): Promise<boolean>
   fill(swap: Swap, now: Timestamp): Promise<Reference | null>
   refund(swap: Swap, now: Timestamp): Promise<Reference | null>
 }

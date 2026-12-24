@@ -40,6 +40,7 @@ const paid = (): Swap => filling().record('to', Observation.claimed({ preimage: 
 interface Script {
   from?: Observation
   to?: Observation
+  isFillPrepared?: boolean
   fill?: () => Promise<ReturnType<typeof ref> | null>
   settle?: () => Promise<Transfer>
   returned?: () => Promise<Transfer>
@@ -61,6 +62,7 @@ const world = (swap: Swap, script: Script, ends = SEND_ENDS) => {
   }
   const to: ToLeg = {
     observe: async () => script.to ?? UNKNOWN,
+    prepareFill: async () => script.isFillPrepared ?? false,
     fill: () => act('fill', script.fill, ref('pay-1')),
     refund: () => act('refund', script.payoutRefund, ref('our-refund')),
   }
@@ -88,6 +90,12 @@ describe('advance, one step at a time', () => {
     expect(states()).toEqual(['filling locked/locking', 'filling locked/locking'])
     expect(calls).toEqual(['fill after 1 saves'])
     expect([pass.step, pass.swap.to.fact('funding'), pass.swap.to.since]).toEqual([{ kind: 'fill' }, 'pay-1', t(1_200)])
+  })
+
+  it('sends nothing on the pass that prepared the fill: the next one asks the gates again and sends', async () => {
+    const { service, states, calls } = world(funded(), { from: DEPOSIT, to: PAYOUT, isFillPrepared: true })
+    expect((await service.advance(ID, t(1_150))).hasMoved).toBe(true)
+    expect([states(), calls]).toEqual([['filling locked/locking'], []])
   })
 
   it('saves that it is about to settle before it settles, then the claim', async () => {
