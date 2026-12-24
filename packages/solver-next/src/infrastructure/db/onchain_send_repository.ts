@@ -1,4 +1,5 @@
 import { sha256 } from '@noble/hashes/sha2.js'
+import { LockupRefusal } from '../../domain/contract/arkade_lockup.js'
 import { CSV_MARGIN } from '../../domain/contract/onchain_htlc.js'
 import { RuleViolated, StaleSwap, SwapNotFound } from '../../domain/shared/error.js'
 import type { SwapId } from '../../domain/shared/ids.js'
@@ -75,9 +76,20 @@ const FAILURE_WORDS: Partial<Record<string, string>> = {
 }
 const CLAIM_FAILING = 'claim failing past the refund deadline'
 
-const failureReasonOf = (reason: string): string => {
+// A reason worded from what the swap and the row still hold. One that needs figures only the read had stays a code.
+const failureReasonOf = (swap: Swap, held: Written): string | null => {
+  const reason = swap.outcomeReason
+  if (reason === null) {
+    return held.failure_reason
+  }
   if (reason.startsWith(HaltReason.SettleFailedRefundOpen)) {
     return `${CLAIM_FAILING}${reason.slice(HaltReason.SettleFailedRefundOpen.length)}`
+  }
+  if (reason === LockupRefusal.ArrivedLate) {
+    return `lockup timeout with partial ${swap.from.amount.units} sats`
+  }
+  if (reason === HtlcUnusable.NoFundingOutpoint) {
+    return `${held.state} state with no funding txid/vout`
   }
   return FAILURE_WORDS[reason] ?? reason
 }
@@ -227,7 +239,7 @@ const written = (swap: Swap, held: Stored, at: number): Written => {
     onchain_refund_txid: refunded ?? held.onchain_refund_txid,
     refund_ark_txid: swap.from.fact(FactKind.Refund) ?? held.refund_ark_txid,
     refund_outcome: refundOutcomeOf(swap, held),
-    failure_reason: swap.outcome === null ? held.failure_reason : failureReasonOf(swap.outcomeReason ?? ''),
+    failure_reason: swap.outcome === null ? held.failure_reason : failureReasonOf(swap, held),
   }
   const isUnchanged = HELD.every((column) => next[column] === held[column])
   return isUnchanged ? held : { ...next, updated_at: at }

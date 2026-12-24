@@ -152,6 +152,8 @@ describe('swaps kept in the send_onchain_swap table', () => {
       [FillRefusal.DepositTakenElsewhere, 'lockup already assigned to another swap'],
       ['provider key rotated since quote; refusing to pay an unclaimable lockup', 'refusing to fund an unclaimable'],
       ['lockup timeout', 'lockup timeout'],
+      ['lockup arrived after the funding deadline', 'lockup timeout with partial '],
+      ['no_funding_outpoint', 'quoted state with no funding txid/vout'],
     ]
     for (const [reason, words] of refusals) {
       await set(`state = 'quoted', failure_reason = NULL`)
