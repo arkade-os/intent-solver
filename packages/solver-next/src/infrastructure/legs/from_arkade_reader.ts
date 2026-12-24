@@ -1,7 +1,7 @@
 import { RuleViolated } from '../../domain/shared/error.js'
 import { Duration, Timestamp } from '../../domain/shared/time.js'
 import type { ValueOf } from '../../domain/shared/brand.js'
-import { LegState, Observation, type Reference } from '../../domain/swap/leg.js'
+import { LegState, Observation, Reference } from '../../domain/swap/leg.js'
 import {
   LockupStepKind,
   canClientRefundUnilaterally,
@@ -17,7 +17,7 @@ import type {
   Outpoint,
 } from '../../ports/arkade.js'
 import type { LegReader } from '../../ports/leg.js'
-import { AdoptedOutputs } from './adopted_outputs.js'
+import { AdoptedOutputs } from '../../domain/contract/adopted_outputs.js'
 
 export interface ClientLockup extends ClientLockupSeen {
   /** The outputs a claim can spend. These are what gets adopted. */
@@ -57,7 +57,7 @@ const key = (output: Outpoint): string => `${output.txid}:${output.vout}`
 
 // As today: a refused lockup that holds something is written down, so that a later pass hands it back.
 const referenceOf = ({ all }: ClientLockup): { reference?: Reference } =>
-  all.length === 0 ? {} : { reference: AdoptedOutputs.of(all).reference }
+  all.length === 0 ? {} : { reference: Reference.of(AdoptedOutputs.of(all).packed) }
 
 const isLockupUnchanged = (contract: ClientLockupContract, outputs: readonly ClientLockupOutput[]): boolean => {
   const { adopted, amountSats } = contract
@@ -130,7 +130,7 @@ export class FromArkadeReader implements LegReader {
     const step = quoted.step(lockup, now)
     if (step.kind === LockupStepKind.Adopt) {
       const refusal = await this.batchExpiryRefusal(swap, contract, lockup)
-      const { reference } = AdoptedOutputs.of(lockup.spendable)
+      const reference = Reference.of(AdoptedOutputs.of(lockup.spendable).packed)
       return refusal ?? Observation.locked({ units: BigInt(contract.amountSats), reference })
     }
     if (step.kind === LockupStepKind.Wait) {

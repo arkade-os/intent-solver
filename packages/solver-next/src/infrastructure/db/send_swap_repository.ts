@@ -7,8 +7,9 @@ import { FillRefusal, HaltReason } from '../../domain/swap/next_step.js'
 import { Swap } from '../../domain/swap/swap.js'
 import { SwapOutcome } from '../../domain/swap/swap_state.js'
 import type { SwapRepository } from '../../ports/swap_repository.js'
-import { AdoptedOutputs } from '../legs/adopted_outputs.js'
+import { AdoptedOutputs } from '../../domain/contract/adopted_outputs.js'
 import { PaymentUnusable, idempotencyKeyOf } from '../legs/to_lightning.js'
+import { RefundOutcome } from './refund_outcome.js'
 import { SendRowState, swapFromSendRow, type SendSwapRecord } from './send_swap_row.js'
 import { REFUSED_TO_PAY } from './send_swap_step.js'
 import type { SqlConnection } from './sql_connection.js'
@@ -55,8 +56,6 @@ const WRITTEN = [
 ] as const satisfies readonly (keyof Written)[]
 
 type Stored = Written & Readonly<Record<string, Column>>
-
-const RefundOutcome = { Pushed: 'pushed', External: 'external' } as const
 
 /** The words clients and logs already see. A reason already in them comes back as it is. */
 const SendFailure = {

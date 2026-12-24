@@ -9,11 +9,12 @@ import { FillRefusal, HaltReason } from '../../domain/swap/next_step.js'
 import { Swap } from '../../domain/swap/swap.js'
 import { SwapOutcome } from '../../domain/swap/swap_state.js'
 import type { SwapRepository } from '../../ports/swap_repository.js'
-import { AdoptedOutputs } from '../legs/adopted_outputs.js'
+import { AdoptedOutputs } from '../../domain/contract/adopted_outputs.js'
 import { LockupUnusable } from '../legs/from_arkade_reader.js'
 import { HtlcUnusable } from '../legs/to_onchain_reader.js'
 import { OnchainSendRowState, swapFromOnchainSendRow, type OnchainSendSwapRecord } from './onchain_send_row.js'
 import { OnchainSendFailure } from './onchain_send_step.js'
+import { RefundOutcome } from './refund_outcome.js'
 import type { SqlConnection } from './sql_connection.js'
 
 type Column = string | number | null
@@ -62,8 +63,6 @@ const HELD = [...VERSIONED, 'onchain_refund_txid'] as const satisfies readonly (
 const WRITTEN = [...HELD, 'updated_at'] as const satisfies readonly (keyof Written)[]
 
 type Stored = Written & Readonly<Record<string, Column>>
-
-const RefundOutcome = { Pushed: 'pushed', External: 'external' } as const
 
 /** The words clients and logs already see. A reason that needs figures the swap does not keep stays as it is. */
 const FAILURE_WORDS: Partial<Record<string, string>> = {

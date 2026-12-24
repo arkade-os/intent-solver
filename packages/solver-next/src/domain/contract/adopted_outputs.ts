@@ -1,8 +1,11 @@
-import { Reference } from '../../domain/swap/leg.js'
-import type { ClientLockupOutput } from '../../ports/arkade.js'
-
-/** An output as it stood when it was taken on, with the expiry of the batch it sat in where one is known. */
-export type AdoptedOutput = Pick<ClientLockupOutput, 'txid' | 'vout' | 'value' | 'expiresAt'>
+/** An output as it stood when it was taken on. */
+export interface AdoptedOutput {
+  readonly txid: string
+  readonly vout: number
+  readonly value: number
+  /** Unix seconds: when the batch it sat in expires, where that is known. */
+  readonly expiresAt?: number
+}
 
 const OUTPUT = '[^:,]+:\\d+:\\d+(:\\d+)?'
 const PACKED = new RegExp(`^${OUTPUT}(,${OUTPUT})*$`)
@@ -18,7 +21,8 @@ const pack = ({ txid, vout, value, expiresAt }: AdoptedOutput): string => {
   return expiresAt === undefined ? packed : `${packed}:${expiresAt}`
 }
 
-/** Every output of a lockup taken on at funding, carried in one reference: `txid:vout:value[:expiresAt]`, comma-separated. */
+/** Every output of a lockup taken on at funding, packed into one string: `txid:vout:value[:expiresAt]`, comma-separated. */
+// TODO(db): the swap keeps the outputs themselves once a table holds them; the packing goes then.
 export class AdoptedOutputs {
   private constructor(readonly outputs: readonly AdoptedOutput[]) {}
 
@@ -26,16 +30,16 @@ export class AdoptedOutputs {
     return new AdoptedOutputs(outputs.map((output) => unpack(pack(output))))
   }
 
-  /** Null for a reference that names a lockup any other way. */
-  static parse(reference: Reference | null): AdoptedOutputs | null {
-    if (reference === null || !PACKED.test(reference)) {
+  /** Null for a string that names a lockup any other way. */
+  static parse(packed: string | null): AdoptedOutputs | null {
+    if (packed === null || !PACKED.test(packed)) {
       return null
     }
-    return new AdoptedOutputs(reference.split(',').map(unpack))
+    return new AdoptedOutputs(packed.split(',').map(unpack))
   }
 
-  get reference(): Reference {
-    return Reference.of(this.outputs.map(pack).join(','))
+  get packed(): string {
+    return this.outputs.map(pack).join(',')
   }
 
   get totalSats(): number {
