@@ -43,6 +43,13 @@ describe('the last gates before a fill', () => {
     expect(await stepWith(gates(true, false))).toEqual({ kind: 'refuse', reason: 'deposit_taken_elsewhere' })
   })
 
+  it('halts a fill already started when the deposit backs another swap: it may be out', async () => {
+    const again = { from: legs.from, to: { observe: async () => Observation.pendingResendable(PAYOUT) } }
+    const route = new Route(ONCHAIN_SEND_ENDS, again, WINDOWS, gates(true, false))
+    const { step } = await route.decide(funded.startFill(t(1_150)), t(1_200))
+    expect(step).toEqual({ kind: 'halt', reason: 'deposit_taken_elsewhere' })
+  })
+
   it('asks no gate when the fill is already stopped', async () => {
     asked.splice(0)
     const late = (await new Route(ONCHAIN_SEND_ENDS, legs, WINDOWS, gates(true, false)).decide(funded, t(3_500))).step

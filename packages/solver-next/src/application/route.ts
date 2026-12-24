@@ -1,6 +1,6 @@
 import type { Rail } from '../domain/shared/endpoint.js'
 import type { Timestamp } from '../domain/shared/time.js'
-import { Observation, type ContractKind } from '../domain/swap/leg.js'
+import { LegState, Observation, type ContractKind } from '../domain/swap/leg.js'
 import {
   StepKind,
   FillRefusal,
@@ -83,9 +83,13 @@ export class Route<From extends LegReader = LegReader, To extends LegReader = Le
     if (!(await this.gates.isApproved(swap))) {
       return Step.wait()
     }
-    if (!(await this.gates.takeDeposit(swap))) {
-      return Step.refuse(FillRefusal.DepositTakenElsewhere)
+    if (await this.gates.takeDeposit(swap)) {
+      return step
     }
-    return step
+    // A fill already started may be out: it is not sent again, and only a person can say how it ended.
+    if (swap.to.state !== LegState.Pending) {
+      return Step.halt(FillRefusal.DepositTakenElsewhere)
+    }
+    return Step.refuse(FillRefusal.DepositTakenElsewhere)
   }
 }

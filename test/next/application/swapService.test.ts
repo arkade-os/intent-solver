@@ -199,11 +199,16 @@ describe('a fill that never left and is sent again as it stands', () => {
     expect(calls.filter((call) => call.startsWith('fill'))).toEqual([])
   })
 
-  it('is neither sent nor ended while its deposit backs another swap', async () => {
+  it('halts, and is neither sent nor handed back, once its deposit backs another swap', async () => {
     const gates = { isApproved: async () => true, takeDeposit: async () => false }
-    const { service, swaps, calls } = world(filling(), { from: DEPOSIT, to: neverLeft, gates })
-    await expect(service.advance(ID, t(1_300))).rejects.toThrow('the deposit backs another swap')
-    expect([calls, swaps.saved]).toEqual([[], []])
+    const { service, states, calls } = world(filling(), { from: DEPOSIT, to: neverLeft, gates })
+    const pass = await service.advance(ID, t(1_300))
+    await service.advance(ID, t(1_400))
+    expect([pass.step, states(), calls]).toEqual([
+      { kind: 'halt', reason: 'deposit_taken_elsewhere' },
+      ['stuck locked/locking'],
+      [],
+    ])
   })
 
   it('halts, and hands nothing back, once the rail will never take it', async () => {

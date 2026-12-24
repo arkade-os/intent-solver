@@ -118,13 +118,14 @@ export const KNOWN: readonly DifferenceClass[] = [
       !refunds(model.calls),
   },
   {
-    name: 'the deposit backs another swap: production throws each pass, the model moves nothing either',
-    leans: Leans.Same,
+    name: 'a payment about to be sent again whose deposit backs another swap: halts, where production throws each pass',
+    leans: Leans.Safer,
     isInRegister: false,
     explains: ({ today, model }) =>
       today.threw === DEPOSIT_TAKEN &&
       today.loaded.state === 'paying' &&
       today.row.state === 'paying' &&
+      model.row.state === 'stuck' &&
       today.calls.length + model.calls.length === 0,
   },
   {

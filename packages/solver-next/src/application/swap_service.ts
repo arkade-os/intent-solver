@@ -1,6 +1,6 @@
 import type { SwapId } from '../domain/shared/ids.js'
 import type { Timestamp } from '../domain/shared/time.js'
-import { FillBlocked, RuleViolated, SettleBlocked } from '../domain/shared/error.js'
+import { FillBlocked, SettleBlocked } from '../domain/shared/error.js'
 import { FactKind, LegState, Observation, ObservedState, Reference, Side } from '../domain/swap/leg.js'
 import { FillRefusal, HaltReason, StepKind } from '../domain/swap/next_step.js'
 import type { Swap } from '../domain/swap/swap.js'
@@ -102,14 +102,7 @@ export class SwapService {
 
   // A refusal while the fill is started comes only where the rail is certain that it never left.
   private refused(swap: Swap, reason: string, now: Timestamp): Swap {
-    if (swap.to.state !== LegState.Locking) {
-      return swap.refuse(reason)
-    }
-    // As today: a fill whose deposit went to another swap is not sent again, and not ended either.
-    if (reason === FillRefusal.DepositTakenElsewhere) {
-      throw new RuleViolated(`swap ${swap.id}: the deposit backs another swap, the fill is not sent again`)
-    }
-    return swap.abortFill(now).refuse(reason)
+    return swap.to.state === LegState.Locking ? swap.abortFill(now).refuse(reason) : swap.refuse(reason)
   }
 
   private async fill(route: ActingRoute, { swap, observed }: Decision, now: Timestamp): Promise<Swap> {

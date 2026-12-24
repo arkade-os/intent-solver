@@ -609,13 +609,14 @@ describe('a lockup another swap already took', () => {
     expect([calls, atLockup]).toEqual([['refund a+b'], []])
   })
 
-  it('is not funded against by a funding that is sent again', async () => {
+  it('leaves a funding that would be sent again to a person, and neither funds nor hands the lockup back', async () => {
     diesAt = 'sign funding'
     await expect(advanceOver()).rejects.toThrow('process died')
     isDepositOurs = false
-    await expect(advanceOver()).rejects.toThrow('the deposit backs another swap')
-    expect([(await row()).state, calls]).toEqual(['funding_onchain', []])
+    steps = []
+    await advanceOver()
+    await advanceOver()
+    expect(await row()).toMatchObject({ state: 'stuck', failureReason: 'lockup already assigned to another swap' })
+    expect([steps, calls, atLockup]).toEqual([['halt', 'wait', 'wait'], [], LOCKUP])
   })
-
-  it.todo('leaves a funding that is sent again to a person once the lockup was taken elsewhere')
 })
