@@ -1,0 +1,297 @@
+import { Leans, type DifferenceClass, type Parting } from './lightningSendAdvanceDifference.support.js'
+
+const PROBE_NOT_ASKED = 'lightning payment failed terminally; the self-payment probe could not be asked'
+const REFUNDED_PROBE_NOT_ASKED =
+  'lightning payment failed terminally; client refunded, but the self-payment probe could not be asked'
+const NOT_LANDED = 'the refund did not land'
+const SEE_ATTEMPT = ' — see refund_attempt'
+const RETURNED = 'lightning payment returned by the backend'
+const NOT_STARTED = 'refused before Lightning submission'
+const CLAIM_FAILING = 'claim failing past the refund deadline: '
+const REFUSED_TO_PAY = 'refused to pay: '
+const NO_SPEND_PROVABLE = /lockup holds \d+ < (amount )?\d+ while claiming but no spend is provable/
+const NOT_YET_COLLECTED = /not yet collected$/
+const DEPOSIT_TAKEN = 'lockup already assigned to another swap'
+const FAILED = 'lightning payment failed terminally'
+const LEFT_AT_DEADLINE = /^lockup output\(s\) .* uncollected at the refund deadline$/
+const SHORT_UNPROVEN = /^lockup holds \d+ < amount \d+ while claiming; no claim txid recorded; needs review$/
+const INJECTED = /^(ark|ln|coupled)\.\w+ failed$|^approval failed$/
+const DENIES_ITS_PREIMAGE = ['quoted', 'funded', 'paying']
+
+type Row = Parting['today']['row']
+const differing = ({ today, model }: Parting): string[] =>
+  Object.keys(today.row).filter((name) => today.row[name] !== model.row[name])
+const differsOnlyIn = (parting: Parting, ...names: string[]): boolean => {
+  const found = differing(parting)
+  return found.length > 0 && found.every((name) => names.includes(name))
+}
+const verbs = (calls: readonly string[]): string => calls.map((call) => call.replace(/\(.*/, '')).join(' ')
+const callsAlike = ({ today, model }: Parting): boolean => verbs(today.calls) === verbs(model.calls)
+const actsAlike = (parting: Parting): boolean => callsAlike(parting) && parting.today.threw === parting.model.threw
+const reasonOf = (row: Row): string => String(row.failureReason ?? '')
+const refunds = (calls: readonly string[]): boolean => calls.some((call) => call.startsWith('ark.refund'))
+const withoutRefund = (calls: readonly string[]): string =>
+  verbs(calls.filter((call) => !call.startsWith('ark.refund')))
+const deniesItsPreimage = ({ today }: Parting): boolean =>
+  today.loaded.preimage !== null && DENIES_ITS_PREIMAGE.includes(String(today.loaded.state))
+
+/** Narrow on purpose: one cause each. A tick none of these explains is counted as unexplained, not guessed at. */
+export const KNOWN: readonly DifferenceClass[] = [
+  {
+    name: 'a row that denies the preimage it holds is claimed, not paid or refused again',
+    leans: Leans.Bolder,
+    isInRegister: true,
+    explains: (parting) => deniesItsPreimage(parting) && parting.today.loaded.claimArkTxid === null,
+  },
+  {
+    name: 'a row set back by hand after its claim is read as claimed, or halts on what is left',
+    leans: Leans.Safer,
+    isInRegister: true,
+    explains: (parting) => deniesItsPreimage(parting) && parting.today.loaded.claimArkTxid !== null,
+  },
+  {
+    name: 'a refused row that holds the preimage: nothing is handed back',
+    leans: Leans.Safer,
+    isInRegister: false,
+    explains: ({ today, model }) =>
+      today.loaded.state === 'refused' &&
+      today.loaded.preimage !== null &&
+      refunds(today.calls) &&
+      model.calls.length === 0,
+  },
+  {
+    name: 'a payment sent again is put to the approval gate again',
+    leans: Leans.Safer,
+    isInRegister: false,
+    explains: ({ today, model, events }) =>
+      today.loaded.state === 'paying' &&
+      today.loaded.paymentId === null &&
+      today.calls[0] === 'ln.payInvoice' &&
+      model.calls.length === 0 &&
+      model.threw === null &&
+      JSON.stringify(model.row) === JSON.stringify(model.loaded) &&
+      events.some((event) => event.startsWith('approve@')),
+  },
+  {
+    name: 'a payment the node returned, found by its hash, ends as refused',
+    leans: Leans.Bolder,
+    isInRegister: true,
+    explains: ({ today, model }) =>
+      reasonOf(today.row) === RETURNED && today.row.state === 'stuck' && model.row.state === 'refused',
+  },
+  {
+    name: 'a failed payment whose invoice may be our own: no refund until the node can be asked',
+    leans: Leans.Safer,
+    isInRegister: false,
+    explains: (parting) => {
+      const { today, model } = parting
+      const todayHalts = [REFUNDED_PROBE_NOT_ASKED, `lightning payment failed terminally; ${NOT_LANDED}${SEE_ATTEMPT}`]
+      return (
+        model.row.state === 'stuck' &&
+        today.row.state === 'stuck' &&
+        reasonOf(model.row) === PROBE_NOT_ASKED &&
+        todayHalts.includes(reasonOf(today.row)) &&
+        !refunds(model.calls) &&
+        withoutRefund(today.calls) === verbs(model.calls)
+      )
+    },
+  },
+  {
+    name: 'a payment returned by its hash halts as one that failed by its id does, without a refund of its own',
+    leans: Leans.Safer,
+    isInRegister: false,
+    explains: ({ today, model }) =>
+      reasonOf(today.row) === RETURNED &&
+      today.row.state === 'stuck' &&
+      model.row.state === 'stuck' &&
+      reasonOf(model.row).startsWith(`${FAILED}; `) &&
+      !refunds(model.calls),
+  },
+  {
+    name: 'a dead payment whose refund did not go out halts, where production leaves it to the sweep',
+    leans: Leans.Safer,
+    isInRegister: false,
+    explains: ({ today, model }) =>
+      today.row.state === 'refused' &&
+      model.row.state === 'stuck' &&
+      reasonOf(model.row) === `${reasonOf(today.row)}; ${NOT_LANDED}` &&
+      !refunds(model.calls),
+  },
+  {
+    name: 'the deposit backs another swap: production throws each pass, the model moves nothing either',
+    leans: Leans.Same,
+    isInRegister: false,
+    explains: ({ today, model }) =>
+      today.threw === DEPOSIT_TAKEN &&
+      today.loaded.state === 'paying' &&
+      today.row.state === 'paying' &&
+      today.calls.length + model.calls.length === 0,
+  },
+  {
+    name: 'an output the wallet kept out of the claim: claimed again, where production cannot read it and is done',
+    leans: Leans.Safer,
+    isInRegister: false,
+    explains: ({ today, model }) =>
+      today.row.state === 'claimed' &&
+      model.row.state === 'claiming' &&
+      model.row.claimArkTxid !== null &&
+      today.calls.length === 1 &&
+      model.calls.every((call) => call === today.calls[0]),
+  },
+  {
+    name: 'an output the wallet kept out of the claim, at the deadline: halts, where production cannot read it',
+    leans: Leans.Safer,
+    isInRegister: false,
+    explains: (parting) =>
+      parting.today.row.state === 'claimed' &&
+      parting.model.row.state === 'stuck' &&
+      LEFT_AT_DEADLINE.test(reasonOf(parting.model.row)) &&
+      callsAlike(parting),
+  },
+  {
+    name: 'a payment sent again though the lockup no longer covers it: the model halts instead',
+    leans: Leans.Safer,
+    isInRegister: false,
+    explains: ({ today, model }) =>
+      today.loaded.state === 'paying' &&
+      today.loaded.paymentId === null &&
+      today.calls[0] === 'ln.payInvoice' &&
+      model.row.state === 'stuck' &&
+      reasonOf(model.row).startsWith(REFUSED_TO_PAY) &&
+      model.calls.length === 0,
+  },
+  {
+    name: 'a claim that left less than the amount behind: halts as production does a tick later, or never',
+    leans: Leans.Safer,
+    isInRegister: false,
+    explains: (parting) =>
+      parting.today.row.state === 'claimed' &&
+      parting.model.row.state === 'stuck' &&
+      SHORT_UNPROVEN.test(reasonOf(parting.model.row)) &&
+      callsAlike(parting),
+  },
+  {
+    name: 'a payment about to be sent again that the lockup no longer covers: halts, where production refuses',
+    leans: Leans.Safer,
+    isInRegister: false,
+    explains: ({ today, model }) =>
+      today.loaded.state === 'paying' &&
+      today.loaded.paymentId === null &&
+      today.row.state === 'refused' &&
+      reasonOf(today.row).startsWith(REFUSED_TO_PAY) &&
+      model.row.state === 'stuck' &&
+      model.calls.length === 0,
+  },
+  {
+    name: 'an output the claim left out: the claim is sent again on the pass after, in the same tick',
+    leans: Leans.Same,
+    isInRegister: false,
+    explains: (parting) =>
+      differing(parting).length === 0 &&
+      parting.today.calls.length === 1 &&
+      parting.today.calls[0]!.startsWith('ark.claim') &&
+      parting.model.calls.join() === [parting.today.calls[0], parting.today.calls[0]].join() &&
+      NOT_YET_COLLECTED.test(parting.today.threw ?? '') &&
+      parting.model.threw === null,
+  },
+  {
+    name: 'a row that names its payment: paying on one side, paid on the other',
+    leans: Leans.Same,
+    isInRegister: false,
+    explains: (parting) =>
+      differsOnlyIn(parting, 'state') &&
+      [parting.today.row.state, parting.model.row.state].sort().join() === 'paid,paying' &&
+      parting.today.loaded.paymentId !== null &&
+      actsAlike(parting),
+  },
+  {
+    name: 'refused before submission: the words of the node are not kept',
+    leans: Leans.Same,
+    isInRegister: false,
+    explains: (parting) =>
+      differsOnlyIn(parting, 'failureReason') &&
+      reasonOf(parting.model.row) === NOT_STARTED &&
+      reasonOf(parting.today.row).startsWith(`${NOT_STARTED}: `) &&
+      actsAlike(parting),
+  },
+  {
+    name: 'a claim that cannot finish past the deadline: the halt does not name the way out',
+    leans: Leans.Same,
+    isInRegister: false,
+    explains: (parting) =>
+      differsOnlyIn(parting, 'failureReason') &&
+      (reasonOf(parting.model.row).startsWith(CLAIM_FAILING) || LEFT_AT_DEADLINE.test(reasonOf(parting.model.row))) &&
+      reasonOf(parting.today.row).startsWith(`${reasonOf(parting.model.row)} — `) &&
+      actsAlike(parting),
+  },
+  {
+    name: 'the refund did not land: the halt does not point at refund_attempt',
+    leans: Leans.Same,
+    isInRegister: false,
+    explains: (parting) =>
+      differsOnlyIn(parting, 'failureReason') &&
+      reasonOf(parting.model.row).endsWith(NOT_LANDED) &&
+      reasonOf(parting.today.row) === `${reasonOf(parting.model.row)}${SEE_ATTEMPT}` &&
+      actsAlike(parting),
+  },
+  {
+    name: 'refused to pay, for another of the reasons that hold',
+    leans: Leans.Same,
+    isInRegister: false,
+    explains: (parting) =>
+      differsOnlyIn(parting, 'failureReason') &&
+      parting.today.row.state === 'refused' &&
+      reasonOf(parting.today.row).startsWith(REFUSED_TO_PAY) &&
+      reasonOf(parting.model.row).startsWith(REFUSED_TO_PAY) &&
+      actsAlike(parting),
+  },
+  {
+    name: 'a refund found finished after a part of it was sent: pushed, where production writes external',
+    leans: Leans.Same,
+    isInRegister: false,
+    explains: (parting) =>
+      differsOnlyIn(parting, 'refundOutcome') &&
+      parting.today.row.refundOutcome === 'external' &&
+      parting.model.row.refundOutcome === 'pushed' &&
+      parting.today.loaded.refundArkTxid !== null &&
+      actsAlike(parting),
+  },
+  {
+    name: 'a short lockup with no provable spend: the same error in other words',
+    leans: Leans.Same,
+    isInRegister: false,
+    explains: (parting) =>
+      differing(parting).length === 0 &&
+      callsAlike(parting) &&
+      NO_SPEND_PROVABLE.test(parting.today.threw ?? '') &&
+      NO_SPEND_PROVABLE.test(parting.model.threw ?? ''),
+  },
+  {
+    name: 'an output a claim left out: waited for without an error each pass',
+    leans: Leans.Same,
+    isInRegister: false,
+    explains: (parting) =>
+      differing(parting).length === 0 &&
+      callsAlike(parting) &&
+      NOT_YET_COLLECTED.test(parting.today.threw ?? '') &&
+      parting.model.threw === null,
+  },
+  {
+    name: 'an error of the refund sweep is thrown, where production reports it and goes on',
+    leans: Leans.Same,
+    isInRegister: false,
+    explains: (parting) =>
+      differing(parting).length === 0 &&
+      callsAlike(parting) &&
+      parting.today.loaded.state === 'refused' &&
+      parting.today.threw === null &&
+      parting.model.threw !== null,
+  },
+  {
+    name: 'a read made to fail once reached one side only: the tick cannot be compared',
+    leans: Leans.Same,
+    isInRegister: false,
+    explains: ({ today, model }) =>
+      today.threw !== model.threw && (INJECTED.test(today.threw ?? '') || INJECTED.test(model.threw ?? '')),
+  },
+]
