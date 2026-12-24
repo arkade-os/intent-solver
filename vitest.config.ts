@@ -82,7 +82,9 @@ export default defineConfig({
      * as `test/e2e` — are not needed at all.
      */
     dir: 'test',
-    poolOptions: { forks: { singleFork: true } },
+    // One process runs every file, and its heap grows with each. Near Node 22's default limit the collector
+    // takes most of the time: the suite ran several times slower there and the heaviest tests timed out.
+    poolOptions: { forks: { singleFork: true, execArgv: ['--max-old-space-size=6144'] } },
     /**
      * `@arkade-os/swap` ships pre-built `dist/`, so vitest leaves it external
      * and a `vi.mock` of the SDK never reaches the imports *inside* it — a test
