@@ -129,6 +129,17 @@ export const KNOWN: readonly DifferenceClass[] = [
       today.calls.length + model.calls.length === 0,
   },
   {
+    name: 'a payment that never left, past its window, whose deposit backs another swap: refused and not handed back, where production throws each pass',
+    leans: Leans.Safer,
+    isInRegister: false,
+    explains: ({ today, model }) =>
+      today.threw === DEPOSIT_TAKEN &&
+      today.loaded.state === 'paying' &&
+      today.row.state === 'paying' &&
+      model.row.state === 'refused' &&
+      today.calls.length + model.calls.length === 0,
+  },
+  {
     name: 'an output the wallet kept out of the claim: claimed again, where production cannot read it and is done',
     leans: Leans.Safer,
     isInRegister: false,
