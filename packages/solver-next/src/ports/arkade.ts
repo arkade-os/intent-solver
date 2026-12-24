@@ -120,6 +120,8 @@ export interface ClientLockupSpends {
   uncollected(contract: ClientLockupContract, spentNow: readonly Outpoint[]): Promise<readonly string[]>
   /** Our own claim that the server took before its answer was lost, finished now. Null when there is none. */
   finalizePendingClaim(contract: ClientLockupContract, preimage: string): Promise<string | null>
+  /** Whether a refund can be sent now: the contract lets one go before its locktime, or the locktime has passed. */
+  canRefundNow(contract: ClientLockupContract): Promise<boolean>
   /** Pays the outputs to the client's refund address, the only place the contract lets them go. */
   refund(contract: ClientLockupContract, outputs: readonly ClientLockupOutput[]): Promise<LockupSpend>
 }

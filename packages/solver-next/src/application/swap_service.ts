@@ -4,7 +4,8 @@ import { FillBlocked, RuleViolated } from '../domain/shared/error.js'
 import { FactKind, LegState, Observation, ObservedState, Side, type Reference } from '../domain/swap/leg.js'
 import { FillRefusal, HaltReason, StepKind } from '../domain/swap/next_step.js'
 import type { Swap } from '../domain/swap/swap.js'
-import type { Transfer } from '../ports/leg.js'
+import { SwapOutcome } from '../domain/swap/swap_state.js'
+import { Transfer } from '../ports/leg.js'
 import type { SwapRepository } from '../ports/swap_repository.js'
 import type { Decision } from './route.js'
 import { RouteRegistry, type ActingRoute } from './route_registry.js'
@@ -38,10 +39,47 @@ export class SwapService {
     const loaded = await this.swaps.load(id)
     const route = this.routes.for(loaded)
     const decision = await route.decide(loaded, now)
-    const recorded = await this.saveIfChanged(loaded, decision.swap)
-    const acted = await this.act(route, { ...decision, swap: recorded }, now)
-    const swap = await this.returnDeposit(route, acted, now)
+    const swap = await this.carryOut(route, loaded, decision, now)
     return { ...decision, swap, hasMoved: swap.hasMovedSince(loaded) }
+  }
+
+  private async carryOut(route: ActingRoute, loaded: Swap, decision: Decision, now: Timestamp): Promise<Swap> {
+    // A swap refused on an earlier pass: this one is the sweep that hands its deposit back.
+    if (loaded.hasDepositToReturn) {
+      return this.returnDeposit(route, loaded, now)
+    }
+    const isFillDead = loaded.to.state === LegState.Locking && decision.swap.outcome === SwapOutcome.Refused
+    if (isFillDead && loaded.outcome === null) {
+      return this.closeDeadFill(route, loaded, decision.swap, now)
+    }
+    const recorded = await this.saveIfChanged(loaded, decision.swap)
+    return this.act(route, { ...decision, swap: recorded }, now)
+  }
+
+  /**
+   * As today: the deposit goes back before the swap is closed, so a crash in between finds the fill dead again.
+   * A swap whose deposit did not go back is left to a person; refused, nothing would tell it from one made whole.
+   */
+  private async closeDeadFill(route: ActingRoute, loaded: Swap, refused: Swap, now: Timestamp): Promise<Swap> {
+    const transfer = await this.tryReturn(route, refused)
+    if (transfer.reference === null) {
+      return this.swaps.save(loaded.halt(`${refused.outcomeReason}; ${HaltReason.DepositNotReturned}`))
+    }
+    return this.swaps.save(this.withReturned(refused, transfer, now))
+  }
+
+  private async tryReturn(route: ActingRoute, refused: Swap): Promise<Transfer> {
+    if (!(await route.gates.takeDeposit(refused))) {
+      return Transfer.none()
+    }
+    return route.legs.from.refund(refused).catch(() => Transfer.none())
+  }
+
+  private withReturned(swap: Swap, { reference, isFinal }: Transfer, now: Timestamp): Swap {
+    if (isFinal) {
+      return swap.record(Side.From, Observation.refunded(reference ?? undefined), now)
+    }
+    return reference === null ? swap : swap.recordFact(Side.From, FactKind.Refund, reference)
   }
 
   private act(route: ActingRoute, decision: Decision, now: Timestamp): Promise<Swap> {
@@ -94,7 +132,9 @@ export class SwapService {
     if (!isNothingOut || !started.canAbortFill) {
       return started
     }
-    return this.swaps.save(this.refused(started, FillRefusal.NotSent, now))
+    // As today: a send the rail never started is refused first, and its deposit handed back in the same pass.
+    const refused = await this.swaps.save(this.refused(started, FillRefusal.NotSent, now))
+    return this.returnDeposit(route, refused, now)
   }
 
   private async settle(route: ActingRoute, { swap, observed }: Decision, now: Timestamp): Promise<Swap> {
@@ -127,11 +167,7 @@ export class SwapService {
     if (!swap.hasDepositToReturn || !(await route.gates.takeDeposit(swap))) {
       return swap
     }
-    const { reference, isFinal } = await route.legs.from.refund(swap)
-    if (isFinal) {
-      return this.swaps.save(swap.record(Side.From, Observation.refunded(reference ?? undefined), now))
-    }
-    return reference === null ? swap : this.swaps.save(swap.recordFact(Side.From, FactKind.Refund, reference))
+    return this.saveIfChanged(swap, this.withReturned(swap, await route.legs.from.refund(swap), now))
   }
 
   private saveIfChanged(before: Swap, after: Swap): Promise<Swap> {

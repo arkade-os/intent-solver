@@ -99,13 +99,18 @@ describe('advance, one step at a time', () => {
     expect(pass.swap.from.fact('claim')).toBe('claim-tx')
   })
 
-  it('refuses a fill that comes too late and hands the deposit back', async () => {
+  it('refuses a fill that comes too late, and leaves the deposit to a later pass', async () => {
     const { service, states, calls } = world(funded(), { from: DEPOSIT, to: PAYOUT })
     const pass = await service.advance(ID, t(3_500))
-    expect(states()).toEqual(['refused locked/pending', 'refused refunded/pending'])
-    expect(calls).toEqual(['return after 1 saves'])
-    expect([pass.step, pass.swap.from.fact('refund')]).toEqual([
+    expect([pass.step, states(), calls]).toEqual([
       { kind: 'refuse', reason: 'quote_expired' },
+      ['refused locked/pending'],
+      [],
+    ])
+    const sweep = await service.advance(ID, t(3_600))
+    expect([states().at(-1), calls, sweep.swap.from.fact('refund')]).toEqual([
+      'refused refunded/pending',
+      ['return after 1 saves'],
       'refund-tx',
     ])
   })
@@ -174,10 +179,10 @@ describe('a fill that never left and is sent again as it stands', () => {
   })
 
   it('is refused and the deposit handed back when the rail says this send did not start either', async () => {
-    const { service, states } = world(filling(), { from: DEPOSIT, to: neverLeft, fill: async () => null })
+    const { service, states, calls } = world(filling(), { from: DEPOSIT, to: neverLeft, fill: async () => null })
     const pass = await service.advance(ID, t(1_300))
     expect(states()).toEqual(['refused locked/pending', 'refused refunded/pending'])
-    expect(pass.swap.outcomeReason).toBe('fill_not_sent')
+    expect([pass.swap.outcomeReason, calls]).toEqual(['fill_not_sent', ['fill after 0 saves', 'return after 1 saves']])
   })
 
   it('is refused where it could not be sent now, and nothing is sent', async () => {
@@ -211,22 +216,35 @@ describe('a fill that never left and is sent again as it stands', () => {
 describe('the deposit of a swap that ended', () => {
   const failed = Observation.unusableNotSent('lightning payment failed terminally')
 
-  it('is handed back when the payment failed for good', async () => {
+  it('is handed back before the swap is closed when the payment failed for good', async () => {
     const { service, states, calls } = world(filling(), { to: failed })
     await service.advance(ID, t(1_300))
-    expect(states()).toEqual(['refused locked/pending', 'refused refunded/pending'])
-    expect(calls).toEqual(['return after 1 saves'])
+    expect([states(), calls]).toEqual([['refused refunded/pending'], ['return after 0 saves']])
   })
 
-  it('is handed back by a later pass when the first one could not', async () => {
-    const script: Script = { to: failed, returned: async () => Promise.reject(new Error('server down')) }
-    const { service, calls } = world(filling(), script)
-    await expect(service.advance(ID, t(1_300))).rejects.toThrow('server down')
-    script.returned = async () => Transfer.partial(ref('part'))
-    expect((await service.advance(ID, t(1_400))).swap.from.fact('refund')).toBe('part')
+  it.each([
+    ['the refund fails', { returned: async () => Promise.reject(new Error('server down')) }],
+    ['nothing is found to refund', { returned: async () => Transfer.none() }],
+    ['it is gone with no refund of ours', { returned: async () => Transfer.final() }],
+    ['it backs another swap', { gates: { isApproved: async () => true, takeDeposit: async () => false } }],
+  ])('leaves a dead fill to a person, and tries no more, when %s', async (_why, script: Script) => {
+    const { service, states, calls } = world(filling(), { to: failed, ...script })
+    const pass = await service.advance(ID, t(1_300))
+    await service.advance(ID, t(1_400))
+    expect([states(), calls.length <= 1]).toEqual([['stuck locked/locking'], true])
+    expect(pass.swap.outcomeReason).toBe('lightning payment failed terminally; the deposit was not handed back')
+  })
+
+  it('is refused on a part handed back, and the rest follows on later passes', async () => {
+    const script: Script = { to: failed, returned: async () => Transfer.partial(ref('part')) }
+    const { service, states, calls } = world(filling(), script)
+    await service.advance(ID, t(1_300))
+    expect(states()).toEqual(['refused locked/pending'])
+    script.returned = async () => Promise.reject(new Error('server down'))
+    await expect(service.advance(ID, t(1_400))).rejects.toThrow('server down')
     script.returned = async () => Transfer.final(ref('rest'))
     const pass = await service.advance(ID, t(1_500))
-    expect([pass.swap.from.state, pass.swap.from.facts.refund, calls.length]).toEqual(['refunded', ['part', 'rest'], 3])
+    expect([pass.swap.from.state, pass.swap.from.facts.refund]).toEqual(['refunded', ['part', 'rest']])
     await service.advance(ID, t(1_600))
     expect(calls.length).toBe(3)
   })
@@ -235,6 +253,7 @@ describe('the deposit of a swap that ended', () => {
     const gates = { isApproved: async () => true, takeDeposit: async () => false }
     const { service, states, calls } = world(funded(), { from: DEPOSIT, to: PAYOUT, gates })
     const pass = await service.advance(ID, t(1_200))
+    await service.advance(ID, t(1_300))
     expect([pass.step, states(), calls]).toEqual([
       { kind: 'refuse', reason: 'deposit_taken_elsewhere' },
       ['refused locked/pending'],

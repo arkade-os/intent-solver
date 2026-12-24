@@ -42,6 +42,7 @@ let atLockup: ClientLockupOutput[]
 let fate: Fate
 let sent: string[]
 let spends: string[]
+let canRefundNow: boolean
 
 const row = (): Promise<SendSwapRow> => store.get(ID)
 
@@ -79,6 +80,7 @@ const spend = (verb: string, outputs: readonly ClientLockupOutput[]) => {
 const lockupSpends: ClientLockupSpends = {
   isRefundOpen: async () => now >= QUOTED_AT + 90_000,
   isSpendProven: async () => spends.length > 0,
+  canRefundNow: async () => canRefundNow,
   claim: async (_contract, outputs) => spend('claim', outputs),
   uncollected: async () => atLockup.filter(({ txid }) => LOCKUP.some((o) => o.txid === txid)).map(({ txid }) => txid),
   finalizePendingClaim: async () => null,
@@ -174,6 +176,7 @@ beforeEach(async () => {
   fate = 'settles'
   sent = []
   spends = []
+  canRefundNow = true
   const driver = betterSqliteDriver(':memory:')
   store = await SwapStore.open(driver, () => QUOTED_AT)
   repository = new SendSwapRepository(
@@ -239,7 +242,7 @@ describe('a Lightning send, advanced over the table production keeps it in', () 
     await advanceOver()
     expect(await row()).toMatchObject({
       state: 'refused',
-      failureReason: 'lightning payment failed terminally',
+      failureReason: 'lightning payment failed terminally; client refunded',
       refundArkTxid: 'refund-tx',
       refundOutcome: 'pushed',
     })
@@ -257,12 +260,41 @@ describe('a Lightning send, advanced over the table production keeps it in', () 
     expect([sent, spends]).toEqual([[], ['refund a+b']])
   })
 
-  it('hands the lockup back when the invoice ran out before the fill', async () => {
+  it('refuses when the invoice ran out before the fill, and hands the lockup back on a pass after that one', async () => {
+    const service = serviceOver(repository)
+    await service.advance(ID, t(now))
+    now = QUOTED_AT + 3_600
+    await service.advance(ID, t(now))
+    expect([(await row()).state, spends]).toEqual(['refused', []])
+    await service.advance(ID, t(now))
+    expect(await row()).toMatchObject({ state: 'refused', refundOutcome: 'pushed' })
+    expect([sent, spends]).toEqual([[], ['refund a+b']])
+  })
+
+  it('hands a refused lockup back only once the contract lets a refund through', async () => {
+    canRefundNow = false
     await serviceOver(repository).advance(ID, t(now))
     now = QUOTED_AT + 3_600
     await advanceOver()
-    expect(await row()).toMatchObject({ state: 'refused', refundOutcome: 'pushed' })
-    expect([sent, spends]).toEqual([[], ['refund a+b']])
+    expect([(await row()).refundOutcome, spends]).toEqual([null, []])
+    canRefundNow = true
+    await advanceOver()
+    expect([(await row()).refundOutcome, spends]).toEqual(['pushed', ['refund a+b']])
+  })
+
+  it('leaves a failed payment to a person when its lockup cannot be handed back', async () => {
+    fate = 'fails'
+    canRefundNow = false
+    await advanceOver()
+    now += 120
+    await advanceOver()
+    await advanceOver()
+    expect(await row()).toMatchObject({
+      state: 'stuck',
+      failureReason: 'lightning payment failed terminally; the refund did not land',
+      refundOutcome: null,
+    })
+    expect(spends).toEqual([])
   })
 })
 

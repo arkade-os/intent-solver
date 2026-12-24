@@ -49,7 +49,11 @@ const seenAs = (status: PaymentStatus, known: Partial<PaymentSeen> = {}): Paymen
   ...known,
 })
 
-export const PaymentUnusable = { NoIdempotencyKey: 'paying state with no idempotency key' } as const
+export const PaymentUnusable = {
+  NoIdempotencyKey: 'paying state with no idempotency key',
+  Failed: 'lightning payment failed terminally',
+  OwnInvoiceUnpaid: 'self-payment failed terminally; our own node says it was never paid',
+} as const
 
 // The key production already sends, so a payment started by today's code is not paid again.
 export const idempotencyKeyOf = (swap: Swap): string => `swap-${swap.hashlock}`
@@ -192,13 +196,13 @@ export class ToLightning implements ToLeg {
     if (own !== null) {
       const isUnpaid = own.status === HoldStatus.Pending || own.status === HoldStatus.Cancelled
       return isUnpaid
-        ? Observation.unusableNotSent('self-payment failed terminally; our own node says it was never paid')
+        ? Observation.unusableNotSent(PaymentUnusable.OwnInvoiceUnpaid)
         : Observation.unusable(
             'lightning payment failed terminally; refund withheld — our own node may still collect against this hash',
           )
     }
     // A failure learned by the hash is handled like one learned by polling the payment id.
-    return Observation.unusableNotSent('lightning payment failed terminally')
+    return Observation.unusableNotSent(PaymentUnusable.Failed)
   }
 
   // A payment committed on another node is invisible to this one, so asking by the hash proves nothing and

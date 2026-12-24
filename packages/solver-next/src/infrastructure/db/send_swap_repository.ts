@@ -8,7 +8,7 @@ import { Swap } from '../../domain/swap/swap.js'
 import { SwapOutcome } from '../../domain/swap/swap_state.js'
 import type { SwapRepository } from '../../ports/swap_repository.js'
 import { AdoptedOutputs } from '../legs/adopted_outputs.js'
-import { idempotencyKeyOf } from '../legs/to_lightning.js'
+import { PaymentUnusable, idempotencyKeyOf } from '../legs/to_lightning.js'
 import { SendRowState, swapFromSendRow, type SendSwapRecord } from './send_swap_row.js'
 import { REFUSED_TO_PAY } from './send_swap_step.js'
 import type { SqlConnection } from './sql_connection.js'
@@ -64,6 +64,8 @@ const SendFailure = {
   ClaimingNoPreimage: 'claiming state with no preimage',
   ClaimFailing: 'claim failing past the refund deadline',
   NotSubmitted: 'refused before Lightning submission',
+  ClientRefunded: `${PaymentUnusable.Failed}; client refunded`,
+  RefundDidNotLand: 'the refund did not land',
 } as const
 
 const failureReasonOf = (reason: string): string => {
@@ -75,6 +77,12 @@ const failureReasonOf = (reason: string): string => {
   }
   if (reason === HaltReason.ClaimedWithoutPreimage) {
     return SendFailure.ClaimingNoPreimage
+  }
+  if (reason === PaymentUnusable.Failed) {
+    return SendFailure.ClientRefunded
+  }
+  if (reason.endsWith(HaltReason.DepositNotReturned)) {
+    return `${reason.slice(0, -HaltReason.DepositNotReturned.length)}${SendFailure.RefundDidNotLand}`
   }
   if (reason.startsWith(HaltReason.SettleFailedRefundOpen)) {
     return `${SendFailure.ClaimFailing}${reason.slice(HaltReason.SettleFailedRefundOpen.length)}`

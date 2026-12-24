@@ -29,6 +29,7 @@ export const HaltReason = {
   FillNeverSeen: 'the fill was started and never seen on its rail',
   ClaimedWithoutPreimage: 'the payout is claimed and no preimage is known',
   SettleFailedRefundOpen: 'the settle failed and the deposit can already be taken back',
+  DepositNotReturned: 'the deposit was not handed back',
 } as const
 
 export type Step =

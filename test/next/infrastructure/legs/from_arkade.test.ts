@@ -46,6 +46,7 @@ interface World {
   contract?: ClientLockupContract
   isRefundOpen?: boolean
   isSpendProven?: boolean
+  canRefundNow?: boolean
   pendingClaim?: string | null
   left?: string[] | Error
   /** The outputs a spend leaves out, as a wallet does with one about to expire. */
@@ -62,6 +63,7 @@ const legOn = (world: World) => {
   const spends: ClientLockupSpends = {
     isRefundOpen: async () => world.isRefundOpen ?? false,
     isSpendProven: async () => world.isSpendProven ?? false,
+    canRefundNow: async () => world.canRefundNow ?? true,
     claim: async (_contract, outputs) => spend('claim', outputs),
     uncollected: async (_contract, spentNow: readonly Outpoint[]) => {
       if (world.left instanceof Error) {
@@ -196,6 +198,12 @@ describe('handing a client lockup back', () => {
       reference: null,
       isFinal: true,
     })
+  })
+
+  it('sends nothing while the contract lets no refund through', async () => {
+    const { leg, calls } = legOn({ at: [A, B], canRefundNow: false })
+    expect(await leg.refund(refused())).toEqual({ reference: null, isFinal: false })
+    expect(calls).toEqual([])
   })
 
   it('refuses for any swap that was not refused: a paid one is ours to claim', async () => {

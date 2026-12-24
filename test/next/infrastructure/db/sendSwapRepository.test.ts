@@ -174,6 +174,23 @@ describe('the lockup of a refused send', () => {
   const refused = async (): Promise<Swap> =>
     swaps.save((await paying()).abortFill(t(now)).refuse('lightning payment failed terminally'))
 
+  it('words a failed payment by how handing the lockup back went, as production does', async () => {
+    const failed = (await paying()).abortFill(t(now)).refuse('lightning payment failed terminally')
+    await swaps.save(failed.record('from', Observation.refunded(ref('refund-tx')), t(now)))
+    expect(await row()).toMatchObject({
+      state: 'refused',
+      failureReason: 'lightning payment failed terminally; client refunded',
+      refundOutcome: 'pushed',
+    })
+    await driver.exec(`UPDATE send_swap SET state = 'paying', failure_reason = NULL, refund_outcome = NULL`)
+    const reason = `lightning payment failed terminally; ${HaltReason.DepositNotReturned}`
+    await swaps.save((await loaded()).halt(reason))
+    expect(await row()).toMatchObject({
+      state: 'stuck',
+      failureReason: 'lightning payment failed terminally; the refund did not land',
+    })
+  })
+
   it('is still owed after a reload, though the row names the attempt that failed', async () => {
     await refused()
     const again = await loaded()

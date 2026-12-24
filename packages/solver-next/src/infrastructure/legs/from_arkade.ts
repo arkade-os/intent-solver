@@ -112,6 +112,9 @@ export class FromArkade implements FromLeg {
       throw new RuleViolated(`swap ${swap.id}: the lockup is handed back only once the swap is refused`)
     }
     const contract = await this.contracts.contract(swap.id)
+    if (!(await this.spends.canRefundNow(contract))) {
+      return Transfer.none()
+    }
     const outputs = await this.arkade.available(contract)
     if (outputs.length === 0) {
       return (await this.spends.isSpendProven(contract)) ? Transfer.final() : Transfer.none()
