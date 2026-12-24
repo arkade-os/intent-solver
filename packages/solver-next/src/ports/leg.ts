@@ -3,6 +3,7 @@ import type { Observation, Reference } from '../domain/swap/leg.js'
 import type { Swap } from '../domain/swap/swap.js'
 
 /** Reads one leg on its rail and reports it in the swap's states, not the rail's. */
+// TODO(shadow): remove once the shadows are gone. Only they need a leg that cannot act.
 export interface LegReader {
   observe(swap: Swap, now: Timestamp): Promise<Observation>
 }

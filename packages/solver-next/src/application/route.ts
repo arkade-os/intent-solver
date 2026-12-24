@@ -39,6 +39,7 @@ export const NO_GATES: FillGates = { isApproved: async () => true, takeDeposit: 
 const isAt = (end: LegEnd, leg: LegEnd): boolean => end.rail === leg.rail && end.contract === leg.contract
 
 /** One pair of rails: its legs, and what a fill on it must outlast. With legs that only read it can only decide. */
+// TODO(shadow): drop the type parameters with `LegReader`: every route then has legs that act.
 export class Route<From extends LegReader = LegReader, To extends LegReader = LegReader> {
   constructor(
     readonly ends: RouteEnds,
