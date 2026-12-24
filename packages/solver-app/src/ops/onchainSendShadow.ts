@@ -37,7 +37,7 @@ import {
   FromArkadeReader,
   LockupUnusable,
 } from '@arkade-os/solver-next/infrastructure/legs/from_arkade_reader.js'
-import { ToOnchain } from '@arkade-os/solver-next/infrastructure/legs/to_onchain.js'
+import { ToOnchainReader } from '@arkade-os/solver-next/infrastructure/legs/to_onchain_reader.js'
 import type { ClientLockupContract, FundedOutput } from '@arkade-os/solver-next/ports/arkade.js'
 import type { HtlcSpend, PayoutHtlc } from '@arkade-os/solver-next/ports/onchain.js'
 import { shadowReport } from './shadowReport.js'
@@ -156,7 +156,7 @@ export const createOnchainSendShadow = (deps: OnchainSendShadowDeps) => {
     seen.providerKeyCurrent ?? providerKeyCurrent(row.providerPubkey, deps.providerPubkey())
 
   const legsOver = (row: OnchainSendSwapRow, seen: OnchainSendReadsSeen) => {
-    const to = new ToOnchain(
+    const to = new ToOnchainReader(
       { htlc: async () => htlcOf(row, deps.network) },
       {
         outputsAt: async () => seen.payoutOutputs ?? notRead('the payout address'),

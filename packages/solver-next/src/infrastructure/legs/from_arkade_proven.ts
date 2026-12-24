@@ -13,8 +13,9 @@ export class FromArkadeProven implements FromLeg {
 
   async observe(swap: Swap, now: Timestamp): Promise<Observation> {
     const seen = await this.lockup.observe(swap, now)
-    // Asked last, and only of a lockup that is being claimed: a claim the server still holds is finished first.
-    const isClaimUnproven = seen.state === ObservedState.Unusable && swap.preimage !== null
+    // Only of a lockup that is being claimed and reads short, which the leg under it reports as unknown.
+    const isShort = seen.state === ObservedState.Unusable || seen.state === ObservedState.Unknown
+    const isClaimUnproven = isShort && swap.preimage !== null
     if (isClaimUnproven && (await this.claims.isClaimedByUs(swap.id))) {
       return Observation.claimed()
     }

@@ -1,7 +1,7 @@
 import type { Decision } from '../../application/route.js'
 import { LockupUnusable } from '../legs/from_arkade_reader.js'
 import { LockupRefusal } from '../../domain/contract/arkade_lockup.js'
-import { HtlcUnusable, HtlcWarning } from '../legs/to_onchain.js'
+import { HtlcUnusable, HtlcWarning } from '../legs/to_onchain_reader.js'
 import type { Timestamp } from '../../domain/shared/time.js'
 import {
   FactKind,

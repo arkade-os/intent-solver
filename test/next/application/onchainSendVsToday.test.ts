@@ -14,7 +14,7 @@ import {
 import { COLLATERAL_ALREADY_ASSIGNED } from '@arkade-os/solver-core/core/sendCollateral.js'
 import { rawDelaySeconds } from '@arkade-os/solver-core/core/timelocks.js'
 import { FromArkadeReader, LockupUnusable } from '@arkade-os/solver-next/infrastructure/legs/from_arkade_reader.js'
-import { ToOnchain } from '@arkade-os/solver-next/infrastructure/legs/to_onchain.js'
+import { ToOnchainReader } from '@arkade-os/solver-next/infrastructure/legs/to_onchain_reader.js'
 import { Route } from '@arkade-os/solver-next/application/route.js'
 import { ONCHAIN_SEND_ENDS, ONCHAIN_SEND_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
 import {
@@ -170,7 +170,7 @@ const htlcOf = (s: Situation): PayoutHtlc => ({
   depositBatchExpiresAt: batchExpiry(s) ?? null,
 })
 
-const TO = new ToOnchain(
+const TO = new ToOnchainReader(
   { htlc: async () => htlcOf(s) },
   {
     outputsAt: async () => s.payoutOutputs,

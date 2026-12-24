@@ -36,8 +36,8 @@ describe('a lockup on Arkade whose claim was sent and never saved', () => {
     expect(await see(claiming, SHORT, false)).toEqual(SHORT)
   })
 
-  it('is not asked about while the lockup reads as it should, or cannot be read', async () => {
-    for (const seen of [Observation.locked({ units: 10_000n }), Observation.unknown(), Observation.refundable()]) {
+  it('is not asked about while the lockup reads as it should', async () => {
+    for (const seen of [Observation.locked({ units: 10_000n }), Observation.refundable()]) {
       const { leg, asked } = legOver(seen, true)
       expect([await leg.observe(claiming, t(NOW)), asked]).toEqual([seen, []])
     }
