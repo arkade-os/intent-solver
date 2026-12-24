@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { ToLightning } from '@arkade-os/solver-next/infrastructure/legs/to_lightning.js'
-import { FillBlocked, RuleViolated } from '@arkade-os/solver-next/domain/shared/error.js'
+import { FillBlocked, PreimageMismatch, RuleViolated } from '@arkade-os/solver-next/domain/shared/error.js'
 import { Hashlock } from '@arkade-os/solver-next/domain/swap/hashlock.js'
 import { Observation } from '@arkade-os/solver-next/domain/swap/leg.js'
 import type { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
@@ -201,7 +201,7 @@ describe('the state of a payment with its id on record', () => {
 
   it.each(['22'.repeat(32), 'not a preimage'])('refuses a preimage that is %s', async (preimage) => {
     const { leg } = nodeSaying({ payment: { status: 'succeeded', preimage } })
-    await expect(leg.read(sent())).rejects.toThrow(RuleViolated)
+    await expect(leg.read(sent())).rejects.toThrow(PreimageMismatch)
   })
 
   it('lets a failed read through', async () => {
@@ -314,7 +314,7 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
       new ToLightning(node, { of: async () => ({ ...(await toPay().of()), idempotencyKey: null }) })
     const noKey = { state: 'unusable', reason: 'paying state with no idempotency key', wasNotSent: false }
     const asked = keyless({ payInvoice: down, getPayment: down, getSendHtlcState: async () => null })
-    expect(await asked.observe(filling(), t(1_002 + 59))).toEqual({ state: 'unknown' })
+    expect(await asked.observe(filling(), t(1_002 + 59))).toEqual(noKey)
     expect(await asked.observe(filling(), t(1_002 + 60))).toEqual(noKey)
     expect(await keyless({ payInvoice: down, getPayment: down }).observe(filling(), t(1_500))).toEqual(noKey)
   })
@@ -456,8 +456,15 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
     })
   })
 
-  it.each(['22'.repeat(32), 'not a preimage'])('throws on a paid answer whose preimage is %s', async (preimage) => {
-    const { leg } = nodeSaying({ payment: { status: 'succeeded', preimage } })
-    await expect(leg.observe(sent(), t(1_500))).rejects.toThrow(RuleViolated)
-  })
+  it.each(['22'.repeat(32), 'not a preimage'])(
+    'is left to a person when paid with the preimage %s',
+    async (preimage) => {
+      const { leg } = nodeSaying({ payment: { status: 'succeeded', preimage } })
+      expect(await leg.observe(sent(), t(1_500))).toEqual({
+        state: 'unusable',
+        reason: 'preimage does not match the payment hash',
+        wasNotSent: false,
+      })
+    },
+  )
 })

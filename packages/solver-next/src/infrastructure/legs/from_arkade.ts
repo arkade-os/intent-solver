@@ -1,6 +1,6 @@
 import { RuleViolated, SettleBlocked } from '../../domain/shared/error.js'
 import type { Timestamp } from '../../domain/shared/time.js'
-import { FactKind, LegState, Observation, Reference } from '../../domain/swap/leg.js'
+import { LegState, Observation, Reference } from '../../domain/swap/leg.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import type {
   ClientLockupContract,
@@ -38,30 +38,18 @@ export class FromArkade implements FromLeg {
   }
 
   // Reads only. A lockup that reads short is not a lockup claimed: a swept or lagging output reads the same as
-  // a spent one, so only a claim of ours on record is looked into here. Without one, `settle` finds out.
+  // a spent one, and a claim on record does not tell them apart either. `settle` finds out.
   private async observeClaim(swap: Swap): Promise<Observation> {
     if (swap.preimage === null) {
       return Observation.unknown()
     }
     const contract = await this.contracts.contract(swap.id)
     const heldSats = total(claimableOf(contract, await this.arkade.available(contract)))
-    if (heldSats >= contract.amountSats) {
-      const held = { units: BigInt(heldSats) }
-      return (await this.spends.isRefundOpen(contract)) ? Observation.refundable(held) : Observation.locked(held)
-    }
-    const claim = swap.from.fact(FactKind.Claim)
-    return claim === null ? Observation.unknown() : this.observeLeftover(contract, claim)
-  }
-
-  private async observeLeftover(contract: ClientLockupContract, reference: Reference): Promise<Observation> {
-    const left = await this.spends.uncollected(contract, [])
-    if (left.length === 0) {
-      return Observation.claimed({ reference })
-    }
-    if (!(await this.spends.isRefundOpen(contract))) {
+    if (heldSats < contract.amountSats) {
       return Observation.unknown()
     }
-    return Observation.unusable(`lockup output(s) ${left.join(', ')} uncollected at the refund deadline`)
+    const held = { units: BigInt(heldSats) }
+    return (await this.spends.isRefundOpen(contract)) ? Observation.refundable(held) : Observation.locked(held)
   }
 
   async settle(swap: Swap): Promise<Transfer> {
@@ -105,30 +93,36 @@ export class FromArkade implements FromLeg {
     return this.transferOf(contract, Reference.of(claim), [], [])
   }
 
+  // As today: what a claim left out once the client can take it back is a person's to look at, and the
+  // transaction of the claim stays on record either way.
   private async transferOf(
     contract: ClientLockupContract,
     reference: Reference,
     outputs: readonly ClientLockupOutput[],
     spent: readonly Outpoint[],
   ): Promise<Transfer> {
-    const isAllClaimed = await this.isAllClaimed(contract, outputs, spent)
-    return isAllClaimed ? Transfer.final(reference) : Transfer.partial(reference)
+    const left = await this.uncollected(contract, outputs, spent)
+    if (left?.length === 0) {
+      return Transfer.final(reference)
+    }
+    if (left !== null && (await this.spends.isRefundOpen(contract))) {
+      throw new SettleBlocked(`lockup output(s) ${left.join(', ')} uncollected at the refund deadline`, reference)
+    }
+    return Transfer.partial(reference)
   }
 
-  // The claim is out by now: a read that fails must not lose its transaction, so it only leaves the claim open.
-  private async isAllClaimed(
+  // The claim is out by now: a read that fails must not lose its transaction, so null only leaves it open.
+  private async uncollected(
     contract: ClientLockupContract,
     outputs: readonly ClientLockupOutput[],
     spent: readonly Outpoint[],
-  ): Promise<boolean> {
+  ): Promise<string[] | null> {
     const spentKeys = new Set(spent.map(key))
-    if (outputs.some((output) => !spentKeys.has(key(output)))) {
-      return false
-    }
+    const skipped = outputs.map(key).filter((output) => !spentKeys.has(output))
     try {
-      return (await this.spends.uncollected(contract, spent)).length === 0
+      return [...new Set([...skipped, ...(await this.spends.uncollected(contract, spent))])]
     } catch {
-      return false
+      return null
     }
   }
 

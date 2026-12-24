@@ -285,13 +285,14 @@ describe('a settle that fails', () => {
   })
 
   it('halts in the words of the leg when the deposit can never be collected, whatever the deadline', async () => {
-    const blocked = async () => Promise.reject(new SettleBlocked('no claim txid recorded; needs review'))
+    const blocked = async () => Promise.reject(new SettleBlocked('an output is left out', 'claim-tx'))
     const { service, calls } = world(paid(), { from: DEPOSIT, settle: blocked })
     const pass = await service.advance(ID, t(1_200))
     await service.advance(ID, t(1_300))
-    expect([pass.swap.state, pass.swap.outcomeReason, calls.length]).toEqual([
+    expect([pass.swap.state, pass.swap.outcomeReason, pass.swap.from.fact('claim'), calls.length]).toEqual([
       'stuck',
-      'no claim txid recorded; needs review',
+      'an output is left out',
+      'claim-tx',
       1,
     ])
   })

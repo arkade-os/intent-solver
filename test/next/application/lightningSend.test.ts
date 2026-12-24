@@ -362,7 +362,7 @@ describe('a Lightning send whose process dies between saving what it will do and
 })
 
 describe('a claim the server took before its answer was lost', () => {
-  it('is finished on a later pass, and its transaction kept though an adopted output is still out', async () => {
+  it('is finished on a later pass, and its transaction kept though the rest can no longer be proven', async () => {
     fate = 'settles'
     const dying = dyingAt((held) => held.state === 'claiming' && spends.length === 1)
     lost = { claim: 'late-claim', left: ['b:1'] }
@@ -373,7 +373,11 @@ describe('a claim the server took before its answer was lost', () => {
     expect(await row()).toMatchObject({ state: 'claiming', claimArkTxid: 'late-claim' })
     lost = { claim: null, left: [] }
     await serviceOver(repository).advance(ID, t(now))
-    expect(await row()).toMatchObject({ state: 'claimed', claimArkTxid: 'late-claim' })
+    expect(await row()).toMatchObject({
+      state: 'stuck',
+      claimArkTxid: 'late-claim',
+      failureReason: 'lockup holds 0 < amount 10030 while claiming; no claim txid recorded; needs review',
+    })
     expect(spends).toEqual(['claim a+b'])
   })
 })

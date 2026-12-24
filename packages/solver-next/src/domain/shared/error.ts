@@ -9,6 +9,7 @@ export const ErrorCode = {
   UnknownRoute: 'unknown_route',
   FillBlocked: 'fill_blocked',
   SettleBlocked: 'settle_blocked',
+  PreimageMismatch: 'preimage_mismatch',
 } as const
 
 export type ErrorCode = ValueOf<typeof ErrorCode>
@@ -52,7 +53,20 @@ export class FillBlocked extends DomainError {
   readonly code = ErrorCode.FillBlocked
 }
 
+/** A rail showed a preimage that does not open the hashlock of the swap. */
+export class PreimageMismatch extends DomainError {
+  readonly code = ErrorCode.PreimageMismatch
+}
+
 /** The deposit cannot be collected and trying again cannot change that. The swap is left to a person. */
 export class SettleBlocked extends DomainError {
   readonly code = ErrorCode.SettleBlocked
+
+  /** `claim` names a claim that did go out and must stay on record. */
+  constructor(
+    message: string,
+    readonly claim: string | null = null,
+  ) {
+    super(message)
+  }
 }

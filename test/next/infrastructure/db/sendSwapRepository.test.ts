@@ -246,6 +246,21 @@ describe('a lockup refused before it was adopted', () => {
     expect(await row()).toMatchObject({ refundArkTxid: 'refund-tx', refundOutcome: 'pushed', lockupTxid: null })
     expect((await loaded()).hasDepositToReturn).toBe(false)
   })
+
+  it('keeps the outputs a row set back to quoted by hand had adopted before', async () => {
+    await funded()
+    await driver.exec(`UPDATE send_swap SET state = 'quoted'`)
+    await swaps.save((await loaded()).record('from', overfunded, t(now)))
+    expect(await row()).toMatchObject({
+      state: 'refused',
+      lockupValue: 10_031,
+      lockupTxid: 'a',
+      lockupOutpoints: JSON.stringify([
+        { txid: 'a', vout: 0, value: 6_030 },
+        { txid: 'b', vout: 1, value: 4_000 },
+      ]),
+    })
+  })
 })
 
 describe('a save over a send someone else changed', () => {

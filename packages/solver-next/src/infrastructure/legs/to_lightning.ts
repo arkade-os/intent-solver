@@ -1,5 +1,5 @@
 import type { ValueOf } from '../../domain/shared/brand.js'
-import { FillBlocked, RuleViolated } from '../../domain/shared/error.js'
+import { FillBlocked, PreimageMismatch, RuleViolated } from '../../domain/shared/error.js'
 import type { Timestamp } from '../../domain/shared/time.js'
 import { Preimage } from '../../domain/swap/hashlock.js'
 import { FactKind, LegState, Reference, ObservedState, Observation, type FillTerms } from '../../domain/swap/leg.js'
@@ -51,6 +51,7 @@ const seenAs = (status: PaymentStatus, known: Partial<PaymentSeen> = {}): Paymen
 
 export const PaymentUnusable = {
   NoIdempotencyKey: 'paying state with no idempotency key',
+  WrongPreimage: 'preimage does not match the payment hash',
   Failed: 'lightning payment failed terminally',
   OwnInvoiceUnpaid: 'self-payment failed terminally; our own node says it was never paid',
 } as const
@@ -62,6 +63,14 @@ export const idempotencyKeyOf = (swap: Swap): string => `swap-${swap.hashlock}`
 const orphanedRegistration = (error: Error): string =>
   `orphaned registration: ${error.message}, yet it reports no commitment for this hash — ` +
   'unpayable and unclearable by retrying. Read the wallet transfers before refunding or claiming.'
+
+// As today: a node that answers with a wrong preimage is not asked again, a person looks at the payment.
+const unusableOnMismatch = (error: unknown): Observation => {
+  if (error instanceof PreimageMismatch) {
+    return Observation.unusable(PaymentUnusable.WrongPreimage)
+  }
+  throw error
+}
 
 const parsePreimage = (revealed: string): Preimage | null => {
   try {
@@ -90,7 +99,7 @@ export class ToLightning implements ToLeg {
 
   async observe(swap: Swap, now: Timestamp): Promise<Observation> {
     if (swap.to.state === LegState.Locking) {
-      return this.observeSent(swap, now)
+      return this.observeSent(swap, now).catch(unusableOnMismatch)
     }
     if (swap.to.state !== LegState.Pending) {
       return Observation.unknown()
@@ -135,7 +144,9 @@ export class ToLightning implements ToLeg {
   private async observeUnpaid(swap: Swap, now: Timestamp, { status, hasNoRecord }: PaymentSeen): Promise<Observation> {
     const isWithinGrace = isWithinLookupGrace(swap.to.since, now)
     if (status === PaymentStatus.NotSent && isWithinGrace) {
-      return Observation.unknown()
+      return (await this.hasNoKey(swap))
+        ? Observation.unusable(PaymentUnusable.NoIdempotencyKey)
+        : Observation.unknown()
     }
     const canOnlyResend = this.hasNoPaymentId(swap) && !this.node.getSendHtlcState
     if (status === PaymentStatus.NotSent || canOnlyResend) {
@@ -172,6 +183,11 @@ export class ToLightning implements ToLeg {
     }
     const again = await this.observeUnsent(swap, now)
     return again.state === ObservedState.Pending ? Observation.pendingResendable(again) : again
+  }
+
+  // Never waited on: a row without its key was not written by a send of ours, so no answer is on its way.
+  private async hasNoKey(swap: Swap): Promise<boolean> {
+    return (await this.invoices.of(swap)).idempotencyKey === null
   }
 
   private hasNoPaymentId(swap: Swap): boolean {
@@ -309,7 +325,7 @@ export class ToLightning implements ToLeg {
     }
     const preimage = parsePreimage(revealed)
     if (preimage === null || !Preimage.opens(preimage, swap.hashlock)) {
-      throw new RuleViolated(`swap ${swap.id}: the node reported a preimage that does not open the hashlock`)
+      throw new PreimageMismatch(`swap ${swap.id}: the node reported a preimage that does not open the hashlock`)
     }
     return preimage
   }

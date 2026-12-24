@@ -130,15 +130,9 @@ describe('a client lockup once the payment is out: what it shows', () => {
     expect(calls).toEqual([])
   })
 
-  it('is claimed on a claim of ours on record once nothing adopted is left out', async () => {
+  it('says nothing of a short read though a claim of ours is on record: a swept output reads the same', async () => {
     const claimed = paid().recordFact('from', 'claim', ref('claim-tx'))
-    const seen = (world: World) => legOn(world).leg.observe(claimed, t(NOW))
-    expect(await seen({ at: [], left: [] })).toEqual({ state: 'claimed', reference: 'claim-tx' })
-    expect(await seen({ at: [], left: ['b:0'] })).toEqual({ state: 'unknown' })
-    expect(await seen({ at: [], left: ['b:0'], isRefundOpen: true })).toMatchObject({
-      state: 'unusable',
-      reason: 'lockup output(s) b:0 uncollected at the refund deadline',
-    })
+    expect(await legOn({ at: [], left: [] }).leg.observe(claimed, t(NOW))).toEqual({ state: 'unknown' })
   })
 })
 
@@ -188,6 +182,25 @@ describe('claiming a client lockup', () => {
     )
     await expect(leg.settle(fresh())).rejects.toBeInstanceOf(RuleViolated)
     expect(calls).toEqual([])
+  })
+})
+
+describe('a claim that leaves an adopted output out', () => {
+  const left = { at: [A, B], left: ['b:0'] }
+
+  it('stays open with its transaction while the client cannot take the output back', async () => {
+    expect(await legOn(left).leg.settle(paid())).toEqual({ reference: 'claim-tx', isFinal: false })
+  })
+
+  it('is left to a person once the client can, and still names its transaction', async () => {
+    const blocked = await legOn({ ...left, isRefundOpen: true })
+      .leg.settle(paid())
+      .catch((error: unknown) => error)
+    expect(blocked).toBeInstanceOf(SettleBlocked)
+    expect(blocked).toMatchObject({
+      message: 'lockup output(s) b:0 uncollected at the refund deadline',
+      claim: 'claim-tx',
+    })
   })
 })
 
