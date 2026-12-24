@@ -31,14 +31,14 @@ export const RECEIVE_WINDOWS: FillWindows = {
   unilateralMargin: Duration.minutes(30), // reasoned, not measured
 }
 
-/** The client's lockup on Arkade (`FromArkade`) against our payment of their invoice (`ToLightning`). */
+/** The client's lockup on Arkade (`FromArkadeReader`) against our payment of their invoice (`ToLightning`). */
 export const SEND_WINDOWS: FillWindows = {
   timeToSettle: Duration.minutes(90),
   refundMargin: Duration.minutes(120),
   unilateralMargin: Duration.minutes(120),
 }
 
-/** The client's lockup on Arkade (`FromArkade`) against our HTLC on Bitcoin (`ToOnchain`). */
+/** The client's lockup on Arkade (`FromArkadeReader`) against our HTLC on Bitcoin (`ToOnchain`). */
 export const ONCHAIN_SEND_WINDOWS: FillWindows = {
   // One second more: today's rule also refuses with exactly the window left.
   timeToSettle: MIN_FUNDING_WINDOW.plus(Duration.seconds(1)),

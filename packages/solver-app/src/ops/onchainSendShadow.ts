@@ -32,7 +32,11 @@ import {
   onchainSendStep,
   type OnchainSendStep,
 } from '@arkade-os/solver-next/infrastructure/db/onchain_send_step.js'
-import { Cover, FromArkade, LockupUnusable } from '@arkade-os/solver-next/infrastructure/legs/from_arkade.js'
+import {
+  Cover,
+  FromArkadeReader,
+  LockupUnusable,
+} from '@arkade-os/solver-next/infrastructure/legs/from_arkade_reader.js'
 import { ToOnchain } from '@arkade-os/solver-next/infrastructure/legs/to_onchain.js'
 import type { ClientLockupContract, FundedOutput } from '@arkade-os/solver-next/ports/arkade.js'
 import type { HtlcSpend, PayoutHtlc } from '@arkade-os/solver-next/ports/onchain.js'
@@ -164,7 +168,7 @@ export const createOnchainSendShadow = (deps: OnchainSendShadowDeps) => {
         refundOutcome: async () => seen.refundOutcome ?? notRead('our refunds'),
       },
     )
-    const from = new FromArkade(
+    const from = new FromArkadeReader(
       { contract: async () => contractOf(row) },
       {
         available: async () => [...(seen.available ?? notRead('the lockup'))],

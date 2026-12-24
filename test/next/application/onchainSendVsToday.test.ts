@@ -13,7 +13,7 @@ import {
 } from '@arkade-os/solver-core/core/onchainSendPlan.js'
 import { COLLATERAL_ALREADY_ASSIGNED } from '@arkade-os/solver-core/core/sendCollateral.js'
 import { rawDelaySeconds } from '@arkade-os/solver-core/core/timelocks.js'
-import { FromArkade, LockupUnusable } from '@arkade-os/solver-next/infrastructure/legs/from_arkade.js'
+import { FromArkadeReader, LockupUnusable } from '@arkade-os/solver-next/infrastructure/legs/from_arkade_reader.js'
 import { ToOnchain } from '@arkade-os/solver-next/infrastructure/legs/to_onchain.js'
 import { Route } from '@arkade-os/solver-next/application/route.js'
 import { ONCHAIN_SEND_ENDS, ONCHAIN_SEND_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
@@ -178,7 +178,7 @@ const TO = new ToOnchain(
     refundOutcome: async () => s.refundOutcome,
   },
 )
-const FROM = new FromArkade(
+const FROM = new FromArkadeReader(
   { contract: async () => contractOf(s) },
   {
     available: async () => s.outputs,

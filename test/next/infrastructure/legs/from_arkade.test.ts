@@ -1,302 +1,209 @@
 import { describe, expect, it } from 'vitest'
-import { SendSwapService } from '@arkade-os/solver-corridors/send/orchestrator.js'
-import {
-  Cover,
-  FromArkade,
-  LockupUnusable,
-  type ClientLockupSettings,
-} from '@arkade-os/solver-next/infrastructure/legs/from_arkade.js'
+import { RuleViolated } from '@arkade-os/solver-next/domain/shared/error.js'
+import { Observation } from '@arkade-os/solver-next/domain/swap/leg.js'
 import { Quote } from '@arkade-os/solver-next/domain/swap/quote.js'
-import type { ClientLockupContract, ClientLockupOutput, ClientLockups } from '@arkade-os/solver-next/ports/arkade.js'
+import type { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
+import { Cover } from '@arkade-os/solver-next/infrastructure/legs/from_arkade_reader.js'
+import { FromArkade } from '@arkade-os/solver-next/infrastructure/legs/from_arkade.js'
+import type {
+  ClientLockupContract,
+  ClientLockupOutput,
+  ClientLockupSpends,
+  Outpoint,
+} from '@arkade-os/solver-next/ports/arkade.js'
 import { btc, quoted, SECRET, t } from '../../domain/support.js'
 
 const NOW = 1_800_000_000
-const REFUND_OPENS_AT = NOW + 100_000
-const SWAP = quoted()
-
-const CONTRACT: ClientLockupContract = {
-  id: SWAP.id,
-  pkScript: 'pk',
-  amountSats: 10_000,
-  lockedSats: null,
-  adopted: null,
-  quotedAt: NOW,
-  quotedRefundOpensAt: null,
-  refundLocktime: REFUND_OPENS_AT,
-  refundWithoutReceiverDelay: 4_096,
-}
-const output = (txid: string, value: number, more: Partial<ClientLockupOutput> = {}): ClientLockupOutput => ({
+const out = (txid: string, value: number, more: Partial<ClientLockupOutput> = {}): ClientLockupOutput => ({
   txid,
   vout: 0,
   value,
   ...more,
 })
-
-const ARKADE: ClientLockups = {
-  available: async () => [],
-  isClaimKeyCurrent: () => true,
-  canClaimExpiredBatch: () => false,
-  refundOpensAt: async () => REFUND_OPENS_AT,
-  unilateralRefundDelay: () => 4_096,
+const A = out('a', 6_000)
+const B = out('b', 4_000)
+const CONTRACT: ClientLockupContract = {
+  id: 'swap-1',
+  pkScript: 'pk',
+  amountSats: 10_000,
+  lockedSats: 10_000,
+  adopted: [A, B],
+  quotedAt: NOW,
+  quotedRefundOpensAt: null,
+  refundLocktime: NOW + 100_000,
+  refundWithoutReceiverDelay: 4_096,
 }
-const LIGHTNING: ClientLockupSettings = {
-  maxLockupOutputs: 1,
+const SETTINGS = {
+  maxLockupOutputs: 4,
   maxLockupWait: 900,
   isExpiryRequired: true,
   cover: Cover.AllOutputs,
   neededUntil: null,
 }
-const PLAIN: ClientLockupSettings = { ...LIGHTNING, isExpiryRequired: false, cover: Cover.PlainOutputs }
-const legOn = (
-  outputs: ClientLockupOutput[],
-  contract = CONTRACT,
-  canClaimExpiredBatch = false,
-  keyStillOurs = true,
-  settings = LIGHTNING,
-) => {
-  const arkade: ClientLockups = {
-    ...ARKADE,
-    available: async () => outputs,
-    isClaimKeyCurrent: () => keyStillOurs,
-    canClaimExpiredBatch: () => canClaimExpiredBatch,
-  }
-  return new FromArkade({ contract: async () => contract }, arkade, settings)
+
+interface World {
+  at: ClientLockupOutput[]
+  contract?: ClientLockupContract
+  isRefundOpen?: boolean
+  isSpendProven?: boolean
+  pendingClaim?: string | null
+  left?: string[] | Error
+  /** The outputs a spend leaves out, as a wallet does with one about to expire. */
+  trimmed?: string[]
 }
-const adopted = (...outputs: ClientLockupOutput[]): ClientLockupContract => ({
-  ...CONTRACT,
-  lockedSats: 10_000,
-  adopted: outputs.map(({ txid, vout, value }) => ({ txid, vout, value })),
-})
 
-const PENDING = { state: 'pending', wasNotSent: false, canResend: false }
-const ADOPTED_WHOLE = { state: 'locked', units: 10_000n, reference: 'a:0:10000' }
-
-describe('a client lockup on Arkade', () => {
-  it('reports everything held, and separately what a claim can spend', async () => {
-    const plain = output('a', 6_000)
-    const leg = legOn([plain, output('b', 4_000, { assets: [{}] })])
-    expect(await leg.read(SWAP)).toEqual({ heldSats: 10_000, spendableSats: [6_000], spendable: [plain] })
-  })
-
-  it('reports an empty address as holding nothing', async () => {
-    expect(await legOn([]).read(SWAP)).toEqual({ heldSats: 0, spendableSats: [], spendable: [] })
-  })
-})
-
-describe('the moment a payment against the lockup must be over by', () => {
-  const whole = output('a', 10_000)
-
-  it('is the client refund when nothing expires sooner', async () => {
-    expect(await legOn([whole], adopted(whole)).payDeadline(SWAP, t(REFUND_OPENS_AT), t(NOW))).toEqual(
-      t(REFUND_OPENS_AT),
-    )
-  })
-
-  it('is the batch expiry of the outputs that cover the amount, where that comes first', async () => {
-    const soon = output('a', 10_000, { expiresAt: NOW + 5_000 })
-    expect(await legOn([soon], adopted(soon)).payDeadline(SWAP, t(REFUND_OPENS_AT), t(NOW))).toEqual(t(NOW + 5_000))
-    const later = output('b', 10_000, { expiresAt: NOW + 9_000 })
-    expect(
-      await legOn([soon, later], { ...CONTRACT, lockedSats: 10_000 }).payDeadline(SWAP, t(REFUND_OPENS_AT), t(NOW)),
-    ).toEqual(t(NOW + 9_000))
-  })
-
-  it('ignores the batch expiry where a claim still works after it', async () => {
-    const soon = output('a', 10_000, { expiresAt: NOW + 5_000 })
-    expect(await legOn([soon], adopted(soon), true).payDeadline(SWAP, t(REFUND_OPENS_AT), t(NOW))).toEqual(
-      t(REFUND_OPENS_AT),
-    )
-  })
-
-  it.each([
-    ['an adopted output is gone', [], adopted(whole)],
-    ['an adopted output changed value', [output('a', 9_999)], adopted(whole)],
-    ['an adopted output now carries assets', [output('a', 10_000, { assets: [{}] })], adopted(whole)],
-    ['what was locked is not the amount', [whole], { ...adopted(whole), lockedSats: 9_999 }],
-    ['nothing was adopted and nothing is there', [], CONTRACT],
-  ])('is now, so that nothing is paid, when %s', async (_what, outputs, contract) => {
-    expect(await legOn(outputs, contract).payDeadline(SWAP, t(REFUND_OPENS_AT), t(NOW))).toEqual(t(NOW))
-  })
-})
-
-describe('a client lockup: what it shows the swap', () => {
-  const fresh = quoted({ at: t(NOW), quote: Quote.of(t(NOW + 3_600), { fee: btc(10n), spreadBps: 0 }) })
-  const funded = fresh.record('from', { state: 'locked', units: 10_000n }, t(NOW))
-  const whole = output('a', 10_000)
-  // Refunding alone takes 4,096 s, so the refund we quoted has to open sooner than that.
-  const taken = { ...adopted(whole), quotedRefundOpensAt: NOW + 4_000 }
-
-  it('is pending until exactly the amount is there, then locked', async () => {
-    expect(await legOn([]).observe(fresh, t(NOW))).toEqual(PENDING)
-    expect(await legOn([output('a', 4_000)]).observe(fresh, t(NOW))).toEqual(PENDING)
-    expect(await legOn([whole]).observe(fresh, t(NOW))).toEqual(ADOPTED_WHOLE)
-  })
-
-  it('is unusable when it holds too much, saying what the client has to take back', async () => {
-    expect(await legOn([output('a', 10_001)]).observe(fresh, t(NOW))).toEqual({
-      state: 'unusable',
-      reason: 'overfunded lockup: 10001 > 10000 sats',
-      units: 10_001n,
-      wasNotSent: false,
-    })
-  })
-
-  it('once adopted, is locked until the moment a payment against it must be over by', async () => {
-    expect(await legOn([whole], taken).observe(funded, t(NOW))).toEqual({
-      state: 'locked',
-      units: 10_000n,
-      refundOpensAt: t(REFUND_OPENS_AT),
-    })
-  })
-
-  it.each([
-    ['our claim key was rotated', taken, false, LockupUnusable.KeyRotated],
-    [
-      'the client could refund alone before the quoted refund',
-      adopted(whole),
-      true,
-      LockupUnusable.UnilateralRefundTooEarly,
-    ],
-    ['less than the amount is locked', { ...taken, lockedSats: 9_999 }, true, 'refused to pay: lockup_insufficient'],
-  ] as const)('is unusable when %s', async (_what, contract, keyStillOurs, reason) => {
-    expect(await legOn([whole], contract, false, keyStillOurs).observe(funded, t(NOW))).toEqual({
-      state: 'unusable',
-      reason,
-      wasNotSent: false,
-    })
-  })
-
-  it('shows no more than is still there, where the route counts only what a claim can spend', async () => {
-    const leg = (outputs: ClientLockupOutput[], settings: ClientLockupSettings) =>
-      legOn(outputs, taken, false, true, settings).observe(funded, t(NOW))
-    expect(await leg([output('a', 4_000)], PLAIN)).toMatchObject({ units: 4_000n })
-    expect(await leg([], PLAIN)).toEqual({ state: 'locked', units: 0n, refundOpensAt: t(NOW) })
-    expect(await leg([output('a', 4_000)], LIGHTNING)).toMatchObject({ units: 10_000n, refundOpensAt: t(NOW) })
-  })
-
-  it('counts value on an output that carries assets as cover only where the route lets it', async () => {
-    const withAssets = [output('a', 10_000, { assets: [{}] })]
-    const legacy = { ...taken, adopted: null }
-    const leg = (settings: ClientLockupSettings) =>
-      new FromArkade({ contract: async () => legacy }, { ...ARKADE, available: async () => withAssets }, settings)
-    expect(await leg(LIGHTNING).observe(funded, t(NOW))).toMatchObject({
-      units: 10_000n,
-      refundOpensAt: t(REFUND_OPENS_AT),
-    })
-    expect(await leg(PLAIN).observe(funded, t(NOW))).toMatchObject({ units: 0n, refundOpensAt: t(NOW) })
-  })
-
-  it('waits only the longest wait where the quote need not expire, and refuses such a quote where it must', async () => {
-    const open = quoted({ at: t(NOW), quote: Quote.of(null, { fee: btc(10n), spreadBps: 0 }) })
-    const leg = (settings: ClientLockupSettings) => legOn([whole], CONTRACT, false, true, settings)
-    expect(await leg(PLAIN).observe(open, t(NOW + 899))).toEqual(ADOPTED_WHOLE)
-    expect(await leg(PLAIN).observe(open, t(NOW + 900))).toMatchObject({
-      state: 'unusable',
-      reason: 'lockup arrived after the funding deadline',
-      wasNotSent: false,
-    })
-    await expect(leg(LIGHTNING).observe(open, t(NOW))).rejects.toThrow('must expire')
-  })
-
-  it('does not adopt an output whose batch expires before a claim could last need it', async () => {
-    const until = NOW + 50_000
-    const leg = (outputs: ClientLockupOutput[], canClaimExpiredBatch = false) =>
-      new FromArkade(
-        { contract: async () => CONTRACT },
-        { ...ARKADE, available: async () => outputs, canClaimExpiredBatch: () => canClaimExpiredBatch },
-        { ...PLAIN, maxLockupOutputs: 4, neededUntil: async () => t(until) },
-      )
-    const lasting = output('a', 6_000, { expiresAt: until })
-    const early = [lasting, output('b', 3_000, { expiresAt: until - 1 }), output('c', 1_000, { expiresAt: until - 9 })]
-    expect(await leg([lasting, output('b', 4_000)]).observe(fresh, t(NOW))).toEqual({
-      state: 'locked',
-      units: 10_000n,
-      reference: 'a:0:6000,b:0:4000',
-    })
-    expect(await leg(early).observe(fresh, t(NOW))).toEqual({
-      state: 'unusable',
-      reason: 'lockup_expires_too_soon',
-      figures: { expiresAt: until - 9, neededUntil: until },
-      units: 10_000n,
-      wasNotSent: false,
-    })
-    expect((await leg(early, true).observe(fresh, t(NOW))).state).toBe('locked')
-  })
-
-  it('is still read while the payment is in flight, and says nothing once it is claimed', async () => {
-    const paying = funded.startFill(t(NOW))
-    expect((await legOn([whole], taken).observe(paying, t(NOW))).state).toBe('locked')
-    const paid = paying.record('to', { state: 'claimed', preimage: SECRET }, t(NOW))
-    expect(await legOn([whole], taken).observe(paid, t(NOW))).toEqual({ state: 'unknown' })
-  })
-})
-
-describe('the pay deadline against production', () => {
-  const random = (seed: number) => () => {
-    seed = (seed * 1_664_525 + 1_013_904_223) % 4_294_967_296
-    return seed / 4_294_967_296
+const legOn = (world: World) => {
+  const calls: string[] = []
+  const spend = (verb: string, outputs: readonly ClientLockupOutput[]) => {
+    const spent = outputs.filter(({ txid }) => !world.trimmed?.includes(txid))
+    calls.push(`${verb} ${outputs.map(({ txid }) => txid).join('+')}`)
+    return { txid: `${verb}-tx`, spent }
   }
-  // Today's rule is a private method of the send service. It is called on a stand-in holding only what it reads.
-  const today = SendSwapService.prototype as unknown as {
-    payDeadline(this: unknown, row: unknown, refundDeadline: number): Promise<number>
-    availableLockups: unknown
+  const spends: ClientLockupSpends = {
+    isRefundOpen: async () => world.isRefundOpen ?? false,
+    isSpendProven: async () => world.isSpendProven ?? false,
+    claim: async (_contract, outputs) => spend('claim', outputs),
+    uncollected: async (_contract, spentNow: readonly Outpoint[]) => {
+      if (world.left instanceof Error) {
+        throw world.left
+      }
+      return world.left ?? [A, B].filter((o) => !spentNow.some((s) => s.txid === o.txid)).map((o) => `${o.txid}:0`)
+    },
+    finalizePendingClaim: async () => world.pendingClaim ?? null,
+    refund: async (_contract, outputs) => spend('refund', outputs),
   }
+  const arkade = {
+    available: async () => world.at,
+    isClaimKeyCurrent: () => true,
+    canClaimExpiredBatch: () => false,
+    refundOpensAt: async () => NOW + 100_000,
+    unilateralRefundDelay: () => 100_000,
+  }
+  const contracts = { contract: async () => world.contract ?? CONTRACT }
+  return { leg: new FromArkade(contracts, arkade, SETTINGS, spends), calls }
+}
 
-  it('agrees on 5,000 random lockups', async () => {
-    const next = random(20261127)
-    const pick = <T>(of: readonly T[]): T => of[Math.floor(next() * of.length)]!
-    const reached = new Set<string>()
+const fresh = (): Swap =>
+  quoted({
+    at: t(NOW),
+    quote: Quote.of(t(NOW + 3_600), { fee: btc(10n), spreadBps: 0 }),
+    to: { rail: 'lightning', amount: btc(9_990n), contract: 'lightning', version: null },
+  })
+const paid = (): Swap =>
+  fresh()
+    .record('from', Observation.locked({ units: 10_000n, refundOpensAt: t(NOW + 100_000) }), t(NOW))
+    .startFill(t(NOW))
+    .record('to', Observation.claimed({ preimage: SECRET }), t(NOW))
+const refused = (): Swap =>
+  fresh()
+    .record('from', Observation.locked({ units: 10_000n }), t(NOW))
+    .refuse('refused to pay: invoice_expired')
 
-    for (let i = 0; i < 5_000; i++) {
-      const outputs = Array.from({ length: pick([0, 1, 1, 2, 3]) }, (_, n) =>
-        output(`tx${n}`, pick([10_000, 10_000, 6_000, 4_000, 9_999]), {
-          ...(next() < 0.1 ? { assets: [{}] } : {}),
-          ...(next() < 0.6 ? { expiresAt: NOW + pick([1_000, 5_000, 200_000]) } : {}),
-        }),
-      )
-      const taken = next() < 0.6 ? outputs.filter(() => next() < 0.8) : null
-      const lockupOutpoints =
-        taken === null || taken.length === 0
-          ? null
-          : taken.map(({ txid, vout, value }) => ({ txid, vout, value: next() < 0.95 ? value : value + 1 }))
-      const lockedSats = pick([null, 10_000, 10_000, 10_000, 9_999])
-      const batchReady = next() < 0.4
-      const swept = next() < 0.3 ? [output('tx0', 10_000), output('swept', pick([10_000, 4_000]))] : []
-      const network = pick(['regtest', 'mutinynet', 'bitcoin'])
+describe('a client lockup that is adopted', () => {
+  it('names every output it takes on, in the one reference of its funding', async () => {
+    const { leg } = legOn({ at: [A, B], contract: { ...CONTRACT, lockedSats: null, adopted: null } })
+    const seen = await leg.observe(fresh(), t(NOW))
+    expect(seen).toEqual({ state: 'locked', units: 10_000n, reference: 'a:0:6000,b:0:4000' })
+    expect(fresh().record('from', seen, t(NOW)).from.fact('funding')).toBe('a:0:6000,b:0:4000')
+  })
+})
 
-      const row = {
-        pkScript: 'pk',
-        amountSats: 10_000,
-        lockupValue: lockedSats,
-        lockupOutpoints: lockupOutpoints && JSON.stringify(lockupOutpoints),
-      }
-      const service = {
-        deps: { arkade: { findLockups: async () => outputs, findSweptLockups: async () => swept }, network },
-        now: () => NOW,
-        batchClaimReady: () => batchReady,
-        availableLockups: today.availableLockups,
-      }
-      const expected = await today.payDeadline.call(service, row, REFUND_OPENS_AT)
+describe('a client lockup once the payment is out: what it shows', () => {
+  const observe = (world: World) => legOn(world).leg.observe(paid(), t(NOW))
 
-      const contract = { ...CONTRACT, lockedSats, adopted: lockupOutpoints }
-      const canClaimExpiredBatch = network === 'regtest' || (batchReady && lockupOutpoints !== null)
-      const reachable =
-        batchReady && lockupOutpoints !== null
-          ? [...outputs, ...swept.filter((late) => !outputs.some((seen) => seen.txid === late.txid))]
-          : outputs
-      const deadline = await legOn(reachable, contract, canClaimExpiredBatch).payDeadline(
-        SWAP,
-        t(REFUND_OPENS_AT),
-        t(NOW),
-      )
-      const ours = deadline.toUnixSeconds()
-      if (ours !== expected) {
-        throw new Error(
-          `lockup ${i}: ours ${ours}, today ${expected}: ${JSON.stringify({ row, outputs, batchReady, network })}`,
-        )
-      }
-      reached.add(ours === NOW ? 'now' : ours === REFUND_OPENS_AT ? 'refund' : 'batch')
+  it('is locked while what was adopted is there, and refundable once the client can take it back', async () => {
+    expect(await observe({ at: [A, B] })).toEqual({ state: 'locked', units: 10_000n })
+    expect(await observe({ at: [A, B], isRefundOpen: true })).toEqual({ state: 'refundable', units: 10_000n })
+  })
+
+  it('says nothing of a short read that proves no spend, until the client can take it back', async () => {
+    expect(await observe({ at: [A] })).toEqual({ state: 'unknown' })
+    expect(await observe({ at: [A], isRefundOpen: true })).toMatchObject({
+      state: 'unusable',
+      reason: 'lockup holds 6000 < amount 10000 while claiming; no claim txid recorded; needs review',
+    })
+  })
+
+  it('is not claimed on a proven spend alone: only a claim of ours that the server finishes counts', async () => {
+    expect(await observe({ at: [], isSpendProven: true })).toMatchObject({ state: 'unusable' })
+    expect(await observe({ at: [], isSpendProven: true, pendingClaim: 'late-claim', left: [] })).toEqual({
+      state: 'claimed',
+      reference: 'late-claim',
+    })
+  })
+
+  it('waits for an output a finished claim left out, and gives up on it when the client can take it back', async () => {
+    const left = { at: [], isSpendProven: true, pendingClaim: 'late-claim', left: ['b:0'] }
+    expect(await observe(left)).toEqual({ state: 'unknown' })
+    expect(await observe({ ...left, isRefundOpen: true })).toMatchObject({
+      state: 'unusable',
+      reason: 'lockup output(s) b:0 uncollected at the refund deadline',
+    })
+  })
+})
+
+describe('claiming a client lockup', () => {
+  it('spends what was adopted and nothing paid to the address later', async () => {
+    const { leg, calls } = legOn({ at: [A, B, out('later', 500)] })
+    expect(await leg.settle(paid())).toEqual({ reference: 'claim-tx', isFinal: true })
+    expect(calls).toEqual(['claim a+b'])
+  })
+
+  it('spends an output that carries assets only when the plain ones fall short', async () => {
+    const assets = { assets: [{}] }
+    const dust = out('dust', 1, assets)
+    const plain = legOn({ at: [A, B, dust], contract: { ...CONTRACT, adopted: [A, B, dust] } })
+    await plain.leg.settle(paid())
+    const carrying = out('b', 4_000, assets)
+    const short = legOn({ at: [A, carrying], left: [] })
+    await short.leg.settle(paid())
+    expect([plain.calls, short.calls]).toEqual([['claim a+b'], ['claim a+b']])
+  })
+
+  it('keeps the transaction of a claim that left an output out, and does not call it final', async () => {
+    const { leg } = legOn({ at: [A, B], trimmed: ['b'] })
+    expect(await leg.settle(paid())).toEqual({ reference: 'claim-tx', isFinal: false })
+  })
+
+  it('keeps the transaction when what is left cannot be read after the claim', async () => {
+    const { leg } = legOn({ at: [A, B], left: new Error('indexer down') })
+    expect(await leg.settle(paid())).toEqual({ reference: 'claim-tx', isFinal: false })
+  })
+
+  it('claims nothing from a lockup that reads short, or without the preimage', async () => {
+    const { leg, calls } = legOn({ at: [A] })
+    await expect(leg.settle(paid())).rejects.toThrow('lockup holds 6000 < 10000 while claiming')
+    await expect(leg.settle(fresh())).rejects.toBeInstanceOf(RuleViolated)
+    expect(calls).toEqual([])
+  })
+})
+
+describe('handing a client lockup back', () => {
+  it('sends everything at the address to the client, an output paid later too', async () => {
+    const { leg, calls } = legOn({ at: [A, B, out('later', 500)] })
+    expect(await leg.refund(refused())).toEqual({ reference: 'refund-tx', isFinal: true })
+    expect(calls).toEqual(['refund a+b+later'])
+  })
+
+  it('is not final while the wallet left an output out', async () => {
+    const { leg } = legOn({ at: [A, B], trimmed: ['b'] })
+    expect(await leg.refund(refused())).toEqual({ reference: 'refund-tx', isFinal: false })
+  })
+
+  it('takes an empty address as given back only on proof that it was spent', async () => {
+    expect(await legOn({ at: [] }).leg.refund(refused())).toEqual({ reference: null, isFinal: false })
+    expect(await legOn({ at: [], isSpendProven: true }).leg.refund(refused())).toEqual({
+      reference: null,
+      isFinal: true,
+    })
+  })
+
+  it('refuses for any swap that was not refused: a paid one is ours to claim', async () => {
+    const { leg, calls } = legOn({ at: [A, B] })
+    const halted = paid().halt('needs review')
+    for (const swap of [paid(), halted, fresh()]) {
+      await expect(leg.refund(swap)).rejects.toBeInstanceOf(RuleViolated)
     }
-    expect([...reached].sort()).toEqual(['batch', 'now', 'refund'])
-  }, 30_000)
+    expect(calls).toEqual([])
+  })
 })

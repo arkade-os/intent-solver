@@ -1,208 +1,133 @@
 import { RuleViolated } from '../../domain/shared/error.js'
-import { Duration, Timestamp } from '../../domain/shared/time.js'
-import type { ValueOf } from '../../domain/shared/brand.js'
-import { LegState, Observation } from '../../domain/swap/leg.js'
-import {
-  LockupStepKind,
-  canClientRefundUnilaterally,
-  ArkadeLockup,
-  type ClientLockupSeen,
-} from '../../domain/contract/arkade_lockup.js'
+import type { Timestamp } from '../../domain/shared/time.js'
+import { LegState, Observation, Reference } from '../../domain/swap/leg.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import type {
   ClientLockupContract,
   ClientLockupContracts,
   ClientLockupOutput,
   ClientLockups,
+  ClientLockupSpends,
   Outpoint,
 } from '../../ports/arkade.js'
-import type { LegReader } from '../../ports/leg.js'
-import { AdoptedOutputs } from './adopted_outputs.js'
+import { Transfer, type FromLeg } from '../../ports/leg.js'
+import { FromArkadeReader, type ClientLockupSettings } from './from_arkade_reader.js'
 
-export interface ClientLockup extends ClientLockupSeen {
-  /** The outputs a claim can spend. These are what gets adopted. */
-  readonly spendable: readonly ClientLockupOutput[]
-}
+/** Rows halted with these words are put back on the claim path at boot, so they must stay as they are. */
+const CLAIM_UNPROVEN = 'while claiming; no claim txid recorded'
 
-export const LockupUnusable = {
-  KeyRotated: 'provider key rotated since quote; refusing to pay an unclaimable lockup',
-  UnilateralRefundTooEarly: 'refused to proceed: client solo refund opens before the quoted refund',
-  ExpiresTooSoon: 'lockup_expires_too_soon',
-} as const
-
-/** What still covers the payout once the lockup is adopted. */
-export const Cover = {
-  /** As Lightning send counts today: what was adopted, by everything at the address. */
-  AllOutputs: 'all_at_the_address',
-  /** Only sats a claim can spend, and no more than is still there. */
-  PlainOutputs: 'plain_outputs_still_there',
-} as const
-export type Cover = ValueOf<typeof Cover>
-
-/** Every route states each of these: none has a default. */
-export interface ClientLockupSettings {
-  readonly maxLockupOutputs: number
-  readonly maxLockupWait: number
-  /** True where the quote lives no longer than an invoice. */
-  readonly isExpiryRequired: boolean
-  readonly cover: Cover
-  /** The last moment a claim could still need the lockup; null where adoption does not weigh the batch. */
-  readonly neededUntil: ((swap: Swap) => Promise<Timestamp>) | null
-}
-
-const total = (outputs: readonly { value: number }[]): number => outputs.reduce((sum, output) => sum + output.value, 0)
 const key = (output: Outpoint): string => `${output.txid}:${output.vout}`
+const total = (outputs: readonly { value: number }[]): number => outputs.reduce((sum, output) => sum + output.value, 0)
 
-const isLockupUnchanged = (contract: ClientLockupContract, outputs: readonly ClientLockupOutput[]): boolean => {
-  const { adopted, amountSats } = contract
-  const held = total(outputs)
-  const locked = contract.lockedSats ?? held
-  if (locked !== amountSats) {
-    return false
-  }
-  if (adopted === null) {
-    return outputs.length > 0 && held >= locked
-  }
-  const current = new Map(outputs.map((output) => [key(output), output]))
-  const areOutputsUnchanged = adopted.every((taken) => {
-    const output = current.get(key(taken))
-    return output?.value === taken.value && !output.assets?.length
-  })
-  return areOutputsUnchanged && total(adopted) === locked
-}
+/** `FromArkadeReader` as a leg that acts: it claims the lockup with the preimage, or hands it back to the client. */
+export class FromArkade implements FromLeg {
+  private readonly reader: FromArkadeReader
 
-/** The `from` leg of a send: the client locks the amount on Arkade, and we claim it with the preimage. */
-export class FromArkade implements LegReader {
   constructor(
     private readonly contracts: ClientLockupContracts,
     private readonly arkade: ClientLockups,
-    private readonly settings: ClientLockupSettings,
-  ) {}
+    settings: ClientLockupSettings,
+    private readonly spends: ClientLockupSpends,
+  ) {
+    this.reader = new FromArkadeReader(contracts, arkade, settings)
+  }
 
-  /** Once the payment is claimed this leg is not read here yet. */
   async observe(swap: Swap, now: Timestamp): Promise<Observation> {
-    if (swap.to.state !== LegState.Pending && swap.to.state !== LegState.Locking) {
+    const isPaid = swap.to.state !== LegState.Pending && swap.to.state !== LegState.Locking
+    return isPaid ? this.observeClaim(swap) : this.reader.observe(swap, now)
+  }
+
+  // A lockup that reads short is not a lockup claimed: a swept or lagging output reads the same as a spent one.
+  private async observeClaim(swap: Swap): Promise<Observation> {
+    const { preimage } = swap
+    if (preimage === null) {
       return Observation.unknown()
     }
     const contract = await this.contracts.contract(swap.id)
-    if (swap.from.state === LegState.Pending) {
-      return this.observeFunding(swap, contract, now)
+    const heldSats = total(await this.claimable(contract))
+    if (heldSats >= contract.amountSats) {
+      const held = { units: BigInt(heldSats) }
+      return (await this.spends.isRefundOpen(contract)) ? Observation.refundable(held) : Observation.locked(held)
     }
-
-    if (!this.arkade.isClaimKeyCurrent(contract)) {
-      return Observation.unusable(LockupUnusable.KeyRotated)
+    const isSpent = await this.spends.isSpendProven(contract)
+    if (!isSpent && !(await this.spends.isRefundOpen(contract))) {
+      return Observation.unknown()
     }
-    const refundOpensAt = Timestamp.ofUnixSeconds(await this.arkade.refundOpensAt(contract))
-    const quotedRefund = Timestamp.ofUnixSeconds(contract.quotedRefundOpensAt ?? refundOpensAt.toUnixSeconds())
-    const aloneAfter = Duration.seconds(this.arkade.unilateralRefundDelay(contract))
-    if (canClientRefundUnilaterally(aloneAfter, quotedRefund, Timestamp.ofUnixSeconds(contract.quotedAt))) {
-      return Observation.unusable(LockupUnusable.UnilateralRefundTooEarly)
+    const claim = isSpent ? await this.spends.finalizePendingClaim(contract, preimage) : null
+    if (claim === null) {
+      return Observation.unusable(
+        `lockup holds ${heldSats} < amount ${contract.amountSats} ${CLAIM_UNPROVEN}; needs review`,
+      )
     }
-    const locked = contract.lockedSats ?? 0
-    if (!(locked >= contract.amountSats)) {
-      return Observation.unusable('refused to pay: lockup_insufficient')
-    }
-    const outputs = await this.coverOutputs(contract)
-    const covered = this.settings.cover === Cover.PlainOutputs ? Math.min(locked, total(outputs)) : locked
-    const oursUntil = this.coverDeadline(contract, outputs, refundOpensAt, now)
-    return Observation.locked({ units: BigInt(covered), refundOpensAt: oursUntil })
+    return this.observeFinalized(contract, Reference.of(claim))
   }
 
-  private async observeFunding(swap: Swap, contract: ClientLockupContract, now: Timestamp): Promise<Observation> {
-    const { validUntil } = swap.quote
-    if (validUntil === null && this.settings.isExpiryRequired) {
-      throw new RuleViolated(`swap ${swap.id}: a quote paid from a lockup must expire`)
+  private async observeFinalized(contract: ClientLockupContract, reference: Reference): Promise<Observation> {
+    const left = await this.spends.uncollected(contract, [])
+    if (left.length === 0) {
+      return Observation.claimed({ reference })
     }
-    const lockup = await this.read(swap)
-    const quoted = ArkadeLockup.of({
-      amountSats: contract.amountSats,
-      maxOutputs: this.settings.maxLockupOutputs,
-      quotedAt: Timestamp.ofUnixSeconds(contract.quotedAt),
-      invoiceExpiresAt: validUntil,
-      maxWait: Duration.seconds(this.settings.maxLockupWait),
-    })
-    const step = quoted.step(lockup, now)
-    if (step.kind === LockupStepKind.Adopt) {
-      const refusal = await this.batchExpiryRefusal(swap, contract, lockup)
-      const { reference } = AdoptedOutputs.of(lockup.spendable)
-      return refusal ?? Observation.locked({ units: BigInt(contract.amountSats), reference })
+    if (!(await this.spends.isRefundOpen(contract))) {
+      return Observation.unknown()
     }
-    if (step.kind === LockupStepKind.Wait) {
-      return Observation.pending()
-    }
-    const units = step.heldSats === null ? undefined : BigInt(step.heldSats)
-    return Observation.unusable(step.reason, { units })
+    return Observation.unusable(`lockup output(s) ${left.join(', ')} uncollected at the refund deadline`)
   }
 
-  private async batchExpiryRefusal(
-    swap: Swap,
-    contract: ClientLockupContract,
-    lockup: ClientLockup,
-  ): Promise<Observation | null> {
-    const { neededUntil } = this.settings
-    if (neededUntil === null || this.arkade.canClaimExpiredBatch(contract)) {
-      return null
+  async settle(swap: Swap): Promise<Transfer> {
+    const { preimage } = swap
+    if (preimage === null) {
+      throw new RuleViolated(`swap ${swap.id}: no preimage to claim the lockup with`)
     }
-    const until = (await neededUntil(swap)).toUnixSeconds()
-    const early = lockup.spendable.flatMap(({ expiresAt }) =>
-      expiresAt !== undefined && expiresAt < until ? [expiresAt] : [],
-    )
-    if (early.length === 0) {
-      return null
-    }
-    return Observation.unusable(LockupUnusable.ExpiresTooSoon, {
-      figures: { expiresAt: Math.min(...early), neededUntil: until },
-      units: BigInt(lockup.heldSats),
-    })
-  }
-
-  async read(swap: Swap): Promise<ClientLockup> {
-    const all = await this.arkade.available(await this.contracts.contract(swap.id))
-    const spendable = all.filter((output) => !output.assets?.length)
-    return { heldSats: total(all), spendableSats: spendable.map((output) => output.value), spendable }
-  }
-
-  /** The moment a payment against this lockup must be over by. */
-  async payDeadline(swap: Swap, refundOpensAt: Timestamp, now: Timestamp): Promise<Timestamp> {
     const contract = await this.contracts.contract(swap.id)
-    return this.coverDeadline(contract, await this.coverOutputs(contract), refundOpensAt, now)
+    const outputs = await this.claimable(contract)
+    const heldSats = total(outputs)
+    if (heldSats < contract.amountSats) {
+      throw new RuleViolated(`swap ${swap.id}: lockup holds ${heldSats} < ${contract.amountSats} while claiming`)
+    }
+    const { txid, spent } = await this.spends.claim(contract, outputs, preimage)
+    const reference = Reference.of(txid)
+    const isAllClaimed = await this.isAllClaimed(contract, outputs, spent)
+    return isAllClaimed ? Transfer.final(reference) : Transfer.partial(reference)
   }
 
-  private coverDeadline(
+  // The claim is out by now: a read that fails must not lose its transaction, so it only leaves the claim open.
+  private async isAllClaimed(
     contract: ClientLockupContract,
     outputs: readonly ClientLockupOutput[],
-    refundOpensAt: Timestamp,
-    now: Timestamp,
-  ): Timestamp {
-    // A deadline of now is already over, so nothing is paid against a lockup that changed.
-    if (!isLockupUnchanged(contract, outputs)) {
-      return now
+    spent: readonly Outpoint[],
+  ): Promise<boolean> {
+    const spentKeys = new Set(spent.map(key))
+    if (outputs.some((output) => !spentKeys.has(key(output)))) {
+      return false
     }
-    if (this.arkade.canClaimExpiredBatch(contract)) {
-      return refundOpensAt
+    try {
+      return (await this.spends.uncollected(contract, spent)).length === 0
+    } catch {
+      return false
     }
-
-    const locked = contract.lockedSats ?? total(outputs)
-    const byExpiryDesc = [...outputs].sort((a, b) => (b.expiresAt ?? Infinity) - (a.expiresAt ?? Infinity))
-    let earliestExpiry = refundOpensAt.toUnixSeconds()
-    let covered = 0
-    for (const output of byExpiryDesc) {
-      if (covered >= locked) {
-        break
-      }
-      covered += output.value
-      if (output.expiresAt !== undefined) {
-        earliestExpiry = Math.min(earliestExpiry, output.expiresAt)
-      }
-    }
-    return Timestamp.ofUnixSeconds(earliestExpiry)
   }
 
-  private async coverOutputs(contract: ClientLockupContract): Promise<ClientLockupOutput[]> {
-    const outputs = await this.arkade.available(contract)
-    if (this.settings.cover === Cover.AllOutputs) {
-      return outputs
+  async refund(swap: Swap): Promise<Transfer> {
+    if (!swap.hasDepositToReturn) {
+      throw new RuleViolated(`swap ${swap.id}: the lockup is handed back only once the swap is refused`)
     }
-    return outputs.filter((output) => !output.assets?.length)
+    const contract = await this.contracts.contract(swap.id)
+    const outputs = await this.arkade.available(contract)
+    if (outputs.length === 0) {
+      return (await this.spends.isSpendProven(contract)) ? Transfer.final() : Transfer.none()
+    }
+    const { txid, spent } = await this.spends.refund(contract, outputs)
+    const reference = Reference.of(txid)
+    return spent.length === outputs.length ? Transfer.final(reference) : Transfer.partial(reference)
+  }
+
+  // Only what was adopted: a later payment to the public address is the client's. Outputs that carry assets are
+  // spent only when the plain ones fall short, as a lockup paid out against one still has to be claimed.
+  private async claimable(contract: ClientLockupContract): Promise<ClientLockupOutput[]> {
+    const all = await this.arkade.available(contract)
+    const adoptedKeys = contract.adopted === null ? null : new Set(contract.adopted.map(key))
+    const adopted = adoptedKeys === null ? all : all.filter((output) => adoptedKeys.has(key(output)))
+    const plain = adopted.filter((output) => !output.assets?.length)
+    return total(plain) >= contract.amountSats ? plain : adopted
   }
 }

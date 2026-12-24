@@ -8,8 +8,8 @@ import { StaleSwap } from '@arkade-os/solver-next/domain/shared/error.js'
 import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
 import { Hashlock } from '@arkade-os/solver-next/domain/swap/hashlock.js'
 import { SendSwapRepository } from '@arkade-os/solver-next/infrastructure/db/send_swap_repository.js'
-import { Cover } from '@arkade-os/solver-next/infrastructure/legs/from_arkade.js'
-import { FromArkadeLeg } from '@arkade-os/solver-next/infrastructure/legs/from_arkade_leg.js'
+import { Cover } from '@arkade-os/solver-next/infrastructure/legs/from_arkade_reader.js'
+import { FromArkade } from '@arkade-os/solver-next/infrastructure/legs/from_arkade.js'
 import { ToLightning } from '@arkade-os/solver-next/infrastructure/legs/to_lightning.js'
 import type { ClientLockupOutput, ClientLockupSpends } from '@arkade-os/solver-next/ports/arkade.js'
 import {
@@ -130,7 +130,7 @@ const serviceOver = (swaps: SwapRepository): SwapService => {
     },
   }
   const legs = {
-    from: new FromArkadeLeg(contracts, arkade, settings, lockupSpends),
+    from: new FromArkade(contracts, arkade, settings, lockupSpends),
     to: new ToLightning(node, invoices),
   }
   return new SwapService([new Route(SEND_ENDS, legs, SEND_WINDOWS)], swaps)

@@ -3,7 +3,7 @@ import { rawDelaySeconds } from '@arkade-os/solver-core/core/timelocks.js'
 import { decodeInvoice } from '@arkade-os/solver-core/invoice/decode.js'
 import type { SendSwapRow } from '@arkade-os/solver-corridors/db/swaps.js'
 import { THREW, type SendReadsSeen, type SendStepSeen } from '@arkade-os/solver-corridors/send/readsSeen.js'
-import { Cover, FromArkade } from '@arkade-os/solver-next/infrastructure/legs/from_arkade.js'
+import { Cover, FromArkadeReader } from '@arkade-os/solver-next/infrastructure/legs/from_arkade_reader.js'
 import { ToLightning } from '@arkade-os/solver-next/infrastructure/legs/to_lightning.js'
 import { Route } from '@arkade-os/solver-next/application/route.js'
 import { SEND_ENDS, SEND_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
@@ -114,7 +114,7 @@ export const createSendShadow = (deps: SendShadowDeps) => {
   }
 
   const lockup = (row: SendSwapRow, seen: Partial<SendReadsSeen>) =>
-    new FromArkade(
+    new FromArkadeReader(
       { contract: async () => contractOf(row) },
       {
         available: async () => [...(seen.available ?? notRead('the lockup')())],

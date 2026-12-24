@@ -3,7 +3,7 @@ import { decodeInvoice } from '@arkade-os/solver-core/invoice/decode.js'
 import { planPayment, planSend, type SendReads } from '@arkade-os/solver-core/core/sendPlan.js'
 import { rawDelaySeconds } from '@arkade-os/solver-core/core/timelocks.js'
 import { SendSwapService } from '@arkade-os/solver-corridors/send/orchestrator.js'
-import { FromArkade } from '@arkade-os/solver-next/infrastructure/legs/from_arkade.js'
+import { FromArkadeReader } from '@arkade-os/solver-next/infrastructure/legs/from_arkade_reader.js'
 import { ToLightning } from '@arkade-os/solver-next/infrastructure/legs/to_lightning.js'
 import { SEND_ENDS, SEND_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
 import { sendStep } from '@arkade-os/solver-next/infrastructure/db/send_swap_step.js'
@@ -157,7 +157,7 @@ const blocksOf = (s: Situation): HtlcBlocks => ({
 })
 
 const LEGS = {
-  from: new FromArkade(
+  from: new FromArkadeReader(
     { contract: async () => contractOf(s) },
     {
       available: async () => s.outputs,
