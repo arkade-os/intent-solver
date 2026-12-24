@@ -266,6 +266,11 @@ export class ToLightning implements ToLeg {
     return false
   }
 
+  /** As today: a refused swap is not looked up on this rail again. */
+  async hasUnrecordedFill(): Promise<boolean> {
+    return false
+  }
+
   async fill(swap: Swap, now: Timestamp): Promise<Reference | null> {
     const deadline = swap.from.refundOpensAt
     if (deadline === null) {

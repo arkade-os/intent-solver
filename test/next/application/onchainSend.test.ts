@@ -4,7 +4,7 @@ import { betterSqliteDriver, type SqlDriver } from '@arkade-os/solver-corridors/
 import { OnchainSendSwapStore, type OnchainSendSwapRow } from '@arkade-os/solver-corridors/db/onchainSwaps.js'
 import { OnchainSendRoute } from '@arkade-os/solver-next/application/onchain_send_route.js'
 import { SwapService, type Pass } from '@arkade-os/solver-next/application/swap_service.js'
-import { StaleSwap } from '@arkade-os/solver-next/domain/shared/error.js'
+import { RuleViolated, StaleSwap } from '@arkade-os/solver-next/domain/shared/error.js'
 import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
 import { Hashlock } from '@arkade-os/solver-next/domain/swap/hashlock.js'
 import { OnchainSendRepository } from '@arkade-os/solver-next/infrastructure/db/onchain_send_repository.js'
@@ -46,6 +46,7 @@ let repository: OnchainSendRepository
 let atLockup: ClientLockupOutput[]
 let onChain: Map<string, TxOutcome>
 let htlcSpend: HtlcSpend | null
+let atAddress: { txid: string; vout: number; valueSats: number }[]
 let isFeeKnown: boolean
 let isDepositOurs: boolean
 let isKeyCurrent: boolean
@@ -94,7 +95,7 @@ const htlcs = {
 }
 
 const chain: PayoutChain = {
-  outputsAt: async () => [],
+  outputsAt: async () => atAddress,
   spendOf: async () => htlcSpend,
   fundingOutcome: async () => onChain.get((await row()).fundingTxid ?? '') ?? TxOutcome.Unknown,
   refundOutcome: async () => {
@@ -269,6 +270,7 @@ beforeEach(async () => {
   atLockup = [...LOCKUP]
   onChain = new Map()
   htlcSpend = null
+  atAddress = []
   isFeeKnown = true
   isDepositOurs = true
   isKeyCurrent = true
@@ -739,6 +741,23 @@ describe('a lockup another swap already took', () => {
   })
 })
 
+describe('an onchain send set back by hand to before its funding, with the funding out', () => {
+  it('funds no second HTLC: the payout at the address is taken as the funding', async () => {
+    await funded()
+    const { payoutSats } = await row()
+    await driver.exec(
+      `UPDATE send_onchain_swap SET state = 'funded', funding_txid = NULL, funding_vout = NULL, funding_tx = NULL`,
+    )
+    atAddress = [{ txid: 'fund-1', vout: 0, valueSats: payoutSats }]
+    calls = []
+    await advanceOver()
+    expect([await row(), calls]).toEqual([
+      expect.objectContaining({ state: 'awaiting_claim', fundingTxid: 'fund-1', fundingVout: 0 }),
+      [],
+    ])
+  })
+})
+
 describe('an onchain send refused by hand after its HTLC went out', () => {
   const refuse = (): Promise<void> =>
     driver.exec(`UPDATE send_onchain_swap SET state = 'refused', failure_reason = 'refused by hand'`)
@@ -771,6 +790,18 @@ describe('an onchain send refused by hand after its HTLC went out', () => {
     now = REFUND_OPENS_AT
     await advanceOver()
     expect([(await row()).state, sent('send refund').length]).toEqual(['refunding_onchain', 1])
+  })
+
+  it('is not handed its lockup back when the row lost the funding and the chain still shows it', async () => {
+    const { payoutSats } = await row()
+    await driver.exec(`UPDATE send_onchain_swap SET funding_txid = NULL, funding_vout = NULL, funding_tx = NULL`)
+    atAddress = [{ txid: 'fund-1', vout: 0, valueSats: payoutSats }]
+    await expect(advanceOver()).rejects.toBeInstanceOf(RuleViolated)
+    expect([(await row()).state, calls]).toEqual(['refused', []])
+
+    atAddress = []
+    await advanceOver()
+    expect(calls).toEqual(['refund a+b'])
   })
 
   it('is seen as funded by the transaction the wallet has, when the row kept only what was signed', async () => {

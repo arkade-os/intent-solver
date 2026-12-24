@@ -1,6 +1,6 @@
 import type { SwapId } from '../domain/shared/ids.js'
 import type { Timestamp } from '../domain/shared/time.js'
-import { FillBlocked, SettleBlocked } from '../domain/shared/error.js'
+import { FillBlocked, RuleViolated, SettleBlocked } from '../domain/shared/error.js'
 import { FactKind, LegState, Observation, ObservedState, Reference, Side } from '../domain/swap/leg.js'
 import { FillRefusal, HaltReason, StepKind } from '../domain/swap/next_step.js'
 import type { Swap } from '../domain/swap/swap.js'
@@ -69,7 +69,7 @@ export class SwapService {
   }
 
   private async tryReturn(route: ActingRoute, refused: Swap): Promise<Transfer> {
-    if (!(await route.gates.takeDeposit(refused))) {
+    if (!(await route.gates.takeDeposit(refused)) || (await route.legs.to.hasUnrecordedFill(refused))) {
       return Transfer.none()
     }
     return route.legs.from.refund(refused).catch(() => Transfer.none())
@@ -167,6 +167,11 @@ export class SwapService {
   private async returnDeposit(route: ActingRoute, swap: Swap, now: Timestamp): Promise<Swap> {
     if (!swap.hasDepositToReturn || !(await route.gates.takeDeposit(swap))) {
       return swap
+    }
+    if (await route.legs.to.hasUnrecordedFill(swap)) {
+      throw new RuleViolated(
+        `swap ${swap.id}: deposit not handed back: the rail shows a fill the swap has no record of`,
+      )
     }
     return this.saveIfChanged(swap, this.withReturned(swap, await route.legs.from.refund(swap), now))
   }

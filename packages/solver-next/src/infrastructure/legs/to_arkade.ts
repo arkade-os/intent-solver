@@ -210,6 +210,11 @@ export class ToArkade implements ToLeg {
     return false
   }
 
+  /** As today: a refused swap is not looked up on this rail again. */
+  async hasUnrecordedFill(): Promise<boolean> {
+    return false
+  }
+
   async fill(swap: Swap): Promise<Reference | null> {
     const txid = await this.arkade.fund(await this.contracts.contract(swap.id))
     return txid === null ? null : Reference.of(txid)

@@ -74,10 +74,12 @@ The model says in one place what today takes two.
 
 ### Rows only a hand edit produces
 
-| Difference                                         | Leans | Status |
-| -------------------------------------------------- | ----- | ------ |
-| a refund not open yet is not sent: it is not final | safer | open   |
-| a late claim found while refunding is warned too   | same  | open   |
+| Difference                                                                                       | Leans | Status |
+| ------------------------------------------------------------------------------------------------ | ----- | ------ |
+| a refund not open yet is not sent: it is not final                                               | safer | open   |
+| a late claim found while refunding is warned too                                                 | same  | open   |
+| a refused row with a payout at its HTLC address and no funding on record: nothing is handed back | safer | open   |
+| a payout already at the HTLC address of a row not yet funding: taken as the funding              | safer | open   |
 
 ### A refused row that names a funding
 
@@ -90,6 +92,7 @@ comes, and a claim of it is answered.
 | --------------------------------------------------------------------------------------------------------- | ------ | ------ |
 | a refused row that names a funding is still running: its HTLC is refunded, or its claim answered          | bolder | open   |
 | a refused row with a signed funding no node has: sent again while every gate holds, else left to a person | bolder | open   |
+| a row set back to before its funding that keeps a signed funding: that one is sent, a tick sooner         | bolder | open   |
 
 ### Where the approval is asked
 

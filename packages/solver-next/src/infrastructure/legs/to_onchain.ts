@@ -51,6 +51,10 @@ export class ToOnchain implements ToLeg {
     if (sent !== null) {
       return sent
     }
+    const unrecorded = swap.to.state === LegState.Pending ? await this.unrecordedFunding(htlc) : null
+    if (unrecorded !== null) {
+      return Observation.locked({ reference: unrecorded })
+    }
     const seen = await this.reader.observe(swap, now)
     const isRefundDue = swap.to.state === LegState.Refunding && seen.state === ObservedState.Refundable
     return isRefundDue ? this.observeRefundDue(htlc, seen, now) : seen
@@ -119,6 +123,20 @@ export class ToOnchain implements ToLeg {
       await this.wallet.broadcast(funding.tx)
     }
     return fundingReference(funding)
+  }
+
+  async hasUnrecordedFill(swap: Swap): Promise<boolean> {
+    if (swap.to.state !== LegState.Pending) {
+      return false
+    }
+    return (await this.unrecordedFunding(await this.htlcs.htlc(swap.id))) !== null
+  }
+
+  // A row can lose the record of a funding that is out. The address is public, so the payout found there
+  // may be a stranger's: the client can claim it all the same, so nothing is funded or handed back over it.
+  private async unrecordedFunding(htlc: PayoutHtlc): Promise<Reference | null> {
+    const found = (await this.chain.outputsAt(htlc)).find((output) => output.valueSats === htlc.payoutSats)
+    return found === undefined ? null : Reference.of(`${found.txid}:${found.vout}`)
   }
 
   /** Sends our refund, or one that outbids the refund the mempool holds once that has waited long enough. */

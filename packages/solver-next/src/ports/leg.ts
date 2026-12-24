@@ -40,4 +40,6 @@ export interface ToLeg extends LegReader {
   prepareFill(swap: Swap, now: Timestamp): Promise<boolean>
   fill(swap: Swap, now: Timestamp): Promise<Reference | null>
   refund(swap: Swap, now: Timestamp): Promise<Reference | null>
+  /** True when the rail shows a fill the swap has no record of. The deposit is not handed back over one. */
+  hasUnrecordedFill(swap: Swap): Promise<boolean>
 }

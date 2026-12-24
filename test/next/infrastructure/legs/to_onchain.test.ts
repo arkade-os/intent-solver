@@ -37,6 +37,7 @@ const IN_MEMPOOL = { refundOnChain: TxOutcome.Mempool, seenByWallet: ['refund-2'
 
 interface World {
   htlc?: PayoutHtlc
+  atAddress?: readonly number[]
   estimate?: number
   fundingOnRecord?: SignedFunding
   isAnotherFundingSaved?: boolean
@@ -53,7 +54,7 @@ const legIn = (world: World = {}) => {
   const log: string[] = []
   const htlc = world.htlc ?? HTLC
   const chain: PayoutChain = {
-    outputsAt: async () => [],
+    outputsAt: async () => (world.atAddress ?? []).map((valueSats, vout) => ({ txid: 'seen', vout, valueSats })),
     spendOf: async () => null,
     fundingOutcome: async () => TxOutcome.Unknown,
     refundOutcome: async () => ({ outcome: world.refundOnChain ?? TxOutcome.Unknown, txid: null }),
@@ -188,6 +189,25 @@ describe('our refund of an HTLC on Bitcoin', () => {
   it('pays more the closer the client is to taking the deposit back', async () => {
     const [, log] = await refund({ now: FUNDED.depositRefundOpensAt - 90 * MINUTE - 40 * MINUTE })
     expect(log).toEqual(['sign refund paying 9660', 'save refund at 96.6, 35400', 'send hex'])
+  })
+})
+
+describe('a fill the swap has no record of', () => {
+  const unfilled = quoted().record('from', DEPOSIT, t(1_001))
+
+  it('is an output of exactly the payout at the address of an HTLC the swap calls unfunded', async () => {
+    expect(await legIn({ atAddress: [500, HTLC.payoutSats] }).leg.hasUnrecordedFill(unfilled)).toBe(true)
+    expect(await legIn({ atAddress: [500] }).leg.hasUnrecordedFill(unfilled)).toBe(false)
+  })
+
+  it('is taken as the funding by a swap that has not started one', async () => {
+    const { leg, log } = legIn({ atAddress: [500, HTLC.payoutSats] })
+    expect(await leg.observe(unfilled, t(NOW))).toEqual(Observation.locked({ reference: ref('seen:1') }))
+    expect(log).toEqual([])
+  })
+
+  it('is not looked for once the swap has a fill of its own', async () => {
+    expect(await legIn({ atAddress: [HTLC.payoutSats] }).leg.hasUnrecordedFill(refunding)).toBe(false)
   })
 })
 

@@ -5,6 +5,7 @@ import { ONCHAIN_SEND_ENDS, SEND_ENDS } from '@arkade-os/solver-next/application
 import { SwapService } from '@arkade-os/solver-next/application/swap_service.js'
 import {
   FillBlocked,
+  RuleViolated,
   SettleBlocked,
   StaleSwap,
   SwapNotFound,
@@ -41,6 +42,7 @@ interface Script {
   from?: Observation
   to?: Observation
   isFillPrepared?: boolean
+  hasUnrecordedFill?: boolean
   fill?: () => Promise<ReturnType<typeof ref> | null>
   settle?: () => Promise<Transfer>
   returned?: () => Promise<Transfer>
@@ -65,6 +67,7 @@ const world = (swap: Swap, script: Script, ends = SEND_ENDS) => {
     prepareFill: async () => script.isFillPrepared ?? false,
     fill: () => act('fill', script.fill, ref('pay-1')),
     refund: () => act('refund', script.payoutRefund, ref('our-refund')),
+    hasUnrecordedFill: async () => script.hasUnrecordedFill ?? false,
   }
   const service = new SwapService([new Route(ends, { from, to }, WINDOWS, script.gates)], swaps)
   const states = () => swaps.saved.map((saved) => `${saved.state} ${saved.from.state}/${saved.to.state}`)
@@ -246,6 +249,7 @@ describe('the deposit of a swap that ended', () => {
     ['nothing is found to refund', { returned: async () => Transfer.none() }],
     ['it is gone with no refund of ours', { returned: async () => Transfer.final() }],
     ['it backs another swap', { gates: { isApproved: async () => true, takeDeposit: async () => false } }],
+    ['the rail shows a fill the swap has no record of', { hasUnrecordedFill: true }],
   ])('leaves a dead fill to a person, and tries no more, when %s', async (_why, script: Script) => {
     const { service, states, calls } = world(filling(), { to: failed, ...script })
     const pass = await service.advance(ID, t(1_300))
@@ -278,6 +282,12 @@ describe('the deposit of a swap that ended', () => {
       ['refused locked/pending'],
       [],
     ])
+  })
+
+  it('is not handed back while the rail shows a fill the swap has no record of', async () => {
+    const { service, states, calls } = world(funded().refuse('too late'), { hasUnrecordedFill: true })
+    await expect(service.advance(ID, t(1_300))).rejects.toBeInstanceOf(RuleViolated)
+    expect([states(), calls]).toEqual([[], []])
   })
 
   it('is never handed back by a swap that halted', async () => {
