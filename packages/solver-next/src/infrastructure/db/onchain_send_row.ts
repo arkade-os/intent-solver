@@ -121,10 +121,11 @@ const legsOf = (row: OnchainSendSwapRecord): readonly [from: LegState, to: LegSt
   if (row.state !== OnchainSendRowState.Refused) {
     return [held, sent]
   }
-  const isReturned = held === LegState.Locked && row.refundOutcome !== null
+  // As the refund sweep reads it: whatever stands at the lockup of a refused row is owed back, adopted or not.
+  const from = row.refundOutcome === null ? LegState.Locked : LegState.Refunded
   // A row is refused over a started funding only while none is signed, so the start alone names nothing sent.
   const isNeverSigned = sent === LegState.Locking && row.fundingTx === null
-  return [isReturned ? LegState.Refunded : held, isNeverSigned ? LegState.Pending : sent]
+  return [from, isNeverSigned ? LegState.Pending : sent]
 }
 
 const references = (...values: (string | null)[]): Reference[] =>

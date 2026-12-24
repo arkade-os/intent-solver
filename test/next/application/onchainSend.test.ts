@@ -270,11 +270,7 @@ beforeEach(async () => {
   steps = []
   driver = betterSqliteDriver(':memory:')
   store = await OnchainSendSwapStore.open(driver, () => now)
-  repository = new OnchainSendRepository(
-    driver,
-    () => t(now),
-    async () => atLockup,
-  )
+  repository = new OnchainSendRepository(driver, () => t(now))
   await store.insertQuote(QUOTE)
 })
 

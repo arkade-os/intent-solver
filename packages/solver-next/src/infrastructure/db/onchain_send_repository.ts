@@ -7,7 +7,6 @@ import { FactKind, LegState } from '../../domain/swap/leg.js'
 import { FillRefusal, HaltReason } from '../../domain/swap/next_step.js'
 import { Swap } from '../../domain/swap/swap.js'
 import { SwapOutcome } from '../../domain/swap/swap_state.js'
-import type { ClientLockupOutput } from '../../ports/arkade.js'
 import type { SwapRepository } from '../../ports/swap_repository.js'
 import { AdoptedOutputs } from '../legs/adopted_outputs.js'
 import { LockupUnusable } from '../legs/from_arkade_reader.js'
@@ -171,44 +170,24 @@ type Adoption = Pick<
   'onchain_lockup_txid' | 'onchain_lockup_vout' | 'onchain_lockup_value' | 'lockup_outpoints'
 >
 
-/** What stands at the lockup's address when a save has to write it down. */
-type AtLockup = readonly ClientLockupOutput[]
-
-const isSame = (a: { txid: string; vout: number }, b: { txid: string; vout: number }): boolean =>
-  a.txid === b.txid && a.vout === b.vout
-
-// Only the pass that adopts the lockup holds every output. Each is written with the batch expiry it stood under,
-// which the refund of our HTLC is later priced against.
-const adoptionOf = (adopted: AdoptedOutputs, atLockup: AtLockup): Adoption => {
-  const outputs = adopted.outputs.map((output) => ({
-    ...output,
-    expiresAt: atLockup.find((standing) => isSame(standing, output))?.expiresAt,
-  }))
+// Only the pass that adopts the lockup holds every output, each with the batch expiry it stood under: the refund
+// of our HTLC is later priced against the earliest. A swap read back from the row names the first output alone.
+const adoptionOf = (swap: Swap, held: Written): Partial<Adoption> | null => {
+  const adopted = AdoptedOutputs.parse(swap.from.fact(FactKind.Funding))
+  const first = adopted?.outputs[0]
+  if (adopted === null || first === undefined) {
+    return null
+  }
+  // As today: a lockup refused before it was adopted leaves only what it holds, for the refund sweep.
+  if (swap.outcome === SwapOutcome.Refused && held.state === OnchainSendRowState.Quoted) {
+    return { onchain_lockup_value: adopted.totalSats }
+  }
   return {
-    onchain_lockup_txid: outputs[0]?.txid ?? null,
-    onchain_lockup_vout: outputs[0]?.vout ?? null,
+    onchain_lockup_txid: first.txid,
+    onchain_lockup_vout: first.vout,
     onchain_lockup_value: adopted.totalSats,
-    lockup_outpoints: JSON.stringify(outputs),
+    lockup_outpoints: JSON.stringify(adopted.outputs),
   }
-}
-
-const adoptedBy = (swap: Swap, held: Written): AdoptedOutputs | null =>
-  held.lockup_outpoints === null ? AdoptedOutputs.parse(swap.from.fact(FactKind.Funding)) : null
-
-const isRefusedUnadopted = (swap: Swap, held: Written): boolean =>
-  swap.outcome === SwapOutcome.Refused && held.state === OnchainSendRowState.Quoted
-
-// A lockup refused before it was adopted is written with all it holds, so that every sat of it is handed back.
-const lockupOf = (swap: Swap, held: Written, atLockup: AtLockup | null): Partial<Adoption> => {
-  if (atLockup === null) {
-    return {}
-  }
-  const adopted = adoptedBy(swap, held)
-  if (adopted !== null) {
-    return adoptionOf(adopted, atLockup)
-  }
-  const heldSats = atLockup.reduce((sum, output) => sum + output.value, 0)
-  return heldSats > 0 ? { onchain_lockup_value: heldSats } : {}
 }
 
 // A delayed refund opens a fixed time after the funding confirmed, so the time it opens names when that was.
@@ -234,7 +213,7 @@ const refundOutcomeOf = (swap: Swap, held: Written): string | null => {
  * The row after the swap is saved over it. A column the swap has nothing to say about keeps what it holds:
  * a swap restored from a row forgets what its state does not vouch for, and saving must not erase that.
  */
-const written = (swap: Swap, held: Stored, at: number, atLockup: AtLockup | null): Written => {
+const written = (swap: Swap, held: Stored, at: number): Written => {
   const state = stateOf(swap)
   const isFundingStarted = held.state === OnchainSendRowState.Funded && state === OnchainSendRowState.FundingOnchain
   // While it is out the payout leg keeps the refund's txid; the one that confirmed is written here.
@@ -242,7 +221,7 @@ const written = (swap: Swap, held: Stored, at: number, atLockup: AtLockup | null
   const next: Written = {
     ...held,
     state,
-    ...lockupOf(swap, held, atLockup),
+    ...adoptionOf(swap, held),
     fund_started_at: isFundingStarted ? swap.to.since.toUnixSeconds() : held.fund_started_at,
     ...fundingOf(swap),
     funding_confirmed_at: confirmedAt(swap, held),
@@ -271,8 +250,6 @@ export class OnchainSendRepository implements SwapRepository {
   constructor(
     private readonly sql: SqlConnection,
     private readonly now: () => Timestamp,
-    /** Every output at the swap's lockup address right now, whatever it carries. */
-    private readonly atLockup: (id: SwapId) => Promise<AtLockup>,
   ) {}
 
   async load(id: SwapId): Promise<Swap> {
@@ -288,8 +265,7 @@ export class OnchainSendRepository implements SwapRepository {
     if (held === undefined || revisionOf(held) !== swap.version) {
       throw new StaleSwap(`onchain send swap ${swap.id} was changed since it was loaded`)
     }
-    const shouldReadLockup = adoptedBy(swap, held) !== null || isRefusedUnadopted(swap, held)
-    const next = written(swap, held, this.now().toUnixSeconds(), shouldReadLockup ? await this.atLockup(swap.id) : null)
+    const next = written(swap, held, this.now().toUnixSeconds())
     if (next === held) {
       return swap
     }

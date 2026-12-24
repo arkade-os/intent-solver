@@ -129,7 +129,7 @@ describe('an onchain send row read as a swap', () => {
     ])
     expect(failed(CLAIMED)).toEqual(['stuck', 'why', 'locked', 'claimed'])
     expect(failed({ ...LOCKED, preimage: SECRET })).toEqual(['stuck', 'why', 'locked', 'pending'])
-    expect(read({ state: 'refused', failureReason: 'no' })).toEqual(['refused', 'pending', 'pending'])
+    expect(read({ state: 'refused', failureReason: 'no' })).toEqual(['refused', 'locked', 'pending'])
   })
 
   it('lets a stuck row that holds its preimage be driven again', () => {
@@ -143,11 +143,12 @@ describe('an onchain send row read as a swap', () => {
     expect(read({ state: 'funded', ...STARTED })).toEqual(['funded', 'locked', 'pending'])
   })
 
-  it('reads a refused row as owing the lockup until it left, unless a funding was signed', () => {
+  it('reads a refused row as owing whatever its lockup holds until it left, unless a funding was signed', () => {
     const refused = (override: Partial<OnchainSendSwapRecord>) => {
       const swap = swapFromOnchainSendRow(row({ state: 'refused', failureReason: 'no', ...override }))
       return [swap.from.state, swap.to.state, swap.hasDepositToReturn]
     }
+    expect(refused({})).toEqual(['locked', 'pending', true])
     expect(refused(LOCKED)).toEqual(['locked', 'pending', true])
     expect(refused(STARTED)).toEqual(['locked', 'pending', true])
     expect(refused({ ...STARTED, fundingTx: 'signed' })).toEqual(['locked', 'locking', false])

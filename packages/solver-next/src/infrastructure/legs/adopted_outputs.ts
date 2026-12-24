@@ -1,19 +1,29 @@
 import { Reference } from '../../domain/swap/leg.js'
-import type { FundedOutput } from '../../ports/arkade.js'
+import type { ClientLockupOutput } from '../../ports/arkade.js'
 
-const PACKED = /^[^:,]+:\d+:\d+(,[^:,]+:\d+:\d+)*$/
+/** An output as it stood when it was taken on, with the expiry of the batch it sat in where one is known. */
+export type AdoptedOutput = Pick<ClientLockupOutput, 'txid' | 'vout' | 'value' | 'expiresAt'>
 
-const unpack = (packed: string): FundedOutput => {
-  const [txid = '', vout, value] = packed.split(':')
-  return { txid, vout: Number(vout), value: Number(value) }
+const OUTPUT = '[^:,]+:\\d+:\\d+(:\\d+)?'
+const PACKED = new RegExp(`^${OUTPUT}(,${OUTPUT})*$`)
+
+const unpack = (packed: string): AdoptedOutput => {
+  const [txid = '', vout, value, expiresAt] = packed.split(':')
+  const output = { txid, vout: Number(vout), value: Number(value) }
+  return expiresAt === undefined ? output : { ...output, expiresAt: Number(expiresAt) }
 }
 
-/** Every output of a lockup taken on at funding, carried in one reference: `txid:vout:value`, comma-separated. */
-export class AdoptedOutputs {
-  private constructor(readonly outputs: readonly FundedOutput[]) {}
+const pack = ({ txid, vout, value, expiresAt }: AdoptedOutput): string => {
+  const packed = `${txid}:${vout}:${value}`
+  return expiresAt === undefined ? packed : `${packed}:${expiresAt}`
+}
 
-  static of(outputs: readonly FundedOutput[]): AdoptedOutputs {
-    return new AdoptedOutputs(outputs.map(({ txid, vout, value }) => ({ txid, vout, value })))
+/** Every output of a lockup taken on at funding, carried in one reference: `txid:vout:value[:expiresAt]`, comma-separated. */
+export class AdoptedOutputs {
+  private constructor(readonly outputs: readonly AdoptedOutput[]) {}
+
+  static of(outputs: readonly AdoptedOutput[]): AdoptedOutputs {
+    return new AdoptedOutputs(outputs.map((output) => unpack(pack(output))))
   }
 
   /** Null for a reference that names a lockup any other way. */
@@ -25,7 +35,7 @@ export class AdoptedOutputs {
   }
 
   get reference(): Reference {
-    return Reference.of(this.outputs.map(({ txid, vout, value }) => `${txid}:${vout}:${value}`).join(','))
+    return Reference.of(this.outputs.map(pack).join(','))
   }
 
   get totalSats(): number {

@@ -163,7 +163,8 @@ const adoptionOf = (swap: Swap, held: Written): Partial<Adoption> | null => {
     lockup_txid: first.txid,
     lockup_vout: first.vout,
     lockup_value: adopted.totalSats,
-    lockup_outpoints: JSON.stringify(adopted.outputs),
+    // As today: this table keeps no batch expiry.
+    lockup_outpoints: JSON.stringify(adopted.outputs.map(({ txid, vout, value }) => ({ txid, vout, value }))),
   }
 }
 

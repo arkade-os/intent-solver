@@ -212,14 +212,14 @@ describe('a client lockup: what it shows the swap', () => {
     expect(await leg([lasting, output('b', 4_000)]).observe(fresh, t(NOW))).toEqual({
       state: 'locked',
       units: 10_000n,
-      reference: 'a:0:6000,b:0:4000',
+      reference: `a:0:6000:${until},b:0:4000`,
     })
     expect(await leg(early).observe(fresh, t(NOW))).toEqual({
       state: 'unusable',
       reason: 'lockup_expires_too_soon',
       figures: { expiresAt: until - 9, neededUntil: until },
       units: 10_000n,
-      reference: 'a:0:6000,b:0:3000,c:0:1000',
+      reference: `a:0:6000:${until},b:0:3000:${until - 1},c:0:1000:${until - 9}`,
       wasNotSent: false,
     })
     expect((await leg(early, true).observe(fresh, t(NOW))).state).toBe('locked')

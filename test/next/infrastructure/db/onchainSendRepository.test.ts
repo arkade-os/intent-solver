@@ -8,7 +8,6 @@ import { Observation } from '@arkade-os/solver-next/domain/swap/leg.js'
 import { FillRefusal, HaltReason } from '@arkade-os/solver-next/domain/swap/next_step.js'
 import type { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
 import { OnchainSendRepository } from '@arkade-os/solver-next/infrastructure/db/onchain_send_repository.js'
-import type { ClientLockupOutput } from '@arkade-os/solver-next/ports/arkade.js'
 import { onchainSendQuote } from '../../application/support.js'
 import { ref, SECRET, t } from '../../domain/support.js'
 
@@ -18,28 +17,20 @@ const MTP_LAG = 5_400
 const DELAY = 34 * 512
 const ID = SwapId.of('swap-1')
 const HASH = Hashlock.ofPreimage(SECRET)
-const ADOPTED = Observation.locked({ units: 10_030n, reference: ref('a:0:6030,b:1:4000') })
+const EXPIRES_AT = QUOTED_AT + 500_000
+const ADOPTED = Observation.locked({ units: 10_030n, reference: ref(`a:0:6030:${EXPIRES_AT},b:1:4000`) })
 const FUNDED = Observation.locked({ reference: ref('fund:1') })
 
 let now: number
-let atLockup: ClientLockupOutput[]
 let driver: SqlDriver
 let store: OnchainSendSwapStore
 let swaps: OnchainSendRepository
 
 beforeEach(async () => {
   now = QUOTED_AT
-  atLockup = [
-    { txid: 'a', vout: 0, value: 6_030, expiresAt: QUOTED_AT + 500_000 },
-    { txid: 'b', vout: 1, value: 4_000 },
-  ]
   driver = betterSqliteDriver(':memory:')
   store = await OnchainSendSwapStore.open(driver, () => now)
-  swaps = new OnchainSendRepository(
-    driver,
-    () => t(now),
-    async () => atLockup,
-  )
+  swaps = new OnchainSendRepository(driver, () => t(now))
   await store.insertQuote(onchainSendQuote(ID, HASH, QUOTED_AT))
 })
 
@@ -67,7 +58,7 @@ describe('swaps kept in the send_onchain_swap table', () => {
       onchainLockupVout: 0,
       onchainLockupValue: 10_030,
       lockupOutpoints: JSON.stringify([
-        { txid: 'a', vout: 0, value: 6_030, expiresAt: QUOTED_AT + 500_000 },
+        { txid: 'a', vout: 0, value: 6_030, expiresAt: EXPIRES_AT },
         { txid: 'b', vout: 1, value: 4_000 },
       ]),
     })
@@ -212,13 +203,19 @@ describe('the lockup of a refused onchain send', () => {
   const refused = async (): Promise<Swap> => swaps.save((await adopted()).refuse(FillRefusal.SettleWindowTooShort))
 
   it('is written with all it holds when it is refused before it is adopted', async () => {
-    atLockup = [{ txid: 'a', vout: 0, value: 10_030, assets: [{}] }, ...atLockup]
-    await swaps.save((await loaded()).refuse('lockup funded on an asset vtxo a claim cannot spend'))
-    expect(await row()).toMatchObject({ state: 'refused', onchainLockupValue: 20_060, lockupOutpoints: null })
+    const held = { units: 20_060n, reference: ref('asset:0:10030,a:0:6030,b:1:4000') }
+    const unusable = Observation.unusable('lockup funded on an asset vtxo a claim cannot spend', held)
+    await swaps.save((await loaded()).record('from', unusable, t(now)))
+    expect(await row()).toMatchObject({
+      state: 'refused',
+      onchainLockupValue: 20_060,
+      onchainLockupTxid: null,
+      lockupOutpoints: null,
+    })
+    expect((await loaded()).hasDepositToReturn).toBe(true)
   })
 
   it('is written with no value when nothing is there', async () => {
-    atLockup = []
     await swaps.save((await loaded()).refuse('lockup timeout'))
     expect(await row()).toMatchObject({ state: 'refused', onchainLockupValue: null })
   })
