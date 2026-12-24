@@ -69,8 +69,7 @@ const legIn = (world: World = {}) => {
     latestRefund: async () => world.refundOnRecord ?? null,
     saveRefund: async (_id, { txid, feeRate, sentAt }) => void log.push(`save ${txid} at ${feeRate}, ${sentAt - NOW}`),
   }
-  const clock = () => t(world.now ?? NOW)
-  return { leg: new ToOnchain({ htlc: async () => htlc }, chain, wallet, sends, clock), log }
+  return { leg: new ToOnchain({ htlc: async () => htlc }, chain, wallet, sends), log }
 }
 
 const DEPOSIT = Observation.locked({ units: 10_000n, refundOpensAt: t(NOW + 12 * HOUR) })
@@ -120,7 +119,7 @@ describe('funding an HTLC on Bitcoin', () => {
 describe('our refund of an HTLC on Bitcoin', () => {
   const refund = async (world: World) => {
     const { leg, log } = legIn({ htlc: FUNDED, ...world })
-    return [await leg.refund(refunding), log]
+    return [await leg.refund(refunding, t(world.now ?? NOW)), log]
   }
 
   it('is saved with its fee rate before it is sent', async () => {
@@ -165,9 +164,9 @@ describe('a refund the HTLC cannot pay for', () => {
   const seenAt = (now: number, world: World = {}) => legIn({ htlc: small, ...world }).leg.observe(refunding, t(now))
 
   it('throws, so that it is tried again, unless a refund is already out', async () => {
-    await expect(legIn({ htlc: small }).leg.refund(refunding)).rejects.toThrow(WORDS)
+    await expect(legIn({ htlc: small }).leg.refund(refunding, t(NOW))).rejects.toThrow(WORDS)
     const { leg, log } = legIn({ htlc: small, ...IN_MEMPOOL })
-    expect([await leg.refund(refunding), log]).toEqual([null, []])
+    expect([await leg.refund(refunding, t(NOW)), log]).toEqual([null, []])
   })
 
   it('is left to a person only once the client can take the deposit back', async () => {

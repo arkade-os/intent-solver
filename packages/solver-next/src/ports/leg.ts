@@ -34,5 +34,5 @@ export interface FromLeg extends LegReader {
  */
 export interface ToLeg extends LegReader {
   fill(swap: Swap, now: Timestamp): Promise<Reference | null>
-  refund(swap: Swap): Promise<Reference | null>
+  refund(swap: Swap, now: Timestamp): Promise<Reference | null>
 }

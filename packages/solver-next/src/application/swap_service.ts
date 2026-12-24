@@ -156,7 +156,7 @@ export class SwapService {
 
   private async refund(route: ActingRoute, swap: Swap, now: Timestamp): Promise<Swap> {
     const started = swap.to.state === LegState.Refunding ? swap : await this.swaps.save(swap.startRefund(now))
-    const reference = await route.legs.to.refund(started)
+    const reference = await route.legs.to.refund(started, now)
     return reference === null ? started : this.swaps.save(started.recordFact(Side.To, FactKind.Refund, reference))
   }
 

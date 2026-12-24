@@ -40,7 +40,6 @@ export class ToOnchain implements ToLeg {
     private readonly chain: PayoutChain,
     private readonly wallet: PayoutWallet,
     private readonly sends: PayoutSends,
-    private readonly clock: () => Timestamp,
   ) {
     this.reader = new ToOnchainReader(htlcs, chain)
   }
@@ -103,8 +102,7 @@ export class ToOnchain implements ToLeg {
   }
 
   /** Sends our refund, or one that outbids the refund the mempool holds once that has waited long enough. */
-  async refund(swap: Swap): Promise<Reference | null> {
-    const now = this.clock()
+  async refund(swap: Swap, now: Timestamp): Promise<Reference | null> {
     const htlc = await this.htlcs.htlc(swap.id)
     const last = await this.sends.latestRefund(swap.id)
     const outcome = last === null ? TxOutcome.Unknown : (await this.chain.refundOutcome(htlc)).outcome

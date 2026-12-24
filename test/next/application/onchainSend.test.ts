@@ -200,7 +200,7 @@ const serviceOver = (swaps: SwapRepository): SwapService => {
     refundOpensAt: async () => DEPOSIT_REFUND_OPENS_AT,
     unilateralRefundDelay: () => 100_000,
   }
-  const to = new ToOnchain(htlcs, chain, wallet, sends, () => t(now))
+  const to = new ToOnchain(htlcs, chain, wallet, sends)
   const settings = {
     maxLockupOutputs: 16,
     maxLockupWait: 900,
