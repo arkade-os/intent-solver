@@ -87,10 +87,14 @@ export class FromArkade implements FromLeg {
       throw new RuleViolated(`swap ${contract.id}: ${short} while claiming but no spend is provable`)
     }
     const claim = isSpent ? await this.spends.finalizePendingClaim(contract, preimage) : null
-    if (claim === null) {
-      throw new SettleBlocked(`${short} ${CLAIM_UNPROVEN}; needs review`)
+    if (claim !== null) {
+      return this.transferOf(contract, Reference.of(claim), [], [])
     }
-    return this.transferOf(contract, Reference.of(claim), [], [])
+    // A claim that landed before its transaction was saved: the swap is settled, and names no transaction.
+    if (await this.spends.isClaimedByUs(contract)) {
+      return Transfer.final()
+    }
+    throw new SettleBlocked(`${short} ${CLAIM_UNPROVEN}; needs review`)
   }
 
   // As today: what a claim left out once the client can take it back is a person's to look at, and the

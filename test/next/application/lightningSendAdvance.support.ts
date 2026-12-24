@@ -400,6 +400,8 @@ export const runScenario = async (seed: number, drive: Drive): Promise<Trace> =>
     uncollected: async (_contract, spentNow) => lockupLeftover(arkade, await store.get(id), spentNow, null),
     finalizePendingClaim: async (_contract, preimage) =>
       arkade.finalizePendingClaim ? arkade.finalizePendingClaim(swap, preimage) : null,
+    // As today: a Lightning send does not take a spend that shows its preimage for its own claim.
+    isClaimedByUs: async () => false,
     refund: async (_contract, outputs) => ({
       txid: await arkade.refund(await store.get(id), outputs),
       spent: boundedSpendInputs(outputs as never, clock()),

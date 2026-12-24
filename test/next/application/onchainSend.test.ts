@@ -10,7 +10,6 @@ import { Hashlock } from '@arkade-os/solver-next/domain/swap/hashlock.js'
 import { OnchainSendRepository } from '@arkade-os/solver-next/infrastructure/db/onchain_send_repository.js'
 import { FromArkade } from '@arkade-os/solver-next/infrastructure/legs/from_arkade.js'
 import { Cover } from '@arkade-os/solver-next/infrastructure/legs/from_arkade_reader.js'
-import { FromArkadeProven } from '@arkade-os/solver-next/infrastructure/legs/from_arkade_proven.js'
 import { ToOnchain } from '@arkade-os/solver-next/infrastructure/legs/to_onchain.js'
 import type { ClientLockupOutput, ClientLockupSpends } from '@arkade-os/solver-next/ports/arkade.js'
 import {
@@ -171,10 +170,10 @@ const lockupSpends: ClientLockupSpends = {
   claim: async (_contract, outputs) => spend('claim', outputs),
   uncollected: adoptedLeft,
   finalizePendingClaim: async () => null,
+  isClaimedByUs: async () => sent('claim').length > 0 && (await adoptedLeft()).length === 0,
   canRefundNow: async () => true,
   refund: async (_contract, outputs) => spend('refund', outputs),
 }
-const ownClaims = { isClaimedByUs: async () => sent('claim').length > 0 && (await adoptedLeft()).length === 0 }
 
 const serviceOver = (swaps: SwapRepository): SwapService => {
   const contracts = {
@@ -208,7 +207,7 @@ const serviceOver = (swaps: SwapRepository): SwapService => {
     cover: Cover.PlainOutputs,
     neededUntil: (swap: Parameters<typeof to.depositNeededUntil>[0]) => to.depositNeededUntil(swap),
   }
-  const from = new FromArkadeProven(new FromArkade(contracts, arkade, settings, lockupSpends), ownClaims)
+  const from = new FromArkade(contracts, arkade, settings, lockupSpends)
   const gates = { isApproved: async () => true, takeDeposit: async () => isDepositOurs }
   return new SwapService([new OnchainSendRoute({ from, to }, gates)], swaps)
 }

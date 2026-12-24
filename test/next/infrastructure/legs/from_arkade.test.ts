@@ -49,6 +49,7 @@ interface World {
   canRefundNow?: boolean
   isRefundFailing?: boolean
   pendingClaim?: string | null
+  isClaimedByUs?: boolean
   left?: string[] | Error
   /** The outputs a spend leaves out, as a wallet does with one about to expire. */
   trimmed?: string[]
@@ -73,6 +74,7 @@ const legOn = (world: World) => {
       return world.left ?? [A, B].filter((o) => !spentNow.some((s) => s.txid === o.txid)).map((o) => `${o.txid}:0`)
     },
     finalizePendingClaim: async () => world.pendingClaim ?? null,
+    isClaimedByUs: async () => (calls.push('is claimed by us'), world.isClaimedByUs ?? false),
     refund: async (_contract, outputs) => {
       if (world.isRefundFailing) {
         throw new Error('server refused the refund')
@@ -218,6 +220,20 @@ describe('claiming a client lockup that reads short', () => {
   it('finishes a claim of ours the server took before its answer was lost', async () => {
     const pending = { at: [], isSpendProven: true, pendingClaim: 'late-claim' }
     expect(await settle({ ...pending, left: [] })).toEqual({ reference: 'late-claim', isFinal: true })
+  })
+
+  it('is settled, with no transaction to name, once a spend shows our preimage and nothing adopted is left', async () => {
+    for (const world of [{ isSpendProven: true }, { isRefundOpen: true }]) {
+      expect(await settle({ at: [], isClaimedByUs: true, ...world })).toEqual({ reference: null, isFinal: true })
+    }
+  })
+
+  it('asks for that proof last: not while no spend is provable, nor of a claim the server still holds', async () => {
+    const unproven = legOn({ at: [], isClaimedByUs: true })
+    await expect(unproven.leg.settle(paid())).rejects.toThrow('no spend is provable')
+    const pending = legOn({ at: [], isSpendProven: true, pendingClaim: 'late-claim', left: [], isClaimedByUs: true })
+    await pending.leg.settle(paid())
+    expect([unproven.calls, pending.calls]).toEqual([[], []])
   })
 
   it('keeps the transaction of a finished claim that left an adopted output out, or whose rest cannot be read', async () => {

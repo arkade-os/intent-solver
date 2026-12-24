@@ -87,6 +87,7 @@ const lockupSpends: ClientLockupSpends = {
   uncollected: async () =>
     lost.left ?? atLockup.filter(({ txid }) => LOCKUP.some((o) => o.txid === txid)).map(({ txid }) => txid),
   finalizePendingClaim: async () => lost.claim,
+  isClaimedByUs: async () => false,
   refund: async (_contract, outputs) => spend('refund', outputs),
 }
 
