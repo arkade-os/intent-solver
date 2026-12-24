@@ -5,8 +5,8 @@ import { rawDelaySeconds } from '@arkade-os/solver-core/core/timelocks.js'
 import { adoptFunding } from '@arkade-os/solver-corridors/legs/arkadeLockup.js'
 import { FromLightning } from '@arkade-os/solver-next/infrastructure/legs/from_lightning.js'
 import { ToArkade } from '@arkade-os/solver-next/infrastructure/legs/to_arkade.js'
-import { RECEIVE_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
-import { SwapService } from '@arkade-os/solver-next/application/swap_service.js'
+import { RECEIVE_ENDS, RECEIVE_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
+import { Route } from '@arkade-os/solver-next/application/route.js'
 import { Hashlock } from '@arkade-os/solver-next/domain/swap/hashlock.js'
 import {
   swapFromReceiveRow,
@@ -237,7 +237,7 @@ describe('the Lightning receive decision', () => {
       const said = await today(row)
       const old = collapseRefunds(said)
       const before = swapFromReceiveRow(row)
-      const ours = receiveStep(before, await new SwapService(legs(), RECEIVE_WINDOWS).decide(before, t(s.now)))
+      const ours = receiveStep(before, await new Route(RECEIVE_ENDS, legs(), RECEIVE_WINDOWS).decide(before, t(s.now)))
       counts[old.kind] = (counts[old.kind] ?? 0) + 1
       const same = old.kind === ours.kind && (old.reason ?? null) === (ours.reason ?? null)
       const why = same ? null : intended(s, said, ours)

@@ -7,12 +7,31 @@ export interface LegReader {
   observe(swap: Swap, now: Timestamp): Promise<Observation>
 }
 
-/** The client's side. A throw from `settle` does not mean it was not settled: observe again. */
-export interface FromLeg extends LegReader {
-  settle(swap: Swap): Promise<void>
+/** What an act on the client's deposit sent. */
+export interface Transfer {
+  /** The transaction, on a rail that names one. */
+  readonly reference: Reference | null
+  /** False while part of the deposit is still where it was: a later pass says how it ended. */
+  readonly isFinal: boolean
 }
 
-/** Our side. Null means it is certain nothing moved. A throw means nothing is certain: observe again. */
+export const Transfer = {
+  final: (reference: Reference | null = null): Transfer => ({ reference, isFinal: true }),
+  partial: (reference: Reference): Transfer => ({ reference, isFinal: false }),
+  none: (): Transfer => ({ reference: null, isFinal: false }),
+}
+
+/** The client's side. A throw does not mean nothing was sent: observe again. */
+export interface FromLeg extends LegReader {
+  settle(swap: Swap): Promise<Transfer>
+  /** Hands the deposit back to the client. Only for a swap that was refused. */
+  refund(swap: Swap): Promise<Transfer>
+}
+
+/**
+ * Our side. Null means it is certain the call moved nothing: a first fill is then refused.
+ * A throw means nothing is certain: observe again.
+ */
 export interface ToLeg extends LegReader {
   fill(swap: Swap, now: Timestamp): Promise<Reference | null>
   refund(swap: Swap): Promise<Reference | null>

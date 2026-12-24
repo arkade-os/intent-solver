@@ -69,6 +69,7 @@ const adopted = (...outputs: ClientLockupOutput[]): ClientLockupContract => ({
 })
 
 const PENDING = { state: 'pending', wasNotSent: false, canResend: false }
+const ADOPTED_WHOLE = { state: 'locked', units: 10_000n, reference: 'a:0:10000' }
 
 describe('a client lockup on Arkade', () => {
   it('reports everything held, and separately what a claim can spend', async () => {
@@ -128,7 +129,7 @@ describe('a client lockup: what it shows the swap', () => {
   it('is pending until exactly the amount is there, then locked', async () => {
     expect(await legOn([]).observe(fresh, t(NOW))).toEqual(PENDING)
     expect(await legOn([output('a', 4_000)]).observe(fresh, t(NOW))).toEqual(PENDING)
-    expect(await legOn([whole]).observe(fresh, t(NOW))).toEqual({ state: 'locked', units: 10_000n })
+    expect(await legOn([whole]).observe(fresh, t(NOW))).toEqual(ADOPTED_WHOLE)
   })
 
   it('is unusable when it holds too much, saying what the client has to take back', async () => {
@@ -188,7 +189,7 @@ describe('a client lockup: what it shows the swap', () => {
   it('waits only the longest wait where the quote need not expire, and refuses such a quote where it must', async () => {
     const open = quoted({ at: t(NOW), quote: Quote.of(null, { fee: btc(10n), spreadBps: 0 }) })
     const leg = (settings: ClientLockupSettings) => legOn([whole], CONTRACT, false, true, settings)
-    expect(await leg(PLAIN).observe(open, t(NOW + 899))).toEqual({ state: 'locked', units: 10_000n })
+    expect(await leg(PLAIN).observe(open, t(NOW + 899))).toEqual(ADOPTED_WHOLE)
     expect(await leg(PLAIN).observe(open, t(NOW + 900))).toMatchObject({
       state: 'unusable',
       reason: 'lockup arrived after the funding deadline',
@@ -207,7 +208,11 @@ describe('a client lockup: what it shows the swap', () => {
       )
     const lasting = output('a', 6_000, { expiresAt: until })
     const early = [lasting, output('b', 3_000, { expiresAt: until - 1 }), output('c', 1_000, { expiresAt: until - 9 })]
-    expect(await leg([lasting, output('b', 4_000)]).observe(fresh, t(NOW))).toEqual({ state: 'locked', units: 10_000n })
+    expect(await leg([lasting, output('b', 4_000)]).observe(fresh, t(NOW))).toEqual({
+      state: 'locked',
+      units: 10_000n,
+      reference: 'a:0:6000,b:0:4000',
+    })
     expect(await leg(early).observe(fresh, t(NOW))).toEqual({
       state: 'unusable',
       reason: 'lockup_expires_too_soon',

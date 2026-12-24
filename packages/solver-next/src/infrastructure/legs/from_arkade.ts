@@ -17,6 +17,7 @@ import type {
   Outpoint,
 } from '../../ports/arkade.js'
 import type { LegReader } from '../../ports/leg.js'
+import { AdoptedOutputs } from './adopted_outputs.js'
 
 export interface ClientLockup extends ClientLockupSeen {
   /** The outputs a claim can spend. These are what gets adopted. */
@@ -123,7 +124,8 @@ export class FromArkade implements LegReader {
     const step = quoted.step(lockup, now)
     if (step.kind === LockupStepKind.Adopt) {
       const refusal = await this.batchExpiryRefusal(swap, contract, lockup)
-      return refusal ?? Observation.locked({ units: BigInt(contract.amountSats) })
+      const { reference } = AdoptedOutputs.of(lockup.spendable)
+      return refusal ?? Observation.locked({ units: BigInt(contract.amountSats), reference })
     }
     if (step.kind === LockupStepKind.Wait) {
       return Observation.pending()

@@ -20,6 +20,7 @@ export const FillRefusal = {
   RefundOpensTooLate: 'refund_opens_too_late',
   UnilateralRefundTooLate: 'refund_alone_opens_too_late',
   DepositTakenElsewhere: 'deposit_taken_elsewhere',
+  NotSent: 'fill_not_sent',
 } as const
 
 export type FillRefusal = ValueOf<typeof FillRefusal>
@@ -27,6 +28,7 @@ export type FillRefusal = ValueOf<typeof FillRefusal>
 export const HaltReason = {
   FillNeverSeen: 'the fill was started and never seen on its rail',
   ClaimedWithoutPreimage: 'the payout is claimed and no preimage is known',
+  SettleFailedRefundOpen: 'the settle failed and the deposit can already be taken back',
 } as const
 
 export type Step =

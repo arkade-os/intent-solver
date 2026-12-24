@@ -3,7 +3,7 @@ import { Timestamp } from '../../domain/shared/time.js'
 import { LegState, Observation } from '../../domain/swap/leg.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import { HoldStatus, type HoldInvoiceNode } from '../../ports/lightning.js'
-import type { FromLeg } from '../../ports/leg.js'
+import type { LegReader } from '../../ports/leg.js'
 
 export interface Hold {
   readonly status: HoldStatus
@@ -19,7 +19,7 @@ const toTimestamp = (seconds: number | null): Timestamp | null => {
 }
 
 /** The `from` leg of a Lightning receive: our node holds the payer's payment until we settle it with the preimage. */
-export class FromLightning implements FromLeg {
+export class FromLightning implements LegReader {
   constructor(private readonly node: HoldInvoiceNode) {}
 
   async observe(swap: Swap): Promise<Observation> {

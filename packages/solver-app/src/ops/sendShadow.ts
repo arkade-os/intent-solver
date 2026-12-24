@@ -5,8 +5,8 @@ import type { SendSwapRow } from '@arkade-os/solver-corridors/db/swaps.js'
 import { THREW, type SendReadsSeen, type SendStepSeen } from '@arkade-os/solver-corridors/send/readsSeen.js'
 import { Cover, FromArkade } from '@arkade-os/solver-next/infrastructure/legs/from_arkade.js'
 import { ToLightning } from '@arkade-os/solver-next/infrastructure/legs/to_lightning.js'
-import { SwapService } from '@arkade-os/solver-next/application/swap_service.js'
-import { SEND_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
+import { Route } from '@arkade-os/solver-next/application/route.js'
+import { SEND_ENDS, SEND_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
 import { Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
 import { StepKind } from '@arkade-os/solver-next/domain/swap/next_step.js'
 import { ReceiveRowState } from '@arkade-os/solver-next/infrastructure/db/receive_swap_row.js'
@@ -99,6 +99,7 @@ export const createSendShadow = (deps: SendShadowDeps) => {
         of: async () => ({
           invoice: row.invoice,
           quotedRoutingFeeSats: row.quotedRoutingFeeSats,
+          idempotencyKey: row.idempotencyKey,
           startedOn: { backend: row.paymentBackend, wallet: row.paymentWallet },
           blocks: {
             finalCltvDelta: invoice.minFinalCltvBlocks,
@@ -144,7 +145,7 @@ export const createSendShadow = (deps: SendShadowDeps) => {
     const gates = { isApproved: async () => seen.approved ?? true, takeDeposit: async () => seen.ownsLockup ?? true }
     return sendStep(
       swap,
-      await new SwapService(legs, SEND_WINDOWS, gates).decide(swap, Timestamp.ofUnixSeconds(deps.now())),
+      await new Route(SEND_ENDS, legs, SEND_WINDOWS, gates).decide(swap, Timestamp.ofUnixSeconds(deps.now())),
     )
   }
 
@@ -171,7 +172,7 @@ export const createSendShadow = (deps: SendShadowDeps) => {
     const legs = { from: lockup(row, seen), to: new ToLightning(node, toPay, deps.backendName) }
     let swap: Swap = before
     for (let pass = 0; pass < 3; pass++) {
-      const decision = await new SwapService(legs, SEND_WINDOWS).decide(swap, Timestamp.ofUnixSeconds(deps.now()))
+      const decision = await new Route(SEND_ENDS, legs, SEND_WINDOWS).decide(swap, Timestamp.ofUnixSeconds(deps.now()))
       if (decision.swap.outcome !== null) return decision.swap.outcome
       if (decision.step.kind === StepKind.Settle) return After.Claiming
       if (decision.step.kind === StepKind.Fill) return After.Resent

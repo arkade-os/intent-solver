@@ -1,10 +1,10 @@
-import type { Decision } from '../../application/swap_service.js'
+import type { Decision } from '../../application/route.js'
 import { StepKind, FillRefusal } from '../../domain/swap/next_step.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import { ObservedState } from '../../domain/swap/leg.js'
 
 // These strings are what clients and logs already see. The leg refuses a lockup short of the amount with its own message.
-const REFUSED_TO_PAY: Partial<Record<FillRefusal, string>> = {
+export const REFUSED_TO_PAY: Partial<Record<FillRefusal, string>> = {
   [FillRefusal.QuoteExpired]: 'invoice_expired',
   [FillRefusal.SettleWindowTooShort]: 'claim_window_too_short',
   [FillRefusal.RefundOpensTooLate]: 'cltv_budget_too_short',

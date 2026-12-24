@@ -8,12 +8,13 @@ import { RuleViolated } from '@arkade-os/solver-next/domain/shared/error.js'
 import { Hashlock } from '@arkade-os/solver-next/domain/swap/hashlock.js'
 import { Observation } from '@arkade-os/solver-next/domain/swap/leg.js'
 import type { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
-import type {
-  HoldState,
-  PayInvoiceParams,
-  PayingNode,
-  PaymentResult,
-  SendHtlcState,
+import {
+  PaymentNotStarted,
+  type HoldState,
+  type PayInvoiceParams,
+  type PayingNode,
+  type PaymentResult,
+  type SendHtlcState,
 } from '@arkade-os/solver-next/ports/lightning.js'
 import { FakeLightningBackend } from '@arkade-os/solver-rails-fake/ln/fake/backend.js'
 import { Duration } from '@arkade-os/solver-next/domain/shared/time.js'
@@ -28,8 +29,9 @@ const BLOCKS = {
   enforcesRouteCltv: true,
 }
 const toPay = (invoice = 'lnbcrt1invoice', quotedRoutingFeeSats: number | null = 30) => ({
-  of: async () => ({ invoice, blocks: BLOCKS, quotedRoutingFeeSats }),
+  of: async () => ({ invoice, blocks: BLOCKS, quotedRoutingFeeSats, idempotencyKey: KEY }),
 })
+const KEY = `swap-${HASH}`
 const NOTHING = { preimage: null, feePaidSats: null, hasNoRecord: false }
 
 const filling = (hashlock: Hashlock = HASH): Swap =>
@@ -89,7 +91,7 @@ describe('a payment from our Lightning node', () => {
     const { invoice, paymentHash } = node.forgeInvoice(9_990)
     const leg = new ToLightning(node, toPay(invoice))
     const swap = filling(Hashlock.of(paymentHash))
-    const sent = swap.record('to', { ...Observation.pending(), reference: await leg.fill(swap, t(1_002)) }, t(1_002))
+    const sent = swap.record('to', { ...Observation.pending(), reference: (await leg.fill(swap, t(1_002)))! }, t(1_002))
     const payment = await leg.read(sent)
     expect(payment.status).toBe('paid')
     expect(Hashlock.ofPreimage(payment.preimage!)).toBe(paymentHash)
@@ -101,7 +103,7 @@ describe('a payment from our Lightning node', () => {
     const { invoice, paymentHash } = stranger.forgeInvoice(9_990)
     const leg = new ToLightning(node, toPay(invoice))
     const swap = filling(Hashlock.of(paymentHash))
-    const sent = swap.record('to', { ...Observation.pending(), reference: await leg.fill(swap, t(1_002)) }, t(1_002))
+    const sent = swap.record('to', { ...Observation.pending(), reference: (await leg.fill(swap, t(1_002)))! }, t(1_002))
     expect(await leg.read(sent)).toEqual({ status: 'failed', ...NOTHING })
     expect(await leg.observe(sent, t(1_003))).toMatchObject({ state: 'unusable', wasNotSent: true })
   })
@@ -136,6 +138,11 @@ describe('paying', () => {
 
   it('lets a failure through', async () => {
     await expect(nodeSaying({ payment: DOWN }).leg.fill(filling(), t(1_002))).rejects.toThrow('node unreachable')
+  })
+
+  it('answers null when the node is certain that the call sent nothing', async () => {
+    const { leg } = nodeSaying({ payment: new PaymentNotStarted('insufficient balance') })
+    expect(await leg.fill(filling(), t(1_002))).toBeNull()
   })
 
   it('has nothing to take back: a payment that fails returns by itself', async () => {
@@ -211,7 +218,7 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
   const legWith = (blocks = BLOCKS) =>
     new ToLightning(
       { payInvoice: async () => Promise.reject(DOWN), getPayment: async () => Promise.reject(DOWN) },
-      { of: async () => ({ invoice: 'lnbcrt1invoice', blocks, quotedRoutingFeeSats: null }) },
+      { of: async () => ({ invoice: 'lnbcrt1invoice', blocks, quotedRoutingFeeSats: null, idempotencyKey: KEY }) },
     )
 
   it('is pending, with the shortest HTLC the invoice can be paid with as the time our money could be out', async () => {
@@ -271,6 +278,17 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
     })
   })
 
+  it('is left to a person, not sent again, when the row kept no idempotency key', async () => {
+    const down = async () => Promise.reject(DOWN)
+    const keyless = (node: PayingNode) =>
+      new ToLightning(node, { of: async () => ({ ...(await toPay().of()), idempotencyKey: null }) })
+    const noKey = { state: 'unusable', reason: 'paying state with no idempotency key', wasNotSent: false }
+    const asked = keyless({ payInvoice: down, getPayment: down, getSendHtlcState: async () => null })
+    expect(await asked.observe(filling(), t(1_002 + 59))).toEqual({ state: 'unknown' })
+    expect(await asked.observe(filling(), t(1_002 + 60))).toEqual(noKey)
+    expect(await keyless({ payInvoice: down, getPayment: down }).observe(filling(), t(1_500))).toEqual(noKey)
+  })
+
   describe('a payment started on a node that kept its name', () => {
     const startedOn = { backend: 'node-a', wallet: 'wallet-a' }
     const legOn = (
@@ -286,7 +304,13 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
           ? {}
           : { walletFingerprint: async () => (wallet instanceof Error ? Promise.reject(wallet) : wallet) }),
       }
-      const invoice = { invoice: 'lnbcrt1invoice', blocks: BLOCKS, quotedRoutingFeeSats: null, startedOn }
+      const invoice = {
+        invoice: 'lnbcrt1invoice',
+        blocks: BLOCKS,
+        quotedRoutingFeeSats: null,
+        idempotencyKey: KEY,
+        startedOn,
+      }
       return new ToLightning(node, { of: async () => invoice }, backendName)
     }
 
@@ -316,6 +340,23 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
         preimage: SECRET,
       })
     })
+  })
+
+  it('is not believed to have failed on the word of another node, or of one that cannot be told apart', async () => {
+    const startedOn = { backend: 'node-a', wallet: 'wallet-a' }
+    const failedOn = (backendName: string, wallet: string | undefined) => {
+      const node: PayingNode = {
+        payInvoice: async () => Promise.reject(DOWN),
+        getPayment: async () => ({ id: 'pay-1', status: 'failed' }),
+        getOwnInvoiceState: async () => null,
+        ...(wallet === undefined ? {} : { walletFingerprint: async () => wallet }),
+      }
+      return new ToLightning(node, { of: async () => ({ ...(await toPay().of()), startedOn }) }, backendName)
+    }
+    const observe = (backendName: string, wallet?: string) => failedOn(backendName, wallet).observe(sent(), t(1_500))
+    await expect(observe('node-b', 'wallet-a')).rejects.toThrow('not believing that the payment failed')
+    await expect(observe('node-a')).rejects.toThrow(RuleViolated)
+    expect(await observe('node-a', 'wallet-a')).toMatchObject({ state: 'unusable', wasNotSent: true })
   })
 
   it('does not believe that a payment sent under a minute ago was never heard of', async () => {

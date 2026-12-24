@@ -6,8 +6,8 @@ import {
   type AssetRfqReadsSeen,
 } from '@arkade-os/solver-corridors/asset/assetRfqReadsSeen.js'
 import type { AssetRfqSwapRow } from '@arkade-os/solver-corridors/db/assetRfqSwaps.js'
-import { SwapService } from '@arkade-os/solver-next/application/swap_service.js'
-import { ASSET_RFQ_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
+import { Route } from '@arkade-os/solver-next/application/route.js'
+import { ASSET_RFQ_ENDS, ASSET_RFQ_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
 import { Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
 import { AssetRfqRowState, swapFromAssetRfqRow } from '@arkade-os/solver-next/infrastructure/db/asset_rfq_row.js'
 import { assetRfqStep, type AssetRfqStep } from '@arkade-os/solver-next/infrastructure/db/asset_rfq_step.js'
@@ -151,7 +151,7 @@ export const createAssetRfqShadow = (deps: AssetRfqShadowDeps) => {
           },
           takeDeposit: depositIsAtTheSwapsOwnScript,
         }
-        const decision = await new SwapService(legsOver(row, seen), ASSET_RFQ_WINDOWS, gates).decide(
+        const decision = await new Route(ASSET_RFQ_ENDS, legsOver(row, seen), ASSET_RFQ_WINDOWS, gates).decide(
           before,
           Timestamp.ofUnixSeconds(now),
         )

@@ -4,6 +4,9 @@ export const ErrorCode = {
   Invalid: 'invalid',
   IllegalTransition: 'illegal_transition',
   RuleViolated: 'rule_violated',
+  StaleSwap: 'stale_swap',
+  SwapNotFound: 'swap_not_found',
+  UnknownRoute: 'unknown_route',
 } as const
 
 export type ErrorCode = ValueOf<typeof ErrorCode>
@@ -27,4 +30,17 @@ export class IllegalTransition extends DomainError {
 
 export class RuleViolated extends DomainError {
   readonly code = ErrorCode.RuleViolated
+}
+
+/** Another writer saved the swap first. Nothing was written over it: load it again. */
+export class StaleSwap extends DomainError {
+  readonly code = ErrorCode.StaleSwap
+}
+
+export class SwapNotFound extends DomainError {
+  readonly code = ErrorCode.SwapNotFound
+}
+
+export class UnknownRoute extends DomainError {
+  readonly code = ErrorCode.UnknownRoute
 }

@@ -47,6 +47,8 @@ export interface SendSwapRecord {
   readonly preimage: string | null
   readonly claimArkTxid: string | null
   readonly refundArkTxid: string | null
+  /** Set once the lockup is known to be back with the client. */
+  readonly refundOutcome: string | null
   readonly failureReason: string | null
   readonly rfqId: string | null
   /** Absent on rows written before contracts had versions. */
@@ -107,7 +109,12 @@ export const swapFromSendRow = (row: SendSwapRecord): Swap => {
   const hasFailed = isFailed(row.state)
   const hashlock = Hashlock.of(row.paymentHash)
   const preimage = validPreimage(hashlock, row.preimage)
-  const [from, written] = legsAt(row, hasFailed ? lastProvenState(row) : row.state)
+  const isRefused = row.state === SendRowState.Refused
+  const [held, sent] = legsAt(row, hasFailed ? lastProvenState(row) : row.state)
+  const isReturned = isRefused && held === LegState.Locked && row.refundOutcome !== null
+  const from = isReturned ? LegState.Refunded : held
+  // A refused row vouches that no payment of ours is out, whatever attempt it still names.
+  const written = isRefused && sent === LegState.Locking ? LegState.Pending : sent
   // A preimage that opens the hashlock means whoever the invoice pays has been paid, so the lockup is ours to
   // claim whatever the state says.
   const isPaid = preimage !== null && from === LegState.Locked
@@ -151,7 +158,7 @@ export const swapFromSendRow = (row: SendSwapRecord): Swap => {
         { funding: references(row.paymentId), claim: [], refund: [] },
         sentAt ?? updatedAt,
       ),
-      outcome: hasFailed ? (row.state === SendRowState.Refused ? SwapOutcome.Refused : SwapOutcome.Stuck) : null,
+      outcome: hasFailed ? (isRefused ? SwapOutcome.Refused : SwapOutcome.Stuck) : null,
       outcomeReason: hasFailed ? row.failureReason : null,
     },
     revisionOf(row),

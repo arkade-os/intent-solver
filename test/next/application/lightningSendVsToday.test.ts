@@ -5,9 +5,9 @@ import { rawDelaySeconds } from '@arkade-os/solver-core/core/timelocks.js'
 import { SendSwapService } from '@arkade-os/solver-corridors/send/orchestrator.js'
 import { FromArkade } from '@arkade-os/solver-next/infrastructure/legs/from_arkade.js'
 import { ToLightning } from '@arkade-os/solver-next/infrastructure/legs/to_lightning.js'
-import { SEND_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
+import { SEND_ENDS, SEND_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
 import { sendStep } from '@arkade-os/solver-next/infrastructure/db/send_swap_step.js'
-import { SwapService } from '@arkade-os/solver-next/application/swap_service.js'
+import { Route } from '@arkade-os/solver-next/application/route.js'
 import { swapFromSendRow, type SendSwapRecord } from '@arkade-os/solver-next/infrastructure/db/send_swap_row.js'
 import type { ClientLockupContract, ClientLockupOutput } from '@arkade-os/solver-next/ports/arkade.js'
 import { forgeInvoiceWithPreimage } from '@arkade-os/solver-rails-fake/ln/fake/bolt11.js'
@@ -106,6 +106,7 @@ const rowOf = (s: Situation) => {
           : null,
     claimArkTxid: s.state === 'claimed' ? 'claim' : null,
     refundArkTxid: null,
+    refundOutcome: null,
     failureReason: ['refused', 'stuck'].includes(s.state) ? 'gave up' : null,
     rfqId: null,
   } satisfies SendSwapRecord & Record<string, unknown>
@@ -175,7 +176,14 @@ const LEGS = {
   ),
   to: new ToLightning(
     { payInvoice: notCalled, getPayment: async (id) => ({ id, status: 'pending' }) },
-    { of: async () => ({ invoice: s.invoice.invoice, blocks: blocksOf(s), quotedRoutingFeeSats: null }) },
+    {
+      of: async () => ({
+        invoice: s.invoice.invoice,
+        blocks: blocksOf(s),
+        quotedRoutingFeeSats: null,
+        idempotencyKey: null,
+      }),
+    },
   ),
 }
 
@@ -237,7 +245,7 @@ describe('the Lightning send decision', () => {
       const old = await planSend(row as never, READS)
       const before = swapFromSendRow(row)
       const gates = { isApproved: async () => s.approved, takeDeposit: async () => true }
-      const decision = await new SwapService(LEGS, SEND_WINDOWS, gates).decide(before, t(NOW))
+      const decision = await new Route(SEND_ENDS, LEGS, SEND_WINDOWS, gates).decide(before, t(NOW))
       const step = HANDED_OVER.includes(s.state) ? { kind: 'hand_over' } : sendStep(before, decision)
       // On purpose: a funded row holding its preimage is claimed, where today's planner goes by the state.
       if (s.state === 'funded' && s.handEdited === 'preimage') {
@@ -329,6 +337,7 @@ describe('the Lightning send decision', () => {
           of: async () => ({
             invoice: invoice.invoice,
             quotedRoutingFeeSats,
+            idempotencyKey: null,
             blocks: {
               finalCltvDelta: invoice.minFinalCltvBlocks,
               maxRouteHintCltvDelta: invoice.worstRouteHintCltvBlocks,

@@ -199,6 +199,11 @@ export class Swap {
     return this.move(Side.From, LegState.Refunding, at, factOf(FactKind.Refund, refund))
   }
 
+  /** A reference learned by acting, kept before the rail shows what came of it. */
+  recordFact(side: Side, kind: FactKind, reference: Reference): Swap {
+    return this.with({ [side]: this[side].record({ [kind]: reference }) })
+  }
+
   /**
    * A leg never goes back: a rail behind us is lagging. A rail that contradicts the record halts the swap
    * instead of throwing, since a throw would repeat on every pass.
@@ -294,6 +299,12 @@ export class Swap {
 
   halt(reason: string): Swap {
     return this.fail(SwapOutcome.Stuck, reason)
+  }
+
+  /** Refused with the deposit still locked: nothing of ours is out, so it goes back to the client. */
+  get hasDepositToReturn(): boolean {
+    const hasNothingOut = this.to.state === LegState.Pending || this.to.state === LegState.Refunded
+    return this.outcome === SwapOutcome.Refused && hasNothingOut && this.from.state === LegState.Locked
   }
 
   get canRearm(): boolean {

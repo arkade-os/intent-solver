@@ -21,6 +21,7 @@ const row = (override: Partial<SendSwapRecord> = {}): SendSwapRecord => ({
   preimage: null,
   claimArkTxid: null,
   refundArkTxid: null,
+  refundOutcome: null,
   failureReason: null,
   rfqId: null,
   ...override,

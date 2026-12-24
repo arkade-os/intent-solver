@@ -1,60 +1,255 @@
 import { describe, expect, it } from 'vitest'
+import { Route } from '@arkade-os/solver-next/application/route.js'
+import { RouteRegistry } from '@arkade-os/solver-next/application/route_registry.js'
+import { ONCHAIN_SEND_ENDS, SEND_ENDS } from '@arkade-os/solver-next/application/routes.js'
 import { SwapService } from '@arkade-os/solver-next/application/swap_service.js'
+import { StaleSwap, SwapNotFound, UnknownRoute } from '@arkade-os/solver-next/domain/shared/error.js'
+import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
 import { Duration } from '@arkade-os/solver-next/domain/shared/time.js'
-import type { FillGates } from '@arkade-os/solver-next/ports/gates.js'
 import { Observation } from '@arkade-os/solver-next/domain/swap/leg.js'
 import type { FillWindows } from '@arkade-os/solver-next/domain/swap/next_step.js'
-import { quoted, t } from '../domain/support.js'
+import type { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
+import type { FillGates } from '@arkade-os/solver-next/ports/gates.js'
+import { Transfer, type FromLeg, type ToLeg } from '@arkade-os/solver-next/ports/leg.js'
+import { btc, quoted, ref, SECRET, t } from '../domain/support.js'
+import { MemorySwaps } from './support.js'
 
 const WINDOWS: FillWindows = {
   timeToSettle: Duration.seconds(600),
   refundMargin: Duration.seconds(100),
   unilateralMargin: Duration.seconds(200),
 }
-const DEPOSIT: Observation = { state: 'locked', units: 10_000n, refundOpensAt: t(4_000) }
+const ID = SwapId.of('swap-1')
+const DEPOSIT = Observation.locked({ units: 10_000n, refundOpensAt: t(4_000) })
 const PAYOUT = Observation.pending({ refundOpensAt: t(3_000), unilateralRefundAfter: null })
-const legs = { from: { observe: async () => DEPOSIT }, to: { observe: async () => PAYOUT } }
-const funded = quoted().record('from', DEPOSIT, t(1_100))
+const UNKNOWN = Observation.unknown()
 
-describe('the last gates before a fill', () => {
-  const asked: string[] = []
-  const gates = (approved: boolean, ours: boolean): FillGates => ({
-    isApproved: async () => (asked.push('approved'), approved),
-    takeDeposit: async () => (asked.push('takeDeposit'), ours),
+const send = (): Swap =>
+  quoted({ to: { rail: 'lightning', amount: btc(9_990n), contract: 'lightning', version: null } })
+const funded = (swap = send()): Swap => swap.record('from', DEPOSIT, t(1_100)).record('to', PAYOUT, t(1_100))
+const filling = (): Swap => funded().startFill(t(1_150))
+const paid = (): Swap => filling().record('to', Observation.claimed({ preimage: SECRET }), t(1_160))
+
+interface Script {
+  from?: Observation
+  to?: Observation
+  fill?: () => Promise<ReturnType<typeof ref> | null>
+  settle?: () => Promise<Transfer>
+  returned?: () => Promise<Transfer>
+  payoutRefund?: () => Promise<ReturnType<typeof ref> | null>
+  gates?: FillGates
+}
+
+const world = (swap: Swap, script: Script, ends = SEND_ENDS) => {
+  const calls: string[] = []
+  const swaps = new MemorySwaps(swap)
+  const act = <T>(name: string, run: (() => Promise<T>) | undefined, otherwise: T): Promise<T> => {
+    calls.push(`${name} after ${swaps.saved.length} saves`)
+    return run ? run() : Promise.resolve(otherwise)
+  }
+  const from: FromLeg = {
+    observe: async () => script.from ?? UNKNOWN,
+    settle: () => act('settle', script.settle, Transfer.final(ref('claim-tx'))),
+    refund: () => act('return', script.returned, Transfer.final(ref('refund-tx'))),
+  }
+  const to: ToLeg = {
+    observe: async () => script.to ?? UNKNOWN,
+    fill: () => act('fill', script.fill, ref('pay-1')),
+    refund: () => act('refund', script.payoutRefund, ref('our-refund')),
+  }
+  const service = new SwapService([new Route(ends, { from, to }, WINDOWS, script.gates)], swaps)
+  const states = () => swaps.saved.map((saved) => `${saved.state} ${saved.from.state}/${saved.to.state}`)
+  return { service, swaps, calls, states }
+}
+
+describe('advance, one step at a time', () => {
+  it('changes nothing and saves nothing while there is nothing to do', async () => {
+    const { service, swaps, calls } = world(send(), { from: Observation.pending() })
+    const pass = await service.advance(ID, t(1_200))
+    expect([pass.step, pass.hasMoved, swaps.saved, calls]).toEqual([{ kind: 'wait' }, false, [], []])
   })
-  const stepWith = async (g?: FillGates) => (
-    asked.splice(0),
-    (await new SwapService(legs, WINDOWS, g).decide(funded, t(1_200))).step
-  )
 
-  it('fills when nothing holds it back, and asks no gate when none is given', async () => {
-    expect(await stepWith()).toEqual({ kind: 'fill' })
-    expect(await stepWith(gates(true, true))).toEqual({ kind: 'fill' })
-    expect(asked).toEqual(['approved', 'takeDeposit'])
+  it('saves what the legs show, and leaves the step to the pass after', async () => {
+    const { service, states, calls } = world(send(), { from: DEPOSIT })
+    const pass = await service.advance(ID, t(1_200))
+    expect([pass.hasMoved, states(), calls]).toEqual([true, ['funded locked/pending'], []])
   })
 
-  it('waits while an operator holds the fill, without taking the deposit', async () => {
-    expect(await stepWith(gates(false, true))).toEqual({ kind: 'wait' })
-    expect(asked).toEqual(['approved'])
+  it('saves that it is about to fill before it fills, then what the fill is called', async () => {
+    const { service, states, calls } = world(funded(), { from: DEPOSIT, to: PAYOUT })
+    const pass = await service.advance(ID, t(1_200))
+    expect(states()).toEqual(['filling locked/locking', 'filling locked/locking'])
+    expect(calls).toEqual(['fill after 1 saves'])
+    expect([pass.step, pass.swap.to.fact('funding'), pass.swap.to.since]).toEqual([{ kind: 'fill' }, 'pay-1', t(1_200)])
   })
 
-  it('refuses when the deposit already backs another swap', async () => {
-    expect(await stepWith(gates(true, false))).toEqual({ kind: 'refuse', reason: 'deposit_taken_elsewhere' })
+  it('saves that it is about to settle before it settles, then the claim', async () => {
+    const { service, states, calls } = world(paid(), { from: DEPOSIT })
+    const pass = await service.advance(ID, t(1_200))
+    expect(states()).toEqual(['settling claiming/claimed', 'settled claimed/claimed'])
+    expect([calls, pass.swap.from.fact('claim')]).toEqual([['settle after 1 saves'], 'claim-tx'])
   })
 
-  it('asks no gate when the fill is already stopped', async () => {
-    asked.splice(0)
-    const late = (await new SwapService(legs, WINDOWS, gates(true, false)).decide(funded, t(3_500))).step
-    expect(late.kind).toBe('refuse')
-    expect(asked).toEqual([])
+  it('keeps the transaction of a claim that left part of the deposit out, and does not call it settled', async () => {
+    const partial = { from: DEPOSIT, settle: async () => Transfer.partial(ref('claim-tx')) }
+    const { service, states } = world(paid(), partial)
+    const pass = await service.advance(ID, t(1_200))
+    expect(states().at(-1)).toBe('settling claiming/claimed')
+    expect(pass.swap.from.fact('claim')).toBe('claim-tx')
+  })
+
+  it('refuses a fill that comes too late and hands the deposit back', async () => {
+    const { service, states, calls } = world(funded(), { from: DEPOSIT, to: PAYOUT })
+    const pass = await service.advance(ID, t(3_500))
+    expect(states()).toEqual(['refused locked/pending', 'refused refunded/pending'])
+    expect(calls).toEqual(['return after 1 saves'])
+    expect([pass.step, pass.swap.from.fact('refund')]).toEqual([
+      { kind: 'refuse', reason: 'quote_expired' },
+      'refund-tx',
+    ])
+  })
+
+  it('halts a fill that was started and never seen once its refund is due', async () => {
+    const { service, states, calls } = world(filling(), {})
+    const pass = await service.advance(ID, t(3_000))
+    expect([pass.step.kind, states(), calls]).toEqual(['halt', ['stuck locked/locking'], []])
+  })
+
+  it('starts our refund before it sends it, and waits for the rail to say it is back', async () => {
+    const locked = funded(quoted())
+      .startFill(t(1_150))
+      .record('to', Observation.locked({ reference: ref('htlc') }), t(1_160))
+    const { service, states, calls } = world(locked, { to: Observation.refundable() }, ONCHAIN_SEND_ENDS)
+    const pass = await service.advance(ID, t(5_000))
+    expect(states()).toEqual(['refunding locked/refunding', 'refunding locked/refunding'])
+    expect([calls, pass.swap.to.fact('refund')]).toEqual([['refund after 1 saves'], 'our-refund'])
   })
 })
 
-describe('a pass that records something new', () => {
-  it('waits for the next one, and still passes on what the leg warned about', async () => {
-    const warning = { code: 'late', figures: { secondsLeft: 5 } }
-    const found = { from: legs.from, to: { observe: async (): Promise<Observation> => ({ state: 'locked', warning }) } }
-    const decision = await new SwapService(found, WINDOWS).decide(funded, t(1_200))
-    expect([decision.swap.to.state, decision.step]).toEqual(['locked', { kind: 'wait', warning }])
+describe('a fill the rail did not take', () => {
+  it('is refused, and the deposit handed back, when it is certain that nothing was sent', async () => {
+    const { service, states } = world(funded(), { from: DEPOSIT, to: PAYOUT, fill: async () => null })
+    const pass = await service.advance(ID, t(1_200))
+    expect(states()).toEqual(['filling locked/locking', 'refused locked/pending', 'refused refunded/pending'])
+    expect(pass.swap.outcomeReason).toBe('fill_not_sent')
+  })
+
+  it('is not refused on a resend: that says nothing of the send before it', async () => {
+    const again = { from: DEPOSIT, to: Observation.pendingResendable(PAYOUT), fill: async () => null }
+    const { service, swaps, calls } = world(filling(), again)
+    const pass = await service.advance(ID, t(1_200))
+    expect([pass.swap.state, swaps.saved, calls]).toEqual(['filling', [], ['fill after 0 saves']])
+  })
+
+  it('stays started when the fill throws, and is sent once by the pass that finds it never left', async () => {
+    let isDown = true
+    const script: Script = {
+      from: DEPOSIT,
+      to: PAYOUT,
+      fill: async () => (isDown ? Promise.reject(new Error('node unreachable')) : ref('pay-1')),
+    }
+    const { service, swaps, calls, states } = world(funded(), script)
+    await expect(service.advance(ID, t(1_200))).rejects.toThrow('node unreachable')
+    expect((await swaps.load(ID)).to.state).toBe('locking')
+
+    isDown = false
+    script.to = Observation.pendingNotSent()
+    await service.advance(ID, t(1_300))
+    script.to = PAYOUT
+    const pass = await service.advance(ID, t(1_301))
+    expect(states().slice(1)).toEqual(['funded locked/pending', 'filling locked/locking', 'filling locked/locking'])
+    expect([calls.length, pass.swap.to.fact('funding')]).toEqual([2, 'pay-1'])
+  })
+})
+
+describe('the deposit of a swap that ended', () => {
+  const failed = Observation.unusableNotSent('lightning payment failed terminally')
+
+  it('is handed back when the payment failed for good', async () => {
+    const { service, states, calls } = world(filling(), { to: failed })
+    await service.advance(ID, t(1_300))
+    expect(states()).toEqual(['refused locked/pending', 'refused refunded/pending'])
+    expect(calls).toEqual(['return after 1 saves'])
+  })
+
+  it('is handed back by a later pass when the first one could not', async () => {
+    const script: Script = { to: failed, returned: async () => Promise.reject(new Error('server down')) }
+    const { service, calls } = world(filling(), script)
+    await expect(service.advance(ID, t(1_300))).rejects.toThrow('server down')
+    script.returned = async () => Transfer.partial(ref('part'))
+    expect((await service.advance(ID, t(1_400))).swap.from.fact('refund')).toBe('part')
+    script.returned = async () => Transfer.final(ref('rest'))
+    const pass = await service.advance(ID, t(1_500))
+    expect([pass.swap.from.state, pass.swap.from.facts.refund, calls.length]).toEqual(['refunded', ['part', 'rest'], 3])
+    await service.advance(ID, t(1_600))
+    expect(calls.length).toBe(3)
+  })
+
+  it('stays where it is when it backs another swap', async () => {
+    const gates = { isApproved: async () => true, takeDeposit: async () => false }
+    const { service, states, calls } = world(funded(), { from: DEPOSIT, to: PAYOUT, gates })
+    const pass = await service.advance(ID, t(1_200))
+    expect([pass.step, states(), calls]).toEqual([
+      { kind: 'refuse', reason: 'deposit_taken_elsewhere' },
+      ['refused locked/pending'],
+      [],
+    ])
+  })
+
+  it('is never handed back by a swap that halted', async () => {
+    const { service, calls } = world(filling(), { to: Observation.unusable('our own node may still collect') })
+    const pass = await service.advance(ID, t(1_300))
+    await service.advance(ID, t(1_400))
+    expect([pass.swap.state, calls]).toEqual(['stuck', []])
+  })
+})
+
+describe('a settle that fails', () => {
+  const down = async () => Promise.reject(new Error('server down'))
+
+  it('is tried again while the client cannot take the deposit back', async () => {
+    const { service, swaps } = world(paid(), { from: DEPOSIT, settle: down })
+    await expect(service.advance(ID, t(1_200))).rejects.toThrow('server down')
+    expect((await swaps.load(ID)).state).toBe('settling')
+  })
+
+  it('halts once the client can: nothing is left to try with the server', async () => {
+    const { service } = world(paid(), { from: Observation.refundable({ units: 10_000n }), settle: down })
+    const pass = await service.advance(ID, t(4_100))
+    expect([pass.swap.state, pass.swap.outcomeReason]).toEqual([
+      'stuck',
+      'the settle failed and the deposit can already be taken back: server down',
+    ])
+  })
+})
+
+describe('a swap another writer saved first', () => {
+  it('throws StaleSwap, and nothing is sent on the stale read', async () => {
+    const { service, swaps, calls } = world(funded(), { from: DEPOSIT, to: PAYOUT })
+    swaps.beforeSave = async () => void (await swaps.save((await swaps.load(ID)).refuse('by another writer')))
+    await expect(service.advance(ID, t(1_200))).rejects.toBeInstanceOf(StaleSwap)
+    expect([calls, (await swaps.load(ID)).state]).toEqual([[], 'refused'])
+  })
+})
+
+describe('the routes a service is given', () => {
+  const legs = { from: {} as FromLeg, to: {} as ToLeg }
+
+  it('serve a swap by the pair of its legs, and no other', async () => {
+    const service = new SwapService([new Route(ONCHAIN_SEND_ENDS, legs, WINDOWS)], new MemorySwaps(send()))
+    await expect(service.advance(ID, t(1_200))).rejects.toBeInstanceOf(UnknownRoute)
+    await expect(service.decide(send(), t(1_200))).rejects.toBeInstanceOf(UnknownRoute)
+    await expect(service.advance(SwapId.of('nobody'), t(1_200))).rejects.toBeInstanceOf(SwapNotFound)
+  })
+
+  it('cannot hold the same pair twice', () => {
+    const twice = [new Route(SEND_ENDS, legs, WINDOWS), new Route(SEND_ENDS, legs, WINDOWS)]
+    expect(() => RouteRegistry.of(twice)).toThrow('registered twice')
+  })
+
+  it('decide through the route of the swap, changing nothing', async () => {
+    const { service, swaps } = world(funded(), { from: DEPOSIT, to: PAYOUT })
+    expect((await service.decide(funded(), t(1_200))).step).toEqual({ kind: 'fill' })
+    expect(swaps.saved).toEqual([])
   })
 })

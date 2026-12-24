@@ -74,6 +74,14 @@ export interface PayInvoiceParams {
   readonly maxCltvBlocks: number
 }
 
+/** Thrown by `payInvoice` when it is certain the call sent nothing and committed nothing. */
+export class PaymentNotStarted extends Error {
+  constructor(reason: string) {
+    super(reason)
+    this.name = new.target.name
+  }
+}
+
 export interface PayingNode {
   payInvoice(params: PayInvoiceParams): Promise<PaymentResult>
   getPayment(id: string): Promise<PaymentResult>
@@ -90,6 +98,8 @@ export interface InvoiceToPay {
   readonly blocks: HtlcBlocks
   /** The routing fee the quote was priced with. Null where the quote kept none. */
   readonly quotedRoutingFeeSats: number | null
+  /** The key the payment was started under. Null before it is started, and on a row no writer left. */
+  readonly idempotencyKey: string | null
   /** The node the payment was started on, as far as that was kept. */
   readonly startedOn?: { readonly backend: string | null; readonly wallet: string | null }
 }

@@ -103,6 +103,27 @@ export interface ClientLockupContracts {
   contract(swapId: string): Promise<ClientLockupContract>
 }
 
+/** A transaction that spent outputs of a lockup. An adapter leaves out an output that is about to expire. */
+export interface LockupSpend {
+  readonly txid: string
+  readonly spent: readonly Outpoint[]
+}
+
+/** What claiming a client's lockup, or handing it back, takes beyond reading it. */
+export interface ClientLockupSpends {
+  /** Whether the client can take the lockup back now, asked in the unit the contract counts in. */
+  isRefundOpen(contract: ClientLockupContract): Promise<boolean>
+  /** True only when it is certain the lockup was spent. A read that shows nothing there proves nothing. */
+  isSpendProven(contract: ClientLockupContract): Promise<boolean>
+  claim(contract: ClientLockupContract, outputs: readonly ClientLockupOutput[], preimage: string): Promise<LockupSpend>
+  /** Adopted outputs nothing shows claimed by us, `spentNow` counted as claimed. None where no record tells. */
+  uncollected(contract: ClientLockupContract, spentNow: readonly Outpoint[]): Promise<readonly string[]>
+  /** Our own claim that the server took before its answer was lost, finished now. Null when there is none. */
+  finalizePendingClaim(contract: ClientLockupContract, preimage: string): Promise<string | null>
+  /** Pays the outputs to the client's refund address, the only place the contract lets them go. */
+  refund(contract: ClientLockupContract, outputs: readonly ClientLockupOutput[]): Promise<LockupSpend>
+}
+
 export const FillPhase = {
   /** Nothing is sent yet. */
   Selecting: 'selecting',

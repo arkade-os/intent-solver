@@ -1,71 +1,118 @@
+import type { SwapId } from '../domain/shared/ids.js'
 import type { Timestamp } from '../domain/shared/time.js'
-import { Observation } from '../domain/swap/leg.js'
-import {
-  StepKind,
-  FillRefusal,
-  Step,
-  waitingOn,
-  type FillWindows,
-  type Observations,
-} from '../domain/swap/next_step.js'
+import { FactKind, LegState, Observation, ObservedState, Side } from '../domain/swap/leg.js'
+import { FillRefusal, HaltReason, StepKind } from '../domain/swap/next_step.js'
 import type { Swap } from '../domain/swap/swap.js'
-import { SwapState } from '../domain/swap/swap_state.js'
-import type { FillGates } from '../ports/gates.js'
-import type { LegReader } from '../ports/leg.js'
+import type { Transfer } from '../ports/leg.js'
+import type { SwapRepository } from '../ports/swap_repository.js'
+import type { Decision } from './route.js'
+import { RouteRegistry, type ActingRoute } from './route_registry.js'
 
-export interface Decision {
-  readonly swap: Swap
-  readonly step: Step
-  readonly observed: Observations
+/** What one `advance` left: the swap as saved, the step it took, and whether another pass may have more to do. */
+export interface Pass extends Decision {
+  readonly hasMoved: boolean
 }
 
-const UNREAD = Observation.unknown()
-const UNOBSERVED: Observations = { from: UNREAD, to: UNREAD }
-
-const NO_GATES: FillGates = { isApproved: async () => true, takeDeposit: async () => true }
+const causeOf = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
 export class SwapService {
+  private readonly routes: RouteRegistry
+
   constructor(
-    private readonly legs: { readonly from: LegReader; readonly to: LegReader },
-    private readonly windows: FillWindows,
-    private readonly gates: FillGates = NO_GATES,
-  ) {}
+    routes: readonly ActingRoute[],
+    private readonly swaps: SwapRepository,
+  ) {
+    this.routes = RouteRegistry.of(routes)
+  }
+
+  async decide(swap: Swap, now: Timestamp): Promise<Decision> {
+    return this.routes.for(swap).decide(swap, now)
+  }
 
   /**
-   * One pass over one swap: reads both legs, records, decides. Changes nothing outside.
-   * A pass that learned something new only records it; the step waits for the next one, which reads again.
+   * One pass that acts: saves what the legs show, carries out the one step that follows and saves how it went.
+   * What is about to be sent is saved before it is sent. A throw keeps what was saved so far: advance again.
    */
-  async decide(swap: Swap, now: Timestamp): Promise<Decision> {
-    if (SwapState.isTerminal(swap.state)) {
-      return { swap, step: Step.wait(), observed: UNOBSERVED }
-    }
-
-    const observed = await this.observe(swap, now)
-    const recorded = swap.recordAll(observed, now)
-    if (recorded.hasMovedSince(swap)) {
-      return { swap: recorded, step: waitingOn(observed), observed }
-    }
-
-    const step = recorded.nextStep(observed, now, this.windows)
-    return { swap: recorded, step: await this.throughGates(recorded, step), observed }
+  async advance(id: SwapId, now: Timestamp): Promise<Pass> {
+    const loaded = await this.swaps.load(id)
+    const route = this.routes.for(loaded)
+    const decision = await route.decide(loaded, now)
+    const recorded = await this.saveIfChanged(loaded, decision.swap)
+    const acted = await this.act(route, { ...decision, swap: recorded }, now)
+    const swap = await this.returnDeposit(route, acted, now)
+    return { ...decision, swap, hasMoved: swap.hasMovedSince(loaded) }
   }
 
-  private async observe(swap: Swap, now: Timestamp): Promise<Observations> {
-    const to = swap.isPayoutWorthReading ? await this.legs.to.observe(swap, now) : UNREAD
-    const from = swap.isDepositWorthReading(to) ? await this.legs.from.observe(swap, now) : UNREAD
-    return { from, to }
+  private act(route: ActingRoute, decision: Decision, now: Timestamp): Promise<Swap> {
+    const { swap, step } = decision
+    switch (step.kind) {
+      case StepKind.Wait:
+        return Promise.resolve(swap)
+      case StepKind.Refuse:
+        return this.swaps.save(swap.refuse(step.reason))
+      case StepKind.Halt:
+        return this.swaps.save(swap.halt(step.reason))
+      case StepKind.Fill:
+        return this.fill(route, swap, now)
+      case StepKind.Settle:
+        return this.settle(route, decision, now)
+      case StepKind.Refund:
+        return this.refund(route, swap, now)
+    }
   }
 
-  private async throughGates(swap: Swap, step: Step): Promise<Step> {
-    if (step.kind !== StepKind.Fill) {
-      return step
+  private async fill(route: ActingRoute, swap: Swap, now: Timestamp): Promise<Swap> {
+    const isResend = swap.to.state === LegState.Locking
+    const started = isResend ? swap : await this.swaps.save(swap.startFill(now))
+    const reference = await route.legs.to.fill(started, now)
+    if (reference !== null) {
+      return this.swaps.save(started.recordFact(Side.To, FactKind.Funding, reference))
     }
-    if (!(await this.gates.isApproved(swap))) {
-      return Step.wait()
+    // A resend that sent nothing says nothing of the send before it.
+    if (isResend || !started.canAbortFill) {
+      return started
     }
-    if (!(await this.gates.takeDeposit(swap))) {
-      return Step.refuse(FillRefusal.DepositTakenElsewhere)
+    return this.swaps.save(started.abortFill(now).refuse(FillRefusal.NotSent))
+  }
+
+  private async settle(route: ActingRoute, { swap, observed }: Decision, now: Timestamp): Promise<Swap> {
+    const started = swap.from.state === LegState.Claiming ? swap : await this.swaps.save(swap.startSettle(now))
+    let transfer: Transfer
+    try {
+      transfer = await route.legs.from.settle(started)
+    } catch (error) {
+      if (observed.from.state !== ObservedState.Refundable) {
+        throw error
+      }
+      return this.swaps.save(started.halt(`${HaltReason.SettleFailedRefundOpen}: ${causeOf(error)}`))
     }
-    return step
+    const { reference } = transfer
+    if (transfer.isFinal) {
+      const claimed = reference === null ? Observation.claimed() : Observation.claimed({ reference })
+      return this.swaps.save(started.record(Side.From, claimed, now))
+    }
+    return reference === null ? started : this.swaps.save(started.recordFact(Side.From, FactKind.Claim, reference))
+  }
+
+  private async refund(route: ActingRoute, swap: Swap, now: Timestamp): Promise<Swap> {
+    const started = swap.to.state === LegState.Refunding ? swap : await this.swaps.save(swap.startRefund(now))
+    const reference = await route.legs.to.refund(started)
+    return reference === null ? started : this.swaps.save(started.recordFact(Side.To, FactKind.Refund, reference))
+  }
+
+  /** The deposit backs one swap alone: it is handed back only by the swap that holds it. */
+  private async returnDeposit(route: ActingRoute, swap: Swap, now: Timestamp): Promise<Swap> {
+    if (!swap.hasDepositToReturn || !(await route.gates.takeDeposit(swap))) {
+      return swap
+    }
+    const { reference, isFinal } = await route.legs.from.refund(swap)
+    if (isFinal) {
+      return this.swaps.save(swap.record(Side.From, Observation.refunded(reference ?? undefined), now))
+    }
+    return reference === null ? swap : this.swaps.save(swap.recordFact(Side.From, FactKind.Refund, reference))
+  }
+
+  private saveIfChanged(before: Swap, after: Swap): Promise<Swap> {
+    return after === before ? Promise.resolve(before) : this.swaps.save(after)
   }
 }

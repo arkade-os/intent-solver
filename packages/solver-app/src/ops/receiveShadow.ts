@@ -10,8 +10,8 @@ import type { ReceiveSwapRow } from '@arkade-os/solver-corridors/db/receiveSwaps
 import type { ReceiveReadsSeen } from '@arkade-os/solver-corridors/receive/readsSeen.js'
 import { FromLightning } from '@arkade-os/solver-next/infrastructure/legs/from_lightning.js'
 import { ToArkade } from '@arkade-os/solver-next/infrastructure/legs/to_arkade.js'
-import { RECEIVE_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
-import { SwapService } from '@arkade-os/solver-next/application/swap_service.js'
+import { RECEIVE_ENDS, RECEIVE_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
+import { Route } from '@arkade-os/solver-next/application/route.js'
 import { Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
 import { swapFromReceiveRow } from '@arkade-os/solver-next/infrastructure/db/receive_swap_row.js'
 import {
@@ -111,7 +111,7 @@ export const createReceiveShadow = (deps: ReceiveShadowDeps) => {
     const swap = swapFromReceiveRow(row)
     return receiveStep(
       swap,
-      await new SwapService(legs, RECEIVE_WINDOWS).decide(swap, Timestamp.ofUnixSeconds(deps.now())),
+      await new Route(RECEIVE_ENDS, legs, RECEIVE_WINDOWS).decide(swap, Timestamp.ofUnixSeconds(deps.now())),
     )
   }
 

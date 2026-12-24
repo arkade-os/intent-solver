@@ -1,4 +1,8 @@
+import { StaleSwap, SwapNotFound } from '@arkade-os/solver-next/domain/shared/error.js'
+import type { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
+import { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
 import type { LockupContract } from '@arkade-os/solver-next/ports/arkade.js'
+import type { SwapRepository } from '@arkade-os/solver-next/ports/swap_repository.js'
 
 export const lockupContract = (paymentHash: string, payoutSats: number): LockupContract => ({
   id: 'swap-1',
@@ -20,3 +24,38 @@ export const lockupContract = (paymentHash: string, payoutSats: number): LockupC
   refundPkScript: '52',
   nonInteractiveParameters: true,
 })
+
+/** Swaps kept in memory under a version counter, with every save on record. */
+export class MemorySwaps implements SwapRepository {
+  private readonly held = new Map<string, Swap>()
+  readonly saved: Swap[] = []
+  /** Runs once before the next save, as another writer would. */
+  beforeSave: (() => Promise<void>) | null = null
+
+  constructor(...swaps: Swap[]) {
+    for (const swap of swaps) {
+      this.held.set(swap.id, swap)
+    }
+  }
+
+  async load(id: SwapId): Promise<Swap> {
+    const swap = this.held.get(id)
+    if (swap === undefined) {
+      throw new SwapNotFound(`no swap ${id}`)
+    }
+    return swap
+  }
+
+  async save(swap: Swap): Promise<Swap> {
+    const interfere = this.beforeSave
+    this.beforeSave = null
+    await interfere?.()
+    if (this.held.get(swap.id)?.version !== swap.version) {
+      throw new StaleSwap(`swap ${swap.id} was changed since it was loaded`)
+    }
+    const next = Swap.restore(swap.snapshot, swap.version + 1)
+    this.held.set(swap.id, next)
+    this.saved.push(next)
+    return next
+  }
+}

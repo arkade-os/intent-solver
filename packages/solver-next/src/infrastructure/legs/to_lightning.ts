@@ -11,6 +11,7 @@ import {
   PaymentResultStatus,
   SendHtlcStatus,
   PaymentEvidence,
+  PaymentNotStarted,
   type PayingNode,
   type PaymentResult,
   type InvoicesToPay,
@@ -46,6 +47,11 @@ const seenAs = (status: PaymentStatus, known: Partial<PaymentSeen> = {}): Paymen
   hasNoRecord: false,
   ...known,
 })
+
+export const PaymentUnusable = { NoIdempotencyKey: 'paying state with no idempotency key' } as const
+
+// The key production already sends, so a payment started by today's code is not paid again.
+export const idempotencyKeyOf = (swap: Swap): string => `swap-${swap.hashlock}`
 
 const parsePreimage = (revealed: string): Preimage | null => {
   try {
@@ -114,11 +120,12 @@ export class ToLightning implements ToLeg {
 
   private async observeUnpaid(swap: Swap, now: Timestamp, { status, hasNoRecord }: PaymentSeen): Promise<Observation> {
     const isWithinGrace = isWithinLookupGrace(swap.to.since, now)
-    if (status === PaymentStatus.NotSent) {
-      return isWithinGrace ? Observation.unknown() : Observation.pendingNotSent()
+    if (status === PaymentStatus.NotSent && isWithinGrace) {
+      return Observation.unknown()
     }
-    if (this.hasNoPaymentId(swap) && !this.node.getSendHtlcState) {
-      return this.observeResendable(swap, now)
+    const canOnlyResend = this.hasNoPaymentId(swap) && !this.node.getSendHtlcState
+    if (status === PaymentStatus.NotSent || canOnlyResend) {
+      return this.observeNeverSeen(swap, now, canOnlyResend)
     }
     if (status !== PaymentStatus.Failed) {
       return Observation.unknown()
@@ -126,11 +133,28 @@ export class ToLightning implements ToLeg {
     if (hasNoRecord && isWithinGrace) {
       return Observation.unknown()
     }
+    await this.assertAnsweredByPayingNode(swap)
     return this.observeFailed(swap)
   }
 
-  // Nothing can be asked about the payment, so it is sent again: the idempotency key makes that the same payment.
-  private async observeResendable(swap: Swap, now: Timestamp): Promise<Observation> {
+  // Thrown, not halted: a node that was the wrong one for a minute must not strand a payment in flight.
+  private async assertAnsweredByPayingNode(swap: Swap): Promise<void> {
+    const { other, isUnconfirmed } = await this.answeringNode(swap)
+    if (other !== null || isUnconfirmed) {
+      const why = other ?? 'cannot read which Lightning node is answering'
+      throw new RuleViolated(`swap ${swap.id}: not believing that the payment failed: ${why}`)
+    }
+  }
+
+  // Either way the payment is sent again, and never without the key that makes it the same payment.
+  private async observeNeverSeen(swap: Swap, now: Timestamp, canOnlyResend: boolean): Promise<Observation> {
+    const { idempotencyKey } = await this.invoices.of(swap)
+    if (idempotencyKey === null) {
+      return Observation.unusable(PaymentUnusable.NoIdempotencyKey)
+    }
+    if (!canOnlyResend) {
+      return Observation.pendingNotSent()
+    }
     const again = await this.observeUnsent(swap, now)
     return again.state === ObservedState.Pending ? Observation.pendingResendable(again) : again
   }
@@ -206,7 +230,7 @@ export class ToLightning implements ToLeg {
     }
   }
 
-  async fill(swap: Swap, now: Timestamp): Promise<Reference> {
+  async fill(swap: Swap, now: Timestamp): Promise<Reference | null> {
     const deadline = swap.from.refundOpensAt
     if (deadline === null) {
       throw new RuleViolated(`swap ${swap.id}: the deposit has no deadline to pay within`)
@@ -220,14 +244,20 @@ export class ToLightning implements ToLeg {
     if (hasNoRoute) {
       throw new RuleViolated(`swap ${swap.id}: the deposit ends too soon for the payment's HTLC`)
     }
-    const sent = await this.node.payInvoice({
+    const order = {
       invoice,
       maxFeeSats: quotedRoutingFeeSats ?? feeLimitSats(Number(swap.to.amount.units)),
       maxCltvBlocks,
-      // The key production already sends, so a payment started by today's code is not paid again.
-      idempotencyKey: `swap-${swap.hashlock}`,
-    })
-    return Reference.of(sent.id)
+      idempotencyKey: idempotencyKeyOf(swap),
+    }
+    try {
+      return Reference.of((await this.node.payInvoice(order)).id)
+    } catch (error) {
+      if (error instanceof PaymentNotStarted) {
+        return null
+      }
+      throw error
+    }
   }
 
   /** A failed Lightning payment returns to us without a refund transaction. */
