@@ -1,0 +1,99 @@
+import type { HtlcBlocks } from '../domain/contract/lightning_payment.js'
+import type { ValueOf } from '../domain/shared/brand.js'
+import type { Swap } from '../domain/swap/swap.js'
+
+export const HoldStatus = {
+  Pending: 'pending',
+  Armed: 'armed',
+  Settled: 'settled',
+  Cancelled: 'cancelled',
+  Unknown: 'unknown',
+} as const
+
+export type HoldStatus = ValueOf<typeof HoldStatus>
+
+export interface HoldState {
+  readonly status: HoldStatus
+  /** Unix seconds. A node may leave it out even while it holds a payment. */
+  readonly expiresAt: number | null
+}
+
+// The method names are the ones the node adapters already have.
+export interface HoldInvoiceNode {
+  getHoldState(paymentHash: string): Promise<HoldState>
+  settleHold(preimage: string): Promise<void>
+  /** Only for an invoice nobody paid. A node cannot promise to hand a held payment back. */
+  cancelHold?(paymentHash: string): Promise<void>
+}
+
+export const PaymentResultStatus = {
+  Pending: 'pending',
+  Succeeded: 'succeeded',
+  Failed: 'failed',
+} as const
+
+export type PaymentResultStatus = ValueOf<typeof PaymentResultStatus>
+
+export const PaymentEvidence = {
+  /** The node never heard of the payment. Right after sending, that can be lag. */
+  NoRecord: 'no_record',
+  InFlight: 'in_flight',
+  Terminal: 'terminal',
+} as const
+
+export type PaymentEvidence = ValueOf<typeof PaymentEvidence>
+
+export interface PaymentResult {
+  readonly id: string
+  readonly status: PaymentResultStatus
+  readonly evidence?: PaymentEvidence
+  /** Often missing on the first answer, even for a payment that succeeds. */
+  readonly preimage?: string
+  readonly feePaidSats?: number
+}
+
+export const SendHtlcStatus = {
+  Committed: 'committed',
+  Settled: 'settled',
+  Returned: 'returned',
+} as const
+
+export type SendHtlcStatus = ValueOf<typeof SendHtlcStatus>
+
+export interface SendHtlcState {
+  readonly status: SendHtlcStatus
+  readonly preimage?: string
+}
+
+export interface PayInvoiceParams {
+  readonly invoice: string
+  readonly maxFeeSats: number
+  /** The same key on every call for one swap, so a repeated call cannot pay twice. */
+  readonly idempotencyKey: string
+  /** Blocks from now. The payment must not outlive the client's refund deadline. */
+  readonly maxCltvBlocks: number
+}
+
+export interface PayingNode {
+  payInvoice(params: PayInvoiceParams): Promise<PaymentResult>
+  getPayment(id: string): Promise<PaymentResult>
+  /** Null when nothing is committed against the hash. A node that cannot say must throw, not answer null. */
+  getSendHtlcState?(paymentHash: string): Promise<SendHtlcState | null>
+  /** Which wallet is answering. A node that cannot say leaves the method out. */
+  walletFingerprint?(): Promise<string>
+  /** The invoice on this hash when this node issued it, else null. A node that cannot say leaves the method out. */
+  getOwnInvoiceState?(paymentHash: string): Promise<HoldState | null>
+}
+
+export interface InvoiceToPay {
+  readonly invoice: string
+  readonly blocks: HtlcBlocks
+  /** The routing fee the quote was priced with. Null where the quote kept none. */
+  readonly quotedRoutingFeeSats: number | null
+  /** The node the payment was started on, as far as that was kept. */
+  readonly startedOn?: { readonly backend: string | null; readonly wallet: string | null }
+}
+
+export interface InvoicesToPay {
+  of(swap: Swap): Promise<InvoiceToPay>
+}

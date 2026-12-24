@@ -1,0 +1,274 @@
+import type { Amount } from '../shared/amount.js'
+import { nonEmpty, type Brand, type ValueOf } from '../shared/brand.js'
+import type { Rail } from '../shared/endpoint.js'
+import { IllegalTransition, InvalidValue } from '../shared/error.js'
+import type { Duration, Timestamp } from '../shared/time.js'
+import type { Preimage } from './hashlock.js'
+
+export const Side = {
+  From: 'from',
+  To: 'to',
+} as const
+
+export type Side = ValueOf<typeof Side>
+
+export const ContractKind = {
+  Vhtlc: 'vhtlc',
+  Lightning: 'lightning',
+  OnchainHtlc: 'onchain-htlc',
+  EvmHtlc: 'evm-htlc',
+  Offer: 'offer',
+  /** A plain output paid inside the transaction that takes an offer: no contract of its own. */
+  Payment: 'payment',
+} as const
+
+export type ContractKind = ValueOf<typeof ContractKind>
+
+export const LegState = {
+  Pending: 'pending',
+  Locking: 'locking',
+  Locked: 'locked',
+  Claiming: 'claiming',
+  Claimed: 'claimed',
+  Refunding: 'refunding',
+  Refunded: 'refunded',
+} as const
+
+export type LegState = ValueOf<typeof LegState>
+
+const { Pending, Locking, Locked, Claiming, Claimed, Refunding, Refunded } = LegState
+
+export const LEG_MOVES: Readonly<Record<LegState, readonly LegState[]>> = {
+  [Pending]: [Locking, Locked, Claiming, Claimed],
+  [Locking]: [Pending, Locked, Claiming, Claimed, Refunding],
+  [Locked]: [Claiming, Claimed, Refunding, Refunded],
+  // `-> refunded`: our claim lost the race to the other side's refund. Without it a loss could not be recorded.
+  [Claiming]: [Claimed, Refunded],
+  [Refunding]: [Claiming, Claimed, Refunded],
+  [Claimed]: [],
+  [Refunded]: [],
+}
+
+/** The states a rail can show a leg in. */
+export const ObservedState = {
+  Unknown: 'unknown',
+  Unusable: 'unusable',
+  Pending,
+  Locked,
+  /** Still there, and whoever put it up can take it back now. Only the leg can say: contracts count in their own units. */
+  Refundable: 'refundable',
+  Claimed,
+  Refunded,
+} as const
+
+export const FactKind = {
+  Funding: 'funding',
+  Claim: 'claim',
+  Refund: 'refund',
+} as const
+
+export type FactKind = ValueOf<typeof FactKind>
+
+export type Reference = Brand<string, 'Reference'>
+export const Reference = { of: (value: string): Reference => nonEmpty('reference', value) }
+
+export type ContractVersion = Brand<string, 'ContractVersion'>
+export const ContractVersion = { of: (value: string): ContractVersion => nonEmpty('contract version', value) }
+
+/** The values that go with a code. The text shown to a person is chosen by whoever displays it. */
+export type Figures = Readonly<Record<string, string | number>>
+
+/** Something a person should hear about while the swap goes on as it is. */
+export interface Warning {
+  readonly code: string
+  readonly figures?: Figures
+}
+
+export type FactHistory = Readonly<Record<FactKind, readonly Reference[]>>
+
+export type LegFacts = Partial<Record<FactKind, Reference>>
+
+/** Value that is there, or on its way. */
+interface Held<S> {
+  readonly state: S
+  readonly units?: bigint
+  /** When whoever put the value up can take it back. An estimate where the contract counts blocks. */
+  readonly refundOpensAt?: Timestamp
+  readonly reference?: Reference
+  readonly warning?: Warning
+}
+
+interface Pending extends Held<typeof ObservedState.Pending> {
+  /** From funding until they can take it back with nobody's help. Absent when that is not asked for. */
+  readonly unilateralRefundAfter?: Duration
+  /** The rail is certain a fill we started never left. */
+  readonly wasNotSent: boolean
+  /** The rail cannot say whether a fill we started left, and sending it again is safe. */
+  readonly canResend: boolean
+}
+
+/** What a fill sent now would be held to. A null `unilateralRefundAfter` says the rail has no such refund to wait out. */
+export interface FillTerms {
+  readonly refundOpensAt: Timestamp
+  readonly unilateralRefundAfter: Duration | null
+}
+
+const termsOf = (fill?: FillTerms): Pick<Pending, 'refundOpensAt' | 'unilateralRefundAfter'> => {
+  if (fill === undefined) {
+    return {}
+  }
+  const { refundOpensAt, unilateralRefundAfter } = fill
+  return unilateralRefundAfter === null ? { refundOpensAt } : { refundOpensAt, unilateralRefundAfter }
+}
+
+type HeldDetails = Omit<Held<never>, 'state'>
+
+/**
+ * What a rail says about a leg. `locked`: it cannot be undone before `refundOpensAt`. `claimed` and `refunded` only
+ * once final. `unknown` whenever the rail cannot say for sure. `unusable`: the leg cannot be used as agreed, in
+ * the rail's own words; `units` is what sits there for its owner to take back.
+ */
+export type Observation =
+  | { readonly state: typeof ObservedState.Unknown }
+  | {
+      readonly state: typeof ObservedState.Unusable
+      readonly reason: string
+      readonly figures?: Figures
+      readonly units?: bigint
+      /** The rail is certain that nothing of ours is out on this leg, whatever the swap has on record. */
+      readonly wasNotSent: boolean
+    }
+  | Pending
+  | Held<typeof ObservedState.Locked>
+  | Held<typeof ObservedState.Refundable>
+  | {
+      readonly state: typeof ObservedState.Claimed
+      readonly preimage?: Preimage
+      readonly reference?: Reference
+      readonly warning?: Warning
+    }
+  | { readonly state: typeof ObservedState.Refunded; readonly reference?: Reference }
+
+type Seen<S extends keyof typeof ObservedState> = Extract<Observation, { readonly state: (typeof ObservedState)[S] }>
+
+export const Observation = {
+  unknown: (): Seen<'Unknown'> => ({ state: ObservedState.Unknown }),
+  unusable: (
+    reason: string,
+    details: { readonly figures?: Figures; readonly units?: bigint } = {},
+  ): Seen<'Unusable'> => ({ state: ObservedState.Unusable, reason, ...details, wasNotSent: false }),
+  unusableNotSent: (reason: string): Seen<'Unusable'> => ({ state: ObservedState.Unusable, reason, wasNotSent: true }),
+  pending: (fill?: FillTerms): Seen<'Pending'> => ({
+    state: ObservedState.Pending,
+    ...termsOf(fill),
+    wasNotSent: false,
+    canResend: false,
+  }),
+  pendingNotSent: (): Seen<'Pending'> => ({ state: ObservedState.Pending, wasNotSent: true, canResend: false }),
+  pendingResendable: (pending: Seen<'Pending'>): Seen<'Pending'> => ({ ...pending, canResend: true }),
+  locked: (held: HeldDetails = {}): Seen<'Locked'> => ({ state: ObservedState.Locked, ...held }),
+  refundable: (held: HeldDetails = {}): Seen<'Refundable'> => ({ state: ObservedState.Refundable, ...held }),
+  claimed: (details: Omit<Seen<'Claimed'>, 'state'> = {}): Seen<'Claimed'> => ({
+    state: ObservedState.Claimed,
+    ...details,
+  }),
+  refunded: (reference?: Reference): Seen<'Refunded'> =>
+    reference === undefined ? { state: ObservedState.Refunded } : { state: ObservedState.Refunded, reference },
+}
+
+export interface LegTerms {
+  readonly rail: Rail
+  readonly amount: Amount
+  readonly contract: ContractKind
+  readonly version: ContractVersion | null
+}
+
+// A payment we send is `locking` while in flight: it never waits locked, and never refunds.
+const UNREACHABLE_STATES: Partial<Record<ContractKind, Partial<Record<Side, readonly LegState[]>>>> = {
+  [ContractKind.Lightning]: { [Side.To]: [Locked, Refunding, Refunded] },
+  [ContractKind.Offer]: { [Side.From]: [Refunding, Refunded], [Side.To]: [Refunding, Refunded] },
+  [ContractKind.Payment]: { [Side.To]: [Locked, Refunding, Refunded] },
+}
+
+const NO_FACTS: FactHistory = { funding: [], claim: [], refund: [] }
+
+const withFacts = (history: FactHistory, added: LegFacts): FactHistory => {
+  const next = { ...history }
+  for (const kind of Object.keys(added) as FactKind[]) {
+    const reference = added[kind]
+    if (reference !== undefined && history[kind].at(-1) !== reference) {
+      next[kind] = [...history[kind], reference]
+    }
+  }
+  return next
+}
+
+export class Leg {
+  private constructor(
+    readonly side: Side,
+    readonly terms: LegTerms,
+    readonly state: LegState,
+    readonly facts: FactHistory,
+    readonly since: Timestamp,
+    readonly refundOpensAt: Timestamp | null,
+  ) {}
+
+  static open(side: Side, terms: LegTerms, at: Timestamp): Leg {
+    if (terms.amount.isZero) {
+      throw new InvalidValue(`${side} leg amount must be positive`)
+    }
+    return new Leg(side, terms, Pending, NO_FACTS, at, null)
+  }
+
+  static restore(
+    side: Side,
+    terms: LegTerms,
+    state: LegState,
+    facts: FactHistory,
+    since: Timestamp,
+    refundOpensAt: Timestamp | null = null,
+  ): Leg {
+    return new Leg(side, terms, state, facts, since, refundOpensAt)
+  }
+
+  get rail(): Rail {
+    return this.terms.rail
+  }
+  get amount(): Amount {
+    return this.terms.amount
+  }
+  get contract(): ContractKind {
+    return this.terms.contract
+  }
+
+  fact(kind: FactKind): Reference | null {
+    return this.facts[kind].at(-1) ?? null
+  }
+
+  static canTransition(leg: { side: Side; contract: ContractKind }, from: LegState, to: LegState): boolean {
+    const moves: readonly LegState[] = LEG_MOVES[from]
+    return moves.includes(to) && !UNREACHABLE_STATES[leg.contract]?.[leg.side]?.includes(to)
+  }
+
+  hasFacts(facts: LegFacts): boolean {
+    return (Object.keys(facts) as FactKind[]).every(
+      (kind) => facts[kind] === undefined || facts[kind] === this.fact(kind),
+    )
+  }
+
+  canMoveTo(state: LegState): boolean {
+    return Leg.canTransition(this, this.state, state)
+  }
+
+  moveTo(state: LegState, at: Timestamp, facts: LegFacts = {}, refundOpensAt: Timestamp | null = null): Leg {
+    if (!this.canMoveTo(state)) {
+      throw new IllegalTransition(`${this.side} leg cannot go ${this.state} -> ${state}`)
+    }
+    const opensAt = refundOpensAt ?? this.refundOpensAt
+    return new Leg(this.side, this.terms, state, withFacts(this.facts, facts), at, opensAt)
+  }
+
+  record(facts: LegFacts, refundOpensAt: Timestamp | null = this.refundOpensAt): Leg {
+    return new Leg(this.side, this.terms, this.state, withFacts(this.facts, facts), this.since, refundOpensAt)
+  }
+}

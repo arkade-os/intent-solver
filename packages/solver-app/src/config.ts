@@ -509,6 +509,14 @@ export interface Config {
   /** Relays the card lists after `relayUrl`, credentials not yet stripped. */
   cardRelays: readonly string[]
   latencyDiagnostics: boolean
+  /** Compare every Lightning receive decision with the new model's and log where they differ. Changes no decision. */
+  receiveShadow: boolean
+  /** The same for every Lightning send decision, and for each step after the payment is started. */
+  sendShadow: boolean
+  /** The same for every onchain send decision the planner makes. */
+  onchainSendShadow: boolean
+  /** The same for every asset RFQ row a tick decides on. */
+  assetRfqShadow: boolean
   /** Null when `EVM_RPC_URL` is unset: no chain, so no EVM corridor can run. */
   evmChain: EvmChainConfig | null
   /** Setting id to its path in the config document; empty when no document was read. */
@@ -1141,6 +1149,10 @@ export const configFromKnobs = (env: Knobs): Config => {
       .map((relay) => relay.trim())
       .filter(Boolean),
     latencyDiagnostics: env.SOLVER_LATENCY_DIAGNOSTICS === '1',
+    receiveShadow: env.EXPERIMENTAL_SOLVER_RECEIVE_SHADOW === '1',
+    sendShadow: env.EXPERIMENTAL_SOLVER_SEND_SHADOW === '1',
+    onchainSendShadow: env.EXPERIMENTAL_SOLVER_ONCHAIN_SEND_SHADOW === '1',
+    assetRfqShadow: env.EXPERIMENTAL_SOLVER_ASSET_RFQ_SHADOW === '1',
     evmChain: loadEvmChainConfig(env),
     configPaths: new Map(),
     lightningRailBlock: null,

@@ -1,0 +1,33 @@
+import { Duration } from '../domain/shared/time.js'
+import type { FillWindows } from '../domain/swap/next_step.js'
+import { DEPOSIT_REFUND_MARGIN, MIN_FUNDING_WINDOW } from '../domain/contract/onchain_htlc.js'
+
+/** The client's hold invoice (`FromLightning`) against our lockup on Arkade (`ToArkade`). */
+export const RECEIVE_WINDOWS: FillWindows = {
+  timeToSettle: Duration.minutes(90),
+  refundMargin: Duration.minutes(15), // today's value; not derived
+  unilateralMargin: Duration.minutes(30), // reasoned, not measured
+}
+
+/** The client's lockup on Arkade (`FromArkade`) against our payment of their invoice (`ToLightning`). */
+export const SEND_WINDOWS: FillWindows = {
+  timeToSettle: Duration.minutes(90),
+  refundMargin: Duration.minutes(120),
+  unilateralMargin: Duration.minutes(120),
+}
+
+/** The client's lockup on Arkade (`FromArkade`) against our HTLC on Bitcoin (`ToOnchain`). */
+export const ONCHAIN_SEND_WINDOWS: FillWindows = {
+  // One second more: today's rule also refuses with exactly the window left.
+  timeToSettle: MIN_FUNDING_WINDOW.plus(Duration.seconds(1)),
+  refundMargin: DEPOSIT_REFUND_MARGIN,
+  unilateralMargin: Duration.ZERO, // our Bitcoin refund needs no cosigner
+}
+
+/** The client's deposit at an offer (`FromOffer`) against our payment in the transaction that takes it (`ToPayment`). */
+export const ASSET_RFQ_WINDOWS: FillWindows = {
+  // Atomic: one transaction pays and claims, so there is nothing to outlast.
+  timeToSettle: Duration.ZERO,
+  refundMargin: Duration.ZERO,
+  unilateralMargin: Duration.ZERO,
+}
