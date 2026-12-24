@@ -1,0 +1,354 @@
+import {
+  CLAIM_SENT_AGAIN_SAME_TICK,
+  KEPT_OUT_CLAIMED_AGAIN,
+  KEPT_OUT_HALTS_AT_DEADLINE,
+  LEFT_OUT_WAITED_FOR,
+  Leans,
+  type DifferenceClass,
+  type Parting,
+} from './advanceDifference.support.js'
+
+/** The model's word for a reason, and how production words the same one. */
+const WORDS: readonly [model: string, today: RegExp][] = [
+  ['lockup arrived after the funding deadline', /^lockup timeout with partial \d+ sats$/],
+  ['no_funding_outpoint', /^(awaiting_claim|refunding_onchain) state with no funding txid\/vout$/],
+  ['lockup_expires_too_soon', /^lockup expires at \d+, before \d+ /],
+  ['claim_window_too_short', /^refused to fund: -?\d+s to htlc_locktime \d+ is inside /],
+  ['deposit_not_locked', /^lockup holds \d+ of \d+ sats at funding: unrolled, swept or spent$/],
+]
+const UNADOPTED = 'refused to pay: lockup_insufficient'
+const INJECTED = /^(\w+ failed|indexer down|finalize refused)$/
+const REFUSED = 'refused'
+const STUCK = 'stuck'
+const FUNDING = 'funding_onchain'
+const FUNDED_OR_FUNDING = ['funded', FUNDING]
+const GATES = ['claim_window_too_short', UNADOPTED, 'deposit_not_locked', 'refused to fund: refund window closing']
+const REFUND_RULES = [
+  'refused to fund: refund window closing',
+  'refused to fund: the lockup ends too soon after the HTLC refund opens',
+]
+const RECOURSE = /^ — (no )?server-independent recourse/
+const NEVER_SEEN = 'was never seen on chain'
+const REFUNDING = 'refunding_onchain'
+const BEFORE_FUNDING = ['quoted', 'funded']
+const NO_SPEND_PROVABLE = /lockup holds \d+ < (amount )?\d+ while claiming but no spend is provable/
+
+type Row = Parting['today']['row']
+const differing = ({ today, model }: Parting): string[] =>
+  Object.keys(today.row).filter((name) => today.row[name] !== model.row[name])
+const differsOnlyIn = (parting: Parting, ...names: string[]): boolean => {
+  const found = differing(parting)
+  return found.length > 0 && found.every((name) => names.includes(name))
+}
+const verbs = (calls: readonly string[]): string => calls.map((call) => call.replace(/\(.*/, '')).join(' ')
+const callsAlike = ({ today, model }: Parting): boolean => verbs(today.calls) === verbs(model.calls)
+const actsAlike = (parting: Parting): boolean => callsAlike(parting) && parting.today.threw === parting.model.threw
+const reasonOf = (row: Row): string => String(row.failureReason ?? '')
+const makes = (calls: readonly string[], verb: string): boolean => calls.some((call) => call.startsWith(verb))
+const isSameInOtherWords = ({ today, model }: Parting): boolean =>
+  WORDS.some(([ours, theirs]) => reasonOf(model.row) === ours && theirs.test(reasonOf(today.row)))
+const namesFunding = (row: Row): boolean => row.fundingTxid !== null || row.fundingTx !== null
+const UNRECORDED_FILL = /deposit not handed back: the rail shows a fill the swap has no record of$/
+const LEASE_HELD = /another pass is signing its funding$/
+const isQuiet = (tick: Parting['today']): boolean => tick.calls.length === 0 && tick.threw === null
+const isUntouched = (tick: Parting['today']): boolean =>
+  tick.calls.length === 0 && tick.threw === null && JSON.stringify(tick.row) === JSON.stringify(tick.loaded)
+// The approval starts given, and each `approve` event turns it over.
+const isHeld = ({ events, index }: Parting): boolean =>
+  events.filter((event) => event.startsWith('approve@') && Number(event.split('@')[1]) <= index).length % 2 === 1
+const hasBatchExpiry = (row: Row): boolean => String(row.lockupOutpoints ?? '').includes('"expiresAt"')
+const wasLockupFundedAgain = ({ events, index }: Parting): boolean =>
+  events.some((event) => event.startsWith('fundLockup@') && Number(event.split('@')[1]) <= index)
+// Production funds from a row the model refuses over the lockup, sending nothing.
+const isRefusedAtFunding = ({ today, model }: Parting): boolean =>
+  today.loaded.state === 'funded' &&
+  today.loaded.onchainLockupValue !== null &&
+  makes(today.calls, 'chain.broadcastFunding') &&
+  model.row.state === REFUSED &&
+  REFUND_RULES.includes(reasonOf(model.row)) &&
+  !makes(model.calls, 'chain.')
+const isInjected = (threw: string | null): boolean => threw !== null && INJECTED.test(threw)
+
+/** Narrow on purpose: one cause each. A tick none of these explains is counted as unexplained, not guessed at. */
+export const KNOWN: readonly DifferenceClass[] = [
+  {
+    name: 'a refused row that names a funding is still running: its HTLC is refunded, or its claim answered',
+    leans: Leans.Bolder,
+    isInRegister: true,
+    explains: ({ today }) => today.loaded.state === REFUSED && today.loaded.fundingTxid !== null,
+  },
+  {
+    name: 'a refused row with a signed funding no node has: sent again while every gate holds, else left to a person',
+    leans: Leans.Bolder,
+    isInRegister: true,
+    explains: ({ today }) => today.loaded.state === REFUSED && namesFunding(today.loaded),
+  },
+  {
+    name: 'a read failed on one side only: that side keeps what it wrote before the read',
+    leans: Leans.Same,
+    isInRegister: false,
+    explains: ({ today, model }) => today.threw !== model.threw && (isInjected(today.threw) || isInjected(model.threw)),
+  },
+  {
+    name: "the same end in other words: the row keeps the model's word for the reason",
+    leans: Leans.Same,
+    isInRegister: false,
+    explains: (parting) => differsOnlyIn(parting, 'failureReason') && actsAlike(parting) && isSameInOtherWords(parting),
+  },
+  {
+    name: 'a row put by hand at or past funded with no lockup adopted: refused or left to a person, where production goes on',
+    leans: Leans.Safer,
+    isInRegister: false,
+    explains: ({ today, model }) =>
+      today.loaded.onchainLockupValue === null &&
+      FUNDED_OR_FUNDING.includes(String(today.loaded.state)) &&
+      reasonOf(model.row) === UNADOPTED &&
+      !makes(model.calls, 'chain.'),
+  },
+  {
+    name: 'a funding found again with a gate closed is left to a person: production renews the lease first, and may name another gate',
+    leans: Leans.Same,
+    isInRegister: false,
+    explains: (parting) =>
+      parting.today.loaded.state === FUNDING &&
+      parting.today.row.state === STUCK &&
+      parting.model.row.state === STUCK &&
+      actsAlike(parting) &&
+      parting.today.calls.length === 0 &&
+      differsOnlyIn(parting, 'fundStartedAt', 'failureReason'),
+  },
+  {
+    name: 'refused on both sides with nothing sent: another gate is named first',
+    leans: Leans.Same,
+    isInRegister: false,
+    explains: (parting) =>
+      parting.today.row.state === REFUSED &&
+      differsOnlyIn(parting, 'failureReason') &&
+      actsAlike(parting) &&
+      !makes(parting.today.calls, 'chain.') &&
+      GATES.includes(reasonOf(parting.model.row)),
+  },
+  {
+    name: 'a funding sent again is weighed by every rule of a first send: left to a person where production sends it',
+    leans: Leans.Safer,
+    isInRegister: false,
+    explains: ({ today, model }) =>
+      today.loaded.state === FUNDING &&
+      model.row.state === STUCK &&
+      model.calls.length === 0 &&
+      REFUND_RULES.includes(reasonOf(model.row)) &&
+      verbs(today.calls.filter((call) => !call.startsWith('chain.signFunding'))) === 'chain.broadcastFunding',
+  },
+  {
+    name: 'a held swap is not sent again either',
+    leans: Leans.Safer,
+    isInRegister: true,
+    explains: (parting) =>
+      isHeld(parting) &&
+      parting.today.loaded.state === FUNDING &&
+      makes(parting.today.calls, 'chain.broadcastFunding') &&
+      isUntouched(parting.model),
+  },
+  {
+    name: 'a held swap past a window: refused without waiting for the approval',
+    leans: Leans.Safer,
+    isInRegister: false,
+    explains: (parting) =>
+      isHeld(parting) &&
+      parting.today.loaded.state === 'funded' &&
+      isUntouched(parting.today) &&
+      parting.model.row.state === REFUSED &&
+      GATES.includes(reasonOf(parting.model.row)) &&
+      !makes(parting.model.calls, 'chain.'),
+  },
+  {
+    name: 'a signed funding never seen, parked once a gate closed: production also writes the outpoint it would have had',
+    leans: Leans.Same,
+    isInRegister: false,
+    explains: (parting) =>
+      reasonOf(parting.today.row).endsWith(NEVER_SEEN) &&
+      parting.model.row.state === STUCK &&
+      actsAlike(parting) &&
+      differsOnlyIn(parting, 'fundingTxid', 'fundingVout', 'failureReason', 'fundStartedAt'),
+  },
+  {
+    name: 'a lockup we handed back in part that then left by itself: called pushed, where production calls it external',
+    leans: Leans.Same,
+    isInRegister: false,
+    explains: (parting) =>
+      differsOnlyIn(parting, 'refundOutcome') &&
+      actsAlike(parting) &&
+      parting.today.loaded.refundArkTxid !== null &&
+      parting.today.row.refundOutcome === 'external' &&
+      parting.model.row.refundOutcome === 'pushed',
+  },
+  {
+    name: 'a refused row with a payout at its HTLC address and no funding on record: nothing is handed back',
+    leans: Leans.Safer,
+    isInRegister: true,
+    explains: ({ model }) => UNRECORDED_FILL.test(model.threw ?? '') && model.calls.length === 0,
+  },
+  {
+    name: 'a row that names a refund of ours and no funding: its lockup is not handed back, where production hands it back',
+    leans: Leans.Safer,
+    isInRegister: false,
+    explains: (parting) =>
+      parting.today.loaded.onchainRefundTxid !== null &&
+      parting.today.loaded.fundingTxid === null &&
+      parting.today.row.state === REFUSED &&
+      parting.model.row.state === REFUSED &&
+      isQuiet(parting.model) &&
+      differsOnlyIn(parting, 'refundArkTxid', 'refundOutcome', 'failureReason'),
+  },
+  {
+    name: 'a row not yet funding that carries a fresh lease: the lease is waited out, where production takes it with the entry',
+    leans: Leans.Safer,
+    isInRegister: false,
+    explains: ({ today, model }) =>
+      BEFORE_FUNDING.includes(String(today.loaded.state)) &&
+      today.loaded.fundStartedAt !== null &&
+      LEASE_HELD.test(model.threw ?? '') &&
+      model.calls.length === 0,
+  },
+  {
+    name: 'the batch of the lockup expires too soon: weighed at funding too, not only at adoption',
+    leans: Leans.Safer,
+    isInRegister: true,
+    explains: (parting) => isRefusedAtFunding(parting) && hasBatchExpiry(parting.today.loaded),
+  },
+  {
+    name: 'the lockup is no longer the outputs adopted: nothing is funded against it',
+    leans: Leans.Safer,
+    isInRegister: true,
+    explains: (parting) =>
+      isRefusedAtFunding(parting) && !hasBatchExpiry(parting.today.loaded) && wasLockupFundedAgain(parting),
+  },
+  KEPT_OUT_CLAIMED_AGAIN,
+  KEPT_OUT_HALTS_AT_DEADLINE,
+  {
+    name: 'short lockup on a held swap: refused without waiting for the approval',
+    leans: Leans.Safer,
+    isInRegister: true,
+    explains: ({ today, model }) =>
+      today.loaded.state === 'funded' &&
+      today.row.state === 'funded' &&
+      today.calls.length === 0 &&
+      model.row.state === REFUSED &&
+      reasonOf(model.row) === 'deposit_not_locked' &&
+      !makes(model.calls, 'chain.'),
+  },
+  {
+    name: 'a claim recognised as ours keeps the claim txid the row already had, where production clears it',
+    leans: Leans.Same,
+    isInRegister: false,
+    explains: (parting) =>
+      differsOnlyIn(parting, 'claimArkTxid') &&
+      actsAlike(parting) &&
+      parting.today.row.state === 'claimed' &&
+      parting.today.row.claimArkTxid === null &&
+      parting.model.row.claimArkTxid === parting.today.loaded.claimArkTxid,
+  },
+  {
+    name: 'a claim failing past the deadline is left to a person without the words on the recourse',
+    leans: Leans.Same,
+    isInRegister: false,
+    explains: (parting) =>
+      differsOnlyIn(parting, 'failureReason') &&
+      actsAlike(parting) &&
+      RECOURSE.test(reasonOf(parting.today.row).slice(reasonOf(parting.model.row).length)) &&
+      reasonOf(parting.today.row).startsWith(reasonOf(parting.model.row)),
+  },
+  CLAIM_SENT_AGAIN_SAME_TICK,
+  LEFT_OUT_WAITED_FOR,
+  {
+    name: 'a row set back to before its funding that keeps a signed funding: that one is sent, a tick sooner',
+    leans: Leans.Bolder,
+    isInRegister: true,
+    explains: ({ today, model }) =>
+      BEFORE_FUNDING.includes(String(today.loaded.state)) &&
+      today.loaded.fundingTx !== null &&
+      today.row.state === FUNDING &&
+      today.row.fundingTx === today.loaded.fundingTx &&
+      verbs(today.calls) === 'chain.signFunding' &&
+      model.calls.join() === `chain.broadcastFunding(${today.loaded.fundingTx})`,
+  },
+  {
+    name: 'a payout already at the HTLC address of a row not yet funding: taken as the funding',
+    leans: Leans.Safer,
+    isInRegister: true,
+    explains: ({ today, model }) =>
+      BEFORE_FUNDING.includes(String(today.loaded.state)) &&
+      !namesFunding(today.loaded) &&
+      model.row.fundingTxid !== null &&
+      model.row.fundingTx === null &&
+      !makes(model.calls, 'chain.signFunding') &&
+      !makes(model.calls, 'chain.broadcastFunding'),
+  },
+  {
+    name: 'a row set back by hand to before its funding with the funding on it: read by that funding, where production starts over',
+    leans: Leans.Safer,
+    isInRegister: false,
+    explains: ({ today }) => BEFORE_FUNDING.includes(String(today.loaded.state)) && namesFunding(today.loaded),
+  },
+  {
+    name: 'a refused row production set aside for an hour after a lockup it could not read: read again on each pass',
+    leans: Leans.Same,
+    isInRegister: false,
+    explains: (parting) =>
+      parting.today.row.state === REFUSED &&
+      parting.today.row.refundOutcome === null &&
+      !makes(parting.today.calls, 'ark.refund') &&
+      (differsOnlyIn(parting, 'refundArkTxid', 'refundOutcome') ||
+        (differing(parting).length === 0 && makes(parting.model.calls, 'ark.refund'))) &&
+      verbs(parting.model.calls.filter((call) => !call.startsWith('ark.refund'))) === verbs(parting.today.calls),
+  },
+  {
+    name: 'a refund not open yet is not sent: it is not final',
+    leans: Leans.Safer,
+    isInRegister: true,
+    explains: ({ today, model }) =>
+      today.loaded.state === REFUNDING &&
+      today.loaded.onchainRefundTxid === null &&
+      verbs(today.calls) === 'chain.broadcastRefund' &&
+      model.calls.length === 0 &&
+      model.threw === null,
+  },
+  {
+    name: 'a refund the node does not show right after it was sent: sent again a pass later, where production waits a tick',
+    leans: Leans.Same,
+    isInRegister: false,
+    explains: (parting) =>
+      differing(parting).length === 0 &&
+      verbs(parting.today.calls) === 'chain.broadcastRefund' &&
+      verbs(parting.model.calls) === 'chain.broadcastRefund chain.broadcastRefund',
+  },
+  {
+    name: 'a refund shown confirmed right after it was sent: recorded a pass later, where production waits a tick',
+    leans: Leans.Same,
+    isInRegister: false,
+    explains: (parting) =>
+      differsOnlyIn(parting, 'state') &&
+      actsAlike(parting) &&
+      parting.today.row.state === REFUNDING &&
+      parting.model.row.state === 'refunded',
+  },
+  {
+    name: 'a claim that proves no spend throws in other words, and the row stays as it is',
+    leans: Leans.Same,
+    isInRegister: false,
+    explains: (parting) =>
+      differing(parting).length === 0 &&
+      callsAlike(parting) &&
+      NO_SPEND_PROVABLE.test(String(parting.today.threw)) &&
+      NO_SPEND_PROVABLE.test(String(parting.model.threw)),
+  },
+  {
+    name: 'the lockup is not released after our refund confirmed: left for a later step',
+    leans: Leans.Safer,
+    isInRegister: false,
+    explains: (parting) =>
+      parting.today.loaded.state === 'refunded' &&
+      parting.model.calls.length === 0 &&
+      differsOnlyIn(parting, 'refundArkTxid', 'refundOutcome'),
+  },
+]
