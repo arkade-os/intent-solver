@@ -82,6 +82,9 @@ export const betterSqliteDriver = (path: string): SqlDriver => {
         throw error
       } finally {
         open = null
+        // An enabled store is copied into every promise the process creates on Node 22, for as long as it stays
+        // enabled, and `run` enables it again.
+        transactionOf.disable()
         end()
       }
     },

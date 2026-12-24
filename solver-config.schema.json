@@ -655,18 +655,6 @@
       "properties": {
         "latency": {
           "type": "boolean"
-        },
-        "receiveShadow": {
-          "type": "boolean"
-        },
-        "sendShadow": {
-          "type": "boolean"
-        },
-        "onchainSendShadow": {
-          "type": "boolean"
-        },
-        "assetRfqShadow": {
-          "type": "boolean"
         }
       },
       "additionalProperties": false

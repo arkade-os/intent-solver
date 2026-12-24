@@ -449,22 +449,6 @@ Set `diagnostics.latency` to `true` to log per RFQ relay and Lightning receive q
 stage timings in `relay` mode. It is off by default. See `docs/runbook.md` for
 the emitted fields.
 
-Set `diagnostics.receiveShadow` to `true` to compare every Lightning receive decision with the one the new
-domain model (`packages/solver-next`) would make. It only reads, changes no decision, and logs a
-`receive_shadow_diff` line where the two differ and a `receive_shadow` count now and then.
-
-Set `diagnostics.sendShadow` to `true` for the same on every Lightning send decision, logged as
-`send_shadow_diff` and `send_shadow`. Once the payment is started it compares where each step left the row.
-
-Set `diagnostics.onchainSendShadow` to `true` for the same on every onchain send decision the planner makes,
-logged as `onchain_send_shadow_diff` and `onchain_send_shadow`. A decision the planner made without a read
-the model needs is counted as skipped.
-
-Set `diagnostics.assetRfqShadow` to `true` for the same on every asset RFQ row a tick decides on, logged as
-`asset_rfq_shadow_diff` and `asset_rfq_shadow`. It is told once the tick is over, so it never sits between
-a decision and the fill. `asset_rfq_shadow_filled_after_short` names a swap filled today on a deposit that
-was short when first seen, which the model would have refused.
-
 **Resolve failed send** uses the wallet's own evidence and the configured public
 Arkade and Bitcoin endpoints. The obsolete
 `rails.arkade.rebalanceRecovery.readMacaroon` and `rails.arkade.rebalanceRecovery.adminUrl`

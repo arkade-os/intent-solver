@@ -166,10 +166,6 @@
     "balanceReportIntervalMinutes": 360
   },
   "diagnostics": {
-    "latency": false,
-    "receiveShadow": false,
-    "sendShadow": false,
-    "onchainSendShadow": false,
-    "assetRfqShadow": false
+    "latency": false
   }
 }

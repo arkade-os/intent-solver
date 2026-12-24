@@ -70,24 +70,9 @@ const adoptFunding = (history: readonly LockupOutpoint[], payoutSats: number): L
   return isPayout.find((output) => !output.spent) ?? isPayout[0] ?? null
 }
 
-const fundingIn = (
-  history: readonly LockupOutpoint[],
-  fundTxid: string | null,
-  payoutSats: number,
-): LockupOutpoint | null => history.find((output) => output.txid === fundTxid) ?? adoptFunding(history, payoutSats)
-
 const isFillRecordedOn = ({ to }: Swap): boolean => to.state !== LegState.Pending && to.state !== LegState.Locking
 
 const NOT_FUNDED: Lockup = { status: LockupStatus.NotFunded, outpoint: null, preimage: null, refundTx: null }
-
-/** What the reads so far say about the lockup we funded. */
-interface LockupTrail {
-  readonly contract: LockupContract
-  readonly history: readonly LockupOutpoint[]
-  readonly ours: Outpoint
-  readonly seen: LockupOutpoint | null
-  readonly spendable: readonly FundedOutput[] | null
-}
 
 export class ToArkade implements ToLeg {
   constructor(
@@ -157,83 +142,64 @@ export class ToArkade implements ToLeg {
 
   /** `not_funded` alone does not make a fill safe: fill only a leg that is still `pending`. */
   async read(swap: Swap): Promise<Lockup> {
+    const { arkade } = this
     const contract = await this.contracts.contract(swap.id)
+    const fundTxid = swap.to.fact(FactKind.Funding)
     const recorded = this.recordedOutpoint(swap)
-    const spendable = await this.spendableWhileLocked(swap, contract, recorded)
-    if (spendable !== null && recorded !== null && (await this.isStillClientsToClaim(contract, spendable, recorded))) {
-      return lockupAt(LockupStatus.Funded, recorded)
+
+    // One read while the fill waits for the client. Once our refund is open, a claim is looked for first.
+    let spendable: readonly FundedOutput[] | null = null
+    if (swap.to.state === LegState.Locked && recorded !== null) {
+      spendable = await arkade.spendable(contract)
+      const assumeRefundOpen = (): boolean => true
+      const isRefundOpen = await arkade.isRefundOpen(contract).catch(assumeRefundOpen)
+      if (spendable.some(same(recorded)) && !isRefundOpen) {
+        return lockupAt(LockupStatus.Funded, recorded)
+      }
     }
-    const history = await this.arkade.history(contract)
-    const ours = recorded ?? fundingIn(history, swap.to.fact(FactKind.Funding), contract.payoutSats)
+
+    const history = await arkade.history(contract)
+    const ours =
+      recorded ?? history.find((output) => output.txid === fundTxid) ?? adoptFunding(history, contract.payoutSats)
     if (ours === null) {
       return NOT_FUNDED
     }
+
     const seen = history.find(same(ours)) ?? null
     if (recorded === null && seen?.spent === false) {
       return lockupAt(LockupStatus.Funded, ours)
     }
-    return this.readAfterFunding(swap, { contract, history, ours, seen, spendable })
-  }
 
-  // One read while the fill waits for the client. Once our refund is open, a claim is looked for first.
-  private async spendableWhileLocked(
-    swap: Swap,
-    contract: LockupContract,
-    recorded: Outpoint | null,
-  ): Promise<readonly FundedOutput[] | null> {
-    const isWaitingForClient = swap.to.state === LegState.Locked && recorded !== null
-    return isWaitingForClient ? this.arkade.spendable(contract) : null
-  }
-
-  private async isStillClientsToClaim(
-    contract: LockupContract,
-    spendable: readonly FundedOutput[],
-    recorded: Outpoint,
-  ): Promise<boolean> {
-    const assumeRefundOpen = (): boolean => true
-    const isRefundOpen = await this.arkade.isRefundOpen(contract).catch(assumeRefundOpen)
-    return spendable.some(same(recorded)) && !isRefundOpen
-  }
-
-  private async readAfterFunding(swap: Swap, trail: LockupTrail): Promise<Lockup> {
-    const { ours } = trail
-    const preimage = await this.claimedPreimage(swap, trail)
+    // A fill sent twice has siblings, and a claim of any of them reveals the preimage.
+    const isHistoryLagging = seen === null
+    const claimable = isHistoryLagging ? [...history, ours] : history
+    const preimage = this.verifiedPreimage(swap, await arkade.claimPreimage(contract, claimable))
     if (preimage !== null) {
       return lockupAt(LockupStatus.Claimed, ours, { preimage })
     }
+
     // Before the spendable read, which shows an unrolled lockup as empty.
-    const isUnrolled = trail.history.some((output) => same(ours)(output) && output.unrolled === true)
-    if (isUnrolled && this.arkade.canRefundUnrolled) {
+    const isUnrolled = history.some((output) => same(ours)(output) && output.unrolled === true)
+    if (isUnrolled && arkade.canRefundUnrolled) {
       return lockupAt(LockupStatus.Unrolled, ours)
     }
-    return (await this.readUnspent(trail)) ?? this.readRefund(swap, trail)
-  }
 
-  // A fill sent twice has siblings, and a claim of any of them reveals the preimage.
-  private async claimedPreimage(swap: Swap, { contract, history, ours, seen }: LockupTrail): Promise<Preimage | null> {
-    const isHistoryLagging = seen === null
-    const claimable = isHistoryLagging ? [...history, ours] : history
-    return this.verifiedPreimage(swap, await this.arkade.claimPreimage(contract, claimable))
-  }
-
-  // The history is final about a spent output. About an unspent one only the spendable read is:
-  // an output in an expired batch is neither spent nor spendable.
-  private async readUnspent({ contract, ours, seen, spendable }: LockupTrail): Promise<Lockup | null> {
-    if (seen?.spent === true) {
-      return null
+    // The history is final about a spent output. About an unspent one only the spendable read is:
+    // an output in an expired batch is neither spent nor spendable.
+    if (seen?.spent !== true) {
+      const spendableNow = spendable ?? (await arkade.spendable(contract))
+      if (spendableNow.some(same(ours))) {
+        return lockupAt(LockupStatus.Funded, ours)
+      }
+      if (seen !== null) {
+        return lockupAt(LockupStatus.Gone, ours)
+      }
     }
-    const spendableNow = spendable ?? (await this.arkade.spendable(contract))
-    if (spendableNow.some(same(ours))) {
-      return lockupAt(LockupStatus.Funded, ours)
-    }
-    return seen === null ? null : lockupAt(LockupStatus.Gone, ours)
-  }
 
-  // A refund id on record is no proof: a refund made by hand may have swept only dust while the client's claim
-  // took ours. Only the wallet can prove a refund, by rebuilding the spend through the refund leaf.
-  private async readRefund(swap: Swap, { contract, ours }: LockupTrail): Promise<Lockup> {
-    const isRefunding = swap.to.state === LegState.Refunding
-    const provenRefund = isRefunding ? ((await this.arkade.finalizePendingRefund?.(contract)) ?? null) : null
+    // A refund id on record is no proof: a refund made by hand may have swept only dust while the client's claim
+    // took ours. Only the wallet can prove a refund, by rebuilding the spend through the refund leaf.
+    const provenRefund =
+      swap.to.state === LegState.Refunding ? ((await arkade.finalizePendingRefund?.(contract)) ?? null) : null
     return provenRefund === null
       ? lockupAt(LockupStatus.Gone, ours)
       : lockupAt(LockupStatus.Refunded, ours, { refundTx: Reference.of(provenRefund) })
