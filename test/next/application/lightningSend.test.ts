@@ -43,6 +43,8 @@ let fate: Fate
 let sent: string[]
 let spends: string[]
 let canRefundNow: boolean
+/** A claim of ours the server holds unanswered, and the adopted outputs it left out; null reads the lockup. */
+let lost: { claim: string | null; left: string[] | null }
 
 const row = (): Promise<SendSwapRow> => store.get(ID)
 
@@ -82,8 +84,9 @@ const lockupSpends: ClientLockupSpends = {
   isSpendProven: async () => spends.length > 0,
   canRefundNow: async () => canRefundNow,
   claim: async (_contract, outputs) => spend('claim', outputs),
-  uncollected: async () => atLockup.filter(({ txid }) => LOCKUP.some((o) => o.txid === txid)).map(({ txid }) => txid),
-  finalizePendingClaim: async () => null,
+  uncollected: async () =>
+    lost.left ?? atLockup.filter(({ txid }) => LOCKUP.some((o) => o.txid === txid)).map(({ txid }) => txid),
+  finalizePendingClaim: async () => lost.claim,
   refund: async (_contract, outputs) => spend('refund', outputs),
 }
 
@@ -177,6 +180,7 @@ beforeEach(async () => {
   sent = []
   spends = []
   canRefundNow = true
+  lost = { claim: null, left: null }
   const driver = betterSqliteDriver(':memory:')
   store = await SwapStore.open(driver, () => QUOTED_AT)
   repository = new SendSwapRepository(
@@ -289,6 +293,7 @@ describe('a Lightning send, advanced over the table production keeps it in', () 
     await advanceOver()
     expect([(await row()).refundOutcome, spends]).toEqual([null, []])
     canRefundNow = true
+    lost = { claim: null, left: null }
     await advanceOver()
     expect([(await row()).refundOutcome, spends]).toEqual(['pushed', ['refund a+b']])
   })
@@ -352,6 +357,23 @@ describe('a Lightning send whose process dies between saving what it will do and
       state: 'stuck',
       failureReason: `lockup holds 0 < amount ${GIVE} while claiming; no claim txid recorded; needs review`,
     })
+    expect(spends).toEqual(['claim a+b'])
+  })
+})
+
+describe('a claim the server took before its answer was lost', () => {
+  it('is finished on a later pass, and its transaction kept though an adopted output is still out', async () => {
+    fate = 'settles'
+    const dying = dyingAt((held) => held.state === 'claiming' && spends.length === 1)
+    lost = { claim: 'late-claim', left: ['b:1'] }
+    await expect(advanceOver(dying)).rejects.toThrow('process died')
+    expect((await row()).claimArkTxid).toBeNull()
+
+    await serviceOver(repository).advance(ID, t(now))
+    expect(await row()).toMatchObject({ state: 'claiming', claimArkTxid: 'late-claim' })
+    lost = { claim: null, left: [] }
+    await serviceOver(repository).advance(ID, t(now))
+    expect(await row()).toMatchObject({ state: 'claimed', claimArkTxid: 'late-claim' })
     expect(spends).toEqual(['claim a+b'])
   })
 })

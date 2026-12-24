@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { RuleViolated } from '@arkade-os/solver-next/domain/shared/error.js'
+import { RuleViolated, SettleBlocked } from '@arkade-os/solver-next/domain/shared/error.js'
 import { Observation } from '@arkade-os/solver-next/domain/swap/leg.js'
 import { Quote } from '@arkade-os/solver-next/domain/swap/quote.js'
 import type { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
@@ -11,7 +11,7 @@ import type {
   ClientLockupSpends,
   Outpoint,
 } from '@arkade-os/solver-next/ports/arkade.js'
-import { btc, quoted, SECRET, t } from '../../domain/support.js'
+import { btc, quoted, ref, SECRET, t } from '../../domain/support.js'
 
 const NOW = 1_800_000_000
 const out = (txid: string, value: number, more: Partial<ClientLockupOutput> = {}): ClientLockupOutput => ({
@@ -118,26 +118,18 @@ describe('a client lockup once the payment is out: what it shows', () => {
     expect(await observe({ at: [A, B], isRefundOpen: true })).toEqual({ state: 'refundable', units: 10_000n })
   })
 
-  it('says nothing of a short read that proves no spend, until the client can take it back', async () => {
-    expect(await observe({ at: [A] })).toEqual({ state: 'unknown' })
-    expect(await observe({ at: [A], isRefundOpen: true })).toMatchObject({
-      state: 'unusable',
-      reason: 'lockup holds 6000 < amount 10000 while claiming; no claim txid recorded; needs review',
-    })
+  it('says nothing of a short read with no claim of ours on record, and finishes nothing by reading', async () => {
+    const { leg, calls } = legOn({ at: [], isSpendProven: true, isRefundOpen: true, pendingClaim: 'late-claim' })
+    expect(await leg.observe(paid(), t(NOW))).toEqual({ state: 'unknown' })
+    expect(calls).toEqual([])
   })
 
-  it('is not claimed on a proven spend alone: only a claim of ours that the server finishes counts', async () => {
-    expect(await observe({ at: [], isSpendProven: true })).toMatchObject({ state: 'unusable' })
-    expect(await observe({ at: [], isSpendProven: true, pendingClaim: 'late-claim', left: [] })).toEqual({
-      state: 'claimed',
-      reference: 'late-claim',
-    })
-  })
-
-  it('waits for an output a finished claim left out, and gives up on it when the client can take it back', async () => {
-    const left = { at: [], isSpendProven: true, pendingClaim: 'late-claim', left: ['b:0'] }
-    expect(await observe(left)).toEqual({ state: 'unknown' })
-    expect(await observe({ ...left, isRefundOpen: true })).toMatchObject({
+  it('is claimed on a claim of ours on record once nothing adopted is left out', async () => {
+    const claimed = paid().recordFact('from', 'claim', ref('claim-tx'))
+    const seen = (world: World) => legOn(world).leg.observe(claimed, t(NOW))
+    expect(await seen({ at: [], left: [] })).toEqual({ state: 'claimed', reference: 'claim-tx' })
+    expect(await seen({ at: [], left: ['b:0'] })).toEqual({ state: 'unknown' })
+    expect(await seen({ at: [], left: ['b:0'], isRefundOpen: true })).toMatchObject({
       state: 'unusable',
       reason: 'lockup output(s) b:0 uncollected at the refund deadline',
     })
@@ -174,9 +166,35 @@ describe('claiming a client lockup', () => {
 
   it('claims nothing from a lockup that reads short, or without the preimage', async () => {
     const { leg, calls } = legOn({ at: [A] })
-    await expect(leg.settle(paid())).rejects.toThrow('lockup holds 6000 < 10000 while claiming')
+    await expect(leg.settle(paid())).rejects.toThrow(
+      'lockup holds 6000 < amount 10000 while claiming but no spend is provable',
+    )
     await expect(leg.settle(fresh())).rejects.toBeInstanceOf(RuleViolated)
     expect(calls).toEqual([])
+  })
+})
+
+describe('claiming a client lockup that reads short', () => {
+  const UNPROVEN = 'lockup holds 0 < amount 10000 while claiming; no claim txid recorded; needs review'
+  const settle = (world: World) => legOn(world).leg.settle(paid())
+
+  it('is left to a person once it is spent, or the client can take it back, and no claim of ours is found', async () => {
+    for (const world of [{ isSpendProven: true }, { isRefundOpen: true }]) {
+      const blocked = await settle({ at: [], ...world }).catch((error: unknown) => error)
+      expect([blocked instanceof SettleBlocked, (blocked as Error).message]).toEqual([true, UNPROVEN])
+    }
+  })
+
+  it('finishes a claim of ours the server took before its answer was lost', async () => {
+    const pending = { at: [], isSpendProven: true, pendingClaim: 'late-claim' }
+    expect(await settle({ ...pending, left: [] })).toEqual({ reference: 'late-claim', isFinal: true })
+  })
+
+  it('keeps the transaction of a finished claim that left an adopted output out, or whose rest cannot be read', async () => {
+    const pending = { at: [], isSpendProven: true, pendingClaim: 'late-claim' }
+    const open = { reference: 'late-claim', isFinal: false }
+    expect(await settle({ ...pending, left: ['b:0'] })).toEqual(open)
+    expect(await settle({ ...pending, left: new Error('indexer down') })).toEqual(open)
   })
 })
 

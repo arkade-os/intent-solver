@@ -8,6 +8,7 @@ export const ErrorCode = {
   SwapNotFound: 'swap_not_found',
   UnknownRoute: 'unknown_route',
   FillBlocked: 'fill_blocked',
+  SettleBlocked: 'settle_blocked',
 } as const
 
 export type ErrorCode = ValueOf<typeof ErrorCode>
@@ -49,4 +50,9 @@ export class UnknownRoute extends DomainError {
 /** The rail will not take the fill and trying again cannot change that. The swap is left to a person. */
 export class FillBlocked extends DomainError {
   readonly code = ErrorCode.FillBlocked
+}
+
+/** The deposit cannot be collected and trying again cannot change that. The swap is left to a person. */
+export class SettleBlocked extends DomainError {
+  readonly code = ErrorCode.SettleBlocked
 }

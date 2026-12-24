@@ -1,6 +1,6 @@
-import { RuleViolated } from '../../domain/shared/error.js'
+import { RuleViolated, SettleBlocked } from '../../domain/shared/error.js'
 import type { Timestamp } from '../../domain/shared/time.js'
-import { LegState, Observation, Reference } from '../../domain/swap/leg.js'
+import { FactKind, LegState, Observation, Reference } from '../../domain/swap/leg.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import type {
   ClientLockupContract,
@@ -37,32 +37,23 @@ export class FromArkade implements FromLeg {
     return isPaid ? this.observeClaim(swap) : this.reader.observe(swap, now)
   }
 
-  // A lockup that reads short is not a lockup claimed: a swept or lagging output reads the same as a spent one.
+  // Reads only. A lockup that reads short is not a lockup claimed: a swept or lagging output reads the same as
+  // a spent one, so only a claim of ours on record is looked into here. Without one, `settle` finds out.
   private async observeClaim(swap: Swap): Promise<Observation> {
-    const { preimage } = swap
-    if (preimage === null) {
+    if (swap.preimage === null) {
       return Observation.unknown()
     }
     const contract = await this.contracts.contract(swap.id)
-    const heldSats = total(await this.claimable(contract))
+    const heldSats = total(claimableOf(contract, await this.arkade.available(contract)))
     if (heldSats >= contract.amountSats) {
       const held = { units: BigInt(heldSats) }
       return (await this.spends.isRefundOpen(contract)) ? Observation.refundable(held) : Observation.locked(held)
     }
-    const isSpent = await this.spends.isSpendProven(contract)
-    if (!isSpent && !(await this.spends.isRefundOpen(contract))) {
-      return Observation.unknown()
-    }
-    const claim = isSpent ? await this.spends.finalizePendingClaim(contract, preimage) : null
-    if (claim === null) {
-      return Observation.unusable(
-        `lockup holds ${heldSats} < amount ${contract.amountSats} ${CLAIM_UNPROVEN}; needs review`,
-      )
-    }
-    return this.observeFinalized(contract, Reference.of(claim))
+    const claim = swap.from.fact(FactKind.Claim)
+    return claim === null ? Observation.unknown() : this.observeLeftover(contract, claim)
   }
 
-  private async observeFinalized(contract: ClientLockupContract, reference: Reference): Promise<Observation> {
+  private async observeLeftover(contract: ClientLockupContract, reference: Reference): Promise<Observation> {
     const left = await this.spends.uncollected(contract, [])
     if (left.length === 0) {
       return Observation.claimed({ reference })
@@ -79,13 +70,35 @@ export class FromArkade implements FromLeg {
       throw new RuleViolated(`swap ${swap.id}: no preimage to claim the lockup with`)
     }
     const contract = await this.contracts.contract(swap.id)
-    const outputs = await this.claimable(contract)
+    const outputs = claimableOf(contract, await this.arkade.available(contract))
     const heldSats = total(outputs)
     if (heldSats < contract.amountSats) {
-      throw new RuleViolated(`swap ${swap.id}: lockup holds ${heldSats} < ${contract.amountSats} while claiming`)
+      return this.settleShort(contract, preimage, heldSats)
     }
     const { txid, spent } = await this.spends.claim(contract, outputs, preimage)
-    const reference = Reference.of(txid)
+    return this.transferOf(contract, Reference.of(txid), outputs, spent)
+  }
+
+  // Our own claim may be the reason the lockup reads short: the server took it and its answer was lost.
+  private async settleShort(contract: ClientLockupContract, preimage: string, heldSats: number): Promise<Transfer> {
+    const short = `lockup holds ${heldSats} < amount ${contract.amountSats}`
+    const isSpent = await this.spends.isSpendProven(contract)
+    if (!isSpent && !(await this.spends.isRefundOpen(contract))) {
+      throw new RuleViolated(`swap ${contract.id}: ${short} while claiming but no spend is provable`)
+    }
+    const claim = isSpent ? await this.spends.finalizePendingClaim(contract, preimage) : null
+    if (claim === null) {
+      throw new SettleBlocked(`${short} ${CLAIM_UNPROVEN}; needs review`)
+    }
+    return this.transferOf(contract, Reference.of(claim), [], [])
+  }
+
+  private async transferOf(
+    contract: ClientLockupContract,
+    reference: Reference,
+    outputs: readonly ClientLockupOutput[],
+    spent: readonly Outpoint[],
+  ): Promise<Transfer> {
     const isAllClaimed = await this.isAllClaimed(contract, outputs, spent)
     return isAllClaimed ? Transfer.final(reference) : Transfer.partial(reference)
   }
@@ -123,14 +136,13 @@ export class FromArkade implements FromLeg {
     const reference = Reference.of(txid)
     return spent.length === outputs.length ? Transfer.final(reference) : Transfer.partial(reference)
   }
+}
 
-  // Only what was adopted: a later payment to the public address is the client's. Outputs that carry assets are
-  // spent only when the plain ones fall short, as a lockup paid out against one still has to be claimed.
-  private async claimable(contract: ClientLockupContract): Promise<ClientLockupOutput[]> {
-    const all = await this.arkade.available(contract)
-    const adoptedKeys = contract.adopted === null ? null : new Set(contract.adopted.map(key))
-    const adopted = adoptedKeys === null ? all : all.filter((output) => adoptedKeys.has(key(output)))
-    const plain = adopted.filter((output) => !output.assets?.length)
-    return total(plain) >= contract.amountSats ? plain : adopted
-  }
+// Only what was adopted: a later payment to the public address is the client's. Outputs that carry assets are
+// spent only when the plain ones fall short, as a lockup paid out against one still has to be claimed.
+const claimableOf = (contract: ClientLockupContract, all: readonly ClientLockupOutput[]): ClientLockupOutput[] => {
+  const adoptedKeys = contract.adopted === null ? null : new Set(contract.adopted.map(key))
+  const adopted = adoptedKeys === null ? [...all] : all.filter((output) => adoptedKeys.has(key(output)))
+  const plain = adopted.filter((output) => !output.assets?.length)
+  return total(plain) >= contract.amountSats ? plain : adopted
 }

@@ -3,7 +3,13 @@ import { Route } from '@arkade-os/solver-next/application/route.js'
 import { RouteRegistry } from '@arkade-os/solver-next/application/route_registry.js'
 import { ONCHAIN_SEND_ENDS, SEND_ENDS } from '@arkade-os/solver-next/application/routes.js'
 import { SwapService } from '@arkade-os/solver-next/application/swap_service.js'
-import { FillBlocked, StaleSwap, SwapNotFound, UnknownRoute } from '@arkade-os/solver-next/domain/shared/error.js'
+import {
+  FillBlocked,
+  SettleBlocked,
+  StaleSwap,
+  SwapNotFound,
+  UnknownRoute,
+} from '@arkade-os/solver-next/domain/shared/error.js'
 import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
 import { Duration } from '@arkade-os/solver-next/domain/shared/time.js'
 import { Observation } from '@arkade-os/solver-next/domain/swap/leg.js'
@@ -276,6 +282,18 @@ describe('a settle that fails', () => {
     const { service, swaps } = world(paid(), { from: DEPOSIT, settle: down })
     await expect(service.advance(ID, t(1_200))).rejects.toThrow('server down')
     expect((await swaps.load(ID)).state).toBe('settling')
+  })
+
+  it('halts in the words of the leg when the deposit can never be collected, whatever the deadline', async () => {
+    const blocked = async () => Promise.reject(new SettleBlocked('no claim txid recorded; needs review'))
+    const { service, calls } = world(paid(), { from: DEPOSIT, settle: blocked })
+    const pass = await service.advance(ID, t(1_200))
+    await service.advance(ID, t(1_300))
+    expect([pass.swap.state, pass.swap.outcomeReason, calls.length]).toEqual([
+      'stuck',
+      'no claim txid recorded; needs review',
+      1,
+    ])
   })
 
   it('halts once the client can: nothing is left to try with the server', async () => {

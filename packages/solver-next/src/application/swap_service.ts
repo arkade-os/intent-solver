@@ -1,6 +1,6 @@
 import type { SwapId } from '../domain/shared/ids.js'
 import type { Timestamp } from '../domain/shared/time.js'
-import { FillBlocked, RuleViolated } from '../domain/shared/error.js'
+import { FillBlocked, RuleViolated, SettleBlocked } from '../domain/shared/error.js'
 import { FactKind, LegState, Observation, ObservedState, Side, type Reference } from '../domain/swap/leg.js'
 import { FillRefusal, HaltReason, StepKind } from '../domain/swap/next_step.js'
 import type { Swap } from '../domain/swap/swap.js'
@@ -143,6 +143,9 @@ export class SwapService {
     try {
       transfer = await route.legs.from.settle(started)
     } catch (error) {
+      if (error instanceof SettleBlocked) {
+        return this.swaps.save(started.halt(error.message))
+      }
       if (observed.from.state !== ObservedState.Refundable) {
         throw error
       }
