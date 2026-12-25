@@ -191,6 +191,17 @@ describe('the lockup of a refused send', () => {
     })
   })
 
+  it('leaves a halted row as it is when it is saved as loaded, whatever older words it holds', async () => {
+    await refused()
+    await driver.exec(
+      `UPDATE send_swap SET state = 'stuck', failure_reason = 'lightning payment failed terminally', refund_outcome = 'pushed'`,
+    )
+    const before = await row()
+    now += 60
+    await swaps.save(await loaded())
+    expect(await row()).toEqual(before)
+  })
+
   it('is still owed after a reload, though the row names the attempt that failed', async () => {
     await refused()
     const again = await loaded()

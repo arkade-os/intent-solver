@@ -188,9 +188,16 @@ const payAttemptedAt = (swap: Swap, held: Written, at: number): number | null =>
  * a swap restored from a row forgets what its state does not vouch for, and saving must not erase that.
  */
 const written = (swap: Swap, held: Written, at: number, node: PayingNodeNow | null): Written => {
+  const state = stateOf(swap, held)
+  const refundOutcome = refundOutcomeOf(swap, held)
+  // A reason read from the row is worded again only when the swap moved since: saving must not rewrite history.
+  const isReasonFromRow = swap.outcomeReason === held.failure_reason
+  const hasMoved = state !== held.state || refundOutcome !== held.refund_outcome
+  const isReasonKept = swap.outcome === null || (isReasonFromRow && !hasMoved)
+
   const next: Written = {
     ...held,
-    state: stateOf(swap, held),
+    state,
     ...adoptionOf(swap, held),
     pay_attempted_at: payAttemptedAt(swap, held, at),
     idempotency_key: startsPaying(swap, held) ? idempotencyKeyOf(swap) : held.idempotency_key,
@@ -200,8 +207,8 @@ const written = (swap: Swap, held: Written, at: number, node: PayingNodeNow | nu
     preimage: swap.preimage ?? held.preimage,
     claim_ark_txid: swap.from.fact(FactKind.Claim) ?? held.claim_ark_txid,
     refund_ark_txid: swap.from.fact(FactKind.Refund) ?? held.refund_ark_txid,
-    refund_outcome: refundOutcomeOf(swap, held),
-    failure_reason: swap.outcome === null ? held.failure_reason : failureReasonOf(swap.outcomeReason ?? ''),
+    refund_outcome: refundOutcome,
+    failure_reason: isReasonKept ? held.failure_reason : failureReasonOf(swap.outcomeReason ?? ''),
   }
   const isUnchanged = WRITTEN.every((column) => next[column] === held[column])
   return isUnchanged ? held : { ...next, updated_at: at }
