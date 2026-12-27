@@ -378,10 +378,21 @@ const credentialPathIndex = (url: URL): number =>
 
 export const feedPathHint = (feedUrl: string): string => {
   const url = URL.parse(feedUrl)
-  const index = url ? credentialPathIndex(url) : -1
-  return index < 0
-    ? ''
-    : `. URL path segment ${index + 1} resembles a credential. Use a public URL without that segment. Declaring the feed public only permits custom query names.`
+  if (!url) return ''
+  const index = credentialPathIndex(url)
+  if (index < 0) return ''
+  // Let URL resolve dot segments again, with each configured segment numbered in place.
+  const raw = /^https?:\/+[^/?#]+(\/[^?#]*)/i.exec(feedUrl.trim().replaceAll('\\', '/'))?.[1]
+  if (!raw) return ''
+  let count = 0
+  url.pathname = raw.replace(/[^/]+/g, (part) => {
+    count++
+    const decoded = safeDecode(part)
+    return decoded === '.' || decoded === '..' ? decoded : String(count)
+  })
+  const position = url.pathname.split('/').filter(Boolean)[index]
+  if (!position) return ''
+  return `. URL path segment ${position} resembles a credential. Use a public URL without that segment. Declaring the feed public only permits custom query names.`
 }
 
 /** A public declaration permits custom query names for this URL. */

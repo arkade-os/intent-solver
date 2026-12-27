@@ -492,18 +492,23 @@ describe('asset markets on the card', () => {
     expect(() => buildSolverCard(inputs({ assetMarkets: [market({ quoteDecimals: 18 })] }))).toThrow(/price_decimals/)
   })
 
-  it.each([false, true])(
-    'refuses a credential-shaped feed path segment without leaking it (feedPublic=%s)',
-    (feedPublic) => {
+  it.each([
+    [false, 'v1', 2],
+    [true, 'v1', 2],
+    [true, 'old/../v1', 4],
+    [false, 'old/%2E%2E//v1/.', 5],
+  ] as const)(
+    'reports the configured feed segment without exposing it (feedPublic=%s, prefix=%s)',
+    (feedPublic, prefix, position) => {
       const segment = 'AbCdEf1234567890XyZ'
-      const feedUrl = `https://feed.example/v1/${segment}/price`
+      const feedUrl = `https://feed.example/${prefix}/${segment}/price`
       let message = ''
       try {
         buildSolverCard(inputs({ assetMarkets: [market({ feedUrl, feedPublic })] }))
       } catch (error) {
         message = String(error)
       }
-      expect(message).toContain('path segment 2 resembles a credential')
+      expect(message).toContain(`path segment ${position} resembles a credential`)
       expect(message).not.toContain(segment)
       expect(message).not.toContain(feedUrl)
     },
