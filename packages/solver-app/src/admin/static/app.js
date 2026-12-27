@@ -312,19 +312,37 @@ const marketSpendable = (market) => {
 const walletAssetsPanel = (balance, markets) => {
   const rows = assetHoldings(balance, markets)
   if (rows.length === 0) return null
+  const source = state.data?.funds?.sources.find((s) => s.id === 'arkade' && s.can.withdraw && s.assetCarrierSats)
   return h(
     'section.panel.wallet-assets',
     h('h2', 'Assets'),
     h(
       'table',
-      h('thead', h('tr', h('th', 'asset'), h('th', 'spendable'), h('th', 'markets'))),
+      h(
+        'thead',
+        h('tr', h('th', 'asset'), h('th', 'spendable'), h('th', 'markets'), source ? h('th.right', 'transfer') : null),
+      ),
       h(
         'tbody',
         rows.map(({ assetId, asset, available, markets: traded }) =>
           h(
             'tr',
             h('td', asset ? assetLabel(asset) : legNode(assetId)),
-            h('td', assetAmount(available, asset?.amount ?? null, asset?.decimals)),
+            h(
+              'td',
+              source && asset && decimalsOf(asset.decimals) !== null
+                ? h(
+                    'div',
+                    h('b', toHuman(available, asset.decimals)),
+                    ' ',
+                    asset.ticker,
+                    available !== asset.amount
+                      ? h('div.muted', `of ${toHuman(asset.amount, asset.decimals)} held`)
+                      : null,
+                    asset.decimals > 0 ? h('div.faint', `${available} base units`) : null,
+                  )
+                : assetAmount(available, asset?.amount ?? null, asset?.decimals),
+            ),
             h(
               'td',
               traded.length === 0
@@ -333,6 +351,23 @@ const walletAssetsPanel = (balance, markets) => {
                     h('span', index > 0 ? ', ' : null, legName(market.base), '/', legName(market.quote)),
                   ),
             ),
+            source
+              ? h(
+                  'td.right',
+                  asset && BigInt(available) > 0n
+                    ? h(
+                        'button.act',
+                        {
+                          disabled: Boolean(state.running),
+                          'data-withdraw-asset': assetId,
+                          'aria-label': `Withdraw ${asset.ticker ?? 'asset'} ${asset.shortId}`,
+                          onclick: () => openWithdrawal(source, asset),
+                        },
+                        'Withdraw',
+                      )
+                    : h('span.faint', 'Unavailable'),
+                )
+              : null,
           ),
         ),
       ),
@@ -1294,6 +1329,108 @@ const loadFunds = async () => {
 /** The withdrawal being typed, per source. Under `state.data`, which `load()` never overwrites for this key. */
 const withdrawDraft = (id) => ((state.data.withdrawDrafts ??= {})[id] ??= { address: '', amount: '' })
 
+const withdrawalAssets = (source) => {
+  const wallet = state.data.wallet?.arkade
+  if (!source.assetCarrierSats || wallet?.balanceError) return []
+  return assetHoldings(wallet?.balance, []).filter(({ asset, available }) => asset && BigInt(available) > 0n)
+}
+
+const openWithdrawal = (source, asset = null) => {
+  const draft = withdrawDraft(source.id)
+  // Freeze the scale even if a background metadata lookup finishes during entry.
+  Object.assign(draft, { asset, address: '', amount: '' })
+  state.withdrawing = source.id
+  if (state.data.fundRead?.source === source.id || state.data.fundRead?.name === 'fund-withdraw')
+    delete state.data.fundRead
+  render()
+  document.querySelector(`[data-source=${JSON.stringify(source.id)}] .withdraw input`)?.focus()
+}
+
+const withdrawalUnit = (asset) => (decimalsOf(asset.decimals) === null ? 'base units' : asset.ticker || asset.shortId)
+
+const withdrawalFields = (source, draft) => {
+  const { asset } = draft
+  const choices = withdrawalAssets(source)
+  const selected = choices.find((row) => row.assetId === asset?.assetId)
+  const maximum = selected ? toHuman(selected.available, asset.decimals) : null
+  const unit = asset ? withdrawalUnit(asset) : source.unit
+  return h(
+    'div.withdraw-fields',
+    choices.length || asset
+      ? h(
+          'label.wallet-field',
+          'Withdraw',
+          h(
+            'select',
+            {
+              onchange: (e) => {
+                const id = e.target.value
+                const next = choices.find((row) => row.assetId === id)
+                if (!id || next) openWithdrawal(source, next?.asset)
+              },
+            },
+            h('option', { value: '', selected: !asset }, 'BTC (sats)'),
+            asset && !selected
+              ? h('option', { value: asset.assetId, selected: true }, `${asset.shortId} · unavailable`)
+              : null,
+            choices.map((row) =>
+              h(
+                'option',
+                { value: row.assetId, selected: asset?.assetId === row.assetId },
+                [row.asset.ticker, row.asset.shortId].filter(Boolean).join(' · '),
+              ),
+            ),
+          ),
+        )
+      : null,
+    asset
+      ? h(
+          'div.asset-withdraw-details',
+          h('span.mono', asset.assetId),
+          maximum === null
+            ? h('span.banner', 'No spendable balance for this asset. Refresh the wallet or choose another asset.')
+            : h(
+                'div.asset-available',
+                h('span', 'Spendable ', h('b', maximum, ' ', unit)),
+                h(
+                  'button.link',
+                  {
+                    onclick: () => {
+                      draft.amount = maximum
+                      render()
+                    },
+                  },
+                  'Use max',
+                ),
+              ),
+          h('span', `The recipient also gets ${source.assetCarrierSats} sats with this asset.`),
+        )
+      : null,
+    h(
+      'div.wallet-form-grid',
+      h(
+        'label.wallet-field',
+        asset ? 'To Arkade address' : 'To address',
+        h('input.mono', {
+          value: draft.address,
+          oninput: (e) => (draft.address = e.target.value),
+          autocomplete: 'off',
+          spellcheck: 'false',
+        }),
+      ),
+      h(
+        'label.wallet-field',
+        `Amount (${unit})`,
+        h('input.mono', {
+          value: draft.amount,
+          inputmode: asset?.decimals ? 'decimal' : 'numeric',
+          oninput: (e) => (draft.amount = e.target.value),
+        }),
+      ),
+    ),
+  )
+}
+
 /**
  * Hand the typed destination and amount to the ordinary armed dialog.
  *
@@ -1305,16 +1442,38 @@ const fundWithdraw = (source) => {
   const draft = withdrawDraft(source.id)
   const address = draft.address.trim()
   const amount = draft.amount.trim()
-  if (!address || !amount) {
+  const refuse = (error) => {
     state.data.fundRead = {
       source: source.id,
       name: 'fund-withdraw',
       result: null,
-      error: 'Type an address and an amount first.',
+      error,
     }
     return render()
   }
+  if (!address || !amount) return refuse('Type an address and an amount first.')
   if (state.data.fundRead?.name === 'fund-withdraw') delete state.data.fundRead
+  if (draft.asset) {
+    const { assetId, decimals } = draft.asset
+    const available = withdrawalAssets(source).find((row) => row.assetId === assetId)?.available
+    if (!available) return refuse('No spendable balance for this asset.')
+    if (!/^(?:t?ark)1[0-9a-z]+$/i.test(address)) return refuse('Enter an Arkade address for an asset withdrawal.')
+    const scale = decimalsOf(decimals) ?? 0
+    const assetAmount = toAtomic(amount, scale)
+    if (!assetAmount || assetAmount === '0')
+      return refuse(
+        scale
+          ? `Enter a positive amount with at most ${scale} decimal places.`
+          : 'Enter a positive whole number of base units.',
+      )
+    if (BigInt(assetAmount) > BigInt(available)) return refuse('Amount exceeds the spendable asset balance.')
+    return armDialog(
+      'fund-withdraw',
+      { source: source.id, address, assetId, assetAmount, carrierSats: source.assetCarrierSats },
+      `Send ${toHuman(assetAmount, scale)} ${withdrawalUnit(draft.asset)} from ${source.label}.`,
+      'Irreversible.',
+    )
+  }
   return armDialog(
     'fund-withdraw',
     { source: source.id, address, amount },
@@ -1424,12 +1583,13 @@ const fundResult = (read) => {
 const fundSourcePanel = (source, slot) => {
   const read = state.data.fundRead?.source === source.id ? state.data.fundRead : null
   const draft = withdrawDraft(source.id)
-  const typed = (key) => (e) => (draft[key] = e.target.value)
   const withdrawing = source.can.withdraw && state.withdrawing === source.id
   const toggle = () => {
-    state.withdrawing = withdrawing ? null : source.id
+    if (!withdrawing) return openWithdrawal(source)
+    state.withdrawing = null
+    delete state.data.withdrawDrafts[source.id]
+    if (read?.name === 'fund-withdraw') delete state.data.fundRead
     render()
-    if (!withdrawing) document.querySelector(`[data-source=${JSON.stringify(source.id)}] .withdraw input`)?.focus()
   }
   // Each optional part keeps a slot, so one appearing never shifts the buttons under the operator's focus.
   return h(
@@ -1441,27 +1601,20 @@ const fundSourcePanel = (source, slot) => {
       slot?.error ? h('p.banner', slot.error) : slot?.balance ? h('dl.kv', fundFigureRows(slot.balance)) : null,
     ),
     h('div.fund-result', read ? fundResult(read) : null),
-    h(
-      'div.withdraw',
-      withdrawing
-        ? h(
-            'div.wallet-form-grid',
-            h('label.wallet-field', 'To address', h('input.mono', { value: draft.address, oninput: typed('address') })),
-            h(
-              'label.wallet-field',
-              `Amount (${source.unit})`,
-              h('input.mono', { value: draft.amount, inputmode: 'numeric', oninput: typed('amount') }),
-            ),
-          )
-        : null,
-    ),
+    h('div.withdraw', withdrawing ? withdrawalFields(source, draft) : null),
     h(
       'div.toolbar',
       withdrawing
         ? [
             actButton(
               'button.act.armed.primary',
-              { 'data-action': 'fund-withdraw', onclick: () => fundWithdraw(source) },
+              {
+                'data-action': 'fund-withdraw',
+                onclick: () => fundWithdraw(source),
+                disabled: Boolean(
+                  draft.asset && !withdrawalAssets(source).some((row) => row.assetId === draft.asset.assetId),
+                ),
+              },
               'Review…',
             ),
             h('button.act', { onclick: toggle }, 'Cancel'),
@@ -1517,7 +1670,14 @@ const fundsPanel = () => {
     h(
       'div.wallet-section-heading',
       h('h2', 'Sources'),
-      actButton('button.link', { 'data-action': 'fund-balance', onclick: () => loadFunds() }, 'refresh'),
+      actButton(
+        'button.link',
+        {
+          'data-action': 'fund-balance',
+          onclick: () => Promise.all([loadFunds(), load('wallet')]),
+        },
+        'refresh',
+      ),
     ),
     // The reason no button here is called "fund lightning": neither port has a
     // channel primitive, so a deposit becomes channel liquidity only at the node.
@@ -1775,6 +1935,26 @@ const assetEntry = (assetId) => {
     assetLabels.set(assetId, entry)
   }
   return entry
+}
+
+const labelWalletAssets = (wallet) => {
+  const assets = wallet?.arkade?.balance?.assets ?? []
+  assets.forEach((asset, index) => {
+    if (asset.decimals !== undefined || asset.ticker || !ASSET_ID.test(asset.assetId)) return
+    const entry = assetEntry(asset.assetId)
+    entry.ready.then(() => {
+      const label = entry.label
+      if (
+        state.data.wallet !== wallet ||
+        label?.assetId !== asset.assetId ||
+        (!label.ticker && label.decimals === undefined)
+      )
+        return
+      // Replace the row so any open withdrawal keeps the scale it started with.
+      assets[index] = { ...asset, ...label }
+      if (state.view === 'wallet' && !state.dialog) render()
+    })
+  })
 }
 
 /**
@@ -4361,6 +4541,7 @@ const runAction = async (name, body) => {
     if (name === 'fund-withdraw') {
       delete state.data.withdrawDrafts?.[body.source]
       state.withdrawing = null
+      delete state.data.funds
     }
     // WHERE the action was pressed decides where its answer goes. An action run
     // from the detail modal is a question about the row the operator is already
@@ -4381,7 +4562,11 @@ const runAction = async (name, body) => {
         : name === 'pool-mint' && Array.isArray(answer?.minted)
           ? `Pool reshape created ${answer.minted.length} new ${answer.minted.length === 1 ? 'coin' : 'coins'}. Transaction: ${answer.txid}`
           : answer
-    state.result = { name, result: displayed, forSwap: state.running.forSwap }
+    state.result = {
+      name,
+      result: name === 'fund-withdraw' && answer?.assetId ? `Asset sent. Transaction ${answer.reference}` : displayed,
+      forSwap: state.running.forSwap,
+    }
     await load(state.view)
     // A refunded or parked row leaves the live set, so no stream event will ever name it.
     if (state.detail) await openDetail(state.detail.swap, true)
@@ -4510,6 +4695,19 @@ const confirmDialog = () => {
       // without reading.
       d.override
         ? h('p.warning', h('b', d.overrideTitle ?? 'This is not the action the last check supports.'), ' ', d.override)
+        : null,
+      d.body?.assetId
+        ? h(
+            'dl.kv.withdraw-review',
+            h('dt', 'Asset ID'),
+            h('dd', d.body.assetId),
+            h('dt', 'Base units'),
+            h('dd', fundAmount(d.body.assetAmount)),
+            h('dt', 'BTC included'),
+            h('dd', `${d.body.carrierSats} sats`),
+            h('dt', 'To'),
+            h('dd', d.body.address),
+          )
         : null,
       needsReason
         ? h('input.reason', {
@@ -5397,7 +5595,7 @@ const reconFigures = (data) => {
       summary.netSats !== null && summary.netSats < 0 ? 'c-loss' : null,
     ),
     figure(
-      'withdrawn',
+      'withdrawn, sats',
       withdrawalError ? 'unknown' : data.withdrawals.sentCount === 0 ? 'none' : sats(data.withdrawals.debitSats),
       withdrawalError
         ? `withdrawal journal unavailable: ${withdrawalError}`
@@ -5614,7 +5812,7 @@ const withdrawalTable = (data) => {
         h('th', 'destination'),
         h('th.right', 'amount'),
         h('th.right', 'fee'),
-        h('th.right', 'total debit'),
+        h('th.right', 'BTC debit (sats)'),
         h('th', 'state'),
       ),
     ),
@@ -5629,7 +5827,15 @@ const withdrawalTable = (data) => {
             h('td', reconTime(row.createdAt)),
             h('td.muted', row.source),
             h('td', { title: row.address }, h('span.clip', row.address)),
-            h('td.right', sats(row.amountSats)),
+            h(
+              'td.right',
+              row.asset
+                ? [
+                    h('div', fundAmount(row.asset.amount), ' base units ', legNode(row.asset.assetId)),
+                    h('span.muted', `+ ${sats(row.amountSats)} sat`),
+                  ]
+                : sats(row.amountSats),
+            ),
             h('td.right', row.feeSats === null ? h('span.faint', 'not reported') : sats(row.feeSats)),
             h('td.right', row.debitSats === null ? h('span.faint', 'unknown') : sats(row.debitSats)),
             h('td', row.state),
@@ -5928,6 +6134,7 @@ const load = async (view) => {
       const data = await readView(ENDPOINTS[view]())
       if (overviewGeneration !== overviewLoadGeneration) return
       state.data[view] = data
+      if (view === 'wallet') labelWalletAssets(data)
     } else if (view === 'pricing') {
       const [markets, settings, revert] = await Promise.all([
         api('/api/markets'),

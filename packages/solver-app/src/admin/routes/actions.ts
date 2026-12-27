@@ -37,6 +37,7 @@ import { requestRestart } from '../../ops/restart.js'
 import type { Services } from '../../ops/services.js'
 import type { AdminDeps } from '../server.js'
 import { clampLimit } from '@arkade-os/solver-core/core/page.js'
+import { ASSET_ID_HEX } from '@arkade-os/solver-core/core/marketKey.js'
 import { json, log, messageOf } from '@arkade-os/solver-core/util/poll.js'
 import { CORRIDORS, isCorridor, type Corridor } from '@arkade-os/solver-core/core/corridorPolicy.js'
 
@@ -67,6 +68,9 @@ interface ActionBody {
    * source and silently truncate the first token one.
    */
   amount?: unknown
+  assetId?: unknown
+  assetAmount?: unknown
+  carrierSats?: unknown
 }
 
 class UncertainWithdrawalError extends Error {
@@ -192,6 +196,21 @@ const requireAmount = (body: ActionBody): string => {
     throw new Error(`amount is required and must be a decimal string in the source's own units`)
   }
   return body.amount.trim()
+}
+
+// Older solvers interpret any `amount` as sats, even when extra fields name an asset.
+const withdrawalAsset = (body: ActionBody, carrierSats?: number) => {
+  if (body.assetId === undefined && body.assetAmount === undefined && body.carrierSats === undefined) return
+  if (body.source !== ARKADE_FUND_SOURCE_ID || !carrierSats)
+    throw new Error('only the Arkade float supports asset withdrawals')
+  if (body.amount !== undefined) throw new Error('use assetAmount alone for an asset withdrawal, omit amount')
+  if (typeof body.assetId !== 'string' || !ASSET_ID_HEX.test(body.assetId))
+    throw new Error('assetId must be a 68-character lowercase Arkade asset ID')
+  if (typeof body.assetAmount !== 'string' || !/^[1-9]\d*$/.test(body.assetAmount))
+    throw new Error('assetAmount must be a positive whole number of base units as a decimal string')
+  if (body.carrierSats !== undefined && body.carrierSats !== carrierSats)
+    throw new Error('the BTC sent with this asset changed. Refresh the wallet and review again.')
+  return { assetId: body.assetId, amount: body.assetAmount }
 }
 
 /**
@@ -769,7 +788,8 @@ export const ACTIONS: Record<string, ActionDefinition> = {
       'action here whose destination is not fixed by a swap. On the lightning rail it moves the ONCHAIN wallet and ' +
       'NOT channel liquidity — that is the wallet the onchain corridors fund from, so withdrawing leaves less to ' +
       'fund them with. On the arkade float an Arkade address is paid offchain at once, while a bitcoin address ' +
-      'is paid by collaborative exit at the server’s next batch — so the request can take a minute. Either way ' +
+      'is paid by collaborative exit at the server’s next batch — so the request can take a minute. Assets go ' +
+      'only to an Arkade address and include BTC for the receiving output. Either way ' +
       'the float withdrawal reserves only the inputs needed for the amount and fees until it settles, ' +
       'and it leaves less float to fund swaps afterwards. NOT SAFE TO REPEAT: each attempt is a separate payment, so a ' +
       'withdrawal that times out must be checked against the chain before you try again.',
@@ -779,7 +799,8 @@ export const ACTIONS: Record<string, ActionDefinition> = {
         throw capabilityRefusal(source, 'withdraw', 'it has no way to pay an arbitrary destination')
       }
       const address = requireAddress(body)
-      const amount = requireAmount(body)
+      const asset = withdrawalAsset(body, source.assetWithdrawal?.carrierSats)
+      const amount = asset?.amount ?? requireAmount(body)
       if (source.id !== ARKADE_FUND_SOURCE_ID) return source.withdraw({ address, amount })
 
       const id = randomUUID()
@@ -788,18 +809,18 @@ export const ACTIONS: Record<string, ActionDefinition> = {
         scope: balanceCheckpointScope(services),
         source: source.id,
         address,
-        amountSats: parseWholeSats(amount),
+        amountSats: asset ? source.assetWithdrawal!.carrierSats : parseWholeSats(amount),
+        ...(asset && { asset }),
       })
       let sending = false
       try {
-        const result = await source.withdraw({
-          address,
-          amount,
-          onSending: async (feeSats) => {
-            await services.adminStore.transitionOperatorWithdrawal(id, 'preparing', 'sending', { feeSats })
-            sending = true
-          },
-        })
+        const onSending = async (feeSats: number) => {
+          await services.adminStore.transitionOperatorWithdrawal(id, 'preparing', 'sending', { feeSats })
+          sending = true
+        }
+        const result = asset
+          ? await source.assetWithdrawal!.withdraw({ address, ...asset, onSending })
+          : await source.withdraw({ address, amount, onSending })
         try {
           await services.adminStore.transitionOperatorWithdrawal(
             id,

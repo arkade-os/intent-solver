@@ -281,6 +281,7 @@ const withdrawalRow = (withdrawal: OperatorWithdrawal) => ({
   source: withdrawal.source,
   address: withdrawal.address,
   amountSats: withdrawal.amountSats,
+  asset: withdrawal.asset,
   feeSats: withdrawal.feeSats,
   reference: withdrawal.reference,
   state: withdrawal.state,

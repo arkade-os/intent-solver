@@ -25,10 +25,11 @@
  *    `settle()` merges the whole float into ONE coin, flattening the very piece
  *    count `pool-mint` exists to build. The deposit's `note` names the action to
  *    use instead.
- *  - `withdraw` — BOTH ways out of the float, routed by the destination's form:
+ *  - `withdraw` — BTC routed by the destination's form:
  *    an Arkade address is paid offchain, a bitcoin address by collaborative
  *    exit. The SDK's `PaymentRouter` prices, settles and refuses; this file only
  *    hands it a bounded set of unpinned inputs that covers the quote.
+ *  - `assetWithdrawal` — an Arkade-only asset payment with its own sats carrier.
  *
  * The absent half of that pair is the point of a capability seam rather than an
  * interface every source must satisfy: absent is a fact the console can render,
@@ -37,11 +38,15 @@
  */
 
 import {
+  ArkAddress,
   PaymentRouter,
+  arkAssetRail,
   arkRail,
+  assertRecipientArkadeAddress,
   isBtcAddress,
   networks,
   onchainRail,
+  signerSetFromInfo,
   type NormalizedExtendedVirtualCoin,
   type RouteQuote,
 } from '@arkade-os/sdk'
@@ -267,6 +272,128 @@ const arkadeWithdraw = async (
   }
 }
 
+const assetWithdrawal = (services: Services): NonNullable<FundSource['assetWithdrawal']> => {
+  const { wallet, reservations, dustSats, vtxoMinSats } = services.arkade
+  const carrierSats = Number(dustSats > vtxoMinSats ? dustSats : vtxoMinSats)
+  return {
+    carrierSats,
+    async withdraw({ address, assetId, amount, onSending }) {
+      const target = BigInt(amount)
+      const destination = ArkAddress.decode(address)
+      if (destination.version !== 0) throw new Error('unsupported Arkade address version')
+      const info = await wallet.arkProvider.getInfo()
+      assertRecipientArkadeAddress(address, destination, {
+        hrp: networks[services.config.network].hrp,
+        signerSet: signerSetFromInfo(info),
+      })
+      const minimum = Number(info.vtxoMinAmount ?? 0n)
+      if (
+        !Number.isSafeInteger(carrierSats) ||
+        carrierSats <= 0 ||
+        carrierSats !== Math.max(Number(info.dust), minimum)
+      )
+        throw new Error('Arkade output minimum changed. Refresh the solver before withdrawing assets.')
+
+      const coins = await wallet.getSpendableVtxos({ withRecoverable: false, requireSynced: true, maxSyncAgeMs: 0 })
+      const pinned = reservations.reserved()
+      const free = coins.filter((coin) => !pinned.has(outpointKey(coin.txid, coin.vout)))
+      const selected = selectAssetInputs(free, assetId, target, carrierSats, minimum, info.vtxoMaxAmount ?? -1n)
+      const release = reservations.reserve(selected)
+      try {
+        const router = new PaymentRouter({ wallet, prefs: {} }).use(arkAssetRail())
+        const quote = await router.route({
+          raw: address,
+          amount: carrierSats,
+          assets: [{ assetId, amount: target }],
+          selectedVtxos: selected,
+        })
+        if (
+          quote.railId !== 'ark-asset' ||
+          quote.amount !== carrierSats ||
+          quote.total !== carrierSats ||
+          quote.fee !== 0 ||
+          quote.assets?.delivered.assetId !== assetId ||
+          quote.assets.delivered.amount !== target ||
+          quote.assets.spent.assetId !== assetId ||
+          quote.assets.spent.amount !== target
+        )
+          throw new Error('the withdrawal quote does not match the requested asset payment')
+        await onSending(quote.fee)
+        const { txid } = await (await quote.send()).settled()
+        if (!txid) throw new Error('asset withdrawal returned no transaction ID')
+        return {
+          reference: txid,
+          address,
+          assetId,
+          amount,
+          detail: { route: quote.railId, carrierSats: String(carrierSats), feeSats: String(quote.fee) },
+        }
+      } finally {
+        release()
+      }
+    },
+  }
+}
+
+const selectAssetInputs = (
+  free: NormalizedExtendedVirtualCoin[],
+  assetId: string,
+  target: bigint,
+  carrier: number,
+  minimum: number,
+  maximum: bigint,
+) => {
+  const candidates = free.flatMap((coin) => {
+    const asset = coin.assets?.find((a) => a.assetId === assetId)
+    return asset ? [{ coin, amount: asset.amount }] : []
+  })
+  candidates.sort((a, b) => {
+    if (a.amount === b.amount) return b.coin.value - a.coin.value
+    if (a.amount === target || b.amount === target) return a.amount === target ? -1 : 1
+    return a.amount > b.amount ? -1 : 1
+  })
+  const selected: NormalizedExtendedVirtualCoin[] = []
+  let units = 0n
+  let sats = 0
+  const add = (coin: NormalizedExtendedVirtualCoin) => {
+    if (selected.length >= MAX_WITHDRAWAL_INPUTS)
+      throw new Error(`this withdrawal needs more than ${MAX_WITHDRAWAL_INPUTS} inputs. Consolidate the float first.`)
+    selected.push(coin)
+    sats += coin.value
+    if (!Number.isSafeInteger(sats)) throw new Error('invalid withdrawal input value')
+  }
+  for (const { coin, amount } of candidates) {
+    add(coin)
+    units += amount
+    if (units >= target) break
+  }
+  if (units < target)
+    throw new Error(`insufficient spendable asset balance. Available ${units} base units, need ${target}.`)
+  // The SDK returns all surplus and every co-held asset on a single change output.
+  let assetChange = units > target || selected.some((coin) => coin.assets!.length > 1)
+  const covered = (total: number) =>
+    (!assetChange && total === carrier) || total >= carrier + (assetChange ? carrier : minimum)
+  if (!covered(sats)) {
+    const remaining = candidates.slice(selected.length)
+    const plain = free.filter((coin) => !coin.assets?.length).sort((a, b) => a.value - b.value)
+    const topUp = plain.find((coin) => covered(sats + coin.value))
+    if (topUp) add(topUp)
+    else {
+      for (const { coin } of remaining) {
+        assetChange = true
+        add(coin)
+        if (covered(sats)) break
+      }
+      while (!covered(sats) && plain.length) add(plain.pop()!)
+    }
+  }
+  if (!covered(sats))
+    throw new Error('not enough unreserved BTC for the asset payment and its change. Add BTC to the Arkade float.')
+  if (maximum > 0n && (BigInt(carrier) > maximum || BigInt(sats - carrier) > maximum))
+    throw new Error(`asset withdrawal exceeds the Arkade output limit of ${maximum} sats`)
+  return selected
+}
+
 /**
  * Always present — unlike the rail's, which is null without `LN_BACKEND`.
  *
@@ -279,6 +406,7 @@ export const arkadeFundSource = (services: Services): FundSource => ({
   unit: 'sats',
   readBalance: () => arkadeBalance(services),
   withdraw: (params) => arkadeWithdraw(services, params),
+  assetWithdrawal: assetWithdrawal(services),
   // Arkade FIRST: it is the one that needs no settlement, so an operator who
   // takes the top option gets spendable float rather than a second chore.
   //

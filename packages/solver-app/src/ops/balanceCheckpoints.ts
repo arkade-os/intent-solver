@@ -62,6 +62,7 @@ export interface BalanceCheckpoint {
       createdAt: number
       address: string
       amountSats: number
+      asset?: OperatorWithdrawal['asset']
       feeSats: number | null
       reference: string | null
       state: OperatorWithdrawal['state']
@@ -74,7 +75,13 @@ export interface BalanceCheckpoint {
       heldBtcWarnings?: FollowedDecrease[]
     }
     delayedBtcWarningIds?: number[]
-    explained?: { id: string; reference: string; address: string; debitSats: string }[]
+    explained?: {
+      id: string
+      reference: string
+      address: string
+      debitSats: string
+      asset?: OperatorWithdrawal['asset']
+    }[]
   }
 }
 
@@ -299,13 +306,16 @@ export const formatCheckpointDeferral = (checkpoint: BalanceCheckpoint, network:
     : null
 }
 
+const withdrawalUnits = (asset: OperatorWithdrawal['asset']) =>
+  asset ? `${asset.amount} base units of ${asset.assetId} plus ` : ''
+
 export const formatOperatorWithdrawalNotice = (checkpoint: BalanceCheckpoint, network: string): string | null => {
   const state = checkpoint.operatorWithdrawals
   if (!state) return null
   const lines =
     state.explained?.map(
-      ({ reference, address, debitSats }) =>
-        `${BigInt(debitSats).toLocaleString('en-US')} sats left Arkade for ${address}. Transaction: ${reference}.`,
+      ({ reference, address, debitSats, asset }) =>
+        `${withdrawalUnits(asset)}${BigInt(debitSats).toLocaleString('en-US')} sats left Arkade for ${address}. Transaction: ${reference}.`,
     ) ?? []
   if (lines.length && !state.deferred)
     return limitNotification(
@@ -320,8 +330,8 @@ export const formatOperatorWithdrawalNotice = (checkpoint: BalanceCheckpoint, ne
     (deferred.anchorCheckpointId === 0 && checkpoint.previousId === null)
   if (!firstNotice && deferred.lastReminderAt !== checkpoint.startedAt && lines.length === 0) return null
   const pending = state.pending.map(
-    ({ id, amountSats, feeSats, address, reference, state: status }) =>
-      `${id}: ${amountSats.toLocaleString('en-US')} sats to ${address}${feeSats === null ? ' (fee pending)' : ` + ${feeSats.toLocaleString('en-US')} sats quoted fee`}; ${status}${reference ? `; transaction ${reference}` : ''}`,
+    ({ id, amountSats, asset, feeSats, address, reference, state: status }) =>
+      `${id}: ${withdrawalUnits(asset)}${amountSats.toLocaleString('en-US')} sats to ${address}${feeSats === null ? ' (fee pending)' : ` + ${feeSats.toLocaleString('en-US')} sats quoted fee`}; ${status}${reference ? `; transaction ${reference}` : ''}`,
   )
   return limitNotification(
     `ℹ️ *WITHDRAWAL BALANCE CHECK PENDING* · ${network} · checkpoint #${checkpoint.id}\n` +
@@ -575,15 +585,25 @@ type WithdrawalHistory = {
   key: { arkTxid: string; commitmentTxid: string }
   type: string
   amount: number
+  assets?: readonly { assetId: string; amount: bigint }[]
   settled: boolean
 }
 
-const historyDebit = (reference: string, history: readonly WithdrawalHistory[]): bigint | null => {
+const historyDebit = (
+  reference: string,
+  history: readonly WithdrawalHistory[],
+  asset?: OperatorWithdrawal['asset'],
+): bigint | null => {
   const matched = history.filter(
     (row) => row.type === 'SENT' && (row.key.arkTxid === reference || row.key.commitmentTxid === reference),
   )
   if (!matched.length || matched.some((row) => !row.settled)) return null
   try {
+    if (asset) {
+      const sent = matched.flatMap((row) => row.assets ?? [])
+      if (sent.length !== 1 || sent[0]!.assetId !== asset.assetId || sent[0]!.amount !== -BigInt(asset.amount))
+        return null
+    }
     return matched.reduce((sum, row) => sum + BigInt(sats(row.amount)), 0n)
   } catch {
     return null
@@ -617,6 +637,7 @@ const accountOperatorWithdrawals = (
       ...held,
       address: row.address,
       amountSats: row.amountSats,
+      asset: row.asset,
       feeSats: row.feeSats,
       reference: row.reference,
       state: row.state,
@@ -637,6 +658,7 @@ const accountOperatorWithdrawals = (
       createdAt: row.createdAt,
       address: row.address,
       amountSats: row.amountSats,
+      asset: row.asset,
       feeSats: row.feeSats,
       reference: row.reference,
       state: row.state,
@@ -723,7 +745,9 @@ const accountOperatorWithdrawals = (
     !rebalance?.attributionDeferred &&
     rebalanceEvidenceComplete &&
     uniqueReferences &&
-    exactDebits.every((debit, i) => debit !== null && historyDebit(references[i]!, history) === debit) &&
+    exactDebits.every(
+      (debit, i) => debit !== null && historyDebit(references[i]!, history, live[i]!.asset) === debit,
+    ) &&
     sourceDropSats >= reservedActual + exactDebits.reduce<bigint>((sum, debit) => sum + (debit ?? 0n), 0n)
   let explainedDebit = 0n
   const explained: NonNullable<BalanceCheckpoint['operatorWithdrawals']>['explained'] = []
@@ -735,7 +759,13 @@ const accountOperatorWithdrawals = (
     if (!proved || held.feeSats === null || !held.reference) return true
     const debit = BigInt(sats(held.amountSats)) + BigInt(sats(held.feeSats))
     explainedDebit += debit
-    explained.push({ id: held.id, reference: held.reference, address: held.address, debitSats: String(debit) })
+    explained.push({
+      id: held.id,
+      reference: held.reference,
+      address: held.address,
+      debitSats: String(debit),
+      asset: held.asset,
+    })
     seen.add(held.id)
     return false
   })
@@ -976,6 +1006,15 @@ export const recordBalanceCheckpoint = async (services: CheckpointServices): Pro
     }
   }
   const previous = totalSats === null ? undefined : baseline
+  const debits = new Map([['BTC', explainedDebitSats]])
+  for (const { id, asset } of operatorWithdrawals?.explained ?? []) {
+    if (!asset) continue
+    // Asset checks continue during BTC deferral. Never credit a prior sample's send against a later loss.
+    const prior = previous?.operatorWithdrawals?.pending.find((row) => row.id === id)
+    if (prior && prior.state !== 'preparing') continue
+    const key = `arkade:${asset.assetId}`
+    debits.set(key, (debits.get(key) ?? 0n) + BigInt(asset.amount))
+  }
   const changes = previous
     ? checkpointChanges(
         { ...previous, totalSats: previousComparisonSats ?? previous.totalSats },
@@ -988,6 +1027,11 @@ export const recordBalanceCheckpoint = async (services: CheckpointServices): Pro
     : null
   const btcDeferred = rebalance?.attributionDeferred !== undefined || operatorWithdrawals?.deferred !== undefined
   const decreases = (changes ?? [])
+    .map((row) => {
+      if (row.asset === 'BTC' || !debits.has(row.asset)) return row
+      const before = positive(BigInt(row.before) - debits.get(row.asset)!)
+      return { ...row, before: String(before), delta: String(BigInt(row.after) - before) }
+    })
     .filter(({ asset, delta }) => BigInt(delta) < 0n && !(btcDeferred && asset === 'BTC'))
     .map(({ asset, before, after, delta }) => ({
       asset,
@@ -1012,9 +1056,7 @@ export const recordBalanceCheckpoint = async (services: CheckpointServices): Pro
         ).values(),
       ].map((row) => ({
         ...row,
-        ...(row.asset === 'BTC' && explainedDebitSats > 0n
-          ? { before: String(BigInt(row.before) - explainedDebitSats) }
-          : {}),
+        before: String(BigInt(row.before) - (debits.get(row.asset) ?? 0n)),
         at: row.at ?? startedAt,
       }))
     : []

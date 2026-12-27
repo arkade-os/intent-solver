@@ -169,6 +169,29 @@ describe('GET /api/reconciliation', () => {
     await adminStore.close()
   })
 
+  it('reports the asset and counts just its carrier in the BTC withdrawal total', async () => {
+    const asset = { assetId: 'aa'.repeat(34), amount: '9007199254740993' }
+    const { body, adminStore } = await build(undefined, {
+      withdrawals: (scope) => [
+        {
+          id: 'asset-send',
+          scope,
+          source: 'arkade',
+          address: 'tark1destination',
+          asset,
+          amountSats: 330,
+          feeSats: 0,
+          reference: 'ac'.repeat(32),
+          state: 'sent',
+          createdAt: NOW - 1000,
+          updatedAt: NOW - 900,
+        },
+      ],
+    })
+    expect(body.withdrawals).toMatchObject({ amountSats: 330, debitSats: 330, records: [{ asset, debitSats: 330 }] })
+    await adminStore.close()
+  })
+
   it('uses the sent amount as the debit floor when withdrawal fees are unreported', async () => {
     const { response, body, adminStore } = await build(undefined, {
       withdrawals: (scope) => [

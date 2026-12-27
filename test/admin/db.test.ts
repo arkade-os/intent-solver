@@ -225,6 +225,13 @@ describe('the action audit log', () => {
 describe('operator withdrawals', () => {
   const input = { id: 'withdraw-1', scope: 'scope-a', source: 'arkade', address: 'bc1-test', amountSats: 2_000_000 }
 
+  it('keeps asset base units separate from the BTC that goes with them', async () => {
+    const asset = { assetId: 'ab'.repeat(34), amount: '9007199254740993' }
+    await store.createOperatorWithdrawal({ ...input, amountSats: 330, asset })
+    await store.transitionOperatorWithdrawal(input.id, 'preparing', 'sending', { feeSats: 0 })
+    expect(await store.getOperatorWithdrawal(input.id)).toMatchObject({ amountSats: 330, asset, feeSats: 0 })
+  })
+
   it('persists the prepared, sending and sent states across an opener', async () => {
     const driver = betterSqliteDriver(':memory:')
     try {

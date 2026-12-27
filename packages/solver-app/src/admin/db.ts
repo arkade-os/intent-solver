@@ -86,6 +86,7 @@ export interface OperatorWithdrawal {
   source: string
   address: string
   amountSats: number
+  asset?: { assetId: string; amount: string }
   feeSats: number | null
   reference: string | null
   state: OperatorWithdrawalState
@@ -99,6 +100,7 @@ const operatorWithdrawalFrom = (row: Record<string, string | number | null>): Op
   source: String(row.source),
   address: String(row.address),
   amountSats: Number(row.amount_sats),
+  ...(row.asset_id != null && { asset: { assetId: String(row.asset_id), amount: String(row.asset_amount) } }),
   feeSats: row.fee_sats === null ? null : Number(row.fee_sats),
   reference: row.reference === null ? null : String(row.reference),
   state: String(row.state) as OperatorWithdrawalState,
@@ -583,6 +585,7 @@ export class AdminStore {
     source: string
     address: string
     amountSats: number
+    asset?: OperatorWithdrawal['asset']
   }): Promise<OperatorWithdrawal> {
     for (const field of ['id', 'scope', 'source', 'address'] as const) {
       if (!input[field]) throw new Error(`operator withdrawal ${field} is required`)
@@ -596,6 +599,8 @@ export class AdminStore {
       input.source,
       input.address,
       String(input.amountSats),
+      input.asset?.assetId ?? null,
+      input.asset?.amount ?? null,
       'preparing',
       at,
       at,

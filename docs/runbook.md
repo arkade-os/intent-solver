@@ -196,6 +196,10 @@ check notice with the journal ID, destination and transaction reference. A
 withdrawal is labeled accounted for only after settled outgoing wallet history
 matches its transaction and exact debit, followed by an Arkade balance read
 that shows the source debit. The notice does not prove destination receipt.
+For assets the history must also match the asset ID and exact outgoing base
+units. A matching withdrawal explains only that amount of that asset and the
+BTC sent with it. Asset checks continue during a delay, so an earlier asset
+decrease can still trigger a warning if the evidence arrives late.
 If a withdrawal and rebalance have indistinguishable source debits, BTC
 classification stays paused until the rebalance is terminal and each funding
 transaction has a distinct settled outgoing wallet-history match for its
@@ -612,7 +616,7 @@ alike — any amount is accepted and you choose at pay time.
 | source            | balance split                                           | deposit options                                     | settle                      | withdraw                                                                |
 | ----------------- | ------------------------------------------------------- | --------------------------------------------------- | --------------------------- | ----------------------------------------------------------------------- |
 | `rail` (BTC rail) | channel out/in, onchain confirmed/unconfirmed, fee rate | invoice (if the backend mints one), onchain address | if the backend has the step | yes                                                                     |
-| `arkade` (float)  | available, boarding, recoverable, total                 | Arkade address, boarding address                    | no — use `float-lifecycle`  | yes — Arkade address (offchain) or bitcoin address (collaborative exit) |
+| `arkade` (float)  | available, boarding, recoverable, total                 | Arkade address, boarding address                    | no — use `float-lifecycle`  | BTC or assets to an Arkade address, BTC only to a bitcoin address |
 
 The rail's invoice comes from `LightningBackend.createInvoice`, itself optional —
 a backend without it keeps its onchain option rather than losing both. The same
@@ -630,7 +634,7 @@ once it has passed; press the button again for a fresh one.
 `rail` is absent entirely on a deployment with no `rails.lightning.backend`, the same way the
 three BTC corridors are. `arkade` declines to settle on purpose: settling boarded
 sats is `float-lifecycle`'s job (it carries the CLTV guard, and a bare
-`settle()` would merge the whole float into one coin). It does withdraw, and the
+`settle()` would merge the whole float into one coin). For BTC withdrawals the
 destination's form picks the rail — an Arkade address is paid offchain at once,
 a bitcoin address by collaborative exit at the server's next batch. Either way
 the withdrawal selects only enough unpinned, asset-free coins to cover the
@@ -678,6 +682,50 @@ Every action is written to an audit log — successes and failures both — in
 `<SWAP_DB_PATH>-admin.sqlite`, alongside settings overrides. Separate from the
 swap databases on purpose: losing that file loses preferences and history,
 losing a swap database loses funds.
+
+#### Withdrawing an Arkade asset
+
+Open **Wallet → Assets**, choose **Withdraw** on the asset, and paste the
+treasury's Arkade address. You can also choose the asset under **Arkade float
+→ Withdraw**. Enter the amount in the displayed unit or choose **Use max**.
+When decimals are unavailable the form uses whole base units. Review the full
+asset ID, the amount in base units, the BTC included and the destination before
+selecting **Send**. Different assets can have the same ticker.
+
+For automation, read `arkade.balance.availableAssets` from `GET /api/wallet`.
+Use the full 68-character lowercase asset ID, even for an asset with no market.
+`POST /api/actions/fund-sources` returns the Arkade source's `assetCarrierSats`.
+Include that value as `carrierSats` to reject a change in the BTC sent with the
+asset. The following example sends 125.75 units of an eight-decimal asset
+when the carrier is 330 sats.
+
+```http
+POST /api/actions/fund-withdraw
+Content-Type: application/json
+
+{
+  "source": "arkade",
+  "assetId": "<full asset ID>",
+  "assetAmount": "12575000000",
+  "carrierSats": 330,
+  "address": "<treasury Arkade address>",
+  "confirm": "<same treasury Arkade address>"
+}
+```
+
+`assetAmount` must be a positive integer string in base units. Omit `amount`
+entirely. Older solvers interpret `amount` as sats and can ignore extra fields.
+For a BTC withdrawal keep using `amount` alone. Assets cannot be sent to a
+Bitcoin, Liquid or Lightning destination.
+
+The recipient receives the asset and enough sats to meet the operator's dust
+and minimum output requirements. The solver reserves spendable inputs and
+returns surplus units and any other assets to its own wallet. A partial
+withdrawal can need extra BTC to carry change. If the solver cannot fund
+both outputs within 50 inputs, it refuses the payment. On success
+`result.reference` is the transaction ID, `result.assetId` and `result.amount`
+identify the asset and base units, and `result.detail` separates `carrierSats`
+from `feeSats`. Reconciliation lists the asset separately from the BTC debit.
 
 ### Settings changes need a restart
 

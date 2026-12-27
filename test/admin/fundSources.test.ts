@@ -725,6 +725,141 @@ describe('withdrawing from the arkade float — both rails out, routed by the de
   const withdraw = (services: Fake, params: { address: string; amount: string }) =>
     arkadeFundSource(services).withdraw!(params)
 
+  const assetId = 'ab'.repeat(34)
+  const assetRequest = {
+    source: 'arkade',
+    address: TESTNET_ARKADE_ADDRESS,
+    confirm: TESTNET_ARKADE_ADDRESS,
+    assetId,
+    assetAmount: '9007199254740993',
+  }
+  const assetCoin = (id: number, amount: bigint, value = 330, other = false) =>
+    coin(id, value, { assets: [{ assetId, amount }, ...(other ? [{ assetId: 'cd'.repeat(34), amount: 1n }] : [])] })
+  const assetServices = (coins: unknown[], over: Record<string, unknown> = {}) => {
+    const wallet = withdrawingWallet(coins, {
+      arkProvider: {
+        getInfo: vi.fn().mockResolvedValue({ dust: 330n, vtxoMinAmount: 400n, signerPubkey: '02'.repeat(33) }),
+      },
+      ...over,
+    })
+    const services = servicesWith(wallet)
+    services.arkade.dustSats = 330n
+    services.arkade.vtxoMinSats = 400n
+    return { services, wallet, reservations: services.arkade.reservations }
+  }
+
+  it('sends exact asset units, pins the carrier and change inputs and journals only the carrier as BTC', async () => {
+    const pinned = assetCoin(1, 10n ** 17n)
+    const held = assetCoin(2, BigInt(assetRequest.assetAmount), 400, true)
+    const extra = coin(3, 500)
+    const { services, wallet, reservations } = assetServices([pinned, held, extra, coin(4, 1000)])
+    const release = reservations.reserve([pinned])
+    wallet.send.mockImplementationOnce(async ({ selectedVtxos }) => {
+      expect([...reservations.reserved()]).toEqual([pinned, ...selectedVtxos].map((c) => `${c.txid}:0`))
+      return 'ee'.repeat(32)
+    })
+    const response = await post('fund-withdraw', assetRequest, services)
+    expect(await resultOf(response)).toMatchObject({
+      amount: assetRequest.assetAmount,
+      assetId,
+      reference: 'ee'.repeat(32),
+      detail: { route: 'ark-asset', carrierSats: '400', feeSats: '0' },
+    })
+    expect(wallet.send).toHaveBeenCalledWith({
+      recipients: [{ address: assetRequest.address, amount: 400, assets: [{ assetId, amount: 9007199254740993n }] }],
+      selectedVtxos: [held, extra],
+    })
+    expect(services.adminStore.createOperatorWithdrawal).toHaveBeenCalledWith(
+      expect.objectContaining({ amountSats: 400, asset: { assetId, amount: assetRequest.assetAmount } }),
+    )
+    expect(services.adminStore.transitionOperatorWithdrawal).toHaveBeenLastCalledWith(
+      expect.any(String),
+      'sending',
+      'sent',
+      { reference: 'ee'.repeat(32) },
+    )
+    expect([...reservations.reserved()]).toEqual([`${pinned.txid}:0`])
+    release()
+  })
+
+  it('allows an exact asset sweep without demanding a second carrier', async () => {
+    const { services, wallet } = assetServices([assetCoin(1, 4n, 400), assetCoin(2, 1n, 400)])
+    expect((await post('fund-withdraw', { ...assetRequest, assetAmount: '4' }, services)).status).toBe(200)
+    expect(wallet.send.mock.calls[0]![0].selectedVtxos).toHaveLength(1)
+  })
+
+  it('can make change from another coin of the same asset when there are no plain sats', async () => {
+    const coins = [assetCoin(1, 80n, 400), assetCoin(2, 20n, 400)]
+    const { services, wallet } = assetServices(coins)
+    expect((await post('fund-withdraw', { ...assetRequest, assetAmount: '61' }, services)).status).toBe(200)
+    expect(wallet.send.mock.calls[0]![0].selectedVtxos).toEqual(coins)
+  })
+
+  it('refuses ambiguous amounts, bad identifiers, other sources, wrong destinations and stale carriers before sending', async () => {
+    const { services, wallet } = assetServices([assetCoin(1, 100n, 1200), coin(2, 5000)])
+    const wrongSigner = new ArkAddress(new Uint8Array(32).fill(4), new Uint8Array(32).fill(3), 'tark').encode()
+    const wrongNetwork = new ArkAddress(new Uint8Array(32).fill(2), new Uint8Array(32).fill(3), 'ark').encode()
+    for (const change of [
+      { amount: '1000' },
+      { assetId: null },
+      { assetId: 'DePix' },
+      { assetId: assetId.toUpperCase() },
+      { assetId: undefined },
+      { assetAmount: undefined },
+      { assetAmount: 5 },
+      { assetAmount: '1.2' },
+      { assetAmount: '1e1' },
+      { assetAmount: '0' },
+      { assetAmount: '-5' },
+      { source: 'rail', amount: '1000' },
+      { carrierSats: 330 },
+      { confirm: 'other' },
+      ...[REGTEST_ADDRESS, wrongSigner, wrongNetwork, 'bad'].map((address) => ({ address, confirm: address })),
+    ]) {
+      const response = await post('fund-withdraw', { ...assetRequest, assetAmount: '5', ...change }, services)
+      expect(response.ok, JSON.stringify(change)).toBe(false)
+    }
+    expect(wallet.send).not.toHaveBeenCalled()
+    expect(wallet.settle).not.toHaveBeenCalled()
+    expect(services.onchain!.fund).not.toHaveBeenCalled()
+    expect(services.adminStore.transitionOperatorWithdrawal).not.toHaveBeenCalledWith(
+      expect.anything(),
+      'preparing',
+      'sending',
+      expect.anything(),
+    )
+  })
+
+  it('refuses unavailable units, unsafe change and excessive inputs without entering sending', async () => {
+    for (const coins of [
+      [assetCoin(1, 1n, 400), coin(2, 4000)],
+      [assetCoin(1, 100n, 400)],
+      [assetCoin(1, 51n, 401)],
+      Array.from({ length: 51 }, (_, i) => assetCoin(i, 1n, 400)),
+    ]) {
+      const { services, wallet, reservations } = assetServices(coins)
+      const response = await post('fund-withdraw', { ...assetRequest, assetAmount: '51' }, services)
+      expect(response.status).toBe(500)
+      expect(wallet.send).not.toHaveBeenCalled()
+      expect(reservations.reserved().size).toBe(0)
+      expect(services.adminStore.transitionOperatorWithdrawal).toHaveBeenLastCalledWith(
+        expect.anything(),
+        'preparing',
+        'failed',
+      )
+    }
+  })
+
+  it('marks a lost asset send response uncertain and releases the inputs', async () => {
+    const { services, reservations } = assetServices([assetCoin(1, 100n, 1000)], {
+      send: vi.fn().mockRejectedValue(new Error('response lost')),
+    })
+    const response = await post('fund-withdraw', { ...assetRequest, assetAmount: '51' }, services)
+    expect(response.status).toBe(409)
+    expect(await response.json()).toMatchObject({ error: 'withdrawal_uncertain' })
+    expect(reservations.reserved().size).toBe(0)
+  })
+
   it('pays an Arkade address offchain, exactly the typed amount', async () => {
     const wallet = withdrawingWallet([coin(0x01, 100_000)])
 

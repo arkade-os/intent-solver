@@ -176,6 +176,13 @@ export const MIGRATIONS: ReadonlyArray<readonly [string, ReadonlyArray<readonly 
     ],
   ],
   ['admin_action', [['revision', 'TEXT']]],
+  [
+    'operator_withdrawal',
+    [
+      ['asset_id', 'TEXT'],
+      ['asset_amount', 'TEXT'],
+    ],
+  ],
 ]
 
 export const approvalColumns = "SELECT name FROM pragma_table_info('admin_swap_approval')"
@@ -271,8 +278,8 @@ export const insertAction =
   'INSERT INTO admin_action (at, action, target, params, outcome, detail, revision) VALUES (?, ?, ?, ?, ?, ?, ?)'
 
 export const insertOperatorWithdrawal =
-  'INSERT INTO operator_withdrawal (id, scope, source, address, amount_sats, state, created_at, updated_at) ' +
-  'VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+  'INSERT INTO operator_withdrawal (id, scope, source, address, amount_sats, asset_id, asset_amount, state, created_at, updated_at) ' +
+  'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
 
 export const operatorWithdrawalById = 'SELECT * FROM operator_withdrawal WHERE id = ?'
 

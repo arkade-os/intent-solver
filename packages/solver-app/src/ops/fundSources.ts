@@ -136,6 +136,7 @@ export interface FundWithdrawal {
   reference: string
   address: string
   amount: string
+  assetId?: string
   /** Whatever else belongs on the audit row. Source-specific, rendered as-is. */
   detail?: Record<string, string | number>
 }
@@ -202,6 +203,15 @@ export interface FundSource extends FundSourceInfo {
     amount: string
     onSending?: (feeSats: number) => Promise<void>
   }): Promise<FundWithdrawal>
+  assetWithdrawal?: {
+    carrierSats: number
+    withdraw(params: {
+      address: string
+      assetId: string
+      amount: string
+      onSending: (feeSats: number) => Promise<void>
+    }): Promise<FundWithdrawal>
+  }
 }
 
 /** Which of the three optional operations a source actually offers. */
@@ -228,6 +238,7 @@ export const capabilitiesOf = (source: FundSource): FundSourceCapabilities => ({
 /** {@link FundSourceInfo} plus what it can do — the whole of what the console needs to render. */
 export interface FundSourceSummary extends FundSourceInfo {
   can: FundSourceCapabilities
+  assetCarrierSats?: number
 }
 
 export const summarise = (source: FundSource): FundSourceSummary => ({
@@ -235,6 +246,7 @@ export const summarise = (source: FundSource): FundSourceSummary => ({
   label: source.label,
   unit: source.unit,
   can: capabilitiesOf(source),
+  ...(source.assetWithdrawal && { assetCarrierSats: source.assetWithdrawal.carrierSats }),
 })
 
 /**

@@ -59,6 +59,7 @@ const fixture = async (path?: string) => {
     key: { boardingTxid: string; commitmentTxid: string; arkTxid: string }
     type: 'SENT'
     amount: number
+    assets?: { assetId: string; amount: bigint }[]
     settled: boolean
     createdAt: number
   }[] = []
@@ -169,13 +170,14 @@ const withdrawalFixture = async (path?: string) => {
     vi.setSystemTime(Date.now() + 1_000)
     return result
   }
-  const create = async (id = 'withdrawal-1', amountSats = 500) =>
+  const create = async (id = 'withdrawal-1', amountSats = 500, asset?: { assetId: string; amount: string }) =>
     f.services.adminStore.createOperatorWithdrawal({
       id,
       scope: balanceCheckpointScope(f.services),
       source: 'arkade',
       address: 'bc1destination',
       amountSats,
+      asset,
     })
   const sent = async (id = 'withdrawal-1', feeSats = 10) => {
     await f.services.adminStore.transitionOperatorWithdrawal(id, 'preparing', 'sending')
@@ -203,6 +205,43 @@ afterEach(async () => {
 })
 
 describe('operator withdrawal balance accounting', () => {
+  it('explains only the confirmed asset debit and its BTC carrier, preserving any excess loss', async () => {
+    const f = await withdrawalFixture()
+    const held = f.arkade.assets[0]!
+    const asset = { assetId: held.assetId, amount: '9007199254740993' }
+    await f.sample()
+    await f.create('withdrawal-1', 330, asset)
+    await f.sent('withdrawal-1', 0)
+    f.history[0]!.assets = [{ assetId: held.assetId, amount: -BigInt(asset.amount) }]
+    f.arkade.total -= 330
+    held.amount -= BigInt(asset.amount) + 7n
+    const accounted = await f.sample()
+    expect(accounted.operatorWithdrawals?.explained?.[0]).toMatchObject({ asset, debitSats: '330' })
+    expect(formatOperatorWithdrawalNotice(accounted, 'regtest')).toContain(asset.amount)
+    expect(accounted.decreases).toEqual([expect.objectContaining({ asset: `arkade:${held.assetId}`, decrease: '7' })])
+    expect(accounted.arkade?.assets[held.assetId]).toBe(String(held.amount))
+    expect(formatCheckpointWarning(await f.sample(), 'regtest')).toContain('-7 base units')
+  })
+
+  it('never applies a delayed asset history match to a later drop', async () => {
+    const f = await withdrawalFixture()
+    const held = f.arkade.assets[0]!
+    await f.sample()
+    await f.create('withdrawal-1', 330, { assetId: held.assetId, amount: '51' })
+    await f.sent('withdrawal-1', 0)
+    f.arkade.total -= 330
+    held.amount -= 51n
+    f.history[0]!.assets = [{ assetId: held.assetId, amount: -50n }]
+    const pending = await f.sample()
+    expect(pending.operatorWithdrawals?.deferred).toBeDefined()
+    expect(pending.decreases[0]?.decrease).toBe('51')
+    f.history[0]!.assets[0]!.amount = -51n
+    held.amount -= 10n
+    const next = await f.sample()
+    expect(next.operatorWithdrawals?.deferred).toBeUndefined()
+    expect(next.decreases[0]?.decrease).toBe('10')
+  })
+
   it('releases the reserved overlap allowance after a proven failed rebalance and reports unrelated loss', async () => {
     const f = await rebalanceFixture()
     await f.sample()
