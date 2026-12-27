@@ -352,46 +352,63 @@ const selectAssetInputs = (
     if (a.amount === target || b.amount === target) return a.amount === target ? -1 : 1
     return a.amount > b.amount ? -1 : 1
   })
-  const selected: NormalizedExtendedVirtualCoin[] = []
-  let units = 0n
-  let sats = 0
-  const add = (coin: NormalizedExtendedVirtualCoin) => {
-    if (selected.length >= MAX_WITHDRAWAL_INPUTS)
-      throw new Error(`this withdrawal needs more than ${MAX_WITHDRAWAL_INPUTS} inputs. Consolidate the float first.`)
-    selected.push(coin)
-    sats += coin.value
-    if (!Number.isSafeInteger(sats)) throw new Error('invalid withdrawal input value')
-  }
-  for (const { coin, amount } of candidates) {
-    add(coin)
-    units += amount
-    if (units >= target) break
-  }
-  if (units < target)
-    throw new Error(`insufficient spendable asset balance. Available ${units} base units, need ${target}.`)
-  // The SDK returns all surplus and every co-held asset on a single change output.
-  let assetChange = units > target || selected.some((coin) => coin.assets!.length > 1)
-  const covered = (total: number) =>
-    (!assetChange && total === carrier) || total >= carrier + (assetChange ? carrier : minimum)
-  if (!covered(sats)) {
-    const remaining = candidates.slice(selected.length)
+  const limitError = () => new Error(`asset withdrawal exceeds the Arkade output limit of ${maximum} sats`)
+  if (maximum > 0n && BigInt(carrier) > maximum) throw limitError()
+  const select = () => {
+    const selected: NormalizedExtendedVirtualCoin[] = []
+    let units = 0n
+    let sats = 0
+    let skipped = false
+    const add = (coin: NormalizedExtendedVirtualCoin) => {
+      const total = sats + coin.value
+      if (!Number.isSafeInteger(total)) throw new Error('invalid withdrawal input value')
+      if (maximum > 0n && BigInt(total - carrier) > maximum) {
+        skipped = true
+        return false
+      }
+      if (selected.length >= MAX_WITHDRAWAL_INPUTS)
+        throw new Error(`this withdrawal needs more than ${MAX_WITHDRAWAL_INPUTS} inputs. Consolidate the float first.`)
+      selected.push(coin)
+      sats = total
+      return true
+    }
+    let next = 0
+    while (units < target && next < candidates.length) {
+      const { coin, amount } = candidates[next++]!
+      if (add(coin)) units += amount
+    }
+    if (units < target) {
+      if (skipped) return null
+      throw new Error(`insufficient spendable asset balance. Available ${units} base units, need ${target}.`)
+    }
+    // The SDK returns all surplus and every co-held asset on a single change output.
+    let assetChange = units > target || selected.some((coin) => coin.assets!.length > 1)
+    const covered = (total: number) =>
+      (!assetChange && total === carrier) || total >= carrier + (assetChange ? carrier : minimum)
+    if (covered(sats)) return selected
     const plain = free.filter((coin) => !coin.assets?.length).sort((a, b) => a.value - b.value)
     const topUp = plain.find((coin) => covered(sats + coin.value))
-    if (topUp) add(topUp)
-    else {
-      for (const { coin } of remaining) {
-        assetChange = true
-        add(coin)
-        if (covered(sats)) break
-      }
-      while (!covered(sats) && plain.length) add(plain.pop()!)
+    if (topUp && add(topUp)) return selected
+    for (const { coin } of candidates.slice(next)) {
+      if (!add(coin)) continue
+      assetChange = true
+      if (covered(sats)) return selected
     }
-  }
-  if (!covered(sats))
+    while (!covered(sats) && plain.length) add(plain.pop()!)
+    if (covered(sats)) return selected
+    if (skipped) return null
     throw new Error('not enough unreserved BTC for the asset payment and its change. Add BTC to the Arkade float.')
-  if (maximum > 0n && (BigInt(carrier) > maximum || BigInt(sats - carrier) > maximum))
-    throw new Error(`asset withdrawal exceeds the Arkade output limit of ${maximum} sats`)
-  return selected
+  }
+  const preferred = select()
+  if (preferred) return preferred
+  // One bounded retry favors more asset units per sat when the biggest coins crowd out change.
+  candidates.sort((a, b) => {
+    const diff = a.amount * BigInt(b.coin.value) - b.amount * BigInt(a.coin.value)
+    return diff === 0n ? 0 : diff > 0n ? -1 : 1
+  })
+  const alternative = select()
+  if (!alternative) throw limitError()
+  return alternative
 }
 
 /**

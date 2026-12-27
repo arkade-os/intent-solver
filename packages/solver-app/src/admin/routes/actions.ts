@@ -27,7 +27,14 @@ import { hex } from '@scure/base'
 import { claimNow, onchainClaimNow } from '../../ops/claims.js'
 import { planExitForSwap } from '../../ops/unilateralExit.js'
 import { requireLn } from '../../ops/rails.js'
-import { capabilityRefusal, fundSources, parseWholeSats, requireFundSource, summarise } from '../../ops/fundSources.js'
+import {
+  capabilityRefusal,
+  fundSources,
+  parseWholeSats,
+  requireFundSource,
+  summarise,
+  type FundWithdrawal,
+} from '../../ops/fundSources.js'
 import { ARKADE_FUND_SOURCE_ID } from '../../ops/arkadeFunds.js'
 import { balanceCheckpointScope } from '../../ops/balanceCheckpoints.js'
 import { committedAcrossCorridors, mintPool, poolPlan } from '../../ops/pool.js'
@@ -211,6 +218,33 @@ const withdrawalAsset = (body: ActionBody, carrierSats?: number) => {
   if (body.carrierSats !== undefined && body.carrierSats !== carrierSats)
     throw new Error('the BTC sent with this asset changed. Refresh the wallet and review again.')
   return { assetId: body.assetId, amount: body.assetAmount }
+}
+
+const journalPayment = async (store: Services['adminStore'], id: string, sending: boolean, result: FundWithdrawal) => {
+  const { reference } = result
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      await store.transitionOperatorWithdrawal(id, sending ? 'sending' : 'preparing', sending ? 'sent' : 'uncertain', {
+        reference,
+      })
+      if (sending) return result
+      break
+    } catch (error) {
+      // The write may have committed before its readback failed. Only retry the conditional journal update.
+      try {
+        const saved = await store.getOperatorWithdrawal(id)
+        if (saved?.state === 'sent' && saved.reference === reference) return result
+        if (sending && attempt === 0 && saved?.state === 'sending') continue
+      } catch (readError) {
+        log(`operator withdrawal ${id}: journal read failed`, messageOf(readError))
+      }
+      log(`operator withdrawal ${id}: completion journal failed`, messageOf(error))
+      break
+    }
+  }
+  const message = 'Payment sent. Do not resend. The solver could not confirm the journal update. Check Reconciliation.'
+  log(`operator withdrawal ${id}, transaction ${reference}: ${message}`)
+  return { journalWarning: { withdrawalId: id, message }, ...result }
 }
 
 /**
@@ -813,26 +847,15 @@ export const ACTIONS: Record<string, ActionDefinition> = {
         ...(asset && { asset }),
       })
       let sending = false
+      let result: FundWithdrawal
       try {
         const onSending = async (feeSats: number) => {
           await services.adminStore.transitionOperatorWithdrawal(id, 'preparing', 'sending', { feeSats })
           sending = true
         }
-        const result = asset
+        result = asset
           ? await source.assetWithdrawal!.withdraw({ address, ...asset, onSending })
           : await source.withdraw({ address, amount, onSending })
-        try {
-          await services.adminStore.transitionOperatorWithdrawal(
-            id,
-            sending ? 'sending' : 'preparing',
-            sending ? 'sent' : 'uncertain',
-            { reference: result.reference },
-          )
-        } catch (error) {
-          log(`operator withdrawal ${id}: completion journal failed`, messageOf(error))
-        }
-        if (!sending) log(`operator withdrawal ${id}: send boundary was not reported`)
-        return result
       } catch (error) {
         try {
           await services.adminStore.transitionOperatorWithdrawal(
@@ -846,6 +869,7 @@ export const ACTIONS: Record<string, ActionDefinition> = {
         if (sending) throw new UncertainWithdrawalError(id, error)
         throw error
       }
+      return journalPayment(services.adminStore, id, sending, result)
     },
   },
 }

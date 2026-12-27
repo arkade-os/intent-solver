@@ -179,8 +179,7 @@ const withdrawalFixture = async (path?: string) => {
       amountSats,
       asset,
     })
-  const sent = async (id = 'withdrawal-1', feeSats = 10) => {
-    await f.services.adminStore.transitionOperatorWithdrawal(id, 'preparing', 'sending')
+  const settle = async (id = 'withdrawal-1', feeSats = 10) => {
     const row = await f.services.adminStore.transitionOperatorWithdrawal(id, 'sending', 'sent', {
       feeSats,
       reference: 'ab'.repeat(32),
@@ -194,7 +193,11 @@ const withdrawalFixture = async (path?: string) => {
     })
     return row
   }
-  return { ...f, sample, create, sent }
+  const sent = async (id = 'withdrawal-1', feeSats = 10) => {
+    await f.services.adminStore.transitionOperatorWithdrawal(id, 'preparing', 'sending')
+    return settle(id, feeSats)
+  }
+  return { ...f, sample, create, sent, settle }
 }
 
 afterEach(async () => {
@@ -221,6 +224,77 @@ describe('operator withdrawal balance accounting', () => {
     expect(accounted.decreases).toEqual([expect.objectContaining({ asset: `arkade:${held.assetId}`, decrease: '7' })])
     expect(accounted.arkade?.assets[held.assetId]).toBe(String(held.amount))
     expect(formatCheckpointWarning(await f.sample(), 'regtest')).toContain('-7 base units')
+  })
+
+  it('attributes the first asset drop even when a checkpoint saw sending before the payment', async () => {
+    const f = await withdrawalFixture()
+    const held = f.arkade.assets[0]!
+    held.amount = 100n
+    await f.sample()
+    await f.create('withdrawal-1', 330, { assetId: held.assetId, amount: '51' })
+    await f.services.adminStore.transitionOperatorWithdrawal('withdrawal-1', 'preparing', 'sending', { feeSats: 0 })
+    expect((await f.sample()).operatorWithdrawals?.pending[0]?.state).toBe('sending')
+    await f.settle('withdrawal-1', 0)
+    f.history[0]!.assets = [{ assetId: held.assetId, amount: -51n }]
+    f.arkade.total -= 330
+    held.amount = 49n
+    const settled = await f.sample()
+    expect(settled.operatorWithdrawals?.explained?.[0]?.asset?.amount).toBe('51')
+    expect(settled.decreases).toEqual([])
+    expect(formatCheckpointWarning(await f.sample(), 'regtest')).toBeNull()
+  })
+
+  it('remembers an asset drop while sending even across a later flat sample', async () => {
+    const f = await withdrawalFixture()
+    const held = f.arkade.assets[0]!
+    await f.sample()
+    await f.create('withdrawal-1', 330, { assetId: held.assetId, amount: '51' })
+    await f.services.adminStore.transitionOperatorWithdrawal('withdrawal-1', 'preparing', 'sending', { feeSats: 0 })
+    f.arkade.total -= 330
+    held.amount -= 51n
+    await f.sample()
+    await f.sample()
+    await f.settle('withdrawal-1', 0)
+    f.history[0]!.assets = [{ assetId: held.assetId, amount: -51n }]
+    held.amount -= 10n
+    expect((await f.sample()).decreases[0]?.decrease).toBe('10')
+  })
+
+  it('keeps an asset withdrawal pending through a BTC-only reader until asset evidence is available', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'solver-asset-rollback-'))
+    directories.push(directory)
+    const path = join(directory, 'admin.sqlite')
+    const f = await withdrawalFixture(path)
+    const held = f.arkade.assets[0]!
+    await f.sample()
+    const asset = { assetId: held.assetId, amount: '51' }
+    await f.create('withdrawal-1', 330, asset)
+    await f.services.adminStore.transitionOperatorWithdrawal('withdrawal-1', 'preparing', 'sending', { feeSats: 0 })
+    await f.sample()
+    const row = await f.settle('withdrawal-1', 0)
+    f.arkade.total -= 330
+    held.amount -= 51n
+    const db = betterSqliteDriver(path)
+    rebalanceDrivers.push(db)
+    const raw = await db.get<{ state: typeof row.state }>('SELECT state FROM operator_withdrawal WHERE id = ?', [
+      row.id,
+    ])
+    // The old reader passed the stored state through and discarded both asset columns.
+    const legacy = vi
+      .spyOn(f.services.adminStore, 'listOperatorWithdrawals')
+      .mockResolvedValue([{ ...row, state: raw!.state, asset: undefined }])
+    const rolledBack = await f.sample()
+    legacy.mockRestore()
+    expect(rolledBack.operatorWithdrawals?.seenIds).not.toContain(row.id)
+    expect(rolledBack.operatorWithdrawals?.pending[0]?.id).toBe(row.id)
+    expect((await f.sample()).operatorWithdrawals?.deferred).toBeDefined()
+    f.history[0]!.assets = [{ assetId: held.assetId, amount: -51n }]
+    held.amount -= 10n
+    const proof = await f.sample()
+    expect(proof.operatorWithdrawals?.explained?.[0]?.asset).toEqual(asset)
+    expect(proof.operatorWithdrawals?.deferred).toBeUndefined()
+    expect(proof.decreases[0]?.decrease).toBe('10')
+    expect((await f.sample()).operatorWithdrawals?.explained).toBeUndefined()
   })
 
   it('never applies a delayed asset history match to a later drop', async () => {

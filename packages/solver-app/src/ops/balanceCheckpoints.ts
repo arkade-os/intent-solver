@@ -53,6 +53,7 @@ export interface BalanceCheckpoint {
     comparisonTotalSats: string
     seenIds: string[]
     observedSourceDropSats: string
+    observedAssetDropIds?: string[]
     rebalanceReservedSats: string
     rebalanceIds: string[]
     rebalanceAllowanceBasis?: { id: string; debitSats: string }[]
@@ -1007,11 +1008,20 @@ export const recordBalanceCheckpoint = async (services: CheckpointServices): Pro
   }
   const previous = totalSats === null ? undefined : baseline
   const debits = new Map([['BTC', explainedDebitSats]])
+  // Older solvers copy pending rows but rebuild the checkpoint. Missing observations cannot rule out a prior drop.
+  const prior = previous?.operatorWithdrawals
+  const observed = new Set(
+    prior?.observedAssetDropIds ?? prior?.pending.filter((row) => row.state !== 'preparing').map((row) => row.id),
+  )
+  if (operatorWithdrawals?.pending.some((row) => row.asset)) {
+    operatorWithdrawals.observedAssetDropIds = operatorWithdrawals.pending.flatMap(({ id, asset, state }) => {
+      if (!asset || state === 'preparing') return []
+      const before = BigInt(previous?.arkade?.assets[asset.assetId] ?? '0')
+      return observed.has(id) || before > BigInt(arkade!.assets[asset.assetId] ?? '0') ? [id] : []
+    })
+  }
   for (const { id, asset } of operatorWithdrawals?.explained ?? []) {
-    if (!asset) continue
-    // Asset checks continue during BTC deferral. Never credit a prior sample's send against a later loss.
-    const prior = previous?.operatorWithdrawals?.pending.find((row) => row.id === id)
-    if (prior && prior.state !== 'preparing') continue
+    if (!asset || observed.has(id)) continue
     const key = `arkade:${asset.assetId}`
     debits.set(key, (debits.get(key) ?? 0n) + BigInt(asset.amount))
   }

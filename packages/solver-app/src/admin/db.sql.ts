@@ -148,6 +148,7 @@ CREATE TABLE IF NOT EXISTS admin_migration (
 // column when SCHEMA runs. Partial, so an offer-only deployment's NULLs survive.
 export const MIGRATED_SCHEMA = `
 CREATE UNIQUE INDEX IF NOT EXISTS idx_admin_market_symbol ON admin_market(symbol) WHERE symbol IS NOT NULL;
+UPDATE operator_withdrawal SET state = 'asset_sent' WHERE asset_id IS NOT NULL AND state = 'sent';
 `
 
 export const MIGRATIONS: ReadonlyArray<readonly [string, ReadonlyArray<readonly [string, string]>]> = [

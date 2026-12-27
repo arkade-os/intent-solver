@@ -103,7 +103,7 @@ const operatorWithdrawalFrom = (row: Record<string, string | number | null>): Op
   ...(row.asset_id != null && { asset: { assetId: String(row.asset_id), amount: String(row.asset_amount) } }),
   feeSats: row.fee_sats === null ? null : Number(row.fee_sats),
   reference: row.reference === null ? null : String(row.reference),
-  state: String(row.state) as OperatorWithdrawalState,
+  state: row.state === 'asset_sent' && row.asset_id != null ? 'sent' : (String(row.state) as OperatorWithdrawalState),
   createdAt: Number(row.created_at),
   updatedAt: Number(row.updated_at),
 })
@@ -631,7 +631,8 @@ export class AdminStore {
     if (to === 'sent' && (feeSats === null || !reference))
       throw new Error('sent operator withdrawal requires fee and transaction reference')
     const result = await this.driver.run(sql.transitionOperatorWithdrawal, [
-      to,
+      // Older checkpoint writers retire 'sent' on BTC evidence alone. Keep asset payments pending for them.
+      to === 'sent' && previous.asset ? 'asset_sent' : to,
       feeSats === null ? null : String(feeSats),
       reference,
       this.now(),

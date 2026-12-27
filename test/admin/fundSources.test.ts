@@ -100,6 +100,7 @@ const adminStore = () => ({
   listActions: vi.fn().mockResolvedValue([]),
   getOverrides: vi.fn().mockResolvedValue({}),
   createOperatorWithdrawal: vi.fn(async (_input: unknown) => undefined),
+  getOperatorWithdrawal: vi.fn(),
   transitionOperatorWithdrawal: vi.fn(
     async (_id: string, _from: string, _to: string, _data?: { feeSats?: number; reference?: string }) => undefined,
   ),
@@ -735,10 +736,15 @@ describe('withdrawing from the arkade float — both rails out, routed by the de
   }
   const assetCoin = (id: number, amount: bigint, value = 330, other = false) =>
     coin(id, value, { assets: [{ assetId, amount }, ...(other ? [{ assetId: 'cd'.repeat(34), amount: 1n }] : [])] })
-  const assetServices = (coins: unknown[], over: Record<string, unknown> = {}) => {
+  const assetServices = (coins: unknown[], over: Record<string, unknown> = {}, maximum = -1n) => {
     const wallet = withdrawingWallet(coins, {
       arkProvider: {
-        getInfo: vi.fn().mockResolvedValue({ dust: 330n, vtxoMinAmount: 400n, signerPubkey: '02'.repeat(33) }),
+        getInfo: vi.fn().mockResolvedValue({
+          dust: 330n,
+          vtxoMinAmount: 400n,
+          vtxoMaxAmount: maximum,
+          signerPubkey: '02'.repeat(33),
+        }),
       },
       ...over,
     })
@@ -780,6 +786,102 @@ describe('withdrawing from the arkade float — both rails out, routed by the de
     )
     expect([...reservations.reserved()]).toEqual([`${pinned.txid}:0`])
     release()
+  })
+
+  it('finds smaller inputs when the largest asset coins would exceed the change limit', async () => {
+    const coins = [assetCoin(1, 9n, 1000), assetCoin(2, 8n, 1000), assetCoin(3, 2n, 400)]
+    const { services, wallet, reservations } = assetServices(coins, {}, 1000n)
+    const response = await post('fund-withdraw', { ...assetRequest, assetAmount: '10' }, services)
+    expect(response.status).toBe(200)
+    const selected = wallet.send.mock.calls[0]![0].selectedVtxos as typeof coins
+    expect(selected).toHaveLength(2)
+    expect(selected).toContain(coins[2])
+    expect(selected.reduce((sum, coin) => sum + coin.value, 0) - 400).toBe(1000)
+    expect(reservations.reserved().size).toBe(0)
+  })
+
+  it('can drop the first candidate when no other asset coin fits beside it', async () => {
+    const coins = [assetCoin(1, 9n, 1000), assetCoin(2, 8n, 600), assetCoin(3, 7n, 600)]
+    const { services, wallet } = assetServices(coins, {}, 1000n)
+    const response = await post('fund-withdraw', { ...assetRequest, assetAmount: '15' }, services)
+    expect(response.status).toBe(200)
+    expect(wallet.send.mock.calls[0]![0].selectedVtxos).toEqual(coins.slice(1))
+  })
+
+  it('refuses oversized change when the only smaller alternative is pinned', async () => {
+    const pinned = assetCoin(3, 2n, 400)
+    const { services, wallet, reservations } = assetServices(
+      [assetCoin(1, 9n, 1000), assetCoin(2, 8n, 1000), pinned],
+      {},
+      1000n,
+    )
+    const release = reservations.reserve([pinned])
+    const response = await post('fund-withdraw', { ...assetRequest, assetAmount: '10' }, services)
+    expect(await response.json()).toMatchObject({ message: expect.stringContaining('output limit') })
+    expect(wallet.send).not.toHaveBeenCalled()
+    expect([...reservations.reserved()]).toEqual([`${pinned.txid}:0`])
+    release()
+  })
+
+  it('retries only the completion write after a settled asset payment', async () => {
+    const { services, wallet } = assetServices([assetCoin(1, 10n, 400)])
+    const journal = adminStore()
+    journal.transitionOperatorWithdrawal.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('locked'))
+    journal.getOperatorWithdrawal.mockResolvedValue({ state: 'sending' })
+    const response = await post(
+      'fund-withdraw',
+      { ...assetRequest, assetAmount: '10' },
+      { ...services, adminStore: journal },
+    )
+    expect(response.status).toBe(200)
+    expect(await resultOf(response)).not.toHaveProperty('journalWarning')
+    expect(wallet.send).toHaveBeenCalledOnce()
+    expect(journal.transitionOperatorWithdrawal.mock.calls[2]).toEqual(
+      journal.transitionOperatorWithdrawal.mock.calls[1],
+    )
+  })
+
+  it('accepts a failed readback only if the journal already has the settled transaction', async () => {
+    const { services, wallet } = assetServices([assetCoin(1, 10n, 400)])
+    const journal = adminStore()
+    journal.transitionOperatorWithdrawal.mockResolvedValueOnce(undefined).mockRejectedValue(new Error('readback'))
+    journal.getOperatorWithdrawal.mockResolvedValue({ state: 'sent', reference: 'ee'.repeat(32) })
+    const response = await post(
+      'fund-withdraw',
+      { ...assetRequest, assetAmount: '10' },
+      { ...services, adminStore: journal },
+    )
+    expect(response.status).toBe(200)
+    expect(await resultOf(response)).not.toHaveProperty('journalWarning')
+    expect(wallet.send).toHaveBeenCalledOnce()
+    expect(journal.getOperatorWithdrawal).toHaveBeenCalledOnce()
+    expect(journal.transitionOperatorWithdrawal).toHaveBeenCalledTimes(2)
+  })
+
+  it('returns payment success with a reconciliation warning if the asset journal stays unavailable', async () => {
+    const { services, wallet } = assetServices([assetCoin(1, 10n, 400)])
+    const journal = adminStore()
+    journal.transitionOperatorWithdrawal.mockResolvedValueOnce(undefined).mockRejectedValue(new Error('locked'))
+    journal.getOperatorWithdrawal.mockRejectedValue(new Error('unavailable'))
+    const response = await post(
+      'fund-withdraw',
+      { ...assetRequest, assetAmount: '10' },
+      { ...services, adminStore: journal },
+    )
+    const id = journal.transitionOperatorWithdrawal.mock.calls[0]![0]
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({
+      ok: true,
+      result: {
+        reference: 'ee'.repeat(32),
+        assetId,
+        journalWarning: { withdrawalId: id, message: expect.stringMatching(/do not (retry|resend)/i) },
+      },
+    })
+    expect(wallet.send).toHaveBeenCalledOnce()
+    expect(journal.recordAction).toHaveBeenCalledWith(
+      expect.objectContaining({ outcome: 'ok', detail: expect.stringContaining(id) }),
+    )
   })
 
   it('allows an exact asset sweep without demanding a second carrier', async () => {
@@ -1627,7 +1729,7 @@ describe('the wallet page’s funding panel', () => {
     'utf8',
   )
 
-  const runWithdrawalWithError = async (error: unknown) => {
+  const runWithdrawal = async (api: ReturnType<typeof vi.fn>) => {
     const start = appSource.indexOf('const runAction = async')
     const end = appSource.indexOf('\n}', start)
     const source = appSource.slice(start, end + 2)
@@ -1638,12 +1740,12 @@ describe('the wallet page’s funding panel', () => {
       data: { withdrawDrafts: { arkade: { address: REGTEST_ADDRESS, amount: '1000' } } },
       withdrawing: 'arkade',
       banner: null,
-      result: null,
+      result: null as { result: string; warning?: boolean } | null,
       view: 'wallet',
     }
-    const api = vi.fn().mockRejectedValue(error)
     const render = vi.fn()
     const fail = vi.fn()
+    const scrollIntoView = vi.fn()
     const runAction = new Function(
       'state',
       'api',
@@ -1651,13 +1753,42 @@ describe('the wallet page’s funding panel', () => {
       'load',
       'openDetail',
       'fail',
+      'document',
       `${source}; return runAction`,
-    )(state, api, render, vi.fn(), vi.fn(), fail) as (name: string, body: Record<string, string>) => Promise<void>
+    )(state, api, render, vi.fn(), vi.fn(), fail, { querySelector: () => ({ scrollIntoView }) }) as (
+      name: string,
+      body: Record<string, string>,
+    ) => Promise<void>
 
     await runAction('fund-withdraw', { source: 'arkade', address: REGTEST_ADDRESS, amount: '1000' })
 
-    return { state, api, render, fail }
+    return { state, api, render, fail, scrollIntoView }
   }
+
+  const runWithdrawalWithError = (error: unknown) => runWithdrawal(vi.fn().mockRejectedValue(error))
+
+  it('disarms and displays both identifiers when payment succeeded but the journal is unconfirmed', async () => {
+    const reference = 'ef'.repeat(32)
+    const withdrawalId = 'c8962d12-8d85-4da3-b050-c4e9a1dd94fc'
+    const { state, api, scrollIntoView } = await runWithdrawal(
+      vi.fn().mockResolvedValue({
+        result: {
+          assetId: 'aa'.repeat(34),
+          reference,
+          journalWarning: { withdrawalId, message: 'Payment sent. Do not resend. Check the withdrawal journal.' },
+        },
+      }),
+    )
+    expect(api).toHaveBeenCalledOnce()
+    expect(state.dialog).toBeNull()
+    expect(state.withdrawing).toBeNull()
+    expect(state.data.withdrawDrafts.arkade).toBeUndefined()
+    expect(state.result?.warning).toBe(true)
+    expect(scrollIntoView).toHaveBeenCalledOnce()
+    expect(state.result?.result).toContain('Do not resend')
+    expect(state.result?.result).toContain(reference)
+    expect(state.result?.result).toContain(withdrawalId)
+  })
 
   it('closes the armed withdrawal and clears its draft when sending is uncertain', async () => {
     const error = Object.assign(new Error('Withdrawal record-123 may have gone out. Check before retrying.'), {

@@ -198,8 +198,10 @@ matches its transaction and exact debit, followed by an Arkade balance read
 that shows the source debit. The notice does not prove destination receipt.
 For assets the history must also match the asset ID and exact outgoing base
 units. A matching withdrawal explains only that amount of that asset and the
-BTC sent with it. Asset checks continue during a delay, so an earlier asset
-decrease can still trigger a warning if the evidence arrives late.
+BTC sent with it. A checkpoint that sees a send in progress records whether
+the asset balance has already dropped. If the drop comes before the evidence,
+it can still trigger a warning. A later history match cannot explain away a
+second loss of the same asset.
 If a withdrawal and rebalance have indistinguishable source debits, BTC
 classification stays paused until the rebalance is terminal and each funding
 transaction has a distinct settled outgoing wallet-history match for its
@@ -222,12 +224,14 @@ operator check. The notice repeats every 30 minutes and BTC classification
 remains paused for that scope. Stop the solver and back up the admin SQLite
 database before reconciling. Inspect `operator_withdrawal` by journal ID and
 scope, then compare the destination with the audit/chain record and the wallet's
-outgoing history. If a settled outgoing transaction is verified, set a
-`sending` or `uncertain` row to `sent`, its `reference` to that transaction ID,
-and its `fee_sats` to the verified net debit minus `amount_sats`. A `sent` row
-whose quoted fee differs from the matched history debit also needs its
-`fee_sats` corrected to that verified difference; one mismatch defers all
-concurrent live withdrawals. Restrict either correction to the matching ID,
+outgoing history. For an asset, also verify the exact `asset_id` and outgoing
+`asset_amount` in base units on that transaction. Once verified, set the
+`sending` or `uncertain` row to `asset_sent` for assets or `sent` for BTC,
+its `reference` to the settled transaction ID, and its `fee_sats` to the
+verified net BTC debit minus `amount_sats`. An already settled row whose
+quoted fee differs from the matched history debit also needs that correction.
+One mismatch defers all concurrent live withdrawals. Restrict either
+correction to the matching ID,
 scope and expected state. Mark a row `failed` only with positive evidence that
 nothing was sent. Absence from a delayed index is not that evidence. Restart
 and check the next checkpoint; keep a record of the evidence used.
@@ -726,6 +730,20 @@ both outputs within 50 inputs, it refuses the payment. On success
 `result.reference` is the transaction ID, `result.assetId` and `result.amount`
 identify the asset and base units, and `result.detail` separates `carrierSats`
 from `feeSats`. Reconciliation lists the asset separately from the BTC debit.
+
+If the payment settles but the solver cannot confirm its final journal write,
+the response stays successful and includes `result.journalWarning`. **Do not
+resend.** Save `result.reference` and `result.journalWarning.withdrawalId`,
+both shown in the console. Check the transaction against wallet history and
+the corresponding withdrawal in Reconciliation. Follow the
+[checkpoint recovery procedure](#balance-checkpoints) if the payment remains
+pending. BTC balance checks can stay deferred until the journal records it.
+
+Before rolling back, wait for pending withdrawals to reconcile. The database
+stores a settled asset transfer as `asset_sent`. The current API reports
+`sent`, while a BTC-only checkpoint writer leaves a new asset transfer
+pending. If you roll back with one outstanding, resume checkpointing with
+an asset-aware solver on the same admin database to verify both debits.
 
 ### Settings changes need a restart
 

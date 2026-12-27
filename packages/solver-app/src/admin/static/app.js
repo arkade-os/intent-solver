@@ -4562,9 +4562,15 @@ const runAction = async (name, body) => {
         : name === 'pool-mint' && Array.isArray(answer?.minted)
           ? `Pool reshape created ${answer.minted.length} new ${answer.minted.length === 1 ? 'coin' : 'coins'}. Transaction: ${answer.txid}`
           : answer
+    const journalWarning = name === 'fund-withdraw' && answer?.journalWarning
     state.result = {
       name,
-      result: name === 'fund-withdraw' && answer?.assetId ? `Asset sent. Transaction ${answer.reference}` : displayed,
+      ...(journalWarning && { warning: true }),
+      result: journalWarning
+        ? `${journalWarning.message} Withdrawal ${journalWarning.withdrawalId}. Transaction ${answer.reference}`
+        : name === 'fund-withdraw' && answer?.assetId
+          ? `Asset sent. Transaction ${answer.reference}`
+          : displayed,
       forSwap: state.running.forSwap,
     }
     await load(state.view)
@@ -4607,6 +4613,7 @@ const runAction = async (name, body) => {
     // over a line at the end — and the render it used to do is now this one.
     state.running = null
     render()
+    if (state.result?.warning) document.querySelector('.messages [role=alert]')?.scrollIntoView({ block: 'center' })
   }
 }
 
@@ -6340,7 +6347,8 @@ const render = () => {
   if (state.result && !(state.result.forSwap && state.detail?.swap.id === state.result.forSwap)) {
     messages.appendChild(
       h(
-        'p.toast',
+        state.result.warning ? 'p.banner' : 'p.toast',
+        state.result.warning ? { role: 'alert' } : {},
         h('b', state.result.name),
         ' → ',
         // Capped: `tick` returns a whole swap row, and an unbounded dump pushes
@@ -6352,7 +6360,7 @@ const render = () => {
           // rather than a sentence.
           const r = state.result.result
           const text = typeof r === 'string' ? r : JSON.stringify(r)
-          return text.length > 160 ? `${text.slice(0, 160)}…` : text
+          return !state.result.warning && text.length > 160 ? `${text.slice(0, 160)}…` : text
         })(),
         ' ',
         h('button.link', { onclick: () => ((state.result = null), render()) }, 'dismiss'),
