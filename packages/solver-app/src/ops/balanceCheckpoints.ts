@@ -64,6 +64,7 @@ export interface BalanceCheckpoint {
       address: string
       amountSats: number
       asset?: OperatorWithdrawal['asset']
+      assetDebit?: 'applied' | { observedAt: 'current' | number }
       feeSats: number | null
       reference: string | null
       state: OperatorWithdrawal['state']
@@ -91,17 +92,19 @@ export interface FollowedDecrease {
   checkpointId: number
   asset: string
   before: string
+  pendingDecrease?: string
   uncertainFeeAllowanceSats?: string
   /** When the decrease was seen; rows stored before this field get the time they are first carried. */
   at?: number
 }
 
 const followedFrom = (checkpoint: BalanceCheckpoint): FollowedDecrease[] =>
-  checkpoint.decreases.map(({ asset, before, uncertainFeeAllowanceSats }) => ({
+  checkpoint.decreases.map(({ asset, before, decrease, uncertainFeeAllowanceSats }) => ({
     checkpointId: checkpoint.id,
     asset,
     before,
     at: checkpoint.startedAt,
+    ...(asset !== 'BTC' && checkpoint.operatorWithdrawals?.pending.length ? { pendingDecrease: decrease } : {}),
     ...(uncertainFeeAllowanceSats ? { uncertainFeeAllowanceSats } : {}),
   }))
 
@@ -611,10 +614,80 @@ const historyDebit = (
   }
 }
 
+type PendingWithdrawal = NonNullable<BalanceCheckpoint['operatorWithdrawals']>['pending'][number]
+type AssetDebit = { asset: string; amount: bigint; checkpointId?: number }
+
+const accountAssetDebits = (
+  previous: BalanceCheckpoint | undefined,
+  arkade: NonNullable<BalanceCheckpoint['arkade']>,
+  live: PendingWithdrawal[],
+  matched: ReadonlySet<string>,
+  carrierSats: bigint,
+): AssetDebit[] => {
+  if (!live.some((row) => row.asset)) return []
+  const prior = previous?.operatorWithdrawals
+  const held = new Map(prior?.pending.map((row) => [row.id, row]))
+  const debits: AssetDebit[] = []
+  const candidates: { row: PendingWithdrawal; assetId: string; units: bigint }[] = []
+  const remaining = new Map<string, bigint>()
+  const drop = (id: string) =>
+    remaining.get(id) ?? BigInt(previous?.arkade?.assets[id] ?? '0') - BigInt(arkade.assets[id] ?? '0')
+  const reserve = (row: PendingWithdrawal) => {
+    carrierSats -= BigInt(row.amountSats) + BigInt(row.feeSats ?? 0)
+    if (row.asset) remaining.set(row.asset.assetId, drop(row.asset.assetId) - BigInt(row.asset.amount))
+  }
+  for (const row of live) {
+    const { id, asset } = row
+    const old = held.get(id)
+    if (!asset) {
+      if (row.state === 'sent' && old?.state !== 'sent') reserve(row)
+      continue
+    }
+    if (previous && prior && old && old.state !== 'preparing' && !row.assetDebit) {
+      // Older writers can date a debit only on the first deferred sample. Never move it to a later loss.
+      const observed =
+        prior.pending.length === 1 &&
+        BigInt(prior.observedSourceDropSats) >= BigInt(row.amountSats) &&
+        (prior.observedAssetDropIds?.includes(id) ||
+          (!old.asset && previous.decreases.some((d) => d.asset === `arkade:${asset.assetId}`)))
+      if (old.reference || observed)
+        row.assetDebit =
+          prior.deferred?.anchorCheckpointId === previous.previousId ? { observedAt: previous.id } : 'applied'
+    }
+    if (row.assetDebit === 'applied') continue
+    if (!row.assetDebit && row.state !== 'sent') {
+      candidates.push({ row, assetId: asset.assetId, units: BigInt(asset.amount) })
+      continue
+    }
+    // SQLite assigns the id after inserting a sample. Resolve it on the next complete read.
+    const checkpointId = row.assetDebit?.observedAt === 'current' ? previous?.id : row.assetDebit?.observedAt
+    if (!row.assetDebit) reserve(row)
+    if (matched.has(id)) {
+      debits.push({ asset: `arkade:${asset.assetId}`, amount: BigInt(asset.amount), checkpointId })
+      row.assetDebit = 'applied'
+    } else row.assetDebit = { observedAt: checkpointId ?? 'current' }
+  }
+  // Without a reference, prefer an exact drop and never reuse another send's units or carrier.
+  const distance = ({ assetId, units }: (typeof candidates)[number]) => {
+    const delta = drop(assetId) - units
+    return delta < 0n ? -delta : delta
+  }
+  candidates.sort((a, b) => {
+    const delta = distance(a) - distance(b)
+    return delta < 0n ? -1 : delta > 0n ? 1 : 0
+  })
+  for (const { row, assetId } of candidates) {
+    if (drop(assetId) <= 0n || carrierSats < BigInt(row.amountSats)) continue
+    row.assetDebit = { observedAt: 'current' }
+    reserve(row)
+  }
+  return debits
+}
+
 const accountOperatorWithdrawals = (
   previous: BalanceCheckpoint | undefined,
   totalSats: string,
-  arkadeSats: string,
+  arkade: NonNullable<BalanceCheckpoint['arkade']>,
   rebalance: BalanceCheckpoint['rebalance'],
   transfers: RebalanceTransfer[],
   withdrawals: OperatorWithdrawal[],
@@ -625,6 +698,7 @@ const accountOperatorWithdrawals = (
   previousComparisonSats: string
   rebalanceCorrectionSats: bigint
   explainedDebitSats: bigint
+  assetDebits: AssetDebit[]
 } => {
   const prior = previous?.operatorWithdrawals
   const priorComparison =
@@ -665,16 +739,18 @@ const accountOperatorWithdrawals = (
       state: row.state,
     })
   }
-  const sourceDrop = previous?.arkade ? positive(BigInt(previous.arkade.totalSats) - BigInt(arkadeSats)) : 0n
+  const sourceDrop = previous?.arkade ? positive(BigInt(previous.arkade.totalSats) - BigInt(arkade.totalSats)) : 0n
   const live = pending.filter((held) => held.state !== 'preparing' && held.state !== 'failed')
   const sourceDropSats = BigInt(prior?.observedSourceDropSats ?? '0') + (live.length ? sourceDrop : 0n)
   const rebalanceIds = new Set(prior?.rebalanceIds ?? [])
   let reservedSats = BigInt(prior?.rebalanceReservedSats ?? '0')
+  let carrierSats = sourceDrop
   if (live.length)
     for (const row of newRebalanceSourceDebits(previous, transfers)) {
       if (rebalanceIds.has(row.id)) continue
       rebalanceIds.add(row.id)
       reservedSats += BigInt(sats(row.debitSats))
+      carrierSats -= BigInt(sats(row.debitSats))
     }
   const byRebalanceId = new Map(transfers.map((row) => [row.id, row]))
   const priorRebalances = new Map((previous?.rebalance?.pending ?? []).map((row) => [row.id, row]))
@@ -741,14 +817,23 @@ const accountOperatorWithdrawals = (
   const reservedActual = rebalanceEvidenceComplete
     ? rebalanceActualDebits.reduce<bigint>((sum, debit) => sum + debit!, 0n)
     : reservedSats
+  const matched = new Set(
+    live
+      .filter(
+        (row, i) =>
+          disjointHistory &&
+          exactDebits[i] !== null &&
+          historyDebit(row.reference!, history, row.asset) === exactDebits[i],
+      )
+      .map((row) => row.id),
+  )
+  const assetDebits = accountAssetDebits(previous, arkade, live, matched, carrierSats)
   const proved =
     live.length > 0 &&
     !rebalance?.attributionDeferred &&
     rebalanceEvidenceComplete &&
     uniqueReferences &&
-    exactDebits.every(
-      (debit, i) => debit !== null && historyDebit(references[i]!, history, live[i]!.asset) === debit,
-    ) &&
+    matched.size === live.length &&
     sourceDropSats >= reservedActual + exactDebits.reduce<bigint>((sum, debit) => sum + (debit ?? 0n), 0n)
   let explainedDebit = 0n
   const explained: NonNullable<BalanceCheckpoint['operatorWithdrawals']>['explained'] = []
@@ -809,6 +894,7 @@ const accountOperatorWithdrawals = (
     previousComparisonSats,
     rebalanceCorrectionSats,
     explainedDebitSats: explainedDebit,
+    assetDebits,
   }
 }
 
@@ -977,6 +1063,7 @@ export const recordBalanceCheckpoint = async (services: CheckpointServices): Pro
     baseline?.rebalance?.comparisonTotalSats ??
     baseline?.totalSats
   let explainedDebitSats = 0n
+  let assetDebits: AssetDebit[] = []
   if (totalSats !== null) {
     try {
       if (withdrawals === null) totalSats = null
@@ -984,7 +1071,7 @@ export const recordBalanceCheckpoint = async (services: CheckpointServices): Pro
         const accounted = accountOperatorWithdrawals(
           baseline,
           totalSats,
-          arkade!.totalSats,
+          arkade!,
           rebalance,
           rebalanceTransfers,
           relevantWithdrawals,
@@ -994,6 +1081,7 @@ export const recordBalanceCheckpoint = async (services: CheckpointServices): Pro
         operatorWithdrawals = accounted.state
         previousComparisonSats = accounted.previousComparisonSats
         explainedDebitSats = accounted.explainedDebitSats
+        assetDebits = accounted.assetDebits
         if (rebalance && accounted.rebalanceCorrectionSats !== 0n)
           rebalance = {
             ...rebalance,
@@ -1008,31 +1096,8 @@ export const recordBalanceCheckpoint = async (services: CheckpointServices): Pro
   }
   const previous = totalSats === null ? undefined : baseline
   const debits = new Map([['BTC', explainedDebitSats]])
-  // Older solvers copy pending rows but rebuild the checkpoint. Missing observations cannot rule out a prior drop.
-  const prior = previous?.operatorWithdrawals
-  const observed = new Set(
-    prior?.observedAssetDropIds ?? prior?.pending.filter((row) => row.state !== 'preparing').map((row) => row.id),
-  )
-  if (operatorWithdrawals?.pending.some((row) => row.asset)) {
-    const btcDrop = BigInt(previous?.arkade?.totalSats ?? '0') - BigInt(arkade!.totalSats)
-    operatorWithdrawals.observedAssetDropIds = operatorWithdrawals.pending.flatMap(
-      ({ id, asset, amountSats, state }) => {
-        if (!asset || state === 'preparing') return []
-        if (observed.has(id)) return [id]
-        const before = BigInt(previous?.arkade?.assets[asset.assetId] ?? '0')
-        const drop = before - BigInt(arkade!.assets[asset.assetId] ?? '0')
-        if (drop <= 0n) return []
-        // While sending, a smaller drop without the BTC carrier can predate the payment.
-        if (state === 'sending' && drop < BigInt(asset.amount) && btcDrop < BigInt(amountSats)) return []
-        return [id]
-      },
-    )
-  }
-  for (const { id, asset } of operatorWithdrawals?.explained ?? []) {
-    if (!asset || observed.has(id)) continue
-    const key = `arkade:${asset.assetId}`
-    debits.set(key, (debits.get(key) ?? 0n) + BigInt(asset.amount))
-  }
+  for (const { asset, amount, checkpointId } of assetDebits)
+    if (checkpointId === undefined) debits.set(asset, (debits.get(asset) ?? 0n) + amount)
   const changes = previous
     ? checkpointChanges(
         { ...previous, totalSats: previousComparisonSats ?? previous.totalSats },
@@ -1072,11 +1137,23 @@ export const recordBalanceCheckpoint = async (services: CheckpointServices): Pro
             ...followedFrom(previous),
           ].map((row) => [`${row.checkpointId}:${row.asset}`, row] as const),
         ).values(),
-      ].map((row) => ({
-        ...row,
-        before: String(BigInt(row.before) - (debits.get(row.asset) ?? 0n)),
-        at: row.at ?? startedAt,
-      }))
+      ].flatMap((row) => {
+        let before = BigInt(row.before) - (debits.get(row.asset) ?? 0n)
+        let pendingDecrease = row.pendingDecrease
+        for (const debit of assetDebits) {
+          if (debit.asset !== row.asset || debit.checkpointId === undefined || row.checkpointId > debit.checkpointId)
+            continue
+          before -= debit.amount
+          if (row.checkpointId === debit.checkpointId && pendingDecrease !== undefined) {
+            const residual = BigInt(pendingDecrease) - debit.amount
+            if (residual <= 0n) return []
+            pendingDecrease = String(residual)
+          }
+        }
+        return [
+          { ...row, before: String(before), ...(pendingDecrease && { pendingDecrease }), at: row.at ?? startedAt },
+        ]
+      })
     : []
   if (btcDeferred) {
     const heldIds = new Set([

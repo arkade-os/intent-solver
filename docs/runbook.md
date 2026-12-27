@@ -196,13 +196,18 @@ check notice with the journal ID, destination and transaction reference. A
 withdrawal is labeled accounted for only after settled outgoing wallet history
 matches its transaction and exact debit, followed by an Arkade balance read
 that shows the source debit. The notice does not prove destination receipt.
-For assets the history must also match the asset ID and exact outgoing base
-units. A matching withdrawal explains only that amount of that asset and the
-BTC sent with it. While a payment is in progress, a smaller asset drop
-without the BTC carrier is tracked separately from the withdrawal. A drop
-that includes the carrier or covers the full asset amount can still trigger
-a warning if history arrives late. That late match cannot explain away a
-second loss of the same asset.
+
+Each asset withdrawal needs its own settled history match for the transaction,
+asset ID, exact outgoing base units and BTC debit. Checkpoints apply those
+units once, even if an incoming payment offsets the debit and the BTC check
+is still waiting. Before a send has a reference, a drop in asset units alone
+is tracked separately. If both the units and BTC carrier fall, the checkpoint
+can tentatively associate that movement with one send. A warning can still
+arrive before the history match. Once verified, the withdrawal adjusts recovery
+amounts for losses that predate the payment and leaves later losses intact.
+If several sends overlap, check the transaction references in Reconciliation
+before acting on a warning.
+
 If a withdrawal and rebalance have indistinguishable source debits, BTC
 classification stays paused until the rebalance is terminal and each funding
 transaction has a distinct settled outgoing wallet-history match for its
