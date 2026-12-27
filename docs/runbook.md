@@ -753,6 +753,14 @@ stores a settled asset transfer as `asset_sent`. The current API reports
 pending. If you roll back with one outstanding, resume checkpointing with
 an asset-aware solver on the same admin database to verify both debits.
 
+If several withdrawals were pending during an upgrade, the solver uses
+complete checkpoints from that period to identify when each payment left
+the wallet. An incoming payment can offset part of the balance change.
+Reconciliation can take more than one checkpoint while wallet history
+catches up. If you see a loss warning, match each withdrawal in
+Reconciliation to its transaction ID, asset amount and BTC debit in wallet
+history before taking action. Do not resend a pending withdrawal.
+
 ### Settings changes need a restart
 
 The console stores overrides for corridor fees, per-corridor amount ranges,

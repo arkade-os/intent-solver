@@ -54,6 +54,7 @@ export interface BalanceCheckpoint {
     seenIds: string[]
     observedSourceDropSats: string
     observedAssetDropIds?: string[]
+    assetDebitVersion?: 1
     rebalanceReservedSats: string
     rebalanceIds: string[]
     rebalanceAllowanceBasis?: { id: string; debitSats: string }[]
@@ -617,6 +618,115 @@ const historyDebit = (
 type PendingWithdrawal = NonNullable<BalanceCheckpoint['operatorWithdrawals']>['pending'][number]
 type AssetDebit = { asset: string; amount: bigint; checkpointId?: number }
 
+const observedAssetDebits = (
+  rows: PendingWithdrawal[],
+  carrierSats: bigint,
+  drop: (assetId: string) => bigint,
+): Set<string> => {
+  const cost = (row: PendingWithdrawal) => BigInt(row.amountSats) + BigInt(row.feeSats ?? 0)
+  const allCarriers = carrierSats >= rows.reduce((sum, row) => sum + cost(row), 0n)
+  const observed = new Set<string>()
+  const candidates: { row: PendingWithdrawal; assetId: string; units: bigint }[] = []
+  const remaining = new Map<string, bigint>()
+  const available = (id: string) => remaining.get(id) ?? drop(id)
+  const reserve = (row: PendingWithdrawal) => {
+    carrierSats -= cost(row)
+    if (!row.asset) return
+    observed.add(row.id)
+    remaining.set(row.asset.assetId, available(row.asset.assetId) - BigInt(row.asset.amount))
+  }
+  for (const row of rows) {
+    if (row.reference || row.assetDebit) reserve(row)
+    else if (row.asset && drop(row.asset.assetId) > 0n)
+      candidates.push({ row, assetId: row.asset.assetId, units: BigInt(row.asset.amount) })
+  }
+  const distance = ({ assetId, units }: (typeof candidates)[number]) => {
+    const delta = available(assetId) - units
+    return delta < 0n ? -delta : delta
+  }
+  candidates.sort((a, b) => {
+    const delta = distance(a) - distance(b)
+    return delta < 0n ? -1 : delta > 0n ? 1 : 0
+  })
+  for (const { row, assetId } of candidates) {
+    // A credit can offset one send's units. Only extend the observation when every carrier is covered.
+    if (carrierSats < cost(row) || (!allCarriers && available(assetId) <= 0n)) continue
+    reserve(row)
+  }
+  return observed
+}
+
+const restoreAssetDebits = async (
+  store: CheckpointServices['adminStore'],
+  previous: BalanceCheckpoint | undefined,
+  withdrawals: OperatorWithdrawal[],
+): Promise<BalanceCheckpoint | undefined> => {
+  const prior = previous?.operatorWithdrawals
+  if (!previous || !prior?.deferred || prior.assetDebitVersion || !withdrawals.some((row) => row.asset)) return previous
+  const assets = new Map(withdrawals.map((row) => [row.id, row.asset]))
+  const pending = prior.pending.map((row) => ({ ...row, asset: row.asset ?? assets.get(row.id) }))
+  const untracked = new Map(
+    pending
+      .filter(
+        ({ asset, assetDebit, state }) =>
+          asset &&
+          state !== 'preparing' &&
+          (!assetDebit || (typeof assetDebit === 'object' && assetDebit.observedAt === 'current')),
+      )
+      .map((row) => [row.id, row]),
+  )
+  if (!untracked.size) return previous
+  if (prior.observedSourceDropSats === '0' && !pending.some((row) => row.reference || row.assetDebit)) return previous
+
+  // Older writers kept a cumulative BTC drop and could mark several sends for the same movement.
+  const seen = new Set<string>()
+  const decreases = new Map<string, string>()
+  let source = 0n
+  let reserved = 0n
+  const replay = (sample: BalanceCheckpoint) => {
+    const state = sample.operatorWithdrawals
+    if (!state) return
+    const active = state.pending
+      .filter((row) => !seen.has(row.id) && row.state !== 'preparing' && row.state !== 'failed')
+      .map((row) => ({ ...row, asset: row.asset ?? assets.get(row.id) }))
+    const drops = new Map(sample.decreases.map((d) => [d.asset, d.decrease]))
+    const nextSource = BigInt(state.observedSourceDropSats)
+    const nextReserved = BigInt(state.rebalanceReservedSats)
+    const observed = observedAssetDebits(active, nextSource - source - positive(nextReserved - reserved), (id) =>
+      BigInt(drops.get(`arkade:${id}`) ?? '0'),
+    )
+    source = nextSource
+    reserved = nextReserved
+    for (const row of active) {
+      if (!row.reference && !observed.has(row.id)) continue
+      seen.add(row.id)
+      const held = untracked.get(row.id)
+      if (!held?.asset) continue
+      held.assetDebit = row.assetDebit === 'applied' ? 'applied' : { observedAt: sample.id }
+      untracked.delete(row.id)
+      const asset = `arkade:${held.asset.assetId}`
+      const amount = drops.get(asset)
+      if (amount) decreases.set(`${sample.id}:${asset}`, amount)
+    }
+  }
+  const anchor = prior.deferred.anchorCheckpointId
+  if (anchor !== previous.previousId) {
+    for await (const sample of store.completeBalanceCheckpointsBetween(previous.scope, anchor, previous.id)) {
+      replay(sample)
+      if (!untracked.size) break
+    }
+  }
+  if (untracked.size) replay(previous)
+  return {
+    ...previous,
+    operatorWithdrawals: { ...prior, pending },
+    unrecovered: previous.unrecovered?.map((row) => {
+      const amount = decreases.get(`${row.checkpointId}:${row.asset}`)
+      return amount && !row.pendingDecrease ? { ...row, pendingDecrease: amount } : row
+    }),
+  }
+}
+
 const accountAssetDebits = (
   previous: BalanceCheckpoint | undefined,
   arkade: NonNullable<BalanceCheckpoint['arkade']>,
@@ -625,61 +735,22 @@ const accountAssetDebits = (
   carrierSats: bigint,
 ): AssetDebit[] => {
   if (!live.some((row) => row.asset)) return []
-  const prior = previous?.operatorWithdrawals
-  const held = new Map(prior?.pending.map((row) => [row.id, row]))
+  const held = new Map(previous?.operatorWithdrawals?.pending.map((row) => [row.id, row]))
+  const observed = observedAssetDebits(
+    live.filter((row) => !row.assetDebit && !held.get(row.id)?.reference),
+    carrierSats,
+    (id) => BigInt(previous?.arkade?.assets[id] ?? '0') - BigInt(arkade.assets[id] ?? '0'),
+  )
   const debits: AssetDebit[] = []
-  const candidates: { row: PendingWithdrawal; assetId: string; units: bigint }[] = []
-  const remaining = new Map<string, bigint>()
-  const drop = (id: string) =>
-    remaining.get(id) ?? BigInt(previous?.arkade?.assets[id] ?? '0') - BigInt(arkade.assets[id] ?? '0')
-  const reserve = (row: PendingWithdrawal) => {
-    carrierSats -= BigInt(row.amountSats) + BigInt(row.feeSats ?? 0)
-    if (row.asset) remaining.set(row.asset.assetId, drop(row.asset.assetId) - BigInt(row.asset.amount))
-  }
   for (const row of live) {
     const { id, asset } = row
-    const old = held.get(id)
-    if (!asset) {
-      if (row.state === 'sent' && old?.state !== 'sent') reserve(row)
-      continue
-    }
-    if (previous && prior && old && old.state !== 'preparing' && !row.assetDebit) {
-      // Older writers can date a debit only on the first deferred sample. Never move it to a later loss.
-      const observed =
-        prior.pending.length === 1 &&
-        BigInt(prior.observedSourceDropSats) >= BigInt(row.amountSats) &&
-        (prior.observedAssetDropIds?.includes(id) ||
-          (!old.asset && previous.decreases.some((d) => d.asset === `arkade:${asset.assetId}`)))
-      if (old.reference || observed)
-        row.assetDebit =
-          prior.deferred?.anchorCheckpointId === previous.previousId ? { observedAt: previous.id } : 'applied'
-    }
-    if (row.assetDebit === 'applied') continue
-    if (!row.assetDebit && row.state !== 'sent') {
-      candidates.push({ row, assetId: asset.assetId, units: BigInt(asset.amount) })
-      continue
-    }
+    if (!asset || row.assetDebit === 'applied' || (!row.assetDebit && !observed.has(id))) continue
     // SQLite assigns the id after inserting a sample. Resolve it on the next complete read.
     const checkpointId = row.assetDebit?.observedAt === 'current' ? previous?.id : row.assetDebit?.observedAt
-    if (!row.assetDebit) reserve(row)
     if (matched.has(id)) {
       debits.push({ asset: `arkade:${asset.assetId}`, amount: BigInt(asset.amount), checkpointId })
       row.assetDebit = 'applied'
     } else row.assetDebit = { observedAt: checkpointId ?? 'current' }
-  }
-  // Without a reference, prefer an exact drop and never reuse another send's units or carrier.
-  const distance = ({ assetId, units }: (typeof candidates)[number]) => {
-    const delta = drop(assetId) - units
-    return delta < 0n ? -delta : delta
-  }
-  candidates.sort((a, b) => {
-    const delta = distance(a) - distance(b)
-    return delta < 0n ? -1 : delta > 0n ? 1 : 0
-  })
-  for (const { row, assetId } of candidates) {
-    if (drop(assetId) <= 0n || carrierSats < BigInt(row.amountSats)) continue
-    row.assetDebit = { observedAt: 'current' }
-    reserve(row)
   }
   return debits
 }
@@ -878,6 +949,7 @@ const accountOperatorWithdrawals = (
       comparisonTotalSats: deferred ? previousComparisonSats : baseComparison,
       seenIds: [...seen],
       observedSourceDropSats: remainingLive ? String(sourceDropSats) : '0',
+      ...(remaining.some((row) => row.asset) ? { assetDebitVersion: 1 as const } : {}),
       rebalanceReservedSats: remainingLive ? String(reservedActual) : '0',
       rebalanceIds: remainingLive ? [...rebalanceIds] : [],
       ...(remainingLive && allowanceBasis.size
@@ -901,7 +973,7 @@ const accountOperatorWithdrawals = (
 export const recordBalanceCheckpoint = async (services: CheckpointServices): Promise<BalanceCheckpoint> => {
   const startedAt = nowSeconds()
   const scope = balanceCheckpointScope(services)
-  const baseline = await services.adminStore.latestCompleteBalanceCheckpoint(scope)
+  let baseline = await services.adminStore.latestCompleteBalanceCheckpoint(scope)
   const errors: Record<string, string> = {}
   const joined = balanceReads.get(services) ?? createJoin(STALE_READ_MS)
   balanceReads.set(services, joined)
@@ -1068,6 +1140,7 @@ export const recordBalanceCheckpoint = async (services: CheckpointServices): Pro
     try {
       if (withdrawals === null) totalSats = null
       else {
+        baseline = await restoreAssetDebits(services.adminStore, baseline, relevantWithdrawals)
         const accounted = accountOperatorWithdrawals(
           baseline,
           totalSats,

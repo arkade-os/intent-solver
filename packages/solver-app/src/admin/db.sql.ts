@@ -257,6 +257,9 @@ export const insertBalanceCheckpoint =
 export const latestCompleteBalanceCheckpoint =
   'SELECT id, snapshot FROM balance_checkpoint WHERE scope = ? AND complete = 1 ORDER BY id DESC LIMIT 1'
 
+export const completeBalanceCheckpointsBetween =
+  'SELECT id, snapshot FROM balance_checkpoint WHERE scope = ? AND complete = 1 AND id > ? AND id < ? ORDER BY id LIMIT ?'
+
 export const latestBalanceCheckpoint =
   'SELECT id, snapshot FROM balance_checkpoint WHERE scope = ? ORDER BY id DESC LIMIT 1'
 

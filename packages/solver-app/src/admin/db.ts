@@ -554,6 +554,27 @@ export class AdminStore {
     return row ? { ...JSON.parse(row.snapshot), id: row.id } : undefined
   }
 
+  async *completeBalanceCheckpointsBetween(
+    scope: string,
+    after: number,
+    before: number,
+  ): AsyncGenerator<BalanceCheckpoint> {
+    const limit = 64
+    while (after < before) {
+      const rows = await this.driver.all<{ id: number; snapshot: string }>(sql.completeBalanceCheckpointsBetween, [
+        scope,
+        after,
+        before,
+        limit,
+      ])
+      for (const row of rows) {
+        yield { ...JSON.parse(row.snapshot), id: row.id }
+        after = row.id
+      }
+      if (rows.length < limit) return
+    }
+  }
+
   async latestBalanceCheckpoint(scope: string): Promise<BalanceCheckpoint | undefined> {
     const row = await this.driver.get<{ id: number; snapshot: string }>(sql.latestBalanceCheckpoint, [scope])
     return row ? { ...JSON.parse(row.snapshot), id: row.id } : undefined

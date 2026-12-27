@@ -350,6 +350,105 @@ describe('operator withdrawal balance accounting', () => {
     },
   )
 
+  const overlappingWithdrawals = async () => {
+    const f = await withdrawalFixture()
+    const held = f.arkade.assets[0]!
+    held.amount = 100n
+    await f.sample()
+    const payments = [
+      ['ab', 51n],
+      ['cd', 10n],
+    ] as const
+    for (const [id, units] of payments) {
+      await f.create(id, 330, { assetId: held.assetId, amount: String(units) })
+      await f.services.adminStore.transitionOperatorWithdrawal(id, 'preparing', 'sending', { feeSats: 0 })
+    }
+    return { f, held, payments }
+  }
+
+  it.each([
+    ['current', 660],
+    ['BTC-only', 660],
+    ['BTC-only', 330],
+    ['shared observation', 660],
+    ['shared observation', 330],
+    ['carried fields', 660],
+    ['carried fields', 330],
+  ] as const)(
+    'preserves a later loss after a %s checkpoint saw %i carrier sats for two sends',
+    async (writer, sats) => {
+      const { f, held, payments } = await overlappingWithdrawals()
+      if (writer === 'carried fields') {
+        await f.sample()
+        vi.mocked(f.services.arkade.wallet.getBalance).mockRejectedValueOnce(new Error('offline'))
+        expect((await f.sample()).totalSats).toBeNull()
+      }
+      // Both sends with a 10-unit credit and just the first send have the same net asset drop.
+      held.amount = 49n
+      f.arkade.total -= sats
+      const first = await f.sample()
+      if (writer !== 'current') {
+        const state = first.operatorWithdrawals!
+        delete state.assetDebitVersion
+        for (const row of state.pending) {
+          delete row.assetDebit
+          if (writer === 'BTC-only') delete row.asset
+        }
+        if (writer === 'shared observation') state.observedAssetDropIds = state.pending.map((row) => row.id)
+        vi.spyOn(f.services.adminStore, 'latestCompleteBalanceCheckpoint').mockResolvedValueOnce(first)
+      }
+      for (const [id, units] of payments) {
+        await f.settle(id, 0, id.repeat(32))
+        f.history.at(-1)!.assets = [{ assetId: held.assetId, amount: -units }]
+      }
+      if (sats === 330) {
+        held.amount -= 10n
+        f.arkade.total -= 330
+      }
+      held.amount -= 7n
+      const loss = await f.sample()
+      expect(loss.operatorWithdrawals?.explained).toHaveLength(2)
+      expect(loss.decreases.map((d) => d.decrease)).toEqual(['7'])
+      expect(formatCheckpointWarning(loss, 'regtest')).toBeNull()
+      expect(formatCheckpointWarning(await f.sample(), 'regtest')).toContain('-7 base units')
+      held.amount += 7n
+      expect(formatCheckpointRecovery(await f.sample(), 'regtest')).toContain(`checkpoint #${loss.id}`)
+    },
+  )
+
+  it('replays a BTC-only deferral once across pages and flat samples while waiting for history', async () => {
+    const { f, held, payments } = await overlappingWithdrawals()
+    const store = f.services.adminStore
+    const rows = await store.listOperatorWithdrawals(balanceCheckpointScope(f.services), 0)
+    const legacy = vi
+      .spyOn(store, 'listOperatorWithdrawals')
+      .mockResolvedValue(rows.map((row) => ({ ...row, asset: undefined })))
+    for (let i = 0; i < 65; i++) await f.sample()
+    held.amount -= 51n
+    f.arkade.total -= 660
+    const dropped = await f.sample()
+    const flat = await f.sample()
+    legacy.mockRestore()
+    for (const row of flat.unrecovered ?? []) delete row.pendingDecrease
+    vi.spyOn(store, 'latestCompleteBalanceCheckpoint').mockResolvedValueOnce(flat)
+    const replay = vi.spyOn(store, 'completeBalanceCheckpointsBetween')
+    for (const [id] of payments) await f.settle(id, 0, id.repeat(32))
+    const waiting = await f.sample()
+    expect(waiting.operatorWithdrawals?.pending.map((row) => row.assetDebit)).toEqual([
+      { observedAt: dropped.id },
+      { observedAt: dropped.id },
+    ])
+    for (const [i, [, units]] of payments.entries()) {
+      f.history[i]!.assets = [{ assetId: held.assetId, amount: -units }]
+    }
+    held.amount -= 7n
+    const proof = await f.sample()
+    expect(proof.unrecovered).toEqual([])
+    expect(proof.decreases.map((d) => d.decrease)).toEqual(['7'])
+    expect(formatCheckpointWarning(await f.sample(), 'regtest')).toContain('-7 base units')
+    expect(replay).toHaveBeenCalledTimes(1)
+  })
+
   it('preserves the excess when two delayed history matches share a single drop', async () => {
     const f = await withdrawalFixture()
     const held = f.arkade.assets[0]!
