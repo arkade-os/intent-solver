@@ -345,10 +345,10 @@ describe('the RFQ wire module', () => {
     readFileSync(fileURLToPath(new URL(`../../packages/solver-corridors/src/${path}`, import.meta.url)), 'utf8')
 
   it('value-imports no store, so parsing an RFQ loads no SQLite binding', () => {
-    const fromDb = valueImports(source('wire/assetRfqPayloads.ts')).filter((specifier) =>
-      /^(?:\.\.|@arkade-os\/solver-corridors)\/db\//.test(specifier),
-    )
-    expect(fromDb).toEqual(['../db/carrierTerms.js'])
-    expect(valueImports(source('db/carrierTerms.ts'))).toEqual([])
+    const imports = valueImports(source('wire/assetRfqPayloads.ts'))
+    const fromDb = imports.filter((specifier) => /^(?:\.\.|@arkade-os\/solver-corridors)\/db\//.test(specifier))
+    expect(fromDb).toEqual([])
+    expect(imports).toContain('@arkade-taxi/client/fills/storage')
+    expect(imports).not.toContain('@arkade-taxi/client/fills')
   })
 })

@@ -1,21 +1,21 @@
 # Vendored Taxi packages
 
-The root `package.json` overrides resolve these names to the archives here until the Taxi publishes
-them. A frozen install refuses any archive whose bytes differ from the `integrity` in
-`pnpm-lock.yaml`, which is the sha512 below. The client and covenant pin `@arkade-os/sdk` 0.5.21
-exactly, the npm release the workspace pins, so one SDK copy is linked; the protocol has no
-dependencies. The client parses each fill graph with its
-own SDK and signs it through the solver's identity, so a second copy would hand one copy's
-`Transaction` to the other's signer.
+The [solver adapter](../../src/ops/assetRfqTaxiAdapter.ts) uses `@arkade-taxi/client/fills` for
+delivery and recovery. The database and wire modules import `@arkade-taxi/client/fills/storage`
+so they can read existing records without loading the Node transport.
+
+Root overrides point to these unpublished archives. A frozen install verifies each SHA-512
+digest against `pnpm-lock.yaml`. The client, covenant and solver share `@arkade-os/sdk` 0.5.21
+so the solver signs transactions with the same SDK instance that parsed them.
 
 | Archive                                   | Source                                                           | sha256                                                             | sha512 (lockfile `integrity`)                                                                     |
 | ----------------------------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------- |
-| `arkade-taxi-client-0.0.0-28cfd0d0.tgz`   | ArkLabsHQ/arkade-taxi `28cfd0d0847689877752111fd82c82e8cc9d9e12` | `110fa42b2f81f1f07a1b71a04919ae3d38a49d0b411e6f71f1db36a6bbaaf5b5` | `sha512-J5L+Ced6C51a69qrl6ydzrvFrUHavigIaMf0rtwJVWdRVHlfzgvRkWaUm5P8LLl1yrHeB/J58hVc9mWSGZQgJw==` |
-| `arkade-taxi-covenant-0.0.0-28cfd0d0.tgz` | ArkLabsHQ/arkade-taxi `28cfd0d0847689877752111fd82c82e8cc9d9e12` | `852a4a0366421c48d0d463ea2e2ecceccc83d6216dc3b7da2d0c7721b768fc30` | `sha512-JrJJRjSMVz/9Iji6IJU/TmxWu/xW4nnQm3igovnMGWsGzFn7q/JuA7Bfk7H7QgqYuSjwrowXg8/bv3QmjYsgJw==` |
-| `arkade-taxi-protocol-0.0.0-28cfd0d0.tgz` | ArkLabsHQ/arkade-taxi `28cfd0d0847689877752111fd82c82e8cc9d9e12` | `66fb4b5c0e56a76471740d03a1de9029150663321c9293d9720a6ad0506eb341` | `sha512-xVUK6x0LHyYnU3ftmCwR2adIyMvMUmOzi8db4vY/GVdunenooYIo1Rdf5+tsmoxHMNW3wT6/a8rLK0QLFurQEw==` |
+| `arkade-taxi-client-0.0.0-b2c83560.tgz`   | ArkLabsHQ/arkade-taxi `b2c83560ca887eeead6cb56747bbdabae6b99db9` | `16f8043a6290972f48548df4dcabaad2448828b9f4872752c30e7b21eda6dea6` | `sha512-keSZZWXZZEPycgEJ/cNfGw7xhVovON5Aq+bxWYZsy54MhYEQoHM6c4Vm/mEjZMuGlfwyK6nkmV6xzfvKSgmwHQ==` |
+| `arkade-taxi-covenant-0.0.0-b2c83560.tgz` | ArkLabsHQ/arkade-taxi `b2c83560ca887eeead6cb56747bbdabae6b99db9` | `852a4a0366421c48d0d463ea2e2ecceccc83d6216dc3b7da2d0c7721b768fc30` | `sha512-JrJJRjSMVz/9Iji6IJU/TmxWu/xW4nnQm3igovnMGWsGzFn7q/JuA7Bfk7H7QgqYuSjwrowXg8/bv3QmjYsgJw==` |
+| `arkade-taxi-protocol-0.0.0-b2c83560.tgz` | ArkLabsHQ/arkade-taxi `b2c83560ca887eeead6cb56747bbdabae6b99db9` | `66fb4b5c0e56a76471740d03a1de9029150663321c9293d9720a6ad0506eb341` | `sha512-xVUK6x0LHyYnU3ftmCwR2adIyMvMUmOzi8db4vY/GVdunenooYIo1Rdf5+tsmoxHMNW3wT6/a8rLK0QLFurQEw==` |
 
-All three packages come from the [Taxi #77](https://github.com/ArkLabsHQ/arkade-taxi/pull/77) squash merge at
-commit `28cfd0d0847689877752111fd82c82e8cc9d9e12`. The wallet (arkade-os/wallet#1058) checks these
+All three packages come from the [Taxi #78](https://github.com/ArkLabsHQ/arkade-taxi/pull/78) squash merge at
+commit `b2c83560ca887eeead6cb56747bbdabae6b99db9`. The wallet (arkade-os/wallet#1058) checks these
 three archives against its own copies in its native tests.
 
 Check an archive:
@@ -30,7 +30,7 @@ Rebuild on Linux with Bash. The gzip header records the operating system.
 ```sh
 # in an arkade-taxi checkout
 set -euo pipefail
-ref=28cfd0d0847689877752111fd82c82e8cc9d9e12
+ref=b2c83560ca887eeead6cb56747bbdabae6b99db9
 mkdir out
 git archive --format=tar "$ref" |
 docker run --rm -i -v "$PWD/out:/out" node:24.22.2-bookworm bash -euo pipefail -c '

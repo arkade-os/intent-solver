@@ -32,6 +32,7 @@
     "@arkade-os/solver-core": "workspace:*",
     "@arkade-os/solver-db": "workspace:*",
     "@arkade-os/solver-rails": "workspace:*",
+    "@arkade-taxi/client": "0.0.0",
     "@noble/hashes": "^2.0.0",
     "@scure/base": "^2.0.0",
     "zod": "^3.24.1"

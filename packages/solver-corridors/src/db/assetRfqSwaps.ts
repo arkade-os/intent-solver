@@ -43,14 +43,17 @@
 
 import type { DirectFillParentProof, DirectFillRevert } from './offerFills.js'
 import {
-  CarrierAttemptPhaseError,
-  decodeCarrierAttempt,
-  decodeCarrierAttemptOrNull,
-  detachJsonObject,
-  encodeCarrierAttempt,
-  type CarrierAttempt,
-  type JsonObject,
-} from './carrierAttempt.js'
+  carrierTermsFromJson,
+  carrierTermsToJson,
+  TaxiAttemptPhaseError,
+  decodeTaxiAttempt,
+  decodeTaxiAttemptOrNull,
+  detachTaxiJsonObject,
+  encodeTaxiAttempt,
+  type TaxiAttempt,
+  type TaxiCarrierTerms,
+  type TaxiJsonObject,
+} from '@arkade-taxi/client/fills/storage'
 import { betterSqliteDriver, type SqlDriver } from './driver.js'
 import {
   BaseSwapStore,
@@ -68,10 +71,9 @@ import { nowSeconds } from '@arkade-os/solver-core/util/poll.js'
 import { announceTransition } from '@arkade-os/solver-core/core/businessEvent.js'
 import { AssetRfqMachine, type AssetRfqSwapState } from '../machines/assetRfq.js'
 import { clampLedgerLimit, type LedgerWindow } from '@arkade-os/solver-core/analytics/economics.js'
-import { carrierTermsFromJson, carrierTermsToJson, type AssetRfqCarrierTerms } from './carrierTerms.js'
 
 export type { AssetRfqSwapState }
-export { carrierTermsFromJson, carrierTermsToJson, type AssetRfqCarrierTerms }
+export { carrierTermsFromJson, carrierTermsToJson, type TaxiCarrierTerms as AssetRfqCarrierTerms }
 
 export const NON_TERMINAL: readonly AssetRfqSwapState[] = AssetRfqMachine.live
 export const EXPOSED: readonly AssetRfqSwapState[] = AssetRfqMachine.exposed
@@ -155,7 +157,7 @@ export interface AssetRfqSwapRow {
    */
   fillPriceMantissa: bigint | null
   fillPriceScale: number | null
-  carrierTerms: AssetRfqCarrierTerms | null
+  carrierTerms: TaxiCarrierTerms | null
   /** The contract version negotiated for this quote; null is the baseline, asset-swap-v2. */
   contractVersion: string | null
   /** The offer's co-signer key, x-only. Null on rows quoted before it was stored: the deployment's own. */
@@ -189,7 +191,7 @@ export interface AssetRfqQuoteRecord {
    * @see AssetRfqSwapRow.quoteImpliedMantissa
    */
   quotePrice?: { impliedMantissa: bigint; scale: number; givesBase: boolean }
-  carrierTerms?: AssetRfqCarrierTerms
+  carrierTerms?: TaxiCarrierTerms
   /** Omitted when the request named no `contract_versions`. */
   contractVersion?: string
   emulatorPubkey?: string | null
@@ -197,13 +199,13 @@ export interface AssetRfqQuoteRecord {
 
 export interface CarrierAttemptRecord {
   row: AssetRfqSwapRow
-  attempt: CarrierAttempt
+  attempt: TaxiAttempt
 }
 
 /** An attempt whose phase this build cannot read. Its pins are restorable; nothing else about it is. */
 export interface QuarantinedCarrierAttempt {
   id: string
-  snapshot: JsonObject
+  snapshot: TaxiJsonObject
   reason: string
 }
 
@@ -259,7 +261,7 @@ const toRow = (raw: Raw): AssetRfqSwapRow => ({
   emulatorPubkey: text(raw.emulator_pubkey),
 })
 
-const carrierTermsOrNull = (value: unknown): AssetRfqCarrierTerms | null => {
+const carrierTermsOrNull = (value: unknown): TaxiCarrierTerms | null => {
   if (value === null || value === undefined) return null
   if (typeof value !== 'string') throw new Error('carrier terms column is not text')
   return carrierTermsFromJson(JSON.parse(value))
@@ -660,32 +662,32 @@ export class AssetRfqSwapStore extends BaseSwapStore<AssetRfqSwapRow, AssetRfqSw
   }
 
   /** Its own read: {@link AssetRfqSwapRow} is projected to the client. */
-  async readCarrierAttempt(id: string): Promise<CarrierAttempt | null> {
+  async readCarrierAttempt(id: string): Promise<TaxiAttempt | null> {
     const raw = await this.driver.get<Raw>(sql.carrierAttemptById, [id])
     if (!raw) throw new Error(`no asset rfq swap ${id}`)
-    return decodeCarrierAttemptOrNull(raw.carrier_attempt)
+    return decodeTaxiAttemptOrNull(raw.carrier_attempt)
   }
 
   /** Pinned before the first carrier quote is asked for: once, and only while this row's own fill is in flight. */
   async prepareCarrierAttempt(id: string, snapshot: unknown): Promise<boolean> {
-    const attempt: CarrierAttempt = { phase: 'prepared', snapshot: detachJsonObject(snapshot, 'snapshot') }
+    const attempt: TaxiAttempt = { phase: 'prepared', snapshot: detachTaxiJsonObject(snapshot, 'snapshot') }
     const terms = (await this.get(id)).carrierTerms
     if (terms?.mode !== 'recycle_receiver') {
       throw new Error(`asset rfq swap ${id} was not quoted as a recycle, so it has no carrier attempt to make`)
     }
-    const result = await this.driver.run(sql.prepareCarrierAttempt, [encodeCarrierAttempt(attempt), id])
+    const result = await this.driver.run(sql.prepareCarrierAttempt, [encodeTaxiAttempt(attempt), id])
     return result.changes === 1
   }
 
-  async bindCarrierAttempt(id: string, expected: CarrierAttempt, binding: unknown): Promise<boolean> {
-    const bound = detachJsonObject(binding, 'binding')
+  async bindCarrierAttempt(id: string, expected: TaxiAttempt, binding: unknown): Promise<boolean> {
+    const bound = detachTaxiJsonObject(binding, 'binding')
     if (expected.phase !== 'prepared') {
       throw new Error(`carrier attempt ${id} is '${expected.phase}', not prepared: its binding is already fixed`)
     }
     return this.casCarrierAttempt(id, expected, { phase: 'quoted', snapshot: expected.snapshot, binding: bound })
   }
 
-  async markCarrierAttemptSubmitting(id: string, expected: CarrierAttempt): Promise<boolean> {
+  async markCarrierAttemptSubmitting(id: string, expected: TaxiAttempt): Promise<boolean> {
     if (expected.phase !== 'quoted') {
       throw new Error(`carrier attempt ${id} is '${expected.phase}', not quoted: there is no verified quote to submit`)
     }
@@ -693,7 +695,7 @@ export class AssetRfqSwapStore extends BaseSwapStore<AssetRfqSwapRow, AssetRfqSw
   }
 
   /** Records which transaction the caller proved. A cancelling attempt settles too: the fill can beat its conflict. */
-  async settleCarrierAttempt(id: string, expected: CarrierAttempt, fillTxid: string): Promise<boolean> {
+  async settleCarrierAttempt(id: string, expected: TaxiAttempt, fillTxid: string): Promise<boolean> {
     if (expected.phase !== 'submitting' && expected.phase !== 'cancelling') {
       throw new Error(`carrier attempt ${id} is '${expected.phase}', not submitting: nothing was sent to settle`)
     }
@@ -701,16 +703,16 @@ export class AssetRfqSwapStore extends BaseSwapStore<AssetRfqSwapRow, AssetRfqSw
   }
 
   /** Records the conflict's bytes before they are sent, only extending the binding: the fill graph must survive. */
-  async cancelCarrierAttempt(id: string, expected: CarrierAttempt, next: CarrierAttempt): Promise<boolean> {
+  async cancelCarrierAttempt(id: string, expected: TaxiAttempt, next: TaxiAttempt): Promise<boolean> {
     if (expected.phase !== 'submitting' || next.phase !== 'cancelling') {
       throw new Error(
         `carrier attempt ${id} cannot go '${expected.phase}' -> '${next.phase}': only a submit is cancelled`,
       )
     }
     const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b)
-    const before = detachJsonObject(expected.binding ?? {}, 'binding')
-    const after = detachJsonObject(next.binding ?? {}, 'binding')
-    if (!same(detachJsonObject(next.snapshot, 'snapshot'), detachJsonObject(expected.snapshot, 'snapshot'))) {
+    const before = detachTaxiJsonObject(expected.binding ?? {}, 'binding')
+    const after = detachTaxiJsonObject(next.binding ?? {}, 'binding')
+    if (!same(detachTaxiJsonObject(next.snapshot, 'snapshot'), detachTaxiJsonObject(expected.snapshot, 'snapshot'))) {
       throw new Error(`carrier attempt ${id} cannot replace its snapshot while cancelling`)
     }
     if (Object.keys(before).some((key) => !Object.hasOwn(after, key) || !same(after[key], before[key]))) {
@@ -734,7 +736,7 @@ export class AssetRfqSwapStore extends BaseSwapStore<AssetRfqSwapRow, AssetRfqSw
     return true
   }
 
-  async refuseNeverSubmittedCarrierAttempt(id: string, expected: CarrierAttempt, reason: string): Promise<boolean> {
+  async refuseNeverSubmittedCarrierAttempt(id: string, expected: TaxiAttempt, reason: string): Promise<boolean> {
     if (expected.phase !== 'prepared' && expected.phase !== 'quoted') {
       throw new Error(`carrier attempt ${id} is '${expected.phase}', which is not proven never-submitted`)
     }
@@ -742,7 +744,7 @@ export class AssetRfqSwapStore extends BaseSwapStore<AssetRfqSwapRow, AssetRfqSw
   }
 
   /** For a caller that proves the request expired before any POST; the CAS matches these exact `submitting` bytes. */
-  async refuseExpiredCarrierAttempt(id: string, expected: CarrierAttempt, reason: string): Promise<boolean> {
+  async refuseExpiredCarrierAttempt(id: string, expected: TaxiAttempt, reason: string): Promise<boolean> {
     if (expected.phase !== 'submitting') {
       throw new Error(`carrier attempt ${id} is '${expected.phase}', not submitting: it holds no latch to give back`)
     }
@@ -750,7 +752,7 @@ export class AssetRfqSwapStore extends BaseSwapStore<AssetRfqSwapRow, AssetRfqSw
   }
 
   /** Only for a caller the chain has shown the conflict spend to. */
-  async refuseCancelledCarrierAttempt(id: string, expected: CarrierAttempt, reason: string): Promise<boolean> {
+  async refuseCancelledCarrierAttempt(id: string, expected: TaxiAttempt, reason: string): Promise<boolean> {
     if (expected.phase !== 'cancelling') {
       throw new Error(`carrier attempt ${id} is '${expected.phase}', not cancelling: no conflict spend was recorded`)
     }
@@ -763,12 +765,12 @@ export class AssetRfqSwapStore extends BaseSwapStore<AssetRfqSwapRow, AssetRfqSw
     const quarantined: QuarantinedCarrierAttempt[] = []
     for (const raw of await this.driver.all<Raw>(sql.unresolvedCarrierAttempts)) {
       const id = String(raw.id)
-      let attempt: CarrierAttempt
+      let attempt: TaxiAttempt
       try {
-        attempt = decodeCarrierAttempt(raw.carrier_attempt)
+        attempt = decodeTaxiAttempt(raw.carrier_attempt)
       } catch (cause) {
         // Only an unreadable phase leaves the pinned inputs knowable; anything else fails closed.
-        if (!(cause instanceof CarrierAttemptPhaseError)) {
+        if (!(cause instanceof TaxiAttemptPhaseError)) {
           throw new Error(`asset_rfq_swap row ${id} has an unreadable carrier attempt`, { cause })
         }
         quarantined.push({ id, snapshot: cause.snapshot, reason: cause.message })
@@ -785,11 +787,11 @@ export class AssetRfqSwapStore extends BaseSwapStore<AssetRfqSwapRow, AssetRfqSw
     return { records, quarantined }
   }
 
-  private async casCarrierAttempt(id: string, expected: CarrierAttempt, next: CarrierAttempt): Promise<boolean> {
+  private async casCarrierAttempt(id: string, expected: TaxiAttempt, next: TaxiAttempt): Promise<boolean> {
     const result = await this.driver.run(sql.casCarrierAttempt, [
-      encodeCarrierAttempt(next),
+      encodeTaxiAttempt(next),
       id,
-      encodeCarrierAttempt(expected),
+      encodeTaxiAttempt(expected),
     ])
     return result.changes === 1
   }
@@ -798,17 +800,17 @@ export class AssetRfqSwapStore extends BaseSwapStore<AssetRfqSwapRow, AssetRfqSw
    * checkpoint and the parent go together there even when the event insert does not. */
   private async refuseCarrierAttempt(
     id: string,
-    expected: CarrierAttempt,
-    next: CarrierAttempt,
+    expected: TaxiAttempt,
+    next: TaxiAttempt,
     reason: string,
   ): Promise<boolean> {
     const refused = await this.driver.transaction(async () => {
       const result = await this.driver.run(sql.refuseCarrierAttempt, [
-        encodeCarrierAttempt(next),
+        encodeTaxiAttempt(next),
         reason,
         this.now(),
         id,
-        encodeCarrierAttempt(expected),
+        encodeTaxiAttempt(expected),
       ])
       if (result.changes !== 1) return false
       await this.recordEvent(id, 'filling', 'refused', null)

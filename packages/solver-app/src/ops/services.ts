@@ -156,7 +156,7 @@ import { quoteCosignerKey } from '@arkade-os/solver-arkade/arkade/cosignerKey.js
 import { largestOfferOutpoint, liveOfferOutpoints } from '@arkade-os/solver-arkade/arkade/offerOutpoints.js'
 import { quotedOfferHexFor, quotedOfferSettleFor } from '@arkade-os/solver-arkade/arkade/quotedOfferSettle.js'
 import { directFillRecoveryFor, unsentDirectFillProof } from './directFillRecovery.js'
-import { carrierChainTip, createCarrierPinLedger, restoreCarrierAttemptPins } from './assetRfqTaxi.js'
+import { createCarrierPinLedger, restoreCarrierAttemptPins } from '@arkade-taxi/client/fills'
 import { taxiReceiveCarrierFor, taxiReceiveCarrierObserverFor } from './assetRfqTaxiAdapter.js'
 
 export interface Services {
@@ -1034,8 +1034,9 @@ export const createServices = async (
       // The admission slack must cover the carrier quote's whole life, not the plain quote window.
       quoteValiditySeconds: carrierQuoteLifetimeSeconds(policy.assetCarrierFundingWindowSeconds),
       // Uncached, unlike the shared tip: a new block can move the input expiry floor.
-      tipHeight: carrierChainTip(createEsploraClient(resolveOnchainEsploraUrl(config, config.chainTipEsploraUrl)))
-        .height,
+      tipHeight: esploraChainTip(createEsploraClient(resolveOnchainEsploraUrl(config, config.chainTipEsploraUrl)), {
+        cacheMs: 0,
+      }).height,
       offerHex: quotedOfferHexFor(assetRfqDerivation),
       pins: carrierPins,
       // Replayed once after a restart, as a lost reply is: the Taxi answers a same-terms repeat idempotently.

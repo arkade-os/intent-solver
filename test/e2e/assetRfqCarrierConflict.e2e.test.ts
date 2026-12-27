@@ -15,17 +15,15 @@ import { digestJointGraph, OFFER_FILL_TEMPLATE } from '@arkade-os/swap'
 import { nowSeconds, poll } from '@arkade-os/solver-core/util/poll.js'
 import { AssetRfqSwapStore } from '@arkade-os/solver-corridors/db/assetRfqSwaps.js'
 import {
+  CARRIER_CONFLICT_AFTER_SECONDS,
+  carrierCoins,
   carrierTaprootEvidence,
+  createCarrierConflictCanceller,
   createCarrierPinLedger,
   encodeCarrierAttemptInputs,
-  carrierCoins,
-  type CarrierCoin,
-} from '@arkade-os/solver-app/ops/assetRfqTaxi.js'
-import {
-  CARRIER_CONFLICT_AFTER_SECONDS,
-  createCarrierConflictCanceller,
   type CarrierConflictArk,
-} from '@arkade-os/solver-app/ops/assetRfqTaxiCancel.js'
+  type TaxiCoin,
+} from '@arkade-taxi/client/fills'
 import { requireStack } from './support/preflight.js'
 import {
   assertArkadeSpendable,
@@ -73,12 +71,12 @@ afterAll(async () => {
   }
 })
 
-const coins = (): Promise<readonly CarrierCoin[]> => carrierCoins(arkade.ctx.wallet)
+const coins = (): Promise<readonly TaxiCoin[]> => carrierCoins(arkade.ctx.wallet)
 
-const spendable = (coin: CarrierCoin) => carrierTaprootEvidence(coin, [solverKey], arkade.ctx.wallet.arkServerPublicKey)
+const spendable = (coin: TaxiCoin) => carrierTaprootEvidence(coin, [solverKey], arkade.ctx.wallet.arkServerPublicKey)
 
 /** Sent to ourselves at a jittered value, so it is new, told apart from change, and renewed by nothing. */
-const freshCoin = async (units?: bigint): Promise<CarrierCoin> => {
+const freshCoin = async (units?: bigint): Promise<TaxiCoin> => {
   const sats = 2_000 + randomInt(1, 400)
   const txid = await arkade.ctx.wallet.send({
     address: await arkade.ctx.wallet.getAddress(),
@@ -99,7 +97,7 @@ const assetsOf = (coin: { assets?: readonly { assetId: string; amount: bigint | 
   (coin.assets ?? []).map((held) => ({ assetId: held.assetId, amount: BigInt(held.amount) }))
 
 /** The graph a Taxi would hold: a deposit, our coin, a sponsor. Never sent; the canceller re-hashes it. */
-const fillOver = (coin: CarrierCoin) => {
+const fillOver = (coin: TaxiCoin) => {
   const serverPubKey = arkade.ctx.wallet.arkServerPublicKey
   const stranger = () =>
     new DefaultVtxo.Script({
@@ -137,7 +135,7 @@ const fillOver = (coin: CarrierCoin) => {
   return { depositTxid, graph: { id, ark_tx: arkTx, checkpoints, input_owners: inputOwners } }
 }
 
-const seed = async (coin: CarrierCoin) => {
+const seed = async (coin: TaxiCoin) => {
   const store = await AssetRfqSwapStore.open(join(dir, `conflict-${randomBytes(6).toString('hex')}.sqlite`))
   const id = `conflict-${randomBytes(6).toString('hex')}`
   const pins = createCarrierPinLedger()
@@ -210,7 +208,7 @@ const seed = async (coin: CarrierCoin) => {
   return { store, id, pins, due: deadline + CARRIER_CONFLICT_AFTER_SECONDS }
 }
 
-const cancelByConflict = async (coin: CarrierCoin) => {
+const cancelByConflict = async (coin: TaxiCoin) => {
   const { store, id, pins, due } = await seed(coin)
   const indexer = arkade.ctx.wallet.indexerProvider
   const provider = arkade.ctx.wallet.arkProvider
@@ -298,7 +296,7 @@ describe('e2e cancel-by-conflict against a real arkd', () => {
     async () => {
       const coin = await freshCoin()
       expect(coin.script).toBe(proceedsScript)
-      const build = (input: CarrierCoin) =>
+      const build = (input: TaxiCoin) =>
         buildOffchainTx(
           [
             {

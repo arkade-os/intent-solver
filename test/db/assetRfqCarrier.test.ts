@@ -1,17 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
-import {
-  AssetRfqSwapStore,
-  carrierTermsFromJson,
-  carrierTermsToJson,
-  type AssetRfqCarrierTerms,
-} from '@arkade-os/solver-corridors/db/assetRfqSwaps.js'
+import { AssetRfqSwapStore, type AssetRfqCarrierTerms } from '@arkade-os/solver-corridors/db/assetRfqSwaps.js'
 import * as sql from '@arkade-os/solver-corridors/db/assetRfqSwaps.sql.js'
-import {
-  decodeCarrierAttempt,
-  detachJsonObject,
-  encodeCarrierAttempt,
-  type CarrierAttempt,
-} from '@arkade-os/solver-corridors/db/carrierAttempt.js'
+import { encodeTaxiAttempt, type TaxiAttempt } from '@arkade-taxi/client/fills'
 
 const purchase: AssetRfqCarrierTerms = {
   mode: 'purchase',
@@ -100,21 +90,6 @@ const rewrite = (store: AssetRfqSwapStore, id: string, carrierAttempt: string, s
 }
 
 describe('asset RFQ carrier terms', () => {
-  it('round-trips each mode and refuses inconsistent terms', () => {
-    for (const terms of [purchase, receiver]) expect(carrierTermsFromJson(carrierTermsToJson(terms))).toEqual(terms)
-    const purchaseJson = carrierTermsToJson(purchase)
-    const receiverJson = carrierTermsToJson(receiver)
-    const invalid: [Record<string, unknown>, string][] = [
-      [{ ...purchaseJson, taxi_url: 'https://x' }, "unknown key 'taxi_url'"],
-      [{ ...receiverJson, loan_sats: '328' }, 'loan_sats must equal physical_sats'],
-      [{ ...purchaseJson, priced_sats: '2' }, 'physical carrier plus the service fare'],
-      [{ ...receiverJson, service_fare_sats: '1' }, 'service_fare_sats must be zero'],
-      [{ ...purchaseJson, quote_id: 'q' }, "unknown key 'quote_id'"],
-      [{ ...receiverJson, mode: 'recycle' }, "mode 'recycle' is unknown"],
-    ]
-    for (const [json, error] of invalid) expect(() => carrierTermsFromJson(json)).toThrow(error)
-  })
-
   it('refuses invalid terms before writing the row', () =>
     withStore(async (store) => {
       await expect(store.insertQuote(record('x', { ...receiver, loanSats: 1n }))).rejects.toThrow(
@@ -157,7 +132,7 @@ describe('an asset RFQ carrier attempt', () => {
       await expect(
         store.cancelCarrierAttempt('c', sent, { ...sent, phase: 'cancelling', binding: { graph: 'other' } }),
       ).rejects.toThrow('only extend it')
-      const cancelling: CarrierAttempt = { ...sent, phase: 'cancelling', binding: { ...sent.binding, conflict: 'k' } }
+      const cancelling: TaxiAttempt = { ...sent, phase: 'cancelling', binding: { ...sent.binding, conflict: 'k' } }
       expect(await store.cancelCarrierAttempt('c', sent, cancelling)).toBe(true)
       expect(await store.refuseCancelledCarrierAttempt('c', await attempt(store, 'c'), 'conflict landed')).toBe(true)
       expect(await store.get('c')).toMatchObject({ state: 'refused', failureReason: 'conflict landed' })
@@ -257,14 +232,14 @@ describe('an asset RFQ carrier attempt', () => {
         expect(await rawIds(store)).toContain('i')
         await expect(store.listUnresolvedCarrierAttempts()).rejects.toThrow('asset_rfq_swap row i')
       }
-      const resolved: [string, CarrierAttempt][] = [
+      const resolved: [string, TaxiAttempt][] = [
         ['refused', { phase: 'not_submitted', snapshot: {} }],
         ['refused', { phase: 'not_submitted', snapshot: {}, binding: bound }],
         ['refused', { phase: 'cancelled', snapshot: {}, binding: bound }],
         ['filled', { phase: 'settled', snapshot: {}, binding: bound, fillTxid: txid }],
       ]
       for (const [state, carrierAttempt] of resolved) {
-        await rewrite(store, 'i', encodeCarrierAttempt(carrierAttempt), state)
+        await rewrite(store, 'i', encodeTaxiAttempt(carrierAttempt), state)
         expect(await rawIds(store)).not.toContain('i')
         expect((await store.listUnresolvedCarrierAttempts()).records.map(({ row }) => row.id)).toEqual(['h'])
       }
@@ -277,38 +252,21 @@ describe('an asset RFQ carrier attempt', () => {
       await rewrite(
         store,
         'i',
-        encodeCarrierAttempt({ phase: 'cancelled', snapshot: { inputs: pinned }, binding: { graph: 'g' } }),
+        encodeTaxiAttempt({ phase: 'cancelled', snapshot: { inputs: pinned }, binding: { graph: 'g' } }),
       )
       await expect(store.listUnresolvedCarrierAttempts()).rejects.toThrow(
         /row i is 'filling' under a 'cancelled' carrier attempt/,
       )
     }))
 
-  it('decodes only the envelope this build wrote', () => {
-    const quoted: CarrierAttempt = { phase: 'quoted', snapshot: { b: 1, a: [true, null] }, binding: { q: 'x' } }
-    const encoded = encodeCarrierAttempt(quoted)
-    expect(encoded).toBe('{"v":1,"phase":"quoted","snapshot":{"a":[true,null],"b":1},"binding":{"q":"x"}}')
-    expect(decodeCarrierAttempt(encoded)).toEqual(quoted)
-    expect(() => decodeCarrierAttempt('{"v":2,"phase":"prepared","snapshot":{}}')).toThrow('version')
-    expect(() => decodeCarrierAttempt('{"v":1,"phase":"quoted","snapshot":{}}')).toThrow('no quote binding')
-    expect(() =>
-      encodeCarrierAttempt({ phase: 'settled', snapshot: {}, binding: {}, fillTxid: 'AB'.repeat(32) }),
-    ).toThrow('not canonical')
-    expect(() => detachJsonObject({ amount: 1n }, 'snapshot')).toThrow('bigint')
-    expect(() => detachJsonObject({ at: new Date() }, 'snapshot')).toThrow('live instance')
-    expect(() => detachJsonObject({ n: 2 ** 53 }, 'snapshot')).toThrow('exactly representable')
-  })
-
-  it('preserves own __proto__ keys through copies and storage, and rejects cancels that drop one', async () => {
+  it('preserves own __proto__ keys through storage and rejects cancels that drop one', async () => {
     const parsed = JSON.parse('{"__proto__":{"evil":1},"quote":"q-1"}') as object
-    const copy = detachJsonObject(parsed, 'snapshot')
-    expect(Object.keys(copy)).toEqual(['__proto__', 'quote'])
-    expect(Object.getPrototypeOf(copy)).toBe(Object.prototype)
     await withStore(async (store) => {
       await filling(store, 'g', receiver)
       expect(await store.prepareCarrierAttempt('g', parsed)).toBe(true)
       const stored = await attempt(store, 'g')
-      expect(stored.snapshot).toEqual(copy)
+      expect(Object.keys(stored.snapshot)).toEqual(['__proto__', 'quote'])
+      expect(Object.getPrototypeOf(stored.snapshot)).toBe(Object.prototype)
       expect(await store.bindCarrierAttempt('g', stored, { graph: 'g' })).toBe(true)
 
       await filling(store, 'h', receiver)

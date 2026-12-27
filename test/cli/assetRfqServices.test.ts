@@ -12,6 +12,7 @@
 import { describe, it, expect } from 'vitest'
 import { ESPLORA_URL } from '@arkade-os/sdk'
 import { resolveOnchainEsploraUrl } from '@arkade-os/solver-app/config.js'
+import { esploraChainTip } from '@arkade-os/solver-rails/onchain/chainTip.js'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
@@ -447,7 +448,7 @@ describe('createServices — the Taxi receive carrier', () => {
     expect(source).toContain('...(receiveCarrierObserver ? { receiveCarrierObserver } : {})')
   })
 
-  it('reads a height-typed carrier tip, uncached, from the chain-tip URL the deadlines use', () => {
+  it('reads a height-typed carrier tip, uncached, from the chain-tip URL the deadlines use', async () => {
     const source = body()
     const call = source.slice(source.indexOf('receiveCarrierQuotes = await taxiReceiveCarrierFor('))
     const tip = call.slice(call.indexOf('tipHeight:') + 'tipHeight:'.length, call.indexOf('offerHex:')).trim()
@@ -459,11 +460,14 @@ describe('createServices — the Taxi receive carrier', () => {
       const height = runInNewContext(`(${tip.replace(/,$/, '')})`, {
         config: { network: 'regtest', lnd: null, chainTipEsploraUrl },
         resolveOnchainEsploraUrl,
-        createEsploraClient: (at: string) => read.push(at),
-        carrierChainTip: () => ({ height: 'uncached' }),
+        createEsploraClient: (at: string) => ({
+          getText: async (path: string) => String(100 + read.push(at + path)),
+        }),
+        esploraChainTip,
       })
-      expect(height).toBe('uncached')
-      expect(read).toEqual([url])
+      expect(await height()).toBe(101)
+      expect(await height()).toBe(102)
+      expect(read).toEqual([`${url}/blocks/tip/height`, `${url}/blocks/tip/height`])
     }
   })
 
