@@ -177,7 +177,13 @@ export const MIGRATIONS: ReadonlyArray<readonly [string, ReadonlyArray<readonly 
     ],
   ],
   ['admin_action', [['revision', 'TEXT']]],
-  ['operator_withdrawal', [['asset_id', 'TEXT']]],
+  [
+    'operator_withdrawal',
+    [
+      ['asset_id', 'TEXT'],
+      ['asset_input', 'TEXT'],
+    ],
+  ],
 ]
 
 export const withdrawalColumns = 'PRAGMA table_info(operator_withdrawal)'
@@ -286,7 +292,7 @@ export const insertOperatorWithdrawal =
 export const operatorWithdrawalById = 'SELECT * FROM operator_withdrawal WHERE id = ?'
 
 export const transitionOperatorWithdrawal =
-  'UPDATE operator_withdrawal SET state = ?, fee_sats = ?, reference = ?, updated_at = ? WHERE id = ? AND state = ?'
+  'UPDATE operator_withdrawal SET state = ?, fee_sats = ?, reference = ?, asset_input = ?, updated_at = ? WHERE id = ? AND state = ?'
 
 export const listOperatorWithdrawals =
   "SELECT * FROM operator_withdrawal WHERE scope = ? AND (created_at >= ? OR state IN ('sending', 'uncertain')) " +

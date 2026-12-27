@@ -1,6 +1,7 @@
 import type { Services } from './services.js'
 import { hex } from '@scure/base'
 import { LOCKUP_CONTRACT_TYPES, registeredLockupDeadlines } from '@arkade-os/solver-arkade/arkade/vtxoLifecycle.js'
+import { outpointKey } from '@arkade-os/solver-arkade/arkade/lockupFunding.js'
 import { json, messageOf, nowSeconds } from '@arkade-os/solver-core/util/poll.js'
 import { startCadence } from './cadence.js'
 import { createJoin, STALE_READ_MS, within } from './guardedRead.js'
@@ -53,8 +54,9 @@ export interface BalanceCheckpoint {
     comparisonTotalSats: string
     seenIds: string[]
     observedSourceDropSats: string
+    // Legacy snapshots only. One drop could mark several IDs, so replay ignores this list.
     observedAssetDropIds?: string[]
-    assetDebitVersion?: 1
+    assetDebitVersion?: 1 | 2
     rebalanceReservedSats: string
     rebalanceIds: string[]
     rebalanceAllowanceBasis?: { id: string; debitSats: string }[]
@@ -66,6 +68,8 @@ export interface BalanceCheckpoint {
       amountSats: number
       asset?: OperatorWithdrawal['asset']
       assetDebit?: 'applied' | { observedAt: 'current' | number }
+      observedCarrierSats?: string
+      inputSpent?: true
       feeSats: number | null
       reference: string | null
       state: OperatorWithdrawal['state']
@@ -622,22 +626,28 @@ const observedAssetDebits = (
   rows: PendingWithdrawal[],
   carrierSats: bigint,
   drop: (assetId: string) => bigint,
-): Set<string> => {
+  inputSpent: ReadonlyMap<string, boolean> = new Map(),
+): Map<string, bigint> => {
   const cost = (row: PendingWithdrawal) => BigInt(row.amountSats) + BigInt(row.feeSats ?? 0)
-  const allCarriers = carrierSats >= rows.reduce((sum, row) => sum + cost(row), 0n)
-  const observed = new Set<string>()
+  const observed = new Map<string, bigint>()
   const candidates: { row: PendingWithdrawal; assetId: string; units: bigint }[] = []
   const remaining = new Map<string, bigint>()
   const available = (id: string) => remaining.get(id) ?? drop(id)
   const reserve = (row: PendingWithdrawal) => {
-    carrierSats -= cost(row)
+    const debit = cost(row)
+    const net = carrierSats >= debit ? debit : positive(carrierSats)
+    carrierSats -= debit
     if (!row.asset) return
-    observed.add(row.id)
+    observed.set(row.id, net)
     remaining.set(row.asset.assetId, available(row.asset.assetId) - BigInt(row.asset.amount))
   }
+  for (const row of rows) if (!row.asset && row.reference) reserve(row)
   for (const row of rows) {
-    if (row.reference || row.assetDebit) reserve(row)
-    else if (row.asset && drop(row.asset.assetId) > 0n)
+    if (!row.asset || row.assetDebit === 'applied' || row.inputSpent) continue
+    const spent = inputSpent.get(row.id)
+    if (spent === false) continue
+    if ((spent || row.reference) && !row.assetDebit) reserve(row)
+    else if (drop(row.asset.assetId) > 0n)
       candidates.push({ row, assetId: row.asset.assetId, units: BigInt(row.asset.amount) })
   }
   const distance = ({ assetId, units }: (typeof candidates)[number]) => {
@@ -645,12 +655,16 @@ const observedAssetDebits = (
     return delta < 0n ? -delta : delta
   }
   candidates.sort((a, b) => {
+    if (Boolean(a.row.assetDebit) !== Boolean(b.row.assetDebit)) return a.row.assetDebit ? 1 : -1
     const delta = distance(a) - distance(b)
     return delta < 0n ? -1 : delta > 0n ? 1 : 0
   })
-  for (const { row, assetId } of candidates) {
-    // A credit can offset one send's units. Only extend the observation when every carrier is covered.
-    if (carrierSats < cost(row) || (!allCarriers && available(assetId) <= 0n)) continue
+  // Old journals have no input. Keep the first drop even when a credit offsets the carrier.
+  const allCarriers = carrierSats >= candidates.reduce((sum, { row }) => sum + cost(row), 0n)
+  for (const { row, assetId, units } of candidates) {
+    if (row.assetDebit) {
+      if (available(assetId) < units || carrierSats < cost(row)) continue
+    } else if (!allCarriers && available(assetId) <= 0n) continue
     reserve(row)
   }
   return observed
@@ -662,24 +676,16 @@ const restoreAssetDebits = async (
   withdrawals: OperatorWithdrawal[],
 ): Promise<BalanceCheckpoint | undefined> => {
   const prior = previous?.operatorWithdrawals
-  if (!previous || !prior?.deferred || prior.assetDebitVersion || !withdrawals.some((row) => row.asset)) return previous
+  if (!previous || !prior?.deferred || prior.assetDebitVersion === 2 || !withdrawals.some((row) => row.asset))
+    return previous
   const assets = new Map(withdrawals.map((row) => [row.id, row.asset]))
   const pending = prior.pending.map((row) => ({ ...row, asset: row.asset ?? assets.get(row.id) }))
-  const untracked = new Map(
-    pending
-      .filter(
-        ({ asset, assetDebit, state }) =>
-          asset &&
-          state !== 'preparing' &&
-          (!assetDebit || (typeof assetDebit === 'object' && assetDebit.observedAt === 'current')),
-      )
-      .map((row) => [row.id, row]),
-  )
-  if (!untracked.size) return previous
-  if (prior.observedSourceDropSats === '0' && !pending.some((row) => row.reference || row.assetDebit)) return previous
+  const targets = new Map(pending.filter((row) => row.asset && row.state !== 'preparing').map((row) => [row.id, row]))
+  if (!targets.size) return previous
 
-  // Older writers kept a cumulative BTC drop and could mark several sends for the same movement.
+  // Even a numbered observation from version 1 lacks the net carrier. Replay preserves applied debits.
   const seen = new Set<string>()
+  const observations = new Map<string, number>()
   const decreases = new Map<string, string>()
   let source = 0n
   let reserved = 0n
@@ -688,22 +694,40 @@ const restoreAssetDebits = async (
     if (!state) return
     const active = state.pending
       .filter((row) => !seen.has(row.id) && row.state !== 'preparing' && row.state !== 'failed')
-      .map((row) => ({ ...row, asset: row.asset ?? assets.get(row.id) }))
+      .map((row) => ({
+        ...row,
+        asset: row.asset ?? assets.get(row.id),
+        assetDebit: observations.has(row.id) ? { observedAt: observations.get(row.id)! } : undefined,
+      }))
     const drops = new Map(sample.decreases.map((d) => [d.asset, d.decrease]))
     const nextSource = BigInt(state.observedSourceDropSats)
     const nextReserved = BigInt(state.rebalanceReservedSats)
-    const observed = observedAssetDebits(active, nextSource - source - positive(nextReserved - reserved), (id) =>
-      BigInt(drops.get(`arkade:${id}`) ?? '0'),
-    )
+    const observed =
+      state.assetDebitVersion === 2
+        ? new Map(
+            active.flatMap((row) =>
+              row.observedCarrierSats === undefined || row.assetDebit
+                ? []
+                : [[row.id, BigInt(row.observedCarrierSats)] as const],
+            ),
+          )
+        : observedAssetDebits(active, nextSource - source - positive(nextReserved - reserved), (id) =>
+            BigInt(drops.get(`arkade:${id}`) ?? '0'),
+          )
     source = nextSource
     reserved = nextReserved
     for (const row of active) {
-      if (!row.reference && !observed.has(row.id)) continue
-      seen.add(row.id)
-      const held = untracked.get(row.id)
-      if (!held?.asset) continue
-      held.assetDebit = row.assetDebit === 'applied' ? 'applied' : { observedAt: sample.id }
-      untracked.delete(row.id)
+      const held = targets.get(row.id)
+      if (row.reference || row.inputSpent) {
+        seen.add(row.id)
+        targets.delete(row.id)
+      }
+      if (held && row.inputSpent) held.inputSpent = true
+      const net = observed.get(row.id)
+      if (!held?.asset || net === undefined) continue
+      observations.set(row.id, sample.id)
+      if (held.assetDebit !== 'applied') held.assetDebit = { observedAt: sample.id }
+      held.observedCarrierSats = String(net)
       const asset = `arkade:${held.asset.assetId}`
       const amount = drops.get(asset)
       if (amount) decreases.set(`${sample.id}:${asset}`, amount)
@@ -713,10 +737,10 @@ const restoreAssetDebits = async (
   if (anchor !== previous.previousId) {
     for await (const sample of store.completeBalanceCheckpointsBetween(previous.scope, anchor, previous.id)) {
       replay(sample)
-      if (!untracked.size) break
+      if (!targets.size) break
     }
   }
-  if (untracked.size) replay(previous)
+  if (targets.size) replay(previous)
   return {
     ...previous,
     operatorWithdrawals: { ...prior, pending },
@@ -733,20 +757,33 @@ const accountAssetDebits = (
   live: PendingWithdrawal[],
   matched: ReadonlySet<string>,
   carrierSats: bigint,
+  inputSpent: ReadonlyMap<string, boolean>,
 ): AssetDebit[] => {
   if (!live.some((row) => row.asset)) return []
   const held = new Map(previous?.operatorWithdrawals?.pending.map((row) => [row.id, row]))
   const observed = observedAssetDebits(
-    live.filter((row) => !row.assetDebit && !held.get(row.id)?.reference),
+    live.filter((row) => !held.get(row.id)?.reference),
     carrierSats,
     (id) => BigInt(previous?.arkade?.assets[id] ?? '0') - BigInt(arkade.assets[id] ?? '0'),
+    inputSpent,
   )
   const debits: AssetDebit[] = []
   for (const row of live) {
     const { id, asset } = row
-    if (!asset || row.assetDebit === 'applied' || (!row.assetDebit && !observed.has(id))) continue
+    if (inputSpent.get(id) === false) {
+      delete row.assetDebit
+      delete row.observedCarrierSats
+      delete row.inputSpent
+      continue
+    }
+    if (!asset || row.assetDebit === 'applied') continue
+    const net = observed.get(id)
+    if (net === undefined && !row.assetDebit) continue
+    if (inputSpent.get(id)) row.inputSpent = true
+    if (net !== undefined) row.observedCarrierSats = String(net)
     // SQLite assigns the id after inserting a sample. Resolve it on the next complete read.
-    const checkpointId = row.assetDebit?.observedAt === 'current' ? previous?.id : row.assetDebit?.observedAt
+    const earlier = net === undefined ? row.assetDebit?.observedAt : undefined
+    const checkpointId = earlier === 'current' ? previous?.id : earlier
     if (matched.has(id)) {
       debits.push({ asset: `arkade:${asset.assetId}`, amount: BigInt(asset.amount), checkpointId })
       row.assetDebit = 'applied'
@@ -763,6 +800,7 @@ const accountOperatorWithdrawals = (
   transfers: RebalanceTransfer[],
   withdrawals: OperatorWithdrawal[],
   history: readonly WithdrawalHistory[],
+  inputSpent: ReadonlyMap<string, boolean>,
   startedAt: number,
 ): {
   state: NonNullable<BalanceCheckpoint['operatorWithdrawals']>
@@ -898,14 +936,17 @@ const accountOperatorWithdrawals = (
       )
       .map((row) => row.id),
   )
-  const assetDebits = accountAssetDebits(previous, arkade, live, matched, carrierSats)
+  const assetDebits = accountAssetDebits(previous, arkade, live, matched, carrierSats, inputSpent)
+  // A verified payment can coincide with a deposit. Never borrow the missing carrier from a later loss.
+  const comparisonDebit = (row: PendingWithdrawal) =>
+    row.asset ? BigInt(row.observedCarrierSats ?? 0) : BigInt(row.amountSats) + BigInt(row.feeSats ?? 0)
   const proved =
     live.length > 0 &&
     !rebalance?.attributionDeferred &&
     rebalanceEvidenceComplete &&
     uniqueReferences &&
     matched.size === live.length &&
-    sourceDropSats >= reservedActual + exactDebits.reduce<bigint>((sum, debit) => sum + (debit ?? 0n), 0n)
+    sourceDropSats >= reservedActual + live.reduce((sum, row) => sum + comparisonDebit(row), 0n)
   let explainedDebit = 0n
   const explained: NonNullable<BalanceCheckpoint['operatorWithdrawals']>['explained'] = []
   const remaining = pending.filter((held) => {
@@ -915,7 +956,7 @@ const accountOperatorWithdrawals = (
     }
     if (!proved || held.feeSats === null || !held.reference) return true
     const debit = BigInt(sats(held.amountSats)) + BigInt(sats(held.feeSats))
-    explainedDebit += debit
+    explainedDebit += comparisonDebit(held)
     explained.push({
       id: held.id,
       reference: held.reference,
@@ -949,7 +990,7 @@ const accountOperatorWithdrawals = (
       comparisonTotalSats: deferred ? previousComparisonSats : baseComparison,
       seenIds: [...seen],
       observedSourceDropSats: remainingLive ? String(sourceDropSats) : '0',
-      ...(remaining.some((row) => row.asset) ? { assetDebitVersion: 1 as const } : {}),
+      ...(remaining.some((row) => row.asset) ? { assetDebitVersion: 2 as const } : {}),
       rebalanceReservedSats: remainingLive ? String(reservedActual) : '0',
       rebalanceIds: remainingLive ? [...rebalanceIds] : [],
       ...(remainingLive && allowanceBasis.size
@@ -996,6 +1037,14 @@ export const recordBalanceCheckpoint = async (services: CheckpointServices): Pro
   )
   const relevantWithdrawals = withdrawals?.filter((row) => row.source === 'arkade') ?? []
   const hasSentWithdrawal = relevantWithdrawals.some((row) => row.state === 'sent')
+  const tracking = relevantWithdrawals.flatMap(({ id, state, assetInput }) =>
+    assetInput && (state === 'sending' || state === 'uncertain') ? [{ id, assetInput }] : [],
+  )
+  const readAssetInputs = async () => {
+    const coins = await services.arkade.wallet.getVtxos({ withRecoverable: true })
+    const unspent = new Set(coins.map(({ txid, vout }) => outpointKey(txid, vout)))
+    return new Map(tracking.map(({ id, assetInput }) => [id, !unspent.has(assetInput)]))
+  }
   // A failed read counts nothing as paid out, which can add an alert but never hide one.
   const paidOutLockups = (): Promise<readonly string[]> =>
     within(
@@ -1005,29 +1054,46 @@ export const recordBalanceCheckpoint = async (services: CheckpointServices): Pro
   const paidOutBefore = await paidOutLockups()
   const arkadeRead = hasSentWithdrawal ? 'arkadeWithHistory' : 'arkade'
   const [arkadeSnapshot, lightningSats, onchain] = await Promise.all([
-    read(arkadeRead, async () => {
-      if (hasSentWithdrawal) await services.arkade.wallet.getSpendableVtxos({ requireSynced: true, maxSyncAgeMs: 0 })
-      const history = hasSentWithdrawal ? await services.arkade.wallet.getTransactionHistory() : []
-      const balance = await services.arkade.wallet.getBalance()
-      // `total` counts every lockup the wallet watches. One a user funded is theirs until we pay out
-      // against it, so counting it sooner turns each refund into a loss. An unbounded age never syncs, so
-      // this reads the repository getBalance just read, even when its sync failed. Not atomic: a write
-      // landing between the two reads skews one sample, and the one-checkpoint alert hold absorbs it.
-      const lockups = await (
-        await services.arkade.wallet.getContractManager()
-      ).getContractsWithVtxos({ type: LOCKUP_CONTRACT_TYPES }, undefined, {
-        maxSyncAgeMs: Number.MAX_SAFE_INTEGER,
-        unspentOnly: true,
-      })
-      const solverPubkey = hex.encode(await services.arkade.identity.xOnlyPublicKey())
-      const theirs = new Set(
-        registeredLockupDeadlines(
-          lockups.map(({ contract }) => contract),
-          solverPubkey,
-        ).map(({ script }) => script),
-      )
-      return { balance, clientLockups: lockups.filter(({ contract }) => theirs.has(contract.script)), history }
-    }),
+    read(
+      arkadeRead,
+      async () => {
+        if (hasSentWithdrawal || tracking.length)
+          await services.arkade.wallet.getSpendableVtxos({ requireSynced: true, maxSyncAgeMs: 0 })
+        const history = hasSentWithdrawal ? await services.arkade.wallet.getTransactionHistory() : []
+        // One selected input leaves with the whole payment, even if both net balance changes are zero.
+        const inputSpent = tracking.length ? await readAssetInputs() : new Map<string, boolean>()
+        const balance = await services.arkade.wallet.getBalance()
+        if (tracking.length) {
+          const after = await readAssetInputs()
+          if (tracking.some(({ id }) => inputSpent.get(id) !== after.get(id)))
+            throw new Error('asset withdrawal input changed during balance sample')
+        }
+        // `total` counts every lockup the wallet watches. One a user funded is theirs until we pay out
+        // against it, so counting it sooner turns each refund into a loss. An unbounded age never syncs, so
+        // this reads the repository getBalance just read, even when its sync failed. Not atomic: a write
+        // landing between the two reads skews one sample, and the one-checkpoint alert hold absorbs it.
+        const lockups = await (
+          await services.arkade.wallet.getContractManager()
+        ).getContractsWithVtxos({ type: LOCKUP_CONTRACT_TYPES }, undefined, {
+          maxSyncAgeMs: Number.MAX_SAFE_INTEGER,
+          unspentOnly: true,
+        })
+        const solverPubkey = hex.encode(await services.arkade.identity.xOnlyPublicKey())
+        const theirs = new Set(
+          registeredLockupDeadlines(
+            lockups.map(({ contract }) => contract),
+            solverPubkey,
+          ).map(({ script }) => script),
+        )
+        return {
+          balance,
+          clientLockups: lockups.filter(({ contract }) => theirs.has(contract.script)),
+          history,
+          inputSpent,
+        }
+      },
+      tracking.length > 0 || hasSentWithdrawal,
+    ),
     // A joined rail read may predate a payout whose lockup is counted, so none is joined while one is.
     services.ln
       ? read('lightning', async () => sats((await services.ln!.getBalance()).availableSats), paidOutBefore.length > 0)
@@ -1149,6 +1215,7 @@ export const recordBalanceCheckpoint = async (services: CheckpointServices): Pro
           rebalanceTransfers,
           relevantWithdrawals,
           arkadeSnapshot?.history ?? [],
+          arkadeSnapshot!.inputSpent,
           startedAt,
         )
         operatorWithdrawals = accounted.state

@@ -55,6 +55,7 @@ const lockup = (sender: Uint8Array, receiver: Uint8Array, value: number) => {
 
 const fixture = async (path?: string) => {
   const arkade = { total: 1_000, assets: [{ assetId: 'aa'.repeat(34), amount: 10n ** 25n }] }
+  const inputs: { txid: string; vout: number }[] = []
   const history: {
     key: { boardingTxid: string; commitmentTxid: string; arkTxid: string }
     type: 'SENT'
@@ -77,6 +78,7 @@ const fixture = async (path?: string) => {
     arkade: {
       wallet: {
         getBalance: vi.fn(async () => arkade),
+        getVtxos: vi.fn(async () => inputs),
         getSpendableVtxos: vi.fn(async () => []),
         getTransactionHistory: vi.fn(async () => history),
         getContractManager: async () => ({ getContractsWithVtxos }),
@@ -89,6 +91,7 @@ const fixture = async (path?: string) => {
   return {
     services,
     arkade,
+    inputs,
     history,
     lightning,
     onchain,
@@ -241,29 +244,42 @@ describe('operator withdrawal balance accounting', () => {
     expect((await f.sample()).operatorWithdrawals?.explained?.[0]?.asset?.amount).toBe('51')
   })
 
-  it.each([0n, 10n, 60n])('credits the payment after an unrelated %s-unit change while sending', async (loss) => {
-    const f = await withdrawalFixture()
-    const held = f.arkade.assets[0]!
-    held.amount = loss > 49n ? 200n : 100n
-    await f.sample()
-    await f.create('withdrawal-1', 330, { assetId: held.assetId, amount: '51' })
-    await f.services.adminStore.transitionOperatorWithdrawal('withdrawal-1', 'preparing', 'sending', { feeSats: 0 })
-    held.amount -= loss
-    expect((await f.sample()).operatorWithdrawals?.pending[0]?.state).toBe('sending')
-    await f.settle('withdrawal-1', 0)
-    f.history[0]!.assets = [{ assetId: held.assetId, amount: -51n }]
-    f.arkade.total -= 330
-    held.amount -= 51n
-    const settled = await f.sample()
-    expect(settled.operatorWithdrawals?.explained?.[0]?.asset?.amount).toBe('51')
-    expect(settled.decreases).toEqual([])
-    if (loss) expect(formatCheckpointWarning(settled, 'regtest')).toContain(`-${loss} base units`)
-    expect(formatCheckpointWarning(await f.sample(), 'regtest')).toBeNull()
-    if (loss) {
-      held.amount += loss
-      expect(formatCheckpointRecovery(await f.sample(), 'regtest')).toContain('RECOVERED')
-    }
-  })
+  it.each([
+    [0n, 0],
+    [10n, 0],
+    [60n, 0],
+    [10n, 330],
+    [51n, 330],
+    [60n, 330],
+  ] as const)(
+    'credits the payment after an unrelated %s-unit and %i-sat change while sending',
+    async (loss, btcLoss) => {
+      const f = await withdrawalFixture()
+      const held = f.arkade.assets[0]!
+      held.amount = 200n
+      await f.sample()
+      await f.create('withdrawal-1', 330, { assetId: held.assetId, amount: '51' })
+      await f.services.adminStore.transitionOperatorWithdrawal('withdrawal-1', 'preparing', 'sending', { feeSats: 0 })
+      held.amount -= loss
+      f.arkade.total -= btcLoss
+      expect((await f.sample()).operatorWithdrawals?.pending[0]?.state).toBe('sending')
+      await f.settle('withdrawal-1', 0)
+      f.history[0]!.assets = [{ assetId: held.assetId, amount: -51n }]
+      f.arkade.total -= 330
+      held.amount -= 51n
+      const settled = await f.sample()
+      expect(settled.operatorWithdrawals?.explained?.[0]?.asset?.amount).toBe('51')
+      expect(settled.decreases.map(({ asset, decrease }) => [asset, decrease])).toEqual(btcLoss ? [['BTC', '330']] : [])
+      if (loss) expect(formatCheckpointWarning(settled, 'regtest')).toContain(`-${loss} base units`)
+      const warning = formatCheckpointWarning(await f.sample(), 'regtest')
+      if (btcLoss) expect(warning).toContain('330 sats')
+      else expect(warning).toBeNull()
+      if (loss) {
+        held.amount += loss
+        expect(formatCheckpointRecovery(await f.sample(), 'regtest')).toContain('RECOVERED')
+      }
+    },
+  )
 
   it('does not use a BTC withdrawal as evidence that a simultaneous asset drop was a payment', async () => {
     const f = await withdrawalFixture()
@@ -287,7 +303,7 @@ describe('operator withdrawal balance accounting', () => {
     expect(formatCheckpointRecovery(await f.sample(), 'regtest')).toContain(`checkpoint #${loss.id}`)
   })
 
-  it('does not spend an offset withdrawal against a new loss when the BTC check catches up', async () => {
+  it.each([0, 130])('retires an offset asset payment with a net %i-sat drop before the next loss', async (net) => {
     const directory = mkdtempSync(join(tmpdir(), 'solver-offset-'))
     directories.push(directory)
     const path = join(directory, 'admin.sqlite')
@@ -298,17 +314,230 @@ describe('operator withdrawal balance accounting', () => {
     await f.create('withdrawal-1', 330, { assetId: held.assetId, amount: '51' })
     await f.sent('withdrawal-1', 0)
     f.history[0]!.assets = [{ assetId: held.assetId, amount: -51n }]
+    f.arkade.total -= net
     const offset = await f.sample()
-    expect(offset.operatorWithdrawals?.deferred).toBeDefined()
+    expect(offset.operatorWithdrawals?.deferred).toBeUndefined()
+    expect(offset.operatorWithdrawals?.explained?.[0]).toMatchObject({ id: 'withdrawal-1', debitSats: '330' })
     expect(offset.decreases).toEqual([])
     await f.services.adminStore.close()
     f.services.adminStore = await openStore(path)
     f.arkade.total -= 330
     held.amount -= 10n
     const loss = await f.sample()
-    expect(loss.operatorWithdrawals?.explained?.[0]?.id).toBe('withdrawal-1')
-    expect(loss.decreases).toEqual([expect.objectContaining({ before: '100', after: '90', decrease: '10' })])
+    expect(loss.operatorWithdrawals?.explained).toBeUndefined()
+    expect(loss.decreases).toContainEqual(expect.objectContaining({ before: '100', after: '90', decrease: '10' }))
+    expect(loss.decreases).toContainEqual(expect.objectContaining({ asset: 'BTC', decrease: '330' }))
+    const warning = formatCheckpointWarning(await f.sample(), 'regtest')
+    expect(warning).toContain('-10 base units')
+    expect(warning).toContain('330 sats')
+  })
+
+  it.each([0, 160, 330])('keeps a loss separate from a late reference after a net %i-sat debit', async (net) => {
+    const f = await withdrawalFixture()
+    const held = f.arkade.assets[0]!
+    held.amount = 200n
+    await f.sample()
+    await f.create('withdrawal-1', 330, { assetId: held.assetId, amount: '51' })
+    await f.services.adminStore.transitionOperatorWithdrawal('withdrawal-1', 'preparing', 'sending', { feeSats: 0 })
+    held.amount = 149n
+    f.arkade.total -= net
+    const sent = await f.sample()
+    expect(sent.decreases[0]?.decrease).toBe('51')
+    await f.sample()
+    await f.settle('withdrawal-1', 0)
+    f.history[0]!.assets = [{ assetId: held.assetId, amount: -51n }]
+    held.amount = 139n
+    const loss = await f.sample()
+    expect(loss.decreases).toEqual([expect.objectContaining({ before: '149', after: '139', decrease: '10' })])
+    expect(loss.unrecovered).toEqual([])
+    expect(loss.operatorWithdrawals?.deferred).toBeUndefined()
     expect(formatCheckpointWarning(await f.sample(), 'regtest')).toContain('-10 base units')
+    held.amount = 149n
+    expect(formatCheckpointRecovery(await f.sample(), 'regtest')).toContain(`checkpoint #${loss.id}`)
+  })
+
+  it.each([false, true])(
+    'uses the selected input to distinguish two identical drops when the payment came first = %s',
+    async (paymentFirst) => {
+      const f = await withdrawalFixture()
+      const held = f.arkade.assets[0]!
+      held.amount = 200n
+      await f.sample()
+      await f.create('asset', 330, { assetId: held.assetId, amount: '51' })
+      const input = { txid: 'de'.repeat(32), vout: 3 }
+      await f.services.adminStore.transitionOperatorWithdrawal('asset', 'preparing', 'sending', {
+        feeSats: 0,
+        assetInput: `${input.txid}:3`,
+      })
+      if (!paymentFirst) f.inputs.push(input)
+      held.amount -= 51n
+      f.arkade.total -= 330
+      const first = await f.sample()
+      expect(first.operatorWithdrawals?.pending[0]?.assetDebit).toEqual(
+        paymentFirst ? { observedAt: 'current' } : undefined,
+      )
+      f.inputs.length = 0
+      await f.settle('asset', 0)
+      f.history[0]!.assets = [{ assetId: held.assetId, amount: -51n }]
+      held.amount -= 51n
+      f.arkade.total -= 330
+      const second = await f.sample()
+      const loss = paymentFirst ? second : first
+      expect(second.decreases).toContainEqual(expect.objectContaining({ asset: 'BTC', decrease: '330' }))
+      expect(second.decreases.filter((d) => d.asset !== 'BTC')).toHaveLength(paymentFirst ? 1 : 0)
+      const third = await f.sample()
+      expect(formatCheckpointWarning(paymentFirst ? third : second, 'regtest')).toContain('-51 base units')
+      expect(formatCheckpointWarning(third, 'regtest')).toContain('330 sats')
+      held.amount += 51n
+      expect(formatCheckpointRecovery(await f.sample(), 'regtest')).toContain(`checkpoint #${loss.id}`)
+    },
+  )
+
+  it('pins a fully offset payment to its input spend through restart and journal repair', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'solver-input-'))
+    directories.push(directory)
+    const path = join(directory, 'admin.sqlite')
+    const f = await withdrawalFixture(path)
+    const held = f.arkade.assets[0]!
+    held.amount = 200n
+    await f.sample()
+    await f.create('asset', 330, { assetId: held.assetId, amount: '51' })
+    await f.services.adminStore.transitionOperatorWithdrawal('asset', 'preparing', 'sending', {
+      feeSats: 0,
+      assetInput: `${'de'.repeat(32)}:3`,
+    })
+    await f.services.adminStore.transitionOperatorWithdrawal('asset', 'sending', 'uncertain')
+    const paid = await f.sample()
+    expect(paid.operatorWithdrawals?.pending[0]).toMatchObject({
+      assetDebit: { observedAt: 'current' },
+      observedCarrierSats: '0',
+    })
+    await f.services.adminStore.close()
+    f.services.adminStore = await openStore(path)
+    expect((await f.sample()).operatorWithdrawals?.pending[0]?.assetDebit).toEqual({ observedAt: paid.id })
+    const reference = 'cd'.repeat(32)
+    await f.services.adminStore.transitionOperatorWithdrawal('asset', 'uncertain', 'sent', { reference })
+    f.history.push({
+      key: { boardingTxid: '', commitmentTxid: '', arkTxid: reference },
+      type: 'SENT',
+      amount: 330,
+      assets: [{ assetId: held.assetId, amount: -51n }],
+      settled: true,
+      createdAt: Date.now(),
+    })
+    held.amount -= 10n
+    f.arkade.total -= 330
+    const loss = await f.sample()
+    expect(loss.operatorWithdrawals?.explained?.[0]?.id).toBe('asset')
+    expect(loss.decreases.map((d) => d.decrease).sort()).toEqual(['10', '330'])
+    const warning = formatCheckpointWarning(await f.sample(), 'regtest')
+    expect(warning).toContain('-10 base units')
+    expect(warning).toContain('330 sats')
+  })
+
+  it('discards a sample when the asset input is spent during the balance read', async () => {
+    const f = await withdrawalFixture()
+    const held = f.arkade.assets[0]!
+    const before = await f.sample()
+    await f.create('asset', 330, { assetId: held.assetId, amount: '51' })
+    const input = { txid: 'de'.repeat(32), vout: 3 }
+    f.inputs.push(input)
+    await f.services.adminStore.transitionOperatorWithdrawal('asset', 'preparing', 'sending', {
+      feeSats: 0,
+      assetInput: `${input.txid}:3`,
+    })
+    vi.mocked(f.services.arkade.wallet.getBalance).mockImplementationOnce(async () => {
+      f.inputs.pop()
+      held.amount -= 51n
+      f.arkade.total -= 330
+      return f.arkade as Awaited<ReturnType<typeof f.services.arkade.wallet.getBalance>>
+    })
+    const incomplete = await f.sample()
+    expect(incomplete.totalSats).toBeNull()
+    expect(incomplete.errors.arkade).toContain('asset withdrawal input changed')
+    await f.settle('asset', 0)
+    f.history[0]!.assets = [{ assetId: held.assetId, amount: -51n }]
+    const proof = await f.sample()
+    expect(proof.previousId).toBe(before.id)
+    expect(proof.decreases).toEqual([])
+  })
+
+  it('does not count a later BTC loss against an asset payment already matched by an older writer', async () => {
+    const f = await withdrawalFixture()
+    const held = f.arkade.assets[0]!
+    await f.sample()
+    await f.create('asset', 330, { assetId: held.assetId, amount: '51' })
+    await f.sent('asset', 0)
+    f.history[0]!.assets = [{ assetId: held.assetId, amount: -51n }]
+    held.amount -= 51n
+    const store = f.services.adminStore
+    vi.mocked(f.services.arkade.wallet.getTransactionHistory).mockResolvedValueOnce([])
+    const legacy = await f.sample()
+    const state = legacy.operatorWithdrawals!
+    state.assetDebitVersion = 1
+    state.pending[0]!.assetDebit = 'applied'
+    delete state.pending[0]!.observedCarrierSats
+    legacy.decreases = []
+    vi.spyOn(store, 'latestCompleteBalanceCheckpoint').mockResolvedValueOnce(legacy)
+    f.arkade.total -= 330
+    held.amount -= 7n
+    const proof = await f.sample()
+    expect(proof.operatorWithdrawals?.deferred).toBeUndefined()
+    expect(proof.decreases.map((d) => d.decrease).sort()).toEqual(['330', '7'])
+  })
+
+  it('distinguishes an older estimate from a checkpoint that checked the selected input', async () => {
+    const f = await withdrawalFixture()
+    const held = f.arkade.assets[0]!
+    held.amount = 200n
+    await f.sample()
+    await f.create('asset', 330, { assetId: held.assetId, amount: '51' })
+    const store = f.services.adminStore
+    const row = await store.transitionOperatorWithdrawal('asset', 'preparing', 'sending', {
+      feeSats: 0,
+      assetInput: `${'de'.repeat(32)}:3`,
+    })
+    const legacy = vi.spyOn(store, 'listOperatorWithdrawals').mockResolvedValue([{ ...row, assetInput: undefined }])
+    held.amount -= 10n
+    f.arkade.total -= 330
+    const loss = await f.sample()
+    legacy.mockRestore()
+    const state = loss.operatorWithdrawals!
+    state.assetDebitVersion = 1
+    delete state.pending[0]!.observedCarrierSats
+    vi.spyOn(store, 'latestCompleteBalanceCheckpoint').mockResolvedValueOnce(loss)
+    await f.settle('asset', 0)
+    f.history[0]!.assets = [{ assetId: held.assetId, amount: -51n }]
+    held.amount -= 51n
+    f.arkade.total -= 330
+    const proof = await f.sample()
+    expect(proof.decreases).toEqual([expect.objectContaining({ asset: 'BTC', decrease: '330' })])
+    expect(formatCheckpointWarning(proof, 'regtest')).toContain('-10 base units')
+    held.amount += 10n
+    expect(formatCheckpointRecovery(await f.sample(), 'regtest')).toContain(`checkpoint #${loss.id}`)
+  })
+
+  it('preserves the carrier adjustment while a separate BTC withdrawal is still pending', async () => {
+    const f = await withdrawalFixture()
+    const held = f.arkade.assets[0]!
+    await f.sample()
+    await f.create('asset', 330, { assetId: held.assetId, amount: '51' })
+    await f.sent('asset', 0)
+    f.history[0]!.assets = [{ assetId: held.assetId, amount: -51n }]
+    await f.create('btc', 100)
+    await f.services.adminStore.transitionOperatorWithdrawal('btc', 'preparing', 'sending')
+    held.amount -= 51n
+    f.arkade.total -= 100
+    const partial = await f.sample()
+    expect(partial.operatorWithdrawals?.deferred).toBeDefined()
+    f.arkade.total -= 330
+    await f.sample()
+    await f.settle('btc', 10, 'cd'.repeat(32))
+    f.arkade.total -= 110
+    const proof = await f.sample()
+    expect(proof.operatorWithdrawals?.explained).toHaveLength(2)
+    expect(proof.decreases).toEqual([expect.objectContaining({ asset: 'BTC', decrease: '330' })])
+    expect(formatCheckpointWarning(await f.sample(), 'regtest')).toContain('330 sats')
   })
 
   it.each([false, true])(

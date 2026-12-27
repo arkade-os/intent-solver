@@ -228,8 +228,16 @@ describe('operator withdrawals', () => {
   it('keeps asset base units separate from the BTC that goes with them', async () => {
     const asset = { assetId: 'ab'.repeat(34), amount: '9007199254740993' }
     await store.createOperatorWithdrawal({ ...input, amountSats: 330, asset })
-    await store.transitionOperatorWithdrawal(input.id, 'preparing', 'sending', { feeSats: 0 })
-    expect(await store.getOperatorWithdrawal(input.id)).toMatchObject({ amountSats: 330, asset, feeSats: 0 })
+    const assetInput = `${'cd'.repeat(32)}:1`
+    await store.transitionOperatorWithdrawal(input.id, 'preparing', 'sending', { feeSats: 0, assetInput })
+    await store.transitionOperatorWithdrawal(input.id, 'sending', 'uncertain')
+    await store.transitionOperatorWithdrawal(input.id, 'uncertain', 'sent', { reference: 'ef'.repeat(32) })
+    expect(await store.getOperatorWithdrawal(input.id)).toMatchObject({
+      amountSats: 330,
+      asset,
+      feeSats: 0,
+      assetInput,
+    })
   })
 
   it('requires both asset fields together in the withdrawal journal', async () => {

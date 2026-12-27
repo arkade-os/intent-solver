@@ -849,8 +849,11 @@ export const ACTIONS: Record<string, ActionDefinition> = {
       let sending = false
       let result: FundWithdrawal
       try {
-        const onSending = async (feeSats: number) => {
-          await services.adminStore.transitionOperatorWithdrawal(id, 'preparing', 'sending', { feeSats })
+        const onSending = async (feeSats: number, assetInput?: string) => {
+          await services.adminStore.transitionOperatorWithdrawal(id, 'preparing', 'sending', {
+            feeSats,
+            ...(assetInput && { assetInput }),
+          })
           sending = true
         }
         result = asset

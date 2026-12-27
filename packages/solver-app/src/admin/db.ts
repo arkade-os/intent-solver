@@ -87,6 +87,7 @@ export interface OperatorWithdrawal {
   address: string
   amountSats: number
   asset?: { assetId: string; amount: string }
+  assetInput?: string
   feeSats: number | null
   reference: string | null
   state: OperatorWithdrawalState
@@ -104,6 +105,7 @@ const operatorWithdrawalFrom = (row: Record<string, string | number | null>): Op
     address: String(row.address),
     amountSats: Number(row.amount_sats),
     ...(row.asset_id != null && { asset: { assetId: String(row.asset_id), amount: String(row.asset_amount) } }),
+    ...(row.asset_input != null && { assetInput: String(row.asset_input) }),
     feeSats: row.fee_sats === null ? null : Number(row.fee_sats),
     reference: row.reference === null ? null : String(row.reference),
     state: row.state === 'asset_sent' && row.asset_id != null ? 'sent' : (String(row.state) as OperatorWithdrawalState),
@@ -646,13 +648,15 @@ export class AdminStore {
     id: string,
     from: OperatorWithdrawalState,
     to: OperatorWithdrawalState,
-    data: { feeSats?: number; reference?: string } = {},
+    data: { feeSats?: number; reference?: string; assetInput?: string } = {},
   ): Promise<OperatorWithdrawal> {
     if (!operatorWithdrawalTransitions[from].includes(to))
       throw new Error(`invalid operator withdrawal transition ${from} -> ${to}`)
     if (data.feeSats !== undefined) nonnegativeSats(data.feeSats, 'operator withdrawal fee')
     const previous = await this.getOperatorWithdrawal(id)
     if (!previous || previous.state !== from) throw new Error(`operator withdrawal ${id} is not ${from}`)
+    if (data.assetInput !== undefined && (!previous.asset || to !== 'sending' || !data.assetInput))
+      throw new Error('an input can only be recorded when sending an asset withdrawal')
     const feeSats = data.feeSats ?? previous.feeSats
     const reference = data.reference ?? previous.reference
     if (to === 'sent' && (feeSats === null || !reference))
@@ -662,6 +666,7 @@ export class AdminStore {
       to === 'sent' && previous.asset ? 'asset_sent' : to,
       feeSats === null ? null : String(feeSats),
       reference,
+      data.assetInput ?? previous.assetInput ?? null,
       this.now(),
       id,
       from,

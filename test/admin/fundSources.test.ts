@@ -778,6 +778,12 @@ describe('withdrawing from the arkade float — both rails out, routed by the de
     expect(services.adminStore.createOperatorWithdrawal).toHaveBeenCalledWith(
       expect.objectContaining({ amountSats: 400, asset: { assetId, amount: assetRequest.assetAmount } }),
     )
+    expect(services.adminStore.transitionOperatorWithdrawal).toHaveBeenCalledWith(
+      expect.any(String),
+      'preparing',
+      'sending',
+      { feeSats: 0, assetInput: `${held.txid}:0` },
+    )
     expect(services.adminStore.transitionOperatorWithdrawal).toHaveBeenLastCalledWith(
       expect.any(String),
       'sending',

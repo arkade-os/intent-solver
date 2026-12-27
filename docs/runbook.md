@@ -190,23 +190,26 @@ incomplete, never zero, and do not replace the comparison baseline. The baseline
 survives restarts and is separated by network, Arkade server, provider identity,
 and backend (including the LND socket).
 
-Console withdrawals from Arkade are journaled before sending. Checkpoints wait
-while a send or its source debit is uncertain, and send a withdrawal balance
-check notice with the journal ID, destination and transaction reference. A
-withdrawal is labeled accounted for only after settled outgoing wallet history
-matches its transaction and exact debit, followed by an Arkade balance read
-that shows the source debit. The notice does not prove destination receipt.
+The solver journals Arkade withdrawals before sending. The balance check notice
+includes the journal ID, destination and transaction reference when available.
+Each withdrawal requires a matching settled outgoing transaction and exact BTC
+debit. For BTC-only withdrawals the solver also waits for the source balance to
+fall. The notice does not prove destination receipt.
 
-Each asset withdrawal needs its own settled history match for the transaction,
-asset ID, exact outgoing base units and BTC debit. Checkpoints apply those
-units once, even if an incoming payment offsets the debit and the BTC check
-is still waiting. Before a send has a reference, a drop in asset units alone
-is tracked separately. If both the units and BTC carrier fall, the checkpoint
-can tentatively associate that movement with one send. A warning can still
-arrive before the history match. Once verified, the withdrawal adjusts recovery
-amounts for losses that predate the payment and leaves later losses intact.
-If several sends overlap, check the transaction references in Reconciliation
-before acting on a warning.
+For assets the solver records one selected input in `asset_input`. That input
+leaves the wallet with the rest of the payment. If the journal still lacks a
+transaction ID, checkpoints use the input to identify when the payment left,
+even if a deposit offset it. A checkpoint that sees the input change during
+the balance read is incomplete. Only settled history matching the transaction,
+asset ID, exact outgoing units and BTC debit can confirm the payment.
+
+The notice shows the full BTC carrier. The BTC comparison allows only the
+portion observed at the payment, so a later BTC loss cannot fill an earlier
+shortfall. Asset recovery targets are adjusted once for losses that predate
+the payment. A warning can arrive before confirmation. Older journals without
+`asset_input` use the recorded balance changes to estimate timing. If several
+changes could match, verify the transaction IDs in Reconciliation before
+acting on a warning.
 
 If a withdrawal and rebalance have indistinguishable source debits, BTC
 classification stays paused until the rebalance is terminal and each funding

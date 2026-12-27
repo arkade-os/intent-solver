@@ -209,7 +209,7 @@ export interface FundSource extends FundSourceInfo {
       address: string
       assetId: string
       amount: string
-      onSending: (feeSats: number) => Promise<void>
+      onSending: (feeSats: number, assetInput: string) => Promise<void>
     }): Promise<FundWithdrawal>
   }
 }

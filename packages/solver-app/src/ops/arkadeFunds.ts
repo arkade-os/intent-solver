@@ -319,7 +319,8 @@ const assetWithdrawal = (services: Services): NonNullable<FundSource['assetWithd
           quote.assets.spent.amount !== target
         )
           throw new Error('the withdrawal quote does not match the requested asset payment')
-        await onSending(quote.fee)
+        const input = selected[0]!
+        await onSending(quote.fee, outpointKey(input.txid, input.vout))
         const { txid } = await (await quote.send()).settled()
         if (!txid) throw new Error('asset withdrawal returned no transaction ID')
         return {
