@@ -193,6 +193,18 @@ describe('wallet asset withdrawal', () => {
     expect(texts(ui.fields())).toContain('Amount (sats)')
   })
 
+  it('rejects mixed case but preserves a uniformly uppercase Arkade address', () => {
+    const ui = exercise()
+    ui.click(ui.buttons[1]!)
+    ui.draft.amount = '2'
+    ui.draft.address = 'TARK1recipient'
+    ui.review()
+    expect(ui.arm).not.toHaveBeenCalled()
+    ui.draft.address = address.toUpperCase()
+    ui.review()
+    expect(ui.arm.mock.calls[0]![1].address).toBe(ui.draft.address)
+  })
+
   it('rejects onchain sends, excess precision, zero, overspending and an asset that has since left the wallet', () => {
     const ui = exercise()
     ui.click(ui.buttons[1]!)

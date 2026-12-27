@@ -788,6 +788,32 @@ describe('withdrawing from the arkade float — both rails out, routed by the de
     release()
   })
 
+  it('lets only one of two concurrent withdrawals send from the same wallet snapshot', async () => {
+    const coins = [assetCoin(1, 10n, 400)]
+    let release!: () => void
+    const ready = new Promise<void>((resolve) => (release = resolve))
+    let reads = 0
+    const { services, wallet, reservations } = assetServices(coins, {
+      getSpendableVtxos: async () => {
+        if (++reads === 2) release()
+        await ready
+        return coins
+      },
+    })
+    const journal = adminStore()
+    const request = () =>
+      post('fund-withdraw', { ...assetRequest, assetAmount: '10' }, { ...services, adminStore: journal })
+    const responses = await Promise.all([request(), request()])
+    expect(responses.map((r) => r.status).sort()).toEqual([200, 500])
+    expect(journal.transitionOperatorWithdrawal.mock.calls.map((call) => call[2]).sort()).toEqual([
+      'failed',
+      'sending',
+      'sent',
+    ])
+    expect(wallet.send).toHaveBeenCalledOnce()
+    expect(reservations.reserved().size).toBe(0)
+  })
+
   it('finds smaller inputs when the largest asset coins would exceed the change limit', async () => {
     const coins = [assetCoin(1, 9n, 1000), assetCoin(2, 8n, 1000), assetCoin(3, 2n, 400)]
     const { services, wallet, reservations } = assetServices(coins, {}, 1000n)
@@ -929,6 +955,19 @@ describe('withdrawing from the arkade float — both rails out, routed by the de
       'preparing',
       'sending',
       expect.anything(),
+    )
+  })
+
+  it('rechecks the live carrier minimum even without an explicit carrier quote', async () => {
+    const { services, wallet } = assetServices([assetCoin(1, 10n, 400)])
+    services.arkade.vtxoMinSats = 330n
+    const response = await post('fund-withdraw', { ...assetRequest, assetAmount: '10' }, services)
+    expect(await response.json()).toMatchObject({ message: expect.stringContaining('output minimum changed') })
+    expect(wallet.send).not.toHaveBeenCalled()
+    expect(services.adminStore.transitionOperatorWithdrawal).toHaveBeenLastCalledWith(
+      expect.anything(),
+      'preparing',
+      'failed',
     )
   })
 

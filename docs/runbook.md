@@ -198,9 +198,10 @@ matches its transaction and exact debit, followed by an Arkade balance read
 that shows the source debit. The notice does not prove destination receipt.
 For assets the history must also match the asset ID and exact outgoing base
 units. A matching withdrawal explains only that amount of that asset and the
-BTC sent with it. A checkpoint that sees a send in progress records whether
-the asset balance has already dropped. If the drop comes before the evidence,
-it can still trigger a warning. A later history match cannot explain away a
+BTC sent with it. While a payment is in progress, a smaller asset drop
+without the BTC carrier is tracked separately from the withdrawal. A drop
+that includes the carrier or covers the full asset amount can still trigger
+a warning if history arrives late. That late match cannot explain away a
 second loss of the same asset.
 If a withdrawal and rebalance have indistinguishable source debits, BTC
 classification stays paused until the rebalance is terminal and each funding
@@ -699,9 +700,11 @@ selecting **Send**. Different assets can have the same ticker.
 For automation, read `arkade.balance.availableAssets` from `GET /api/wallet`.
 Use the full 68-character lowercase asset ID, even for an asset with no market.
 `POST /api/actions/fund-sources` returns the Arkade source's `assetCarrierSats`.
-Include that value as `carrierSats` to reject a change in the BTC sent with the
-asset. The following example sends 125.75 units of an eight-decimal asset
-when the carrier is 330 sats.
+Always include that value as `carrierSats` so the solver rejects a change in
+the BTC you approved. Omitting it accepts the solver's current carrier without
+comparing it to your quote. The solver still checks the operator's current
+output minimum before sending. This example sends 125.75 units of an
+eight-decimal asset when the carrier is 330 sats.
 
 ```http
 POST /api/actions/fund-withdraw

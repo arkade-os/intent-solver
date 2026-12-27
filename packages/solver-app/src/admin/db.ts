@@ -94,19 +94,23 @@ export interface OperatorWithdrawal {
   updatedAt: number
 }
 
-const operatorWithdrawalFrom = (row: Record<string, string | number | null>): OperatorWithdrawal => ({
-  id: String(row.id),
-  scope: String(row.scope),
-  source: String(row.source),
-  address: String(row.address),
-  amountSats: Number(row.amount_sats),
-  ...(row.asset_id != null && { asset: { assetId: String(row.asset_id), amount: String(row.asset_amount) } }),
-  feeSats: row.fee_sats === null ? null : Number(row.fee_sats),
-  reference: row.reference === null ? null : String(row.reference),
-  state: row.state === 'asset_sent' && row.asset_id != null ? 'sent' : (String(row.state) as OperatorWithdrawalState),
-  createdAt: Number(row.created_at),
-  updatedAt: Number(row.updated_at),
-})
+const operatorWithdrawalFrom = (row: Record<string, string | number | null>): OperatorWithdrawal => {
+  if ((row.asset_id == null) !== (row.asset_amount == null))
+    throw new Error(`operator withdrawal ${row.id} has incomplete asset fields`)
+  return {
+    id: String(row.id),
+    scope: String(row.scope),
+    source: String(row.source),
+    address: String(row.address),
+    amountSats: Number(row.amount_sats),
+    ...(row.asset_id != null && { asset: { assetId: String(row.asset_id), amount: String(row.asset_amount) } }),
+    feeSats: row.fee_sats === null ? null : Number(row.fee_sats),
+    reference: row.reference === null ? null : String(row.reference),
+    state: row.state === 'asset_sent' && row.asset_id != null ? 'sent' : (String(row.state) as OperatorWithdrawalState),
+    createdAt: Number(row.created_at),
+    updatedAt: Number(row.updated_at),
+  }
+}
 
 const nonnegativeSats = (value: number, label: string): void => {
   if (!Number.isSafeInteger(value) || value < 0) throw new Error(`${label} must be non-negative safe integer sats`)
@@ -339,6 +343,8 @@ export class AdminStore {
 
   private async migrate(): Promise<void> {
     for (const [table, columns] of sql.MIGRATIONS) await addColumns(this.driver, table, columns)
+    const columns = await this.driver.all<{ name: string }>(sql.withdrawalColumns)
+    if (!columns.some(({ name }) => name === 'asset_amount')) await this.driver.exec(sql.addWithdrawalAssetAmount)
   }
 
   /**

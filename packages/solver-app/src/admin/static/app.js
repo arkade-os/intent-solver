@@ -1457,7 +1457,8 @@ const fundWithdraw = (source) => {
     const { assetId, decimals } = draft.asset
     const available = withdrawalAssets(source).find((row) => row.assetId === assetId)?.available
     if (!available) return refuse('No spendable balance for this asset.')
-    if (!/^(?:t?ark)1[0-9a-z]+$/i.test(address)) return refuse('Enter an Arkade address for an asset withdrawal.')
+    if (!/^(?:t?ark1[0-9a-z]+|T?ARK1[0-9A-Z]+)$/.test(address))
+      return refuse('Enter an Arkade address in all lowercase or all uppercase.')
     const scale = decimalsOf(decimals) ?? 0
     const assetAmount = toAtomic(amount, scale)
     if (!assetAmount || assetAmount === '0')

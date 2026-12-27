@@ -177,14 +177,12 @@ export const MIGRATIONS: ReadonlyArray<readonly [string, ReadonlyArray<readonly 
     ],
   ],
   ['admin_action', [['revision', 'TEXT']]],
-  [
-    'operator_withdrawal',
-    [
-      ['asset_id', 'TEXT'],
-      ['asset_amount', 'TEXT'],
-    ],
-  ],
+  ['operator_withdrawal', [['asset_id', 'TEXT']]],
 ]
+
+export const withdrawalColumns = 'PRAGMA table_info(operator_withdrawal)'
+export const addWithdrawalAssetAmount =
+  'ALTER TABLE operator_withdrawal ADD COLUMN asset_amount TEXT CHECK ((asset_id IS NULL) = (asset_amount IS NULL))'
 
 export const approvalColumns = "SELECT name FROM pragma_table_info('admin_swap_approval')"
 

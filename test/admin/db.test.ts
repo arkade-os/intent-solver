@@ -232,6 +232,24 @@ describe('operator withdrawals', () => {
     expect(await store.getOperatorWithdrawal(input.id)).toMatchObject({ amountSats: 330, asset, feeSats: 0 })
   })
 
+  it('requires both asset fields together in the withdrawal journal', async () => {
+    const driver = betterSqliteDriver(':memory:')
+    try {
+      const journal = await AdminStore.open(driver, clock)
+      await journal.createOperatorWithdrawal(input)
+      const update = 'UPDATE operator_withdrawal SET asset_id = ?, asset_amount = ? WHERE id = ?'
+      await expect(driver.run(update, [USDA, null, input.id])).rejects.toThrow(/CHECK constraint/)
+      await expect(driver.run(update, [null, '51', input.id])).rejects.toThrow(/CHECK constraint/)
+      await driver.run(update, [USDA, '51', input.id])
+      expect((await journal.getOperatorWithdrawal(input.id))?.asset).toEqual({ assetId: USDA, amount: '51' })
+      await driver.exec('PRAGMA ignore_check_constraints = ON')
+      await driver.run(update, [null, '51', input.id])
+      await expect(journal.getOperatorWithdrawal(input.id)).rejects.toThrow(/incomplete asset fields/)
+    } finally {
+      await driver.close()
+    }
+  })
+
   it('persists the prepared, sending and sent states across an opener', async () => {
     const driver = betterSqliteDriver(':memory:')
     try {

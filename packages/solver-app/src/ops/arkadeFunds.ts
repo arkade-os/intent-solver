@@ -295,6 +295,7 @@ const assetWithdrawal = (services: Services): NonNullable<FundSource['assetWithd
         throw new Error('Arkade output minimum changed. Refresh the solver before withdrawing assets.')
 
       const coins = await wallet.getSpendableVtxos({ withRecoverable: false, requireSynced: true, maxSyncAgeMs: 0 })
+      // Keep selection and reservation synchronous so a concurrent withdrawal sees the pins.
       const pinned = reservations.reserved()
       const free = coins.filter((coin) => !pinned.has(outpointKey(coin.txid, coin.vout)))
       const selected = selectAssetInputs(free, assetId, target, carrierSats, minimum, info.vtxoMaxAmount ?? -1n)
@@ -391,6 +392,7 @@ const selectAssetInputs = (
     if (topUp && add(topUp)) return selected
     for (const { coin } of candidates.slice(next)) {
       if (!add(coin)) continue
+      // A top-up with more units makes an asset change carrier mandatory for every later coverage check.
       assetChange = true
       if (covered(sats)) return selected
     }

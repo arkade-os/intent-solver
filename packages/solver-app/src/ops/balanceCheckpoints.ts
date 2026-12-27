@@ -601,7 +601,7 @@ const historyDebit = (
   if (!matched.length || matched.some((row) => !row.settled)) return null
   try {
     if (asset) {
-      const sent = matched.flatMap((row) => row.assets ?? [])
+      const sent = matched.flatMap((row) => row.assets ?? []).filter(({ amount }) => amount !== 0n)
       if (sent.length !== 1 || sent[0]!.assetId !== asset.assetId || sent[0]!.amount !== -BigInt(asset.amount))
         return null
     }
@@ -1014,11 +1014,19 @@ export const recordBalanceCheckpoint = async (services: CheckpointServices): Pro
     prior?.observedAssetDropIds ?? prior?.pending.filter((row) => row.state !== 'preparing').map((row) => row.id),
   )
   if (operatorWithdrawals?.pending.some((row) => row.asset)) {
-    operatorWithdrawals.observedAssetDropIds = operatorWithdrawals.pending.flatMap(({ id, asset, state }) => {
-      if (!asset || state === 'preparing') return []
-      const before = BigInt(previous?.arkade?.assets[asset.assetId] ?? '0')
-      return observed.has(id) || before > BigInt(arkade!.assets[asset.assetId] ?? '0') ? [id] : []
-    })
+    const btcDrop = BigInt(previous?.arkade?.totalSats ?? '0') - BigInt(arkade!.totalSats)
+    operatorWithdrawals.observedAssetDropIds = operatorWithdrawals.pending.flatMap(
+      ({ id, asset, amountSats, state }) => {
+        if (!asset || state === 'preparing') return []
+        if (observed.has(id)) return [id]
+        const before = BigInt(previous?.arkade?.assets[asset.assetId] ?? '0')
+        const drop = before - BigInt(arkade!.assets[asset.assetId] ?? '0')
+        if (drop <= 0n) return []
+        // While sending, a smaller drop without the BTC carrier can predate the payment.
+        if (state === 'sending' && drop < BigInt(asset.amount) && btcDrop < BigInt(amountSats)) return []
+        return [id]
+      },
+    )
   }
   for (const { id, asset } of operatorWithdrawals?.explained ?? []) {
     if (!asset || observed.has(id)) continue

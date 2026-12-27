@@ -226,32 +226,49 @@ describe('operator withdrawal balance accounting', () => {
     expect(formatCheckpointWarning(await f.sample(), 'regtest')).toContain('-7 base units')
   })
 
-  it('attributes the first asset drop even when a checkpoint saw sending before the payment', async () => {
+  it('ignores a zero co-held asset delta but defers an additional debit', async () => {
+    const f = await withdrawalFixture()
+    const held = f.arkade.assets[0]!
+    await f.sample()
+    await f.create('withdrawal-1', 330, { assetId: held.assetId, amount: '51' })
+    await f.sent('withdrawal-1', 0)
+    f.arkade.total -= 330
+    held.amount -= 51n
+    const other = { assetId: 'cd'.repeat(34), amount: -1n }
+    f.history[0]!.assets = [{ assetId: held.assetId, amount: -51n }, other]
+    expect((await f.sample()).operatorWithdrawals?.deferred).toBeDefined()
+    other.amount = 0n
+    expect((await f.sample()).operatorWithdrawals?.explained?.[0]?.asset?.amount).toBe('51')
+  })
+
+  it.each([0n, 10n])('credits the payment after an unrelated %s-unit change while sending', async (loss) => {
     const f = await withdrawalFixture()
     const held = f.arkade.assets[0]!
     held.amount = 100n
     await f.sample()
     await f.create('withdrawal-1', 330, { assetId: held.assetId, amount: '51' })
     await f.services.adminStore.transitionOperatorWithdrawal('withdrawal-1', 'preparing', 'sending', { feeSats: 0 })
+    held.amount -= loss
     expect((await f.sample()).operatorWithdrawals?.pending[0]?.state).toBe('sending')
     await f.settle('withdrawal-1', 0)
     f.history[0]!.assets = [{ assetId: held.assetId, amount: -51n }]
     f.arkade.total -= 330
-    held.amount = 49n
+    held.amount -= 51n
     const settled = await f.sample()
     expect(settled.operatorWithdrawals?.explained?.[0]?.asset?.amount).toBe('51')
     expect(settled.decreases).toEqual([])
+    if (loss) expect(formatCheckpointWarning(settled, 'regtest')).toContain('-10 base units')
     expect(formatCheckpointWarning(await f.sample(), 'regtest')).toBeNull()
   })
 
-  it('remembers an asset drop while sending even across a later flat sample', async () => {
+  it.each([51n, 10n])('remembers a %s-unit drop alongside the BTC carrier across a flat sample', async (drop) => {
     const f = await withdrawalFixture()
     const held = f.arkade.assets[0]!
     await f.sample()
     await f.create('withdrawal-1', 330, { assetId: held.assetId, amount: '51' })
     await f.services.adminStore.transitionOperatorWithdrawal('withdrawal-1', 'preparing', 'sending', { feeSats: 0 })
     f.arkade.total -= 330
-    held.amount -= 51n
+    held.amount -= drop
     await f.sample()
     await f.sample()
     await f.settle('withdrawal-1', 0)
