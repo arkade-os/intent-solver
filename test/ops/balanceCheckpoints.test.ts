@@ -1065,6 +1065,8 @@ describe('operator withdrawal balance accounting', () => {
     const raw = await db.get<{ state: typeof row.state }>('SELECT state FROM operator_withdrawal WHERE id = ?', [
       row.id,
     ])
+    expect(raw?.state).toBe('asset_sent')
+    expect(row.state).toBe('sent')
     // The old reader passed the stored state through and discarded both asset columns.
     const legacy = vi
       .spyOn(f.services.adminStore, 'listOperatorWithdrawals')
@@ -2660,6 +2662,16 @@ describe('balance checkpoints', () => {
     expect(checkpoint.previousId).toBeNull()
     expect(checkpoint.decreases).toEqual([])
     expect(await f.services.adminStore.listBalanceCheckpoints(checkpoint.scope)).toEqual([checkpoint])
+  })
+
+  it('lets five concurrent writers retry stale reads and count a BTC loss once', async () => {
+    const f = await fixture()
+    const first = await f.sample()
+    f.arkade.total -= 330
+    const rows = await Promise.all(Array.from({ length: 5 }, f.sample))
+    rows.sort((a, b) => a.id - b.id)
+    expect(rows.map((row) => row.previousId)).toEqual([first.id, ...rows.slice(0, -1).map((row) => row.id)])
+    expect(rows.flatMap((row) => row.decreases)).toEqual([expect.objectContaining({ asset: 'BTC', decrease: '330' })])
   })
 
   it('accepts a late failed read without replacing the first complete zero balance', async () => {

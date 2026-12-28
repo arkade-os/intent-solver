@@ -321,6 +321,39 @@ describe('operator withdrawals', () => {
     }
   })
 
+  it('allows concurrent openers to add the journal columns and their constraint', async () => {
+    const driver = betterSqliteDriver(':memory:')
+    const openPair = () => Promise.all([AdminStore.open(driver, clock), AdminStore.open(driver, clock)])
+    try {
+      const [first] = await openPair()
+      await first.createOperatorWithdrawal(input)
+      await driver.exec('ALTER TABLE operator_withdrawal DROP COLUMN asset_amount')
+      const [writer, reader] = await openPair()
+      expect(await reader.getOperatorWithdrawal(input.id)).toMatchObject(input)
+      const asset = { assetId: USDA, amount: '51' }
+      await writer.createOperatorWithdrawal({ ...input, id: 'asset', asset })
+      expect((await reader.getOperatorWithdrawal('asset'))?.asset).toEqual(asset)
+      await expect(driver.run("UPDATE operator_withdrawal SET asset_amount = NULL WHERE id = 'asset'")).rejects.toThrow(
+        /CHECK constraint/,
+      )
+    } finally {
+      await driver.close()
+    }
+  })
+
+  it('still rejects a journal upgrade with an asset ID missing its amount', async () => {
+    const driver = betterSqliteDriver(':memory:')
+    try {
+      const journal = await AdminStore.open(driver, clock)
+      await journal.createOperatorWithdrawal(input)
+      await driver.exec('ALTER TABLE operator_withdrawal DROP COLUMN asset_amount')
+      await driver.run('UPDATE operator_withdrawal SET asset_id = ?', [USDA])
+      await expect(AdminStore.open(driver, clock)).rejects.toThrow(/CHECK constraint/)
+    } finally {
+      await driver.close()
+    }
+  })
+
   it('requires both asset fields together in the withdrawal journal', async () => {
     const driver = betterSqliteDriver(':memory:')
     try {

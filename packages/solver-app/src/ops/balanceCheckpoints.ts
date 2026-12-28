@@ -1071,7 +1071,7 @@ const accountOperatorWithdrawals = (
 
 export const recordBalanceCheckpoint = async (services: CheckpointServices): Promise<BalanceCheckpoint> => {
   // The CLI and scheduler can sample the same wallet concurrently. Never rebase a stale wallet read.
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (let attempt = 0; attempt < 5; attempt++) {
     const checkpoint = await sampleBalanceCheckpoint(services)
     if (checkpoint) return checkpoint
   }

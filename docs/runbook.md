@@ -171,6 +171,9 @@ includes the current deployment's `scope` and only checkpoints matching it;
 records from earlier provider or backend configurations remain stored separately.
 If a manual and scheduled checkpoint overlap, the first complete result sets
 the new baseline. The other writer samples again against that baseline.
+If the baseline changes during all five attempts, the writer reports an
+error and discards its stale readings. Retry a manual checkpoint after the
+other writers finish.
 
 Checkpoints track Arkade's total BTC and asset balances, Lightning outbound
 liquidity, and confirmed plus unconfirmed onchain BTC. Inbound Lightning
@@ -202,8 +205,9 @@ withdrawals skip those inputs while the send is unresolved, even after a
 restart or a change to the Lightning or onchain configuration. Reconciliation
 still lists those unresolved withdrawals for the same Arkade wallet. Settled
 totals stay with their original balance configuration. Older rows protect
-only the inputs they recorded. Reconcile outstanding sends before upgrading
-or changing backends.
+only the inputs they recorded. Reconcile outstanding sends before upgrading,
+changing backends or switching the network or wallet key. A different network
+or wallet key has its own pending withdrawals.
 
 Checkpoints track one input from each payment, `asset_input` or `btc_input`,
 to identify when it left the wallet. A checkpoint that sees the input change
@@ -244,16 +248,22 @@ remains paused for that scope. Stop the solver and back up the admin SQLite
 database before reconciling. Inspect `operator_withdrawal` by journal ID and
 scope, then compare the destination with the audit/chain record and the wallet's
 outgoing history. For an asset, also verify the exact `asset_id` and outgoing
-`asset_amount` in base units on that transaction. Once verified, set the
-`sending` or `uncertain` row to `asset_sent` for assets or `sent` for BTC,
-its `reference` to the settled transaction ID, and its `fee_sats` to the
-verified net BTC debit minus `amount_sats`. An already settled row whose
-quoted fee differs from the matched history debit also needs that correction.
+`asset_amount` in base units on that transaction.
+
+**For a verified asset payment, write `asset_sent` in SQLite.** The API and
+console display `sent` for both kinds of payment. In the database, reserve
+`sent` for BTC-only withdrawals. Writing `sent` for an asset could let an
+older solver clear the withdrawal after checking only the BTC debit.
+
+Once verified, update the `sending` or `uncertain` row with the appropriate
+state, the settled transaction ID in `reference` and the verified net BTC
+debit minus `amount_sats` in `fee_sats`. An already settled row whose quoted
+fee differs from the matched history debit also needs that correction.
 One mismatch defers all concurrent live withdrawals. Restrict either
-correction to the matching ID,
-scope and expected state. Mark a row `failed` only with positive evidence that
-nothing was sent. Absence from a delayed index is not that evidence. Restart
-and check the next checkpoint; keep a record of the evidence used.
+correction to the matching ID, scope and expected state. Mark a row `failed`
+only with positive evidence that nothing was sent. Absence from a delayed
+index is not that evidence. Restart and check the next checkpoint. Keep a
+record of the evidence used.
 
 An overlapping rebalance can remain deferred after its journal row becomes
 terminal. A withdrawal journal edit alone does not resolve the rebalance's
@@ -719,8 +729,9 @@ selecting **Send**. Different assets can have the same ticker.
 For automation, read `arkade.balance.availableAssets` from `GET /api/wallet`.
 Use the full 68-character lowercase asset ID, even for an asset with no market.
 `POST /api/actions/fund-sources` returns the Arkade source's `assetCarrierSats`.
-Always include that value as `carrierSats` so the solver rejects a change in
-the BTC you approved. Omitting it accepts the solver's current carrier without
+Include that value as a positive integer in `carrierSats` (a JSON number,
+such as `330`) so the solver rejects a change in the BTC you approved.
+Omitting it accepts the solver's current carrier without
 comparing it to your quote. The solver still checks the operator's current
 output minimum before sending. This example sends 125.75 units of an
 eight-decimal asset when the carrier is 330 sats.

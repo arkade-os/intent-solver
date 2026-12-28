@@ -215,8 +215,12 @@ const withdrawalAsset = (body: ActionBody, carrierSats?: number) => {
     throw new Error('assetId must be a 68-character lowercase Arkade asset ID')
   if (typeof body.assetAmount !== 'string' || !/^[1-9]\d*$/.test(body.assetAmount))
     throw new Error('assetAmount must be a positive whole number of base units as a decimal string')
-  if (body.carrierSats !== undefined && body.carrierSats !== carrierSats)
-    throw new Error('the BTC sent with this asset changed. Refresh the wallet and review again.')
+  if (body.carrierSats !== undefined) {
+    if (typeof body.carrierSats !== 'number' || !Number.isSafeInteger(body.carrierSats) || body.carrierSats <= 0)
+      throw new Error('carrierSats must be a positive safe integer in sats, supplied as a JSON number')
+    if (body.carrierSats !== carrierSats)
+      throw new Error('the BTC sent with this asset changed. Refresh the wallet and review again.')
+  }
   return { assetId: body.assetId, amount: body.assetAmount }
 }
 

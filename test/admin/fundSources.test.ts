@@ -1046,6 +1046,24 @@ describe('withdrawing from the arkade float — both rails out, routed by the de
     )
   })
 
+  it('distinguishes malformed carrier quotes from changed quotes before opening the journal', async () => {
+    const { services, wallet } = assetServices([assetCoin(1, 10n, 400)])
+    const request = (carrierSats: unknown) =>
+      post('fund-withdraw', { ...assetRequest, assetAmount: '10', carrierSats }, services)
+    for (const value of ['400', null, false, 0, -1, 400.5, Number.MAX_SAFE_INTEGER + 1]) {
+      const response = await request(value)
+      expect(await response.json()).toMatchObject({
+        message: expect.stringMatching(/carrierSats.*positive.*integer/),
+      })
+    }
+    const stale = await request(330)
+    expect(await stale.json()).toMatchObject({ message: expect.stringContaining('BTC sent with this asset changed') })
+    expect(services.adminStore.createOperatorWithdrawal).not.toHaveBeenCalled()
+    expect(wallet.send).not.toHaveBeenCalled()
+    expect((await request(400)).status).toBe(200)
+    expect(wallet.send).toHaveBeenCalledTimes(1)
+  })
+
   it('rechecks the live carrier minimum even without an explicit carrier quote', async () => {
     const { services, wallet } = assetServices([assetCoin(1, 10n, 400)])
     services.arkade.vtxoMinSats = 330n
@@ -1086,6 +1104,11 @@ describe('withdrawing from the arkade float — both rails out, routed by the de
     const response = await post('fund-withdraw', { ...assetRequest, assetAmount: '51' }, services)
     expect(response.status).toBe(409)
     expect(await response.json()).toMatchObject({ error: 'withdrawal_uncertain' })
+    expect(services.adminStore.transitionOperatorWithdrawal).toHaveBeenLastCalledWith(
+      expect.any(String),
+      'sending',
+      'uncertain',
+    )
     expect(reservations.reserved().size).toBe(0)
   })
 

@@ -346,9 +346,20 @@ export class AdminStore {
   }
 
   private async migrate(): Promise<void> {
-    for (const [table, columns] of sql.MIGRATIONS) await addColumns(this.driver, table, columns)
-    const columns = await this.driver.all<{ name: string }>(sql.withdrawalColumns)
-    if (!columns.some(({ name }) => name === 'asset_amount')) await this.driver.exec(sql.addWithdrawalAssetAmount)
+    const raced = new Set<string>()
+    for (;;) {
+      try {
+        for (const [table, columns] of sql.MIGRATIONS) await addColumns(this.driver, table, columns)
+        const columns = await this.driver.all<{ name: string }>(sql.withdrawalColumns)
+        if (!columns.some(({ name }) => name === 'asset_amount')) await this.driver.exec(sql.addWithdrawalAssetAmount)
+        return
+      } catch (error) {
+        // Another opener can win between PRAGMA and ALTER. Recheck the schema once per contested column.
+        const column = error instanceof Error && /^duplicate column name: (\w+)$/.exec(error.message)?.[1]
+        if (!column || raced.has(column)) throw error
+        raced.add(column)
+      }
+    }
   }
 
   /**
@@ -677,6 +688,7 @@ export class AdminStore {
       throw new Error('a BTC input can only be recorded when sending a BTC withdrawal')
     const input = data.assetInput ?? data.btcInput
     if (data.additionalInputs?.length && !input) throw new Error('additional withdrawal inputs require a primary input')
+    // On completion json_each(NULL) is empty, so the withdrawal cannot conflict with its own claim.
     const inputs = input ? JSON.stringify([input, ...(data.additionalInputs ?? [])]) : null
     const feeSats = data.feeSats ?? previous.feeSats
     const reference = data.reference ?? previous.reference
