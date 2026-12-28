@@ -710,9 +710,12 @@ export class AdminStore {
         previous.scope,
         inputs,
       ])
-      if (result.changes !== 1) throw new Error(`operator withdrawal ${id} changed or its input is already reserved`)
       const row = await this.getOperatorWithdrawal(id)
-      if (!row) throw new Error(`operator withdrawal ${id} vanished after transition`)
+      if (!row) throw new Error(`operator withdrawal ${id} vanished during transition`)
+      if (result.changes !== 1) {
+        if (row.state !== from) throw new Error(`operator withdrawal ${id} changed from ${from} to ${row.state}`)
+        throw new Error(`an input for operator withdrawal ${id} is already reserved`)
+      }
       return row
     })
   }

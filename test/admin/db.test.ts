@@ -236,7 +236,7 @@ describe('operator withdrawals', () => {
     await store.createOperatorWithdrawal({ ...input, asset, id: 'later' })
     await expect(
       store.transitionOperatorWithdrawal('later', 'preparing', 'sending', { feeSats: 0, assetInput }),
-    ).rejects.toThrow()
+    ).rejects.toThrow('an input for operator withdrawal later is already reserved')
     await store.transitionOperatorWithdrawal(input.id, 'uncertain', 'sent', { reference: 'ef'.repeat(32) })
     expect(await store.pendingWithdrawalInputs(input.scope)).toEqual(new Set())
     expect(await store.getOperatorWithdrawal(input.id)).toMatchObject({
@@ -245,6 +245,15 @@ describe('operator withdrawals', () => {
       feeSats: 0,
       assetInput,
     })
+  })
+
+  it('reports the winning state when two attempts advance the same withdrawal', async () => {
+    await store.createOperatorWithdrawal(input)
+    const send = () => store.transitionOperatorWithdrawal(input.id, 'preparing', 'sending', { btcInput: 'coin:1' })
+    await Promise.all([
+      expect(send()).resolves.toMatchObject({ state: 'sending' }),
+      expect(send()).rejects.toThrow(/changed from preparing to sending/),
+    ])
   })
 
   it('keeps every input claimed for the same wallet across restarts and rail changes', async () => {
