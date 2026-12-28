@@ -191,6 +191,8 @@ export const assetRfqQuotePayload = (
 export const assetRfqOutcome = (row: AssetRfqSwapRow): AssetRfqSwapRow['state'] =>
   row.state === 'stuck' && row.fillTxid !== null ? 'filled' : row.state
 
+const stoppedAfterFunding = (row: AssetRfqSwapRow) => row.state === 'refused' && row.depositTxid !== null
+
 /**
  * This corridor's states in § 8's shared vocabulary.
  *
@@ -216,11 +218,8 @@ export const assetRfqStateFromRow = (row: AssetRfqSwapRow): RfqState => {
       return 'settled'
     case 'stuck':
       return 'stuck'
-    // Both a declined quote and one that lapsed unfunded. § 8 folds expiry into
-    // `refused` for the send leg the same way, distinguished by the reason —
-    // and here nothing was ever exposed in either case.
     case 'refused':
-      return 'refused'
+      return stoppedAfterFunding(row) ? 'stuck' : 'refused'
   }
 }
 
@@ -244,6 +243,7 @@ export const assetRfqStatusPayload = (row: AssetRfqSwapRow, rfqId: string): Reco
   updated_at: row.updatedAt,
   profile: {
     offer_address: row.offerAddress,
+    ...(stoppedAfterFunding(row) ? { recovery: 'check_deposit' } : {}),
     ...(row.fillTxid !== null ? { fill_txid: row.fillTxid } : {}),
     ...(row.failureReason !== null ? { failure_reason: row.failureReason } : {}),
   },

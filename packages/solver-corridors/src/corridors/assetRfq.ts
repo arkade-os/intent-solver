@@ -92,9 +92,6 @@ export type ReadableAssetRfqMarket = Pick<AssetRfqMarket, 'base' | 'quote' | 'sy
 const ASSET_RFQ_STATES: CorridorDescriptor<AssetRfqSwapState>['states'] = {
   live: NON_TERMINAL,
   exposed: EXPOSED,
-  // `filled` and nothing else. `refused` covers both a declined quote and
-  // one that lapsed — neither delivered anything, and neither left this
-  // solver out of pocket.
   delivered: ['filled'],
 }
 
@@ -223,6 +220,14 @@ export const assetRfqCorridor = (
           return { state: assetRfqOutcome(observed) }
         },
         fail: async (swapId, from, why) => {
+          if (
+            from === 'stuck' &&
+            observed.carrierTerms?.mode === 'recycle_receiver' &&
+            !observed.failureReason?.startsWith(OPERATOR_PARK)
+          )
+            throw new Error(
+              `Taxi recovery already stopped for swap ${swapId}. Check the recorded failure before intervening.`,
+            )
           recorded = from !== 'stuck' && (await store.failByOperator(swapId, from, why))
           if (!recorded && (from === 'stuck' || from === 'filling'))
             recorded = await store.parkStuckDirectFill(observed, why)

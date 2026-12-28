@@ -611,7 +611,7 @@ describe('profile.carrier through the corridor', () => {
     await store.transition('swap-1', 'quoted', 'funded', { deposit_txid: 'aa'.repeat(32), deposit_vout: 0 })
     await store.transition('swap-1', 'funded', 'filling', { fill_phase: 'submitting' })
     await store.fail('swap-1', 'filling', 'unknown')
-    await expect(corridor.park('swap-1', 'halt')).rejects.toThrow('already stuck')
+    await expect(corridor.park('swap-1', 'halt')).rejects.toThrow('Taxi recovery already stopped')
     expect((await store.get('swap-1')).failureReason).toBe('unknown')
   })
 

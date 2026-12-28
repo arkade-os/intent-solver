@@ -331,6 +331,23 @@ describe('assetRfqStatusPayload', () => {
     }
     expect(status.profile.failure_reason).toBe('quote expired')
   })
+
+  it('distinguishes a stopped funded fill from an unfunded refusal without interpreting the reason', () => {
+    const refused = row({ state: 'refused', failureReason: 'operator stop' })
+    const funded = { ...refused, depositTxid: '12'.repeat(32), depositVout: 0 }
+    const status = assetRfqStatusPayload(funded, RFQ_ID)
+    expect(status).toMatchObject({
+      state: 'stuck',
+      profile: { recovery: 'check_deposit', failure_reason: refused.failureReason },
+    })
+    expect(status.profile).not.toHaveProperty('fill_txid')
+    const neverFunded = assetRfqStatusPayload(refused, RFQ_ID)
+    expect(neverFunded.state).toBe('refused')
+    expect(neverFunded.profile).not.toHaveProperty('recovery')
+    for (const state of ['funded', 'filling', 'stuck'] as const) {
+      expect(assetRfqStatusPayload({ ...funded, state }, RFQ_ID).profile).not.toHaveProperty('recovery')
+    }
+  })
 })
 
 describe('assetRfqPairFor', () => {

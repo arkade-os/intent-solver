@@ -34,6 +34,7 @@ import {
 } from '@arkade-os/solver-core/core/rfqContract.js'
 import { AssetRfqSwapStore } from '@arkade-os/solver-corridors/db/assetRfqSwaps.js'
 import { AssetRfqSwapService } from '@arkade-os/solver-corridors/asset/assetRfqOrchestrator.js'
+import { assetRfqStatusPayload } from '@arkade-os/solver-corridors/wire/assetRfqPayloads.js'
 import {
   CARRIER_RECONCILE_CHAIN_TIMEOUT_MS,
   CarrierReplayUnsentError,
@@ -531,9 +532,14 @@ describe('the carrier fill settle', () => {
       onTestFinished(() => recovered.close())
       expect(await recovered.listForSweep()).toEqual([])
       expect(await recovered.listUnresolvedCarrierAttempts()).toEqual({ records: [], quarantined: [] })
+      const status = assetRfqStatusPayload(await recovered.get('row'), 'row')
       if (outcome === 'filled') {
+        expect(status).toMatchObject({ state: 'settled', profile: { fill_txid: finalTx.id } })
+        expect(status.profile).not.toHaveProperty('recovery')
         expect(await recovered.readCarrierAttempt('row')).toMatchObject({ phase: 'settled', fillTxid: finalTx.id })
       } else {
+        expect(status).toMatchObject({ state: 'stuck', profile: { recovery: 'check_deposit' } })
+        expect(status.profile).not.toHaveProperty('fill_txid')
         expect((await recovered.readCarrierAttempt('row'))?.phase).toBe('cancelled')
         expect((await recovered.get('row')).failureReason).toContain(conflicts[0])
       }

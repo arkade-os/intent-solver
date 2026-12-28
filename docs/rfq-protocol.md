@@ -1985,11 +1985,19 @@ The atomic class over RFQ (`packages/solver-corridors/src/db/assetRfqSwaps.ts`):
 | --------- | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `quoted`  | `quoted`        | terms issued; awaiting the client's deposit until `valid_until`                                                                                           |
 | `funded`  | `funded`        | a deposit matching the quoted terms sits at the offer's script. Funding is still how a client accepts here, so the word is exact despite § 8's HTLC gloss |
-| `filling` | `filling`       | `fulfill` submitted — the only state in which solver capital is committed                                                                                 |
+| `filling` | `filling`       | solver inputs can remain reserved after a submitted fill moves to `stuck`                                                                                 |
 | `settled` | `filled`        | NOT `filled`: `fulfill` pays the client and takes the deposit in ONE transaction, so there is no interval of "fill landed, solver still collecting"       |
 | `expired` | `refused`       | folded into `refused` and distinguished by the reason, as the send leg does                                                                               |
-| `refused` | `refused`       |                                                                                                                                                           |
-| `stuck`   | `stuck`         |                                                                                                                                                           |
+| `refused` | `refused`       | the solver has seen no deposit                                                                                                                            |
+| `stuck`   | `stuck`         | also used for a `refused` row with an observed deposit, as described below                                                                                |
+
+If the solver stops a fill after observing the client's deposit, the store
+closes its work as `refused`. The client sees `stuck` with
+`profile.recovery = "check_deposit"`. Check the offer on Arkade before using
+`cancelOffer` to reclaim an unspent deposit. The solver can prove its own
+cancellation without knowing whether the client has reclaimed the deposit.
+An unresolved fill has no recovery hint. Older clients can still recognize
+`stuck` using the existing state alone.
 
 There is deliberately **no `refunded`** state on this corridor. The refund is
 `cancel`, a 2-of-2 of the funder and the Arkade Service, which the solver cannot
