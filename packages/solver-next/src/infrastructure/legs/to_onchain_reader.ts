@@ -57,6 +57,7 @@ const revealedPreimage = (swap: Swap, spend: HtlcSpend): Preimage | null => {
 }
 
 /** The `to` leg of an onchain send: we fund an HTLC on Bitcoin, the client claims it and so shows the preimage. */
+// TODO(shadow): fold into `ToOnchain`. The shadows need the read production makes, and the acting leg reads more.
 export class ToOnchainReader implements LegReader {
   constructor(
     private readonly htlcs: PayoutHtlcs,

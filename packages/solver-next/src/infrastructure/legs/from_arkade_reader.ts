@@ -78,6 +78,7 @@ const isLockupUnchanged = (contract: ClientLockupContract, outputs: readonly Cli
 }
 
 /** The `from` leg of a send: the client locks the amount on Arkade, and we claim it with the preimage. */
+// TODO(shadow): fold into `FromArkade`. The shadows need the read production makes, and the acting leg reads more.
 export class FromArkadeReader implements LegReader {
   constructor(
     private readonly contracts: ClientLockupContracts,
