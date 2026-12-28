@@ -159,7 +159,7 @@ describe('fundLockup — what it proves about submission', () => {
 
   it('keeps unresolved withdrawal coins out of funding until the journal releases them', async () => {
     const asset = { ...coin(60_000), assets: [{ assetId: 'ab'.repeat(34), amount: 51n }] }
-    const alternative = { ...coin(50_000), vout: 1 }
+    const alternative = { ...coin(50_000), vout: 1, expiresAt: asset.expiresAt }
     const h = harness({ spendable: [asset, alternative] })
     const send = vi.spyOn(h.ctx.wallet, 'send')
     const pending = new Set([`${asset.txid}:0`])

@@ -1637,6 +1637,11 @@ Two operational consequences worth knowing before reading logs:
   all degrades to leaving the invoice to lapse instead. Neither case risks
   solver funds; both are worth recognising in a support conversation.
 
+If the solver cannot read the withdrawal journal before funding a coupled
+payout, it refuses that attempt. Once the send leg verifies the invoice is
+unpaid and no payout could have been submitted, it can refund the client's
+lockup. Restoring journal access does not restart the refused payout.
+
 ## Publishing the registry card
 
 Clients discover this solver through
