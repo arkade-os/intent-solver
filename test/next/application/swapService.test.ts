@@ -5,7 +5,6 @@ import { ONCHAIN_SEND_ENDS, SEND_ENDS } from '@arkade-os/solver-next/application
 import { SwapService } from '@arkade-os/solver-next/application/swap_service.js'
 import {
   FillBlocked,
-  FillPrepared,
   NothingSent,
   RuleViolated,
   SettleBlocked,
@@ -19,7 +18,7 @@ import { Observation } from '@arkade-os/solver-next/domain/swap/leg.js'
 import type { FillWindows } from '@arkade-os/solver-next/domain/swap/next_step.js'
 import type { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
 import type { FillGates } from '@arkade-os/solver-next/ports/gates.js'
-import { Transfer, type FromLeg, type ToLeg } from '@arkade-os/solver-next/ports/leg.js'
+import { Fill, Transfer, type FromLeg, type ToLeg } from '@arkade-os/solver-next/ports/leg.js'
 import { btc, quoted, ref, SECRET, t } from '../domain/support.js'
 import { MemorySwaps } from './support.js'
 
@@ -41,13 +40,13 @@ const filling = (): Swap => funded().startFill(t(1_150))
 const paid = (): Swap => filling().record('to', Observation.claimed({ preimage: SECRET }), t(1_160))
 
 const nothingSent = async (): Promise<never> => Promise.reject(new NothingSent('nothing left'))
-const fillPrepared = async (): Promise<never> => Promise.reject(new FillPrepared('signed, not sent'))
+const fillPrepared = async (): Promise<Fill> => Fill.prepared()
 
 interface Script {
   from?: Observation
   to?: Observation
   hasUnrecordedFill?: boolean
-  fill?: () => Promise<ReturnType<typeof ref>>
+  fill?: () => Promise<Fill>
   settle?: () => Promise<Transfer>
   returned?: () => Promise<Transfer>
   payoutRefund?: () => Promise<ReturnType<typeof ref> | null>
@@ -68,7 +67,7 @@ const world = (swap: Swap, script: Script, ends = SEND_ENDS) => {
   }
   const to: ToLeg = {
     observe: async () => script.to ?? UNKNOWN,
-    fill: () => act('fill', script.fill, ref('pay-1')),
+    fill: () => act('fill', script.fill, Fill.sent(ref('pay-1'))),
     refund: () => act('refund', script.payoutRefund, ref('our-refund')),
     hasUnrecordedFill: async () => script.hasUnrecordedFill ?? false,
   }
@@ -172,7 +171,7 @@ describe('a fill the rail did not take', () => {
     const script: Script = {
       from: DEPOSIT,
       to: PAYOUT,
-      fill: async () => (isDown ? Promise.reject(new Error('node unreachable')) : ref('pay-1')),
+      fill: async () => (isDown ? Promise.reject(new Error('node unreachable')) : Fill.sent(ref('pay-1'))),
     }
     const { service, swaps, calls, states } = world(funded(), script)
     await expect(service.advance(ID, t(1_200))).rejects.toThrow('node unreachable')

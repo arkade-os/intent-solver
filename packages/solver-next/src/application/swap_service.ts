@@ -1,11 +1,11 @@
 import type { SwapId } from '../domain/shared/ids.js'
 import type { Timestamp } from '../domain/shared/time.js'
-import { FillBlocked, FillPrepared, NothingSent, RuleViolated, SettleBlocked } from '../domain/shared/error.js'
+import { FillBlocked, NothingSent, RuleViolated, SettleBlocked } from '../domain/shared/error.js'
 import { FactKind, LegState, Observation, ObservedState, Reference, Side } from '../domain/swap/leg.js'
 import { FillRefusal, HaltReason, StepKind } from '../domain/swap/next_step.js'
 import type { Swap } from '../domain/swap/swap.js'
 import { SwapOutcome } from '../domain/swap/swap_state.js'
-import type { Transfer } from '../ports/leg.js'
+import type { Fill, Transfer } from '../ports/leg.js'
 import type { SwapRepository } from '../ports/swap_repository.js'
 import type { Decision } from './route.js'
 import { RouteRegistry, type ActingRoute } from './route_registry.js'
@@ -107,13 +107,10 @@ export class SwapService {
   private async fill(route: ActingRoute, { swap, observed }: Decision, now: Timestamp): Promise<Swap> {
     const isResend = swap.to.state === LegState.Locking
     const started = isResend ? swap : await this.swaps.save(swap.startFill(now))
-    let reference: Reference
+    let fill: Fill
     try {
-      reference = await route.legs.to.fill(started, now)
+      fill = await route.legs.to.fill(started, now)
     } catch (error) {
-      if (error instanceof FillPrepared) {
-        return started
-      }
       if (error instanceof FillBlocked) {
         return this.swaps.save(started.halt(error.message))
       }
@@ -129,7 +126,10 @@ export class SwapService {
       const refused = await this.swaps.save(this.refused(started, FillRefusal.NotSent, now))
       return this.returnDeposit(route, refused, now)
     }
-    return this.swaps.save(started.recordFact(Side.To, FactKind.Funding, reference))
+    if (!fill.isSent) {
+      return started
+    }
+    return this.swaps.save(started.recordFact(Side.To, FactKind.Funding, fill.reference))
   }
 
   private async settle(route: ActingRoute, { swap, observed }: Decision, now: Timestamp): Promise<Swap> {

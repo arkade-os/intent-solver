@@ -6,11 +6,11 @@ import {
   isBumpDue,
 } from '../../domain/contract/onchain_refund.js'
 import { FUND_LEASE_TIME } from '../../domain/contract/onchain_htlc.js'
-import { FillPrepared, RuleViolated, StaleSwap } from '../../domain/shared/error.js'
+import { RuleViolated, StaleSwap } from '../../domain/shared/error.js'
 import { Timestamp } from '../../domain/shared/time.js'
 import { LegState, Observation, ObservedState, Reference } from '../../domain/swap/leg.js'
 import type { Swap } from '../../domain/swap/swap.js'
-import type { ToLeg } from '../../ports/leg.js'
+import { Fill, type ToLeg } from '../../ports/leg.js'
 import {
   TxOutcome,
   type PayoutChain,
@@ -81,13 +81,13 @@ export class ToOnchain implements ToLeg {
   }
 
   /** Only the funding on record is ever sent, so sending again cannot pay the HTLC twice. */
-  async fill(swap: Swap, now: Timestamp): Promise<Reference> {
+  async fill(swap: Swap, now: Timestamp): Promise<Fill> {
     const funding = await this.sends.signedFunding(swap.id)
     if (funding !== null) {
       if ((await this.wallet.outcome(funding.txid)) === TxOutcome.Unknown) {
         await this.wallet.broadcast(funding.tx)
       }
-      return fundingReference(funding)
+      return Fill.sent(fundingReference(funding))
     }
 
     // Saving lets one of two fundings be sent; the lease lets one of two passes sign at all.
@@ -106,7 +106,7 @@ export class ToOnchain implements ToLeg {
       throw new StaleSwap(`swap ${swap.id}: another funding was signed first, so this one is not sent`)
     }
     // Signing takes time a window can close in, so the pass that signs sends nothing.
-    throw new FillPrepared(`swap ${swap.id}: its funding is signed and on record, not sent yet`)
+    return Fill.prepared()
   }
 
   async hasUnrecordedFill(swap: Swap): Promise<boolean> {

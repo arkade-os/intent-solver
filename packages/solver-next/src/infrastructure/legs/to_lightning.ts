@@ -16,7 +16,7 @@ import {
   type PayingNode,
   type InvoicesToPay,
 } from '../../ports/lightning.js'
-import type { ToLeg } from '../../ports/leg.js'
+import { Fill, type ToLeg } from '../../ports/leg.js'
 
 export const PaymentStatus = {
   /** Certain: the node holds nothing against the hash. */
@@ -261,7 +261,7 @@ export class ToLightning implements ToLeg {
     return false
   }
 
-  async fill(swap: Swap, now: Timestamp): Promise<Reference> {
+  async fill(swap: Swap, now: Timestamp): Promise<Fill> {
     const deadline = swap.from.refundOpensAt
     if (deadline === null) {
       throw new RuleViolated(`swap ${swap.id}: the deposit has no deadline to pay within`)
@@ -282,7 +282,7 @@ export class ToLightning implements ToLeg {
       idempotencyKey: idempotencyKeyOf(swap),
     }
     try {
-      return Reference.of((await this.node.payInvoice(order)).id)
+      return Fill.sent(Reference.of((await this.node.payInvoice(order)).id))
     } catch (error) {
       if (error instanceof PaymentNotStarted) {
         throw new NothingSent(`swap ${swap.id}: ${error.message}`)

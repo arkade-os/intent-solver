@@ -25,13 +25,17 @@ export interface FromLeg extends LegReader {
   refund(swap: Swap): Promise<Transfer>
 }
 
+/** What a fill did. Prepared: on record and not sent. A later pass sends it, once the gates were asked again. */
+export type Fill = { readonly isSent: true; readonly reference: Reference } | { readonly isSent: false }
+
+export const Fill = {
+  sent: (reference: Reference): Fill => ({ reference, isSent: true }),
+  prepared: (): Fill => ({ isSent: false }),
+}
+
 /** Our side. `NothingSent` is certain that nothing moved. After any other throw: observe again. */
 export interface ToLeg extends LegReader {
-  /**
-   * Throws `FillPrepared` when it put the fill on record without sending it: the fill goes out on a later
-   * pass, once the gates were asked again at that pass's time.
-   */
-  fill(swap: Swap, now: Timestamp): Promise<Reference>
+  fill(swap: Swap, now: Timestamp): Promise<Fill>
   /** Null when no transaction is sent on this pass: the rail has none, or one is already out. */
   refund(swap: Swap, now: Timestamp): Promise<Reference | null>
   /** True when the rail shows a fill the swap has no record of. The deposit is not handed back over one. */

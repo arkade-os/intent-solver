@@ -361,7 +361,7 @@ describe('our lockup on Arkade: how much it reads', () => {
 
 describe('our lockup on Arkade: funding and refunding', () => {
   it('funds and gives the transaction', async () => {
-    expect(await lockup.fill(armed())).toBe('pay')
+    expect(await lockup.fill(armed())).toEqual({ isSent: true, reference: 'pay' })
   })
 
   it('says nothing was sent only when the wallet is certain nothing left it, and passes on any other failure', async () => {

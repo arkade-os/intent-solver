@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { FillPrepared, StaleSwap } from '@arkade-os/solver-next/domain/shared/error.js'
+import { StaleSwap } from '@arkade-os/solver-next/domain/shared/error.js'
 import { Observation } from '@arkade-os/solver-next/domain/swap/leg.js'
+import { Fill } from '@arkade-os/solver-next/ports/leg.js'
 import { ToOnchain } from '@arkade-os/solver-next/infrastructure/legs/to_onchain.js'
 import {
   TxOutcome,
@@ -94,7 +95,7 @@ const refunding = filling.record('to', Observation.locked({ reference: ref('fund
 describe('funding an HTLC on Bitcoin', () => {
   it('signs at a whole fee rate under the lease and saves the transaction, sending nothing', async () => {
     const { leg, log } = legIn({ estimate: 2.6 })
-    await expect(leg.fill(filling, t(NOW))).rejects.toBeInstanceOf(FillPrepared)
+    expect(await leg.fill(filling, t(NOW))).toEqual(Fill.prepared())
     expect(log).toEqual(['lease at 0, stale before -600', 'sign funding at 3', 'save fund'])
   })
 
@@ -112,13 +113,13 @@ describe('funding an HTLC on Bitcoin', () => {
 
   it('signs no other funding once one is on record, and sends that one as it is', async () => {
     const { leg, log } = legIn({ fundingOnRecord: SIGNED })
-    expect(await leg.fill(filling, t(NOW))).toBe('fund:1')
+    expect(await leg.fill(filling, t(NOW))).toEqual(Fill.sent(ref('fund:1')))
     expect(log).toEqual(['send fund-hex'])
   })
 
   it('sends nothing the wallet already has', async () => {
     const { leg, log } = legIn({ fundingOnRecord: SIGNED, seenByWallet: ['fund'] })
-    expect(await leg.fill(filling, t(NOW))).toBe('fund:1')
+    expect(await leg.fill(filling, t(NOW))).toEqual(Fill.sent(ref('fund:1')))
     expect(log).toEqual([])
   })
 

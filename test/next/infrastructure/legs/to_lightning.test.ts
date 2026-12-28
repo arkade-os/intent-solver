@@ -7,6 +7,7 @@ import { ToLightning } from '@arkade-os/solver-next/infrastructure/legs/to_light
 import { FillBlocked, NothingSent, PreimageMismatch, RuleViolated } from '@arkade-os/solver-next/domain/shared/error.js'
 import { Hashlock } from '@arkade-os/solver-next/domain/swap/hashlock.js'
 import { Observation } from '@arkade-os/solver-next/domain/swap/leg.js'
+import type { Reference } from '@arkade-os/solver-next/domain/swap/leg.js'
 import type { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
 import {
   PaymentHashRegistered,
@@ -83,6 +84,14 @@ const neverLeftAt = (now: number) => ({
   canResend: true,
 })
 
+const sentBy = async (leg: ToLightning, swap: Swap): Promise<Reference> => {
+  const fill = await leg.fill(swap, t(1_002))
+  if (!fill.isSent) {
+    throw new Error('the fill was not sent')
+  }
+  return fill.reference
+}
+
 describe('a payment from our Lightning node', () => {
   let dir: string
   let node: FakeLightningBackend
@@ -98,7 +107,7 @@ describe('a payment from our Lightning node', () => {
     const { invoice, paymentHash } = node.forgeInvoice(9_990)
     const leg = new ToLightning(node, toPay(invoice))
     const swap = filling(Hashlock.of(paymentHash))
-    const sent = swap.record('to', { ...Observation.pending(), reference: (await leg.fill(swap, t(1_002)))! }, t(1_002))
+    const sent = swap.record('to', { ...Observation.pending(), reference: await sentBy(leg, swap) }, t(1_002))
     const payment = await leg.read(sent)
     expect(payment.status).toBe('paid')
     expect(Hashlock.ofPreimage(payment.preimage!)).toBe(paymentHash)
@@ -110,7 +119,7 @@ describe('a payment from our Lightning node', () => {
     const { invoice, paymentHash } = stranger.forgeInvoice(9_990)
     const leg = new ToLightning(node, toPay(invoice))
     const swap = filling(Hashlock.of(paymentHash))
-    const sent = swap.record('to', { ...Observation.pending(), reference: (await leg.fill(swap, t(1_002)))! }, t(1_002))
+    const sent = swap.record('to', { ...Observation.pending(), reference: await sentBy(leg, swap) }, t(1_002))
     expect(await leg.read(sent)).toEqual({ status: 'failed', ...NOTHING })
     expect(await leg.observe(sent, t(1_003))).toMatchObject({ state: 'unusable', wasNotSent: true })
   })
@@ -119,7 +128,7 @@ describe('a payment from our Lightning node', () => {
 describe('paying', () => {
   it('sends the invoice with the key production uses, capped to end two hours before the deposit does', async () => {
     const { leg, orders } = nodeSaying({})
-    expect(await leg.fill(filling(), t(1_002))).toBe('pay-1')
+    expect(await leg.fill(filling(), t(1_002))).toEqual({ isSent: true, reference: 'pay-1' })
     expect(orders).toEqual([
       { invoice: 'lnbcrt1invoice', maxFeeSats: 30, maxCltvBlocks: 152, idempotencyKey: `swap-${HASH}` },
     ])

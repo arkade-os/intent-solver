@@ -13,7 +13,7 @@ import type {
   FundedOutput,
   Outpoint,
 } from '../../ports/arkade.js'
-import type { ToLeg } from '../../ports/leg.js'
+import { Fill, type ToLeg } from '../../ports/leg.js'
 
 /** How long a lockup may read as gone before that is believed: its claim is readable a little after the spend. */
 export const CLAIM_LOOKUP_GRACE = Duration.minutes(2) // today's value; not derived
@@ -210,12 +210,12 @@ export class ToArkade implements ToLeg {
     return false
   }
 
-  async fill(swap: Swap): Promise<Reference> {
+  async fill(swap: Swap): Promise<Fill> {
     const txid = await this.arkade.fund(await this.contracts.contract(swap.id))
     if (txid === null) {
       throw new NothingSent(`swap ${swap.id}: the lockup was not funded`)
     }
-    return Reference.of(txid)
+    return Fill.sent(Reference.of(txid))
   }
 
   // Call it only after `read` answered `funded` for a leg already `refunding`: that read looked for a claim.
