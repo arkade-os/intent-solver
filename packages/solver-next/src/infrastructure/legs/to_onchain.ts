@@ -18,7 +18,6 @@ import {
   type PayoutHtlcs,
   type PayoutSends,
   type PayoutWallet,
-  type RefundSent,
   type SignedFunding,
 } from '../../ports/onchain.js'
 import { ToOnchainReader } from './to_onchain_reader.js'
@@ -47,35 +46,24 @@ export class ToOnchain implements ToLeg {
 
   async observe(swap: Swap, now: Timestamp): Promise<Observation> {
     const htlc = await this.htlcs.htlc(swap.id)
-    const sent = swap.to.state === LegState.Locking ? await this.observeSentFunding(htlc) : null
-    if (sent !== null) {
-      return sent
+
+    // The funding went out and the pass died before its outpoint was saved: the wallet knows the transaction.
+    if (swap.to.state === LegState.Locking && htlc.funding === null && htlc.isFundingSigned) {
+      const signed = await this.sends.signedFunding(htlc.id)
+      if (signed !== null && (await this.wallet.outcome(signed.txid)) !== TxOutcome.Unknown) {
+        return Observation.locked({ reference: fundingReference(signed) })
+      }
     }
+
     const unrecorded = swap.to.state === LegState.Pending ? await this.unrecordedFunding(htlc) : null
     if (unrecorded !== null) {
       return Observation.locked({ reference: unrecorded })
     }
+
     const seen = await this.reader.observe(swap, now)
     const isRefundDue = swap.to.state === LegState.Refunding && seen.state === ObservedState.Refundable
-    return isRefundDue ? this.observeRefundDue(htlc, seen, now) : seen
-  }
-
-  depositNeededUntil(swap: Swap): Promise<Timestamp> {
-    return this.reader.depositNeededUntil(swap)
-  }
-
-  // The funding went out and the pass died before its outpoint was saved: the wallet knows the transaction.
-  private async observeSentFunding(htlc: PayoutHtlc): Promise<Observation | null> {
-    const signed = htlc.funding === null && htlc.isFundingSigned ? await this.sends.signedFunding(htlc.id) : null
-    if (signed === null || (await this.wallet.outcome(signed.txid)) === TxOutcome.Unknown) {
-      return null
-    }
-    return Observation.locked({ reference: fundingReference(signed) })
-  }
-
-  // Until the client can take the deposit back a later pass may still find a claim, so the swap is kept alive.
-  private async observeRefundDue(htlc: PayoutHtlc, seen: Observation, now: Timestamp): Promise<Observation> {
-    if (now.isBefore(Timestamp.ofUnixSeconds(htlc.depositRefundOpensAt))) {
+    // Until the client can take the deposit back a later pass may still find a claim, so the swap is kept alive.
+    if (!isRefundDue || now.isBefore(Timestamp.ofUnixSeconds(htlc.depositRefundOpensAt))) {
       return seen
     }
     const isInMempool = htlc.isRefundSent && (await this.chain.refundOutcome(htlc)).outcome === TxOutcome.Mempool
@@ -88,8 +76,21 @@ export class ToOnchain implements ToLeg {
       : Observation.unusable(unaffordableRefund(htlc.payoutSats, vsize))
   }
 
-  // Saving lets one of two fundings be sent; the lease lets one of two passes sign at all.
-  private async signFunding(swap: Swap, now: Timestamp): Promise<void> {
+  depositNeededUntil(swap: Swap): Promise<Timestamp> {
+    return this.reader.depositNeededUntil(swap)
+  }
+
+  /** Only the funding on record is ever sent, so sending again cannot pay the HTLC twice. */
+  async fill(swap: Swap, now: Timestamp): Promise<Reference> {
+    const funding = await this.sends.signedFunding(swap.id)
+    if (funding !== null) {
+      if ((await this.wallet.outcome(funding.txid)) === TxOutcome.Unknown) {
+        await this.wallet.broadcast(funding.tx)
+      }
+      return fundingReference(funding)
+    }
+
+    // Saving lets one of two fundings be sent; the lease lets one of two passes sign at all.
     if (!(await this.sends.takeFundLease(swap.id, now, now.minus(FUND_LEASE_TIME)))) {
       throw new StaleSwap(`swap ${swap.id}: another pass is signing its funding`)
     }
@@ -104,20 +105,8 @@ export class ToOnchain implements ToLeg {
     if (!(await this.sends.saveSignedFunding(swap.id, signed))) {
       throw new StaleSwap(`swap ${swap.id}: another funding was signed first, so this one is not sent`)
     }
-  }
-
-  /** Only the funding on record is ever sent, so sending again cannot pay the HTLC twice. */
-  async fill(swap: Swap, now: Timestamp): Promise<Reference> {
-    const funding = await this.sends.signedFunding(swap.id)
-    if (funding === null) {
-      // Signing takes time a window can close in, so the pass that signs sends nothing.
-      await this.signFunding(swap, now)
-      throw new FillPrepared(`swap ${swap.id}: its funding is signed and on record, not sent yet`)
-    }
-    if ((await this.wallet.outcome(funding.txid)) === TxOutcome.Unknown) {
-      await this.wallet.broadcast(funding.tx)
-    }
-    return fundingReference(funding)
+    // Signing takes time a window can close in, so the pass that signs sends nothing.
+    throw new FillPrepared(`swap ${swap.id}: its funding is signed and on record, not sent yet`)
   }
 
   async hasUnrecordedFill(swap: Swap): Promise<boolean> {
@@ -146,34 +135,25 @@ export class ToOnchain implements ToLeg {
     if (waiting !== null && !isBumpDue(Timestamp.ofUnixSeconds(waiting.sentAt), now)) {
       return null
     }
+
     const estimate = await this.wallet.feeRate()
-    const lastFeeRate = waiting === null ? null : await this.feeRateToOutbid(waiting, estimate)
+    // A refund no node ever saw sets no fee to outbid: an earlier one is what waits in the mempool.
+    const isUnseen =
+      waiting !== null && waiting.txid !== null && (await this.wallet.outcome(waiting.txid)) === TxOutcome.Unknown
+    const lastFeeRate = waiting === null || isUnseen ? null : (waiting.feeRate ?? estimate)
     const vsize = await this.wallet.refundVsize(htlc)
     const fee = this.refundOf(htlc, vsize).fee(estimate, lastFeeRate, now)
-    if (fee.kind === RefundFeeKind.Pay) {
-      return this.sendRefund(htlc, fee, now)
-    }
     if (fee.kind === RefundFeeKind.Unaffordable && waiting === null) {
       throw new RuleViolated(`swap ${swap.id}: ${unaffordableRefund(htlc.payoutSats, vsize)}`)
     }
-    return null
-  }
+    if (fee.kind !== RefundFeeKind.Pay) {
+      return null
+    }
 
-  private async sendRefund(
-    htlc: PayoutHtlc,
-    fee: { readonly sats: number; readonly feeRate: number },
-    now: Timestamp,
-  ): Promise<Reference> {
     const signed = await this.wallet.signRefund(htlc, fee.sats)
     await this.sends.saveRefund(htlc.id, { txid: signed.txid, feeRate: fee.feeRate, sentAt: now.toUnixSeconds() })
     await this.wallet.broadcast(signed.tx)
     return Reference.of(signed.txid)
-  }
-
-  // A refund no node ever saw sets no fee to outbid: an earlier one is what waits in the mempool.
-  private async feeRateToOutbid(last: RefundSent, estimate: number): Promise<number | null> {
-    const isUnseen = last.txid !== null && (await this.wallet.outcome(last.txid)) === TxOutcome.Unknown
-    return isUnseen ? null : (last.feeRate ?? estimate)
   }
 
   private refundOf(htlc: PayoutHtlc, vsize: number): OnchainRefund {

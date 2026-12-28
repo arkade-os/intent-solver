@@ -32,17 +32,17 @@ export class FromArkade implements FromLeg {
     this.reader = new FromArkadeReader(contracts, arkade, settings)
   }
 
+  // Once the payment is claimed this only reads. A lockup that reads short is not a lockup claimed: a swept or
+  // lagging output reads the same as a spent one, and a claim on record does not tell them apart. `settle` finds out.
   async observe(swap: Swap, now: Timestamp): Promise<Observation> {
     const isPaid = swap.to.state !== LegState.Pending && swap.to.state !== LegState.Locking
-    return isPaid ? this.observeClaim(swap) : this.reader.observe(swap, now)
-  }
-
-  // Reads only. A lockup that reads short is not a lockup claimed: a swept or lagging output reads the same as
-  // a spent one, and a claim on record does not tell them apart either. `settle` finds out.
-  private async observeClaim(swap: Swap): Promise<Observation> {
+    if (!isPaid) {
+      return this.reader.observe(swap, now)
+    }
     if (swap.preimage === null) {
       return Observation.unknown()
     }
+
     const contract = await this.contracts.contract(swap.id)
     const heldSats = total(claimableOf(contract, await this.arkade.available(contract)))
     if (heldSats < contract.amountSats) {
@@ -61,51 +61,55 @@ export class FromArkade implements FromLeg {
     const all = await this.arkade.available(contract)
     const outputs = claimableOf(contract, all)
     const heldSats = total(outputs)
-    if (heldSats < contract.amountSats) {
-      return this.settleShort(contract, preimage, heldSats)
-    }
-    const { txid, spent } = await this.spends.claim(contract, outputs, preimage)
-    await this.returnUnadopted(contract, all)
-    return this.transferOf(contract, Reference.of(txid), outputs, spent)
-  }
 
-  // A payment that reached the address after adoption is the client's: it goes back with the claim, not at the
-  // refund deadline. A refund that fails must not undo a claim that is out, so the deadline is left to return it.
-  private async returnUnadopted(contract: ClientLockupContract, all: readonly ClientLockupOutput[]): Promise<void> {
+    // Our own claim may be the reason the lockup reads short: the server took it and its answer was lost.
+    if (heldSats < contract.amountSats) {
+      const short = `lockup holds ${heldSats} < amount ${contract.amountSats}`
+      const isSpent = await this.spends.isSpendProven(contract)
+      if (!isSpent && !(await this.spends.isRefundOpen(contract))) {
+        throw new RuleViolated(`swap ${contract.id}: ${short} while claiming but no spend is provable`)
+      }
+      const claim = isSpent ? await this.spends.finalizePendingClaim(contract, preimage) : null
+      if (claim !== null) {
+        return this.transferOf(contract, Reference.of(claim), [], [])
+      }
+      // A claim that landed before its transaction was saved: the swap is settled, and names no transaction.
+      if (await this.spends.isClaimedByUs(contract)) {
+        return Transfer.final()
+      }
+      throw new SettleBlocked(`${short} ${CLAIM_UNPROVEN}; needs review`)
+    }
+
+    const { txid, spent } = await this.spends.claim(contract, outputs, preimage)
+
+    // A payment that reached the address after adoption is the client's: it goes back with the claim, not at the
+    // refund deadline. A refund that fails must not undo a claim that is out, so the deadline is left to return it.
     const adoptedKeys = new Set((contract.adopted ?? all).map(key))
     const later = all.filter((output) => !adoptedKeys.has(key(output)))
     if (later.length > 0) {
       await this.spends.refund(contract, later).catch(() => undefined)
     }
+    return this.transferOf(contract, Reference.of(txid), outputs, spent)
   }
 
-  // Our own claim may be the reason the lockup reads short: the server took it and its answer was lost.
-  private async settleShort(contract: ClientLockupContract, preimage: string, heldSats: number): Promise<Transfer> {
-    const short = `lockup holds ${heldSats} < amount ${contract.amountSats}`
-    const isSpent = await this.spends.isSpendProven(contract)
-    if (!isSpent && !(await this.spends.isRefundOpen(contract))) {
-      throw new RuleViolated(`swap ${contract.id}: ${short} while claiming but no spend is provable`)
-    }
-    const claim = isSpent ? await this.spends.finalizePendingClaim(contract, preimage) : null
-    if (claim !== null) {
-      return this.transferOf(contract, Reference.of(claim), [], [])
-    }
-    // A claim that landed before its transaction was saved: the swap is settled, and names no transaction.
-    if (await this.spends.isClaimedByUs(contract)) {
-      return Transfer.final()
-    }
-    throw new SettleBlocked(`${short} ${CLAIM_UNPROVEN}; needs review`)
-  }
-
-  // As today: what a claim left out once the client can take it back is a person's to look at, and the
-  // transaction of the claim stays on record either way.
+  // What a claim left out once the client can take it back is a person's to look at, and the transaction of
+  // the claim stays on record either way.
   private async transferOf(
     contract: ClientLockupContract,
     reference: Reference,
     outputs: readonly ClientLockupOutput[],
     spent: readonly Outpoint[],
   ): Promise<Transfer> {
-    const left = await this.uncollected(contract, outputs, spent)
+    const spentKeys = new Set(spent.map(key))
+    const skipped = outputs.map(key).filter((output) => !spentKeys.has(output))
+    // The claim is out by now: a read that fails must not lose its transaction, so it only leaves the claim open.
+    let left: string[] | null
+    try {
+      left = [...new Set([...skipped, ...(await this.spends.uncollected(contract, spent))])]
+    } catch {
+      left = null
+    }
+
     if (left?.length === 0) {
       return Transfer.final(reference)
     }
@@ -113,21 +117,6 @@ export class FromArkade implements FromLeg {
       throw new SettleBlocked(`lockup output(s) ${left.join(', ')} uncollected at the refund deadline`, reference)
     }
     return Transfer.partial(reference)
-  }
-
-  // The claim is out by now: a read that fails must not lose its transaction, so null only leaves it open.
-  private async uncollected(
-    contract: ClientLockupContract,
-    outputs: readonly ClientLockupOutput[],
-    spent: readonly Outpoint[],
-  ): Promise<string[] | null> {
-    const spentKeys = new Set(spent.map(key))
-    const skipped = outputs.map(key).filter((output) => !spentKeys.has(output))
-    try {
-      return [...new Set([...skipped, ...(await this.spends.uncollected(contract, spent))])]
-    } catch {
-      return null
-    }
   }
 
   async refund(swap: Swap): Promise<Transfer> {

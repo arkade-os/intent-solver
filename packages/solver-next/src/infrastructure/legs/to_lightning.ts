@@ -14,7 +14,6 @@ import {
   PaymentHashRegistered,
   PaymentNotStarted,
   type PayingNode,
-  type PaymentResult,
   type InvoicesToPay,
 } from '../../ports/lightning.js'
 import type { ToLeg } from '../../ports/leg.js'
@@ -127,71 +126,53 @@ export class ToLightning implements ToLeg {
   }
 
   private async observeSent(swap: Swap, now: Timestamp): Promise<Observation> {
-    const node = this.hasNoPaymentId(swap) ? await this.answeringNode(swap) : null
+    const hasNoPaymentId = swap.to.fact(FactKind.Funding) === null
+    const node = hasNoPaymentId ? await this.answeringNode(swap) : null
     if (node?.other) {
       return Observation.unusable(`refused to re-submit: ${node.other} — reconcile before retry`)
     }
-    const seen = await this.read(swap)
-    if (seen.status === PaymentStatus.Paid && seen.preimage !== null) {
-      return Observation.claimed({ preimage: seen.preimage })
+
+    const { status, preimage, hasNoRecord } = await this.read(swap)
+    if (status === PaymentStatus.Paid && preimage !== null) {
+      return Observation.claimed({ preimage })
     }
     if (node?.isUnconfirmed) {
       throw new RuleViolated(`swap ${swap.id}: not re-submitting: cannot read which Lightning node is answering`)
     }
-    return this.observeUnpaid(swap, now, seen)
-  }
 
-  private async observeUnpaid(swap: Swap, now: Timestamp, { status, hasNoRecord }: PaymentSeen): Promise<Observation> {
     const isWithinGrace = isWithinLookupGrace(swap.to.since, now)
     if (status === PaymentStatus.NotSent && isWithinGrace) {
-      return (await this.hasNoKey(swap))
-        ? Observation.unusable(PaymentUnusable.NoIdempotencyKey)
-        : Observation.unknown()
+      // Never waited on: a row without its key was not written by a send of ours, so no answer is on its way.
+      const { idempotencyKey } = await this.invoices.of(swap)
+      return idempotencyKey === null ? Observation.unusable(PaymentUnusable.NoIdempotencyKey) : Observation.unknown()
     }
-    const canOnlyResend = this.hasNoPaymentId(swap) && !this.node.getSendHtlcState
-    if (status === PaymentStatus.NotSent || canOnlyResend) {
-      return this.observeNeverSeen(swap, now, canOnlyResend)
-    }
-    if (status !== PaymentStatus.Failed) {
-      return Observation.unknown()
-    }
-    if (hasNoRecord && isWithinGrace) {
-      return Observation.unknown()
-    }
-    await this.assertAnsweredByPayingNode(swap)
-    return this.observeFailed(swap)
-  }
 
-  // Thrown, not halted: a node that was the wrong one for a minute must not strand a payment in flight.
-  private async assertAnsweredByPayingNode(swap: Swap): Promise<void> {
+    const canOnlyResend = hasNoPaymentId && !this.node.getSendHtlcState
+    if (status === PaymentStatus.NotSent || canOnlyResend) {
+      // Either way the payment is sent again, and never without the key that makes it the same payment.
+      const { idempotencyKey } = await this.invoices.of(swap)
+      if (idempotencyKey === null) {
+        return Observation.unusable(PaymentUnusable.NoIdempotencyKey)
+      }
+      // Sent again from where it stands: an invoice about to lapse is the node's to turn down.
+      if (!canOnlyResend) {
+        return Observation.pendingNotSent(await this.fillTerms(swap, now))
+      }
+      const again = await this.observeUnsent(swap, now)
+      return again.state === ObservedState.Pending ? Observation.pendingResendable(again) : again
+    }
+
+    if (status !== PaymentStatus.Failed || (hasNoRecord && isWithinGrace)) {
+      return Observation.unknown()
+    }
+
+    // Thrown, not halted: a node that was the wrong one for a minute must not strand a payment in flight.
     const { other, isUnconfirmed } = await this.answeringNode(swap)
     if (other !== null || isUnconfirmed) {
       const why = other ?? 'cannot read which Lightning node is answering'
       throw new RuleViolated(`swap ${swap.id}: not believing that the payment failed: ${why}`)
     }
-  }
-
-  // Either way the payment is sent again, and never without the key that makes it the same payment.
-  private async observeNeverSeen(swap: Swap, now: Timestamp, canOnlyResend: boolean): Promise<Observation> {
-    const { idempotencyKey } = await this.invoices.of(swap)
-    if (idempotencyKey === null) {
-      return Observation.unusable(PaymentUnusable.NoIdempotencyKey)
-    }
-    // Sent again from where it stands, as today: an invoice about to lapse is the node's to turn down.
-    if (!canOnlyResend) {
-      return Observation.pendingNotSent(await this.fillTerms(swap, now))
-    }
-    const again = await this.observeUnsent(swap, now)
-    return again.state === ObservedState.Pending ? Observation.pendingResendable(again) : again
-  }
-
-  // Never waited on: a row without its key was not written by a send of ours, so no answer is on its way.
-  private async hasNoKey(swap: Swap): Promise<boolean> {
-    return (await this.invoices.of(swap)).idempotencyKey === null
-  }
-
-  private hasNoPaymentId(swap: Swap): boolean {
-    return swap.to.fact(FactKind.Funding) === null
+    return this.observeFailed(swap)
   }
 
   // The invoice may be our own: then the payer is another client of ours, and our node could still collect on
@@ -240,8 +221,22 @@ export class ToLightning implements ToLeg {
     const hash = swap.hashlock
     const id = swap.to.fact(FactKind.Funding)
     if (id !== null) {
-      return this.toPayment(swap, await this.node.getPayment(id))
+      const payment = await this.node.getPayment(id)
+      switch (payment.status) {
+        case PaymentResultStatus.Succeeded:
+          return seenAs(PaymentStatus.Paid, {
+            preimage: this.verifiedPreimage(swap, payment.preimage),
+            feePaidSats: payment.feePaidSats ?? null,
+          })
+        case PaymentResultStatus.Pending:
+          return seenAs(PaymentStatus.InFlight)
+        case PaymentResultStatus.Failed:
+          return seenAs(PaymentStatus.Failed, { hasNoRecord: payment.evidence === PaymentEvidence.NoRecord })
+        default:
+          return seenAs(PaymentStatus.Unknown)
+      }
     }
+
     // A crash between paying and recording the id leaves only the hash to ask by.
     if (!this.node.getSendHtlcState) {
       return seenAs(PaymentStatus.Unknown)
@@ -292,36 +287,19 @@ export class ToLightning implements ToLeg {
       if (error instanceof PaymentNotStarted) {
         throw new NothingSent(`swap ${swap.id}: ${error.message}`)
       }
-      throw this.isOrphanedRegistration(swap, now, error) ? new FillBlocked(orphanedRegistration(error)) : error
+      // The node refuses the hash yet holds nothing for it. Counted from the start of the fill, which is on
+      // record, so a restart does not start the count again. A node that cannot be asked by hash contradicts nothing.
+      const isRefusingTheHash = error instanceof PaymentHashRegistered && this.node.getSendHtlcState !== undefined
+      if (isRefusingTheHash && now.since(swap.to.since).isAtLeast(MAX_ORPHANED_REGISTRATION)) {
+        throw new FillBlocked(orphanedRegistration(error))
+      }
+      throw error
     }
-  }
-
-  // The node refuses the hash yet holds nothing for it. Counted from the start of the fill, which is on record,
-  // so a restart does not start the count again. A node that cannot be asked by hash has contradicted nothing.
-  private isOrphanedRegistration(swap: Swap, now: Timestamp, error: unknown): error is PaymentHashRegistered {
-    const isBlocked = error instanceof PaymentHashRegistered && this.node.getSendHtlcState !== undefined
-    return isBlocked && now.since(swap.to.since).isAtLeast(MAX_ORPHANED_REGISTRATION)
   }
 
   /** A failed Lightning payment returns to us without a refund transaction. */
   async refund(): Promise<null> {
     return null
-  }
-
-  private toPayment(swap: Swap, seen: PaymentResult): PaymentSeen {
-    switch (seen.status) {
-      case PaymentResultStatus.Succeeded:
-        return seenAs(PaymentStatus.Paid, {
-          preimage: this.verifiedPreimage(swap, seen.preimage),
-          feePaidSats: seen.feePaidSats ?? null,
-        })
-      case PaymentResultStatus.Pending:
-        return seenAs(PaymentStatus.InFlight)
-      case PaymentResultStatus.Failed:
-        return seenAs(PaymentStatus.Failed, { hasNoRecord: seen.evidence === PaymentEvidence.NoRecord })
-      default:
-        return seenAs(PaymentStatus.Unknown)
-    }
   }
 
   private verifiedPreimage(swap: Swap, revealed: string | undefined): Preimage | null {

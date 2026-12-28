@@ -39,21 +39,35 @@ export class SwapService {
     const loaded = await this.swaps.load(id)
     const route = this.routes.for(loaded)
     const decision = await route.decide(loaded, now)
-    const swap = await this.carryOut(route, loaded, decision, now)
-    return { ...decision, swap, hasMoved: swap.hasMovedSince(loaded) }
-  }
+    const moved = (swap: Swap): Pass => ({ ...decision, swap, hasMoved: swap.hasMovedSince(loaded) })
 
-  private async carryOut(route: ActingRoute, loaded: Swap, decision: Decision, now: Timestamp): Promise<Swap> {
     // A swap refused on an earlier pass: this one is the sweep that hands its deposit back.
     if (loaded.hasDepositToReturn) {
-      return this.returnDeposit(route, loaded, now)
+      return moved(await this.returnDeposit(route, loaded, now))
     }
+
     const isFillDead = loaded.to.state === LegState.Locking && decision.swap.outcome === SwapOutcome.Refused
     if (isFillDead && loaded.outcome === null) {
-      return this.closeDeadFill(route, loaded, decision.swap, now)
+      return moved(await this.closeDeadFill(route, loaded, decision.swap, now))
     }
-    const recorded = await this.saveIfChanged(loaded, decision.swap)
-    return this.act(route, { ...decision, swap: recorded }, now)
+
+    const swap = await this.saveIfChanged(loaded, decision.swap)
+    const recorded = { ...decision, swap }
+    const { step } = decision
+    switch (step.kind) {
+      case StepKind.Wait:
+        return moved(swap)
+      case StepKind.Refuse:
+        return moved(await this.swaps.save(this.refused(swap, step.reason, now)))
+      case StepKind.Halt:
+        return moved(await this.swaps.save(swap.halt(step.reason)))
+      case StepKind.Fill:
+        return moved(await this.fill(route, recorded, now))
+      case StepKind.Settle:
+        return moved(await this.settle(route, recorded, now))
+      case StepKind.Refund:
+        return moved(await this.refund(route, swap, now))
+    }
   }
 
   /**
@@ -83,24 +97,6 @@ export class SwapService {
       return swap.record(Side.From, Observation.refunded(transfer.reference ?? undefined), now)
     }
     return swap.recordFact(Side.From, FactKind.Refund, transfer.reference)
-  }
-
-  private act(route: ActingRoute, decision: Decision, now: Timestamp): Promise<Swap> {
-    const { swap, step } = decision
-    switch (step.kind) {
-      case StepKind.Wait:
-        return Promise.resolve(swap)
-      case StepKind.Refuse:
-        return this.swaps.save(this.refused(swap, step.reason, now))
-      case StepKind.Halt:
-        return this.swaps.save(swap.halt(step.reason))
-      case StepKind.Fill:
-        return this.fill(route, decision, now)
-      case StepKind.Settle:
-        return this.settle(route, decision, now)
-      case StepKind.Refund:
-        return this.refund(route, swap, now)
-    }
   }
 
   // A refusal while the fill is started comes only where the rail is certain that it never left.
