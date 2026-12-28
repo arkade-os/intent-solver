@@ -1,16 +1,18 @@
 import type { Decision } from '../../application/route.js'
-import { StepKind, HaltReason, FillRefusal } from '../../domain/swap/next_step.js'
+import { ReasonCode } from '../../domain/shared/reason.js'
+import { StepKind } from '../../domain/swap/next_step.js'
 import { LegState } from '../../domain/swap/leg.js'
 import type { Swap } from '../../domain/swap/swap.js'
+import { modelWords } from './reason_words.js'
 
 // These strings are what clients and logs already see.
 // A hold invoice cannot be another swap's deposit, so there is no message for a deposit taken elsewhere.
-const REFUSED_TO_FUND: Partial<Record<FillRefusal, string>> = {
-  [FillRefusal.QuoteExpired]: 'invoice_expired',
-  [FillRefusal.DepositNotLocked]: 'htlc_not_armed',
-  [FillRefusal.SettleWindowTooShort]: 'settle_window_too_short',
-  [FillRefusal.RefundOpensTooLate]: 'refund_deadline_too_late',
-  [FillRefusal.UnilateralRefundTooLate]: 'unilateral_recourse_after_htlc',
+const REFUSED_TO_FUND: Partial<Record<ReasonCode, string>> = {
+  [ReasonCode.QuoteExpired]: 'invoice_expired',
+  [ReasonCode.DepositNotLocked]: 'htlc_not_armed',
+  [ReasonCode.SettleWindowTooShort]: 'settle_window_too_short',
+  [ReasonCode.RefundOpensTooLate]: 'refund_deadline_too_late',
+  [ReasonCode.UnilateralRefundTooLate]: 'unilateral_recourse_after_htlc',
 }
 
 /** The steps of the `receive_swap` planner, as it names them. */
@@ -43,7 +45,8 @@ export interface ReceiveStep {
 /** One pass in the words of the `receive_swap` planner: what the pass recorded, or else the step it chose. */
 export const receiveStep = (before: Swap, { swap, step }: Decision): ReceiveStep => {
   if (swap.outcome !== before.outcome) {
-    return { kind: ReceiveStepKind.Fail, reason: swap.outcomeReason ?? undefined }
+    const { outcomeReason } = swap
+    return { kind: ReceiveStepKind.Fail, reason: outcomeReason === null ? undefined : modelWords(outcomeReason) }
   }
   if (swap.from.state !== before.from.state) {
     return { kind: ReceiveStepKind.Arm }
@@ -61,17 +64,16 @@ export const receiveStep = (before: Swap, { swap, step }: Decision): ReceiveStep
     case StepKind.Refuse:
       return swap.from.state === LegState.Pending
         ? { kind: ReceiveStepKind.Fail, reason: 'invoice expired before it was ever armed' }
-        : { kind: ReceiveStepKind.Fail, reason: `refused to fund: ${REFUSED_TO_FUND[step.reason as FillRefusal]}` }
+        : { kind: ReceiveStepKind.Fail, reason: `refused to fund: ${REFUSED_TO_FUND[step.reason.code]}` }
     case StepKind.Halt:
-      if (step.reason === HaltReason.ClaimedWithoutPreimage) {
+      if (step.reason.is(ReasonCode.ClaimedWithoutPreimage)) {
         return { kind: ReceiveStepKind.Fail, reason: 'claimed state with no preimage' }
       }
       return {
         kind: ReceiveStepKind.Stuck,
-        reason:
-          step.reason === HaltReason.FillNeverSeen
-            ? 'funding response lost; refund deadline reached with no lockup adopted — review for a stray lockup'
-            : step.reason,
+        reason: step.reason.is(ReasonCode.FillNeverSeen)
+          ? 'funding response lost; refund deadline reached with no lockup adopted — review for a stray lockup'
+          : modelWords(step.reason),
       }
     default:
       return { kind: step.kind }

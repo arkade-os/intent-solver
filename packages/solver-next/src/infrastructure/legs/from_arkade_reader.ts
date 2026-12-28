@@ -1,4 +1,5 @@
 import { RuleViolated } from '../../domain/shared/error.js'
+import { Reason, ReasonCode } from '../../domain/shared/reason.js'
 import { Duration, Timestamp } from '../../domain/shared/time.js'
 import type { ValueOf } from '../../domain/shared/brand.js'
 import { LegState, Observation, Reference } from '../../domain/swap/leg.js'
@@ -25,12 +26,6 @@ export interface ClientLockup extends ClientLockupSeen {
   /** Everything at the address, an output a claim cannot spend too. */
   readonly all: readonly ClientLockupOutput[]
 }
-
-export const LockupUnusable = {
-  KeyRotated: 'provider key rotated since quote; refusing to pay an unclaimable lockup',
-  UnilateralRefundTooEarly: 'refused to proceed: client solo refund opens before the quoted refund',
-  ExpiresTooSoon: 'lockup_expires_too_soon',
-} as const
 
 /** What still covers the payout once the lockup is adopted. */
 export const Cover = {
@@ -96,17 +91,17 @@ export class FromArkadeReader implements LegReader {
     }
 
     if (!this.arkade.isClaimKeyCurrent(contract)) {
-      return Observation.unusable(LockupUnusable.KeyRotated)
+      return Observation.unusable(Reason.of(ReasonCode.KeyRotated))
     }
     const refundOpensAt = Timestamp.ofUnixSeconds(await this.arkade.refundOpensAt(contract))
     const quotedRefund = Timestamp.ofUnixSeconds(contract.quotedRefundOpensAt ?? refundOpensAt.toUnixSeconds())
     const aloneAfter = Duration.seconds(this.arkade.unilateralRefundDelay(contract))
     if (canClientRefundUnilaterally(aloneAfter, quotedRefund, Timestamp.ofUnixSeconds(contract.quotedAt))) {
-      return Observation.unusable(LockupUnusable.UnilateralRefundTooEarly)
+      return Observation.unusable(Reason.of(ReasonCode.UnilateralRefundTooEarly))
     }
     const locked = contract.lockedSats ?? 0
     if (!(locked >= contract.amountSats)) {
-      return Observation.unusable('refused to pay: lockup_insufficient')
+      return Observation.unusable(Reason.of(ReasonCode.LockupInsufficient))
     }
     const outputs = await this.coverOutputs(contract)
     const covered = this.settings.cover === Cover.PlainOutputs ? Math.min(locked, total(outputs)) : locked
@@ -142,7 +137,6 @@ export class FromArkadeReader implements LegReader {
     return Observation.unusableHolding(step.reason, {
       units: BigInt(step.heldSats),
       reference: referenceOf(lockup),
-      figures: null,
     })
   }
 
@@ -162,11 +156,8 @@ export class FromArkadeReader implements LegReader {
     if (early.length === 0) {
       return null
     }
-    return Observation.unusableHolding(LockupUnusable.ExpiresTooSoon, {
-      units: BigInt(lockup.heldSats),
-      reference: referenceOf(lockup),
-      figures: { expiresAt: Math.min(...early), neededUntil: until },
-    })
+    const reason = Reason.lockupExpiresTooSoon({ expiresAt: Math.min(...early), neededUntil: until })
+    return Observation.unusableHolding(reason, { units: BigInt(lockup.heldSats), reference: referenceOf(lockup) })
   }
 
   async read(swap: Swap): Promise<ClientLockup> {

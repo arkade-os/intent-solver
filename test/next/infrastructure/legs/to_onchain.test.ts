@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { Reason } from '@arkade-os/solver-next/domain/shared/reason.js'
 import { StaleSwap } from '@arkade-os/solver-next/domain/shared/error.js'
 import { Observation } from '@arkade-os/solver-next/domain/swap/leg.js'
 import { Fill } from '@arkade-os/solver-next/ports/leg.js'
@@ -218,7 +219,9 @@ describe('a refund the HTLC cannot pay for', () => {
 
   it('is left to a person only once the client can take the deposit back', async () => {
     expect((await seenAt(small.depositRefundOpensAt - 1)).state).toBe('refundable')
-    expect(await seenAt(small.depositRefundOpensAt)).toEqual(Observation.unusable(WORDS))
+    expect(await seenAt(small.depositRefundOpensAt)).toEqual(
+      Observation.unusable(Reason.refundUnaffordable({ payoutSats: 400, vsize: 100 })),
+    )
   })
 
   it('is not given up on while a refund of ours waits in the mempool, or when it can be paid', async () => {

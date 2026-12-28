@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { Reason, ReasonCode } from '@arkade-os/solver-next/domain/shared/reason.js'
 import { Step } from '@arkade-os/solver-next/domain/swap/next_step.js'
 
 describe('Step factories', () => {
@@ -6,8 +7,12 @@ describe('Step factories', () => {
     expect(Step.fill()).toStrictEqual({ kind: 'fill' })
     expect(Step.settle()).toStrictEqual({ kind: 'settle' })
     expect(Step.refund()).toStrictEqual({ kind: 'refund' })
-    expect(Step.refuse('quote_expired')).toStrictEqual({ kind: 'refuse', reason: 'quote_expired' })
-    expect(Step.halt('no preimage')).toStrictEqual({ kind: 'halt', reason: 'no preimage' })
+    expect(Step.refuse(Reason.of(ReasonCode.QuoteExpired))).toStrictEqual({
+      kind: 'refuse',
+      reason: Reason.of(ReasonCode.QuoteExpired),
+    })
+    const noPreimage = Reason.of(ReasonCode.ClaimedWithoutPreimage)
+    expect(Step.halt(noPreimage)).toStrictEqual({ kind: 'halt', reason: noPreimage })
   })
 
   it('carries a warning on a wait only when there is one', () => {

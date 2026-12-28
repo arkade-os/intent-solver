@@ -1,4 +1,5 @@
 import { Binding } from '@arkade-os/solver-next/domain/swap/binding.js'
+import { Reason, ReasonCode } from '@arkade-os/solver-next/domain/shared/reason.js'
 import { describe, expect, it } from 'vitest'
 import { Duration } from '@arkade-os/solver-next/domain/shared/time.js'
 import { Observation } from '@arkade-os/solver-next/domain/swap/leg.js'
@@ -38,7 +39,7 @@ const step = (swap: Swap, now: number, observed: Partial<Observations> = {}) =>
 describe('the next step of a swap, whatever its rails', () => {
   it('waits for the deposit, and refuses once the quote ran out with none', () => {
     expect(step(quoted(), 1_999)).toEqual({ kind: 'wait' })
-    expect(step(quoted(), 2_000)).toEqual({ kind: 'refuse', reason: 'quote_expired' })
+    expect(step(quoted(), 2_000)).toEqual({ kind: 'refuse', reason: Reason.of(ReasonCode.QuoteExpired) })
   })
 
   it('fills once the deposit is locked and leaves time to settle after our refund opens', () => {
@@ -55,18 +56,18 @@ describe('the next step of a swap, whatever its rails', () => {
   })
 
   it('refuses to fill against a deposit the rail does not show locked, in full, right now', () => {
-    const refused = { kind: 'refuse', reason: 'deposit_not_locked' }
-    expect(step(funded(), 1_200, { from: { state: 'unknown' } })).toEqual(refused)
-    expect(step(funded(), 1_200, { from: { state: 'locked', units: 10_000n } })).toEqual(refused)
+    const refused = (held: bigint) => ({ kind: 'refuse', reason: Reason.depositNotLocked(held, 10_000n) })
+    expect(step(funded(), 1_200, { from: { state: 'unknown' } })).toEqual(refused(0n))
+    expect(step(funded(), 1_200, { from: { state: 'locked', units: 10_000n } })).toEqual(refused(10_000n))
     expect(
       step(funded(), 1_200, { from: { state: 'locked', units: 9_999n, refundOpensAt: t(DEPOSIT_EXPIRES_AT) } }),
-    ).toEqual(refused)
+    ).toEqual(refused(9_999n))
   })
 
   it('goes by the expiry the deposit shows now, not the one recorded earlier', () => {
     expect(step(funded(), 1_200, { from: deposit(t(1_799)) })).toEqual({
       kind: 'refuse',
-      reason: 'settle_window_too_short',
+      reason: Reason.of(ReasonCode.SettleWindowTooShort),
     })
   })
 
@@ -74,23 +75,26 @@ describe('the next step of a swap, whatever its rails', () => {
     const alone = (seconds: number) =>
       step(funded(), 1_200, { to: ourRefund(REFUND_OPENS_AT, Duration.seconds(seconds)) })
     expect(alone(4_000 - 1_200 - 200)).toEqual({ kind: 'fill' })
-    expect(alone(4_000 - 1_200 - 199)).toEqual({ kind: 'refuse', reason: 'refund_alone_opens_too_late' })
+    expect(alone(4_000 - 1_200 - 199)).toEqual({
+      kind: 'refuse',
+      reason: Reason.of(ReasonCode.UnilateralRefundTooLate),
+    })
   })
 
   it.each([
-    ['quote_expired', DEPOSIT_EXPIRES_AT, 2_000],
-    ['settle_window_too_short', 1_799, 1_200],
-    ['refund_opens_too_late', REFUND_OPENS_AT + 99, 1_200],
-  ])('refuses to fill: %s', (reason, refundOpensAt, now) => {
-    expect(step(funded(refundOpensAt), now)).toEqual({ kind: 'refuse', reason })
+    [ReasonCode.QuoteExpired, DEPOSIT_EXPIRES_AT, 2_000],
+    [ReasonCode.SettleWindowTooShort, 1_799, 1_200],
+    [ReasonCode.RefundOpensTooLate, REFUND_OPENS_AT + 99, 1_200],
+  ] as const)('refuses to fill: %s', (code, refundOpensAt, now) => {
+    expect(step(funded(refundOpensAt), now)).toEqual({ kind: 'refuse', reason: Reason.of(code) })
   })
 
   it('fills on the exact edge of both windows', () => {
     const stops = (refundOpensAt: number, now: number) =>
       funded().fillRefusal(deposit(t(1_800)), { refundOpensAt: t(refundOpensAt) }, t(now), WINDOWS)
     expect(stops(1_700, 1_200)).toBeNull()
-    expect(stops(1_701, 1_200)).toBe('refund_opens_too_late')
-    expect(stops(1_700, 1_201)).toBe('settle_window_too_short')
+    expect(stops(1_701, 1_200)).toEqual(Reason.of(ReasonCode.RefundOpensTooLate))
+    expect(stops(1_700, 1_201)).toEqual(Reason.of(ReasonCode.SettleWindowTooShort))
   })
 
   it('does not send a fill twice, and asks for a person when one was never seen by the time our refund opens', () => {
@@ -98,7 +102,7 @@ describe('the next step of a swap, whatever its rails', () => {
     expect(step(filling, REFUND_OPENS_AT - 1)).toEqual({ kind: 'wait' })
     expect(step(filling, REFUND_OPENS_AT)).toEqual({
       kind: 'halt',
-      reason: 'the fill was started and never seen on its rail',
+      reason: Reason.of(ReasonCode.FillNeverSeen),
     })
   })
 
@@ -151,7 +155,7 @@ describe('the next step of a swap, whatever its rails', () => {
     expect(step(filling, 1_300, again)).toEqual({ kind: 'fill' })
     expect(step(funded(REFUND_OPENS_AT + 99).startFill(t(1_200)), 1_300, again)).toEqual({
       kind: 'halt',
-      reason: 'refund_opens_too_late',
+      reason: Reason.of(ReasonCode.RefundOpensTooLate),
     })
   })
 
@@ -161,7 +165,7 @@ describe('the next step of a swap, whatever its rails', () => {
     expect(step(filling, 1_300, neverLeft)).toEqual({ kind: 'fill' })
     expect(step(funded(REFUND_OPENS_AT + 99).startFill(t(1_200)), 1_300, neverLeft)).toEqual({
       kind: 'refuse',
-      reason: 'refund_opens_too_late',
+      reason: Reason.of(ReasonCode.RefundOpensTooLate),
     })
   })
 
@@ -171,18 +175,18 @@ describe('the next step of a swap, whatever its rails', () => {
     expect(step(filling, 2_500, neverLeft)).toEqual({ kind: 'fill' })
     expect(step(filling, 2_500, { to: Observation.pendingResendable(Observation.pending(TERMS)) })).toEqual({
       kind: 'halt',
-      reason: 'quote_expired',
+      reason: Reason.of(ReasonCode.QuoteExpired),
     })
   })
 
   it('halts a stored swap whose payout is claimed with no preimage on record', () => {
     const claimed = filled().record('to', { state: 'claimed', preimage: SECRET }, t(1_400))
     const blind = Swap.restore({ ...claimed.snapshot, binding: Binding.hashlock(claimed.hashlock) }, 1)
-    expect(step(blind, 1_500)).toEqual({ kind: 'halt', reason: 'the payout is claimed and no preimage is known' })
+    expect(step(blind, 1_500)).toEqual({ kind: 'halt', reason: Reason.of(ReasonCode.ClaimedWithoutPreimage) })
   })
 
   it('does nothing on a swap that ended or needs a person', () => {
-    expect(step(funded().halt('look'), 1_200)).toEqual({ kind: 'wait' })
-    expect(step(funded().refuse('no'), 1_200)).toEqual({ kind: 'wait' })
+    expect(step(funded().halt(Reason.of(ReasonCode.FillNeverSeen)), 1_200)).toEqual({ kind: 'wait' })
+    expect(step(funded().refuse(Reason.of(ReasonCode.QuoteExpired)), 1_200)).toEqual({ kind: 'wait' })
   })
 })

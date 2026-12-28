@@ -1,8 +1,9 @@
 import type { SwapId } from '../domain/shared/ids.js'
+import { Reason, ReasonCode } from '../domain/shared/reason.js'
 import type { Timestamp } from '../domain/shared/time.js'
 import { FillBlocked, NothingSent, RuleViolated, SettleBlocked } from '../domain/shared/error.js'
 import { FactKind, LegState, Observation, ObservedState, Reference, Side } from '../domain/swap/leg.js'
-import { FillRefusal, HaltReason, StepKind } from '../domain/swap/next_step.js'
+import { StepKind } from '../domain/swap/next_step.js'
 import type { Swap } from '../domain/swap/swap.js'
 import { SwapOutcome } from '../domain/swap/swap_state.js'
 import type { Fill, Transfer } from '../ports/leg.js'
@@ -75,7 +76,7 @@ export class SwapService {
    * A swap whose deposit did not go back is left to a person; refused, nothing would tell it from one made whole.
    */
   private async closeDeadFill(route: ActingRoute, loaded: Swap, refused: Swap, now: Timestamp): Promise<Swap> {
-    const notReturned = loaded.halt(`${refused.outcomeReason}; ${HaltReason.DepositNotReturned}`)
+    const notReturned = loaded.halt(Reason.depositNotReturned(refused.outcomeReason))
     if (!(await route.gates.takeDeposit(refused)) || (await route.legs.to.hasUnrecordedFill(refused))) {
       return this.swaps.save(notReturned)
     }
@@ -100,7 +101,7 @@ export class SwapService {
   }
 
   // A refusal while the fill is started comes only where the rail is certain that it never left.
-  private refused(swap: Swap, reason: string, now: Timestamp): Swap {
+  private refused(swap: Swap, reason: Reason, now: Timestamp): Swap {
     return swap.to.state === LegState.Locking ? swap.abortFill(now).refuse(reason) : swap.refuse(reason)
   }
 
@@ -112,7 +113,7 @@ export class SwapService {
       fill = await route.legs.to.fill(started, now)
     } catch (error) {
       if (error instanceof FillBlocked) {
-        return this.swaps.save(started.halt(error.message))
+        return this.swaps.save(started.halt(error.reason))
       }
       if (!(error instanceof NothingSent)) {
         throw error
@@ -123,7 +124,7 @@ export class SwapService {
       if (!isNothingOut || !started.canAbortFill) {
         return started
       }
-      const refused = await this.swaps.save(this.refused(started, FillRefusal.NotSent, now))
+      const refused = await this.swaps.save(this.refused(started, Reason.of(ReasonCode.FillNotSent), now))
       return this.returnDeposit(route, refused, now)
     }
     if (!fill.isSent) {
@@ -141,12 +142,12 @@ export class SwapService {
       if (error instanceof SettleBlocked) {
         const { claim } = error
         const kept = claim === null ? started : started.recordFact(Side.From, FactKind.Claim, Reference.of(claim))
-        return this.swaps.save(kept.halt(error.message))
+        return this.swaps.save(kept.halt(error.reason))
       }
       if (observed.from.state !== ObservedState.Refundable) {
         throw error
       }
-      return this.swaps.save(started.halt(`${HaltReason.SettleFailedRefundOpen}: ${causeOf(error)}`))
+      return this.swaps.save(started.halt(Reason.settleFailedRefundOpen(Reason.unexpectedError(causeOf(error)))))
     }
     if (transfer.isFinal) {
       const { reference } = transfer

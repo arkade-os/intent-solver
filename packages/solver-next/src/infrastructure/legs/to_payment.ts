@@ -1,10 +1,9 @@
+import { Reason } from '../../domain/shared/reason.js'
 import type { Timestamp } from '../../domain/shared/time.js'
 import { LegState, Observation } from '../../domain/swap/leg.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import { FillPhase, type Inventory, type Offers } from '../../ports/arkade.js'
 import type { LegReader } from '../../ports/leg.js'
-
-export const PayoutUnusable = { InsufficientInventory: 'insufficient_inventory' } as const
 
 /** The `to` leg of an asset swap: what we pay the client inside the one transaction that takes their deposit. */
 export class ToPayment implements LegReader {
@@ -19,8 +18,7 @@ export class ToPayment implements LegReader {
       case LegState.Pending: {
         const held = (await this.inventory.available()).get(payoutAssetId) ?? 0n
         if (held < payoutAmount) {
-          const figures = { held: held.toString(), needed: payoutAmount.toString() }
-          return Observation.unusable(PayoutUnusable.InsufficientInventory, { figures })
+          return Observation.unusable(Reason.insufficientInventory(held, payoutAmount))
         }
         // The payout is final in the transaction that claims the deposit, so it needs no time after now.
         return Observation.pending({ refundOpensAt: now, unilateralRefundAfter: null })

@@ -1,7 +1,8 @@
 import { hex } from '@scure/base'
+import { Reason, ReasonCode } from '../../domain/shared/reason.js'
 import { Duration, Timestamp } from '../../domain/shared/time.js'
 import { Preimage } from '../../domain/swap/hashlock.js'
-import { LegState, Reference, ObservedState, Observation, type Figures, type Warning } from '../../domain/swap/leg.js'
+import { LegState, Reference, ObservedState, Observation, type Warning } from '../../domain/swap/leg.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import { TxOutcome, type HtlcSpend, type PayoutChain, type PayoutHtlc, type PayoutHtlcs } from '../../ports/onchain.js'
 import type { LegReader } from '../../ports/leg.js'
@@ -15,21 +16,12 @@ import {
   minClaimTime,
 } from '../../domain/contract/onchain_htlc.js'
 
-export const HtlcUnusable = {
-  ClaimWindowTooShort: 'claim_window_too_short',
-  NoFundingOutpoint: 'no_funding_outpoint',
-  SpentByAnother: 'spent_by_another',
-  RefundedOffchain: 'refunded_offchain',
-} as const
-
 export const HtlcWarning = {
   FundingUnconfirmed: 'funding_unconfirmed',
   FundingMustConfirmSoon: 'funding_must_confirm_soon',
   FundingConfirmsTooLate: 'funding_confirms_too_late',
   ClaimRace: 'claim_races_the_deadline',
 } as const
-
-const unusable = (reason: string, figures: Figures = {}): Observation => Observation.unusable(reason, { figures })
 
 const fundingReference = (funding: NonNullable<PayoutHtlc['funding']>): Reference =>
   Reference.of(funding.vout === null ? funding.txid : `${funding.txid}:${funding.vout}`)
@@ -88,13 +80,14 @@ export class ToOnchainReader implements LegReader {
     const timeNeeded = minClaimTime(htlc.minConfirmations)
     if (contract.terms.refundLocktime.isAtOrBefore(now.plus(timeNeeded))) {
       const { refundLocktime, minConfirmations, depositRefundOpensAt } = htlc
-      return unusable(HtlcUnusable.ClaimWindowTooShort, {
+      const reason = Reason.claimWindowTooShort({
         secondsLeft: refundLocktime - now.toUnixSeconds(),
         secondsNeeded: timeNeeded.toSeconds(),
         refundNotBefore: refundLocktime,
         confirmationsToClaim: minConfirmations,
         depositRefundOpensAt,
       })
+      return Observation.unusable(reason)
     }
     return Observation.pending({ refundOpensAt: contract.quotedRefundOpensAt(), unilateralRefundAfter: null })
   }
@@ -122,7 +115,7 @@ export class ToOnchainReader implements LegReader {
 
   private async observeFunded(swap: Swap, htlc: PayoutHtlc, now: Timestamp): Promise<Observation> {
     if (htlc.funding === null || htlc.funding.vout === null) {
-      return unusable(HtlcUnusable.NoFundingOutpoint)
+      return Observation.unusable(Reason.of(ReasonCode.NoFundingOutpoint))
     }
     const ourRefund = await this.observeOurRefund(swap, htlc)
     if (ourRefund !== null) {
@@ -157,9 +150,10 @@ export class ToOnchainReader implements LegReader {
     if (refundToUs) {
       return this.observeUnclaimed(swap, htlc, now)
     }
-    return refundedOffchain
-      ? unusable(HtlcUnusable.RefundedOffchain, { pkScript: refundedOffchain.pkScript })
-      : unusable(HtlcUnusable.SpentByAnother)
+    const reason = refundedOffchain
+      ? Reason.refundedOffchain(refundedOffchain.pkScript)
+      : Reason.of(ReasonCode.SpentByAnother)
+    return Observation.unusable(reason)
   }
 
   private async observeUnclaimed(swap: Swap, htlc: PayoutHtlc, now: Timestamp): Promise<Observation> {

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { Reason, ReasonCode } from '@arkade-os/solver-next/domain/shared/reason.js'
 import { ToOnchainReader } from '@arkade-os/solver-next/infrastructure/legs/to_onchain_reader.js'
 import { hex } from '@scure/base'
 import type { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
@@ -86,14 +87,13 @@ describe('an HTLC on Bitcoin before it is funded', () => {
     expect((await see(locked, htlc, {}, REFUND_NOT_BEFORE - needed - 1)).state).toBe('pending')
     expect(await see(locked, htlc, {}, REFUND_NOT_BEFORE - needed)).toEqual({
       state: 'unusable',
-      reason: 'claim_window_too_short',
-      figures: {
+      reason: Reason.claimWindowTooShort({
         secondsLeft: needed,
         secondsNeeded: needed,
         refundNotBefore: REFUND_NOT_BEFORE,
         confirmationsToClaim: confirmations,
         depositRefundOpensAt: DEPOSIT_REFUND,
-      },
+      }),
       wasNotSent: false,
     })
   })
@@ -143,7 +143,7 @@ describe('an HTLC on Bitcoin while its funding is being sent', () => {
 
   it('is unusable, not sent again, once a claim would no longer fit', async () => {
     const late = await see(funding, { ...HTLC, isFundingSigned: true }, {}, REFUND_NOT_BEFORE - HOUR)
-    expect(late).toMatchObject({ state: 'unusable', reason: 'claim_window_too_short' })
+    expect(late).toMatchObject({ state: 'unusable', reason: { code: ReasonCode.ClaimWindowTooShort } })
   })
 })
 
@@ -151,7 +151,7 @@ describe('a funded HTLC on Bitcoin', () => {
   const OPENS_AT = REFUND_NOT_BEFORE + 90 * MINUTE
 
   it('is unusable with no funded output on record', async () => {
-    const lost = { state: 'unusable', reason: 'no_funding_outpoint', figures: {}, wasNotSent: false }
+    const lost = { state: 'unusable', reason: Reason.of(ReasonCode.NoFundingOutpoint), wasNotSent: false }
     expect(await see(awaiting, HTLC)).toEqual(lost)
     expect(await see(refunding, { ...FUNDED, funding: { txid: 'fund', vout: null } })).toEqual(lost)
   })
@@ -211,16 +211,14 @@ describe('a funded HTLC on Bitcoin', () => {
     for (const preimage of [null, other, P.slice(1)]) {
       expect(await see(awaiting, FUNDED, { spend: { preimage } })).toEqual({
         state: 'unusable',
-        reason: 'spent_by_another',
-        figures: {},
+        reason: Reason.of(ReasonCode.SpentByAnother),
         wasNotSent: false,
       })
     }
     const offchain = { preimage: null, refundedOffchain: { pkScript: '5120ab' } }
     expect(await see(refunding, DELAYED, { spend: offchain })).toEqual({
       state: 'unusable',
-      reason: 'refunded_offchain',
-      figures: { pkScript: '5120ab' },
+      reason: Reason.refundedOffchain('5120ab'),
       wasNotSent: false,
     })
   })

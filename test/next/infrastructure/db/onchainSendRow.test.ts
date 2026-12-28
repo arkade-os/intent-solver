@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { modelWords } from '@arkade-os/solver-next/infrastructure/db/reason_words.js'
 import {
   swapFromOnchainSendRow,
   type OnchainSendSwapRecord,
@@ -114,7 +115,7 @@ describe('an onchain send row read as a swap', () => {
   it('reads a failed row at the furthest state its columns still prove', () => {
     const failed = (override: Partial<OnchainSendSwapRecord>) => {
       const swap = swapFromOnchainSendRow(row({ state: 'stuck', failureReason: 'why', ...override }))
-      return [swap.state, swap.outcomeReason, swap.from.state, swap.to.state]
+      return [swap.state, swap.outcomeReason && modelWords(swap.outcomeReason), swap.from.state, swap.to.state]
     }
     expect(failed({})).toEqual(['stuck', 'why', 'pending', 'pending'])
     expect(failed(LOCKED)).toEqual(['stuck', 'why', 'locked', 'pending'])

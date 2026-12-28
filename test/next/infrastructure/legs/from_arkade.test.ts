@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { Reason, ReasonCode } from '@arkade-os/solver-next/domain/shared/reason.js'
 import { NothingSent, RuleViolated, SettleBlocked } from '@arkade-os/solver-next/domain/shared/error.js'
 import { Observation } from '@arkade-os/solver-next/domain/swap/leg.js'
 import { Quote } from '@arkade-os/solver-next/domain/swap/quote.js'
@@ -107,7 +108,7 @@ const paid = (): Swap =>
 const refused = (): Swap =>
   fresh()
     .record('from', Observation.locked({ units: 10_000n }), t(NOW))
-    .refuse('refused to pay: invoice_expired')
+    .refuse(Reason.of(ReasonCode.QuoteExpired))
 
 describe('a client lockup that is adopted', () => {
   it('names every output it takes on, in the one reference of its funding', async () => {
@@ -200,20 +201,20 @@ describe('a claim that leaves an adopted output out', () => {
       .catch((error: unknown) => error)
     expect(blocked).toBeInstanceOf(SettleBlocked)
     expect(blocked).toMatchObject({
-      message: 'lockup output(s) b:0 uncollected at the refund deadline',
+      reason: Reason.outputsUncollected(['b:0']),
       claim: 'claim-tx',
     })
   })
 })
 
 describe('claiming a client lockup that reads short', () => {
-  const UNPROVEN = 'lockup holds 0 < amount 10000 while claiming; no claim txid recorded; needs review'
+  const UNPROVEN = Reason.claimUnproven({ heldSats: 0, amountSats: 10_000 })
   const settle = (world: World) => legOn(world).leg.settle(paid())
 
   it('is left to a person once it is spent, or the client can take it back, and no claim of ours is found', async () => {
     for (const world of [{ isSpendProven: true }, { isRefundOpen: true }]) {
       const blocked = await settle({ at: [], ...world }).catch((error: unknown) => error)
-      expect([blocked instanceof SettleBlocked, (blocked as Error).message]).toEqual([true, UNPROVEN])
+      expect((blocked as SettleBlocked).reason).toEqual(UNPROVEN)
     }
   })
 
@@ -272,7 +273,7 @@ describe('handing a client lockup back', () => {
 
   it('refuses for any swap that was not refused: a paid one is ours to claim', async () => {
     const { leg, calls } = legOn({ at: [A, B] })
-    const halted = paid().halt('needs review')
+    const halted = paid().halt(Reason.of(ReasonCode.FillNeverSeen))
     for (const swap of [paid(), halted, fresh()]) {
       await expect(leg.refund(swap)).rejects.toBeInstanceOf(RuleViolated)
     }

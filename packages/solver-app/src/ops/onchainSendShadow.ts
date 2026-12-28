@@ -18,6 +18,7 @@ import { providerKeyCurrent } from '@arkade-os/solver-corridors/legs/arkadeLocku
 import type { OnchainSendReadsSeen } from '@arkade-os/solver-corridors/send/onchainReadsSeen.js'
 import { Route } from '@arkade-os/solver-next/application/route.js'
 import { ONCHAIN_SEND_ENDS, ONCHAIN_SEND_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
+import { ReasonCode } from '@arkade-os/solver-next/domain/shared/reason.js'
 import { Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
 import {
   OnchainSendRowState,
@@ -32,11 +33,8 @@ import {
   onchainSendStep,
   type OnchainSendStep,
 } from '@arkade-os/solver-next/infrastructure/db/onchain_send_step.js'
-import {
-  Cover,
-  FromArkadeReader,
-  LockupUnusable,
-} from '@arkade-os/solver-next/infrastructure/legs/from_arkade_reader.js'
+import { MODEL_WORDS } from '@arkade-os/solver-next/infrastructure/db/reason_words.js'
+import { Cover, FromArkadeReader } from '@arkade-os/solver-next/infrastructure/legs/from_arkade_reader.js'
 import { ToOnchainReader } from '@arkade-os/solver-next/infrastructure/legs/to_onchain_reader.js'
 import type { ClientLockupContract, FundedOutput } from '@arkade-os/solver-next/ports/arkade.js'
 import type { HtlcSpend, PayoutHtlc } from '@arkade-os/solver-next/ports/onchain.js'
@@ -225,7 +223,7 @@ export const createOnchainSendShadow = (deps: OnchainSendShadowDeps) => {
     // A lockup another swap took is refused after the planner chose to fund: the planner's step is still a fill.
     const fill = FILLS.includes(old.do) || seen.ownsLockup !== undefined
 
-    if (fundingAsked && why === LockupUnusable.UnilateralRefundTooEarly) {
+    if (fundingAsked && why === MODEL_WORDS[ReasonCode.UnilateralRefundTooEarly]) {
       const early = rawDelaySeconds(row.refundWithoutReceiverDelay) < row.refundLocktime - row.createdAt
       if (early) return OnPurpose.RefundAloneEarly
     }

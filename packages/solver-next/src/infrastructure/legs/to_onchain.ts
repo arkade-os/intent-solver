@@ -7,6 +7,7 @@ import {
 } from '../../domain/contract/onchain_refund.js'
 import { FUND_LEASE_TIME } from '../../domain/contract/onchain_htlc.js'
 import { RuleViolated, StaleSwap } from '../../domain/shared/error.js'
+import { Reason } from '../../domain/shared/reason.js'
 import { Timestamp } from '../../domain/shared/time.js'
 import { LegState, Observation, ObservedState, Reference } from '../../domain/swap/leg.js'
 import type { Swap } from '../../domain/swap/swap.js'
@@ -73,7 +74,7 @@ export class ToOnchain implements ToLeg {
     const vsize = await this.wallet.refundVsize(htlc)
     return this.refundOf(htlc, vsize).canPayForItself
       ? seen
-      : Observation.unusable(unaffordableRefund(htlc.payoutSats, vsize))
+      : Observation.unusable(Reason.refundUnaffordable({ payoutSats: htlc.payoutSats, vsize }))
   }
 
   depositNeededUntil(swap: Swap): Promise<Timestamp> {

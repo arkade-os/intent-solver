@@ -1,4 +1,5 @@
 import type { ValueOf } from '../shared/brand.js'
+import type { Reason } from '../shared/reason.js'
 import type { Duration } from '../shared/time.js'
 import type { Observation, Warning } from './leg.js'
 
@@ -13,29 +14,10 @@ export const StepKind = {
 
 export type StepKind = ValueOf<typeof StepKind>
 
-export const FillRefusal = {
-  QuoteExpired: 'quote_expired',
-  DepositNotLocked: 'deposit_not_locked',
-  SettleWindowTooShort: 'settle_window_too_short',
-  RefundOpensTooLate: 'refund_opens_too_late',
-  UnilateralRefundTooLate: 'refund_alone_opens_too_late',
-  DepositTakenElsewhere: 'deposit_taken_elsewhere',
-  NotSent: 'fill_not_sent',
-} as const
-
-export type FillRefusal = ValueOf<typeof FillRefusal>
-
-export const HaltReason = {
-  FillNeverSeen: 'the fill was started and never seen on its rail',
-  ClaimedWithoutPreimage: 'the payout is claimed and no preimage is known',
-  SettleFailedRefundOpen: 'the settle failed and the deposit can already be taken back',
-  DepositNotReturned: 'the deposit was not handed back',
-} as const
-
 export type Step =
   | { readonly kind: typeof StepKind.Wait; readonly warning?: Warning }
   | { readonly kind: typeof StepKind.Fill | typeof StepKind.Settle | typeof StepKind.Refund }
-  | { readonly kind: typeof StepKind.Refuse | typeof StepKind.Halt; readonly reason: string }
+  | { readonly kind: typeof StepKind.Refuse | typeof StepKind.Halt; readonly reason: Reason }
 
 export const Step = {
   wait: (warning?: Warning): Step =>
@@ -43,8 +25,8 @@ export const Step = {
   fill: (): Step => ({ kind: StepKind.Fill }),
   settle: (): Step => ({ kind: StepKind.Settle }),
   refund: (): Step => ({ kind: StepKind.Refund }),
-  refuse: (reason: string): Step => ({ kind: StepKind.Refuse, reason }),
-  halt: (reason: string): Step => ({ kind: StepKind.Halt, reason }),
+  refuse: (reason: Reason): Step => ({ kind: StepKind.Refuse, reason }),
+  halt: (reason: Reason): Step => ({ kind: StepKind.Halt, reason }),
 }
 
 /** What the rails showed on this pass. A fill is decided from this, not from what an earlier pass recorded. */

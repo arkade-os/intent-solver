@@ -10,6 +10,7 @@ import { ContractKind, ContractVersion, Leg, LegState, Reference, Side } from '.
 import { Quote } from '../../domain/swap/quote.js'
 import { Swap } from '../../domain/swap/swap.js'
 import { SwapOutcome } from '../../domain/swap/swap_state.js'
+import { sendReasonOf } from './send_swap_reasons.js'
 
 const BTC = Asset.of('BTC')
 
@@ -166,7 +167,7 @@ export const swapFromSendRow = (row: SendSwapRecord): Swap => {
         sentAt ?? updatedAt,
       ),
       outcome: hasFailed ? (isRefused ? SwapOutcome.Refused : SwapOutcome.Stuck) : null,
-      outcomeReason: hasFailed ? row.failureReason : null,
+      outcomeReason: hasFailed && row.failureReason !== null ? sendReasonOf(row.failureReason) : null,
     },
     revisionOf(row),
   )

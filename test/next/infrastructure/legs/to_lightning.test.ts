@@ -1,4 +1,5 @@
 import { Binding } from '@arkade-os/solver-next/domain/swap/binding.js'
+import { Reason, ReasonCode } from '@arkade-os/solver-next/domain/shared/reason.js'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -172,10 +173,7 @@ describe('paying', () => {
         .fill(filling(), t(1_002 + HOUR))
         .catch((error: unknown) => error)
       expect(halted).toBeInstanceOf(FillBlocked)
-      expect((halted as Error).message).toBe(
-        'orphaned registration: hash already registered, yet it reports no commitment for this hash — ' +
-          'unpayable and unclearable by retrying. Read the wallet transfers before refunding or claiming.',
-      )
+      expect((halted as FillBlocked).reason).toEqual(Reason.orphanedRegistration('hash already registered'))
     })
 
     it('is tried again for good on a node that cannot be asked by the hash: it has contradicted nothing', async () => {
@@ -282,7 +280,7 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
   it('is unusable when the invoice has under two minutes left', async () => {
     expect(await legWith().observe(funded(), t(1_881))).toEqual({
       state: 'unusable',
-      reason: 'refused to pay: invoice_expires_too_soon',
+      reason: Reason.of(ReasonCode.InvoiceExpiresTooSoon),
       wasNotSent: false,
     })
     expect((await legWith().observe(funded(), t(1_880))).state).toBe('pending')
@@ -321,7 +319,7 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
     const down = async () => Promise.reject(DOWN)
     const keyless = (node: PayingNode) =>
       new ToLightning(node, { of: async () => ({ ...(await toPay().of()), idempotencyKey: null }) })
-    const noKey = { state: 'unusable', reason: 'paying state with no idempotency key', wasNotSent: false }
+    const noKey = { state: 'unusable', reason: Reason.of(ReasonCode.NoIdempotencyKey), wasNotSent: false }
     const asked = keyless({ payInvoice: down, getPayment: down, getSendHtlcState: async () => null })
     expect(await asked.observe(filling(), t(1_002 + 59))).toEqual(noKey)
     expect(await asked.observe(filling(), t(1_002 + 60))).toEqual(noKey)
@@ -356,9 +354,7 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
     it('is left to a person when another backend or another wallet is answering now', async () => {
       expect(await legOn('node-b', 'wallet-a').observe(filling(), t(1_500))).toEqual({
         state: 'unusable',
-        reason:
-          'refused to re-submit: payment attempted on node-a/wallet-a, now on node-b/wallet-a; ' +
-          'a payment there is invisible here — reconcile before retry',
+        reason: Reason.paymentOnAnotherNode({ startedOn: 'node-a/wallet-a', answeringOn: 'node-b/wallet-a' }),
         wasNotSent: false,
       })
       expect((await legOn('node-a', 'wallet-b').observe(filling(), t(1_500))).state).toBe('unusable')
@@ -419,7 +415,7 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
     it('never left, once our node says the invoice is not ours', async () => {
       expect(await failed(async () => null).observe(sent(), t(1_500))).toEqual({
         state: 'unusable',
-        reason: 'lightning payment failed terminally',
+        reason: Reason.of(ReasonCode.PaymentFailed),
         wasNotSent: true,
       })
     })
@@ -427,7 +423,7 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
     it.each(['pending', 'cancelled'] as const)('never left, when the invoice is ours and still %s', async (status) => {
       expect(await failed(own(status)).observe(sent(), t(1_500))).toEqual({
         state: 'unusable',
-        reason: 'self-payment failed terminally; our own node says it was never paid',
+        reason: Reason.of(ReasonCode.OwnInvoiceUnpaid),
         wasNotSent: true,
       })
     })
@@ -438,8 +434,7 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
         const seen = await failed(own(status)).observe(sent(), t(1_500))
         expect(seen).toEqual({
           state: 'unusable',
-          reason:
-            'lightning payment failed terminally; refund withheld — our own node may still collect against this hash',
+          reason: Reason.of(ReasonCode.OwnInvoiceMayCollect),
           wasNotSent: false,
         })
       },
@@ -450,7 +445,7 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
       for (const leg of asked) {
         expect(await leg.observe(sent(), t(1_500))).toEqual({
           state: 'unusable',
-          reason: 'lightning payment failed terminally; the self-payment probe could not be asked',
+          reason: Reason.of(ReasonCode.OwnInvoiceNotAsked),
           wasNotSent: false,
         })
       }
@@ -459,7 +454,7 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
     it('never left when it is known by its hash alone either: the node says the same thing', async () => {
       expect(await failed(async () => null).observe(filling(), t(1_500))).toEqual({
         state: 'unusable',
-        reason: 'lightning payment failed terminally',
+        reason: Reason.of(ReasonCode.PaymentFailed),
         wasNotSent: true,
       })
     })
@@ -471,7 +466,7 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
       const { leg } = nodeSaying({ payment: { status: 'succeeded', preimage } })
       expect(await leg.observe(sent(), t(1_500))).toEqual({
         state: 'unusable',
-        reason: 'preimage does not match the payment hash',
+        reason: Reason.of(ReasonCode.WrongPreimage),
         wasNotSent: false,
       })
     },

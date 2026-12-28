@@ -1,14 +1,8 @@
 import type { Rail } from '../domain/shared/endpoint.js'
+import { Reason, ReasonCode } from '../domain/shared/reason.js'
 import type { Timestamp } from '../domain/shared/time.js'
 import { LegState, Observation, type ContractKind } from '../domain/swap/leg.js'
-import {
-  StepKind,
-  FillRefusal,
-  Step,
-  waitingOn,
-  type FillWindows,
-  type Observations,
-} from '../domain/swap/next_step.js'
+import { StepKind, Step, waitingOn, type FillWindows, type Observations } from '../domain/swap/next_step.js'
 import type { Swap } from '../domain/swap/swap.js'
 import { SwapState } from '../domain/swap/swap_state.js'
 import type { FillGates } from '../ports/gates.js'
@@ -89,8 +83,8 @@ export class Route<From extends LegReader = LegReader, To extends LegReader = Le
     }
     // A fill already started may be out: it is not sent again, and only a person can say how it ended.
     if (swap.to.state !== LegState.Pending) {
-      return Step.halt(FillRefusal.DepositTakenElsewhere)
+      return Step.halt(Reason.of(ReasonCode.DepositTakenElsewhere))
     }
-    return Step.refuse(FillRefusal.DepositTakenElsewhere)
+    return Step.refuse(Reason.of(ReasonCode.DepositTakenElsewhere))
   }
 }

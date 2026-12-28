@@ -5,7 +5,7 @@ import { StaleSwap, SwapNotFound } from '@arkade-os/solver-next/domain/shared/er
 import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
 import { Hashlock } from '@arkade-os/solver-next/domain/swap/hashlock.js'
 import { Observation } from '@arkade-os/solver-next/domain/swap/leg.js'
-import { FillRefusal, HaltReason } from '@arkade-os/solver-next/domain/swap/next_step.js'
+import { Reason, ReasonCode } from '@arkade-os/solver-next/domain/shared/reason.js'
 import type { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
 import { OnchainSendRepository } from '@arkade-os/solver-next/infrastructure/db/onchain_send_repository.js'
 import { onchainSendQuote } from '../../application/support.js'
@@ -107,7 +107,9 @@ describe('swaps kept in the send_onchain_swap table', () => {
   it('does not write over the refund the payout leg saved while this pass held the swap', async () => {
     const started = await refunding()
     await store.patch(ID, { onchain_refund_txid: 'refund-2' })
-    const halted = await swaps.save(started.recordFact('to', 'refund', ref('refund-1')).halt('left to a person'))
+    const halted = await swaps.save(
+      started.recordFact('to', 'refund', ref('refund-1')).halt(Reason.of(ReasonCode.FillNeverSeen)),
+    )
     expect(await row()).toMatchObject({ state: 'stuck', onchainRefundTxid: 'refund-2' })
     expect(halted.version).toBe((await loaded()).version)
   })
@@ -148,20 +150,20 @@ describe('swaps kept in the send_onchain_swap table', () => {
 
   it('words a refusal and a halt as production does', async () => {
     const refusals = [
-      [FillRefusal.SettleWindowTooShort, 'refused to fund: refund window closing'],
-      [FillRefusal.DepositTakenElsewhere, 'lockup already assigned to another swap'],
-      ['provider key rotated since quote; refusing to pay an unclaimable lockup', 'refusing to fund an unclaimable'],
-      ['lockup timeout', 'lockup timeout'],
-      ['lockup arrived after the funding deadline', 'lockup timeout with partial '],
-      ['no_funding_outpoint', 'quoted state with no funding txid/vout'],
-    ]
-    for (const [reason, words] of refusals) {
+      [ReasonCode.SettleWindowTooShort, 'refused to fund: refund window closing'],
+      [ReasonCode.DepositTakenElsewhere, 'lockup already assigned to another swap'],
+      [ReasonCode.KeyRotated, 'refusing to fund an unclaimable'],
+      [ReasonCode.LockupTimeout, 'lockup timeout'],
+      [ReasonCode.LockupArrivedLate, 'lockup timeout with partial '],
+      [ReasonCode.NoFundingOutpoint, 'quoted state with no funding txid/vout'],
+    ] as const
+    for (const [code, words] of refusals) {
       await set(`state = 'quoted', failure_reason = NULL`)
-      await swaps.save((await loaded()).refuse(reason!))
-      expect(await row(), reason).toMatchObject({ state: 'refused', failureReason: expect.stringContaining(words!) })
+      await swaps.save((await loaded()).refuse(Reason.of(code)))
+      expect(await row(), code).toMatchObject({ state: 'refused', failureReason: expect.stringContaining(words) })
     }
     await set(`state = 'quoted', failure_reason = NULL`)
-    const halted = (await funded()).halt(`${HaltReason.SettleFailedRefundOpen}: server down`)
+    const halted = (await funded()).halt(Reason.settleFailedRefundOpen(Reason.unexpectedError('server down')))
     await swaps.save(halted)
     expect(await row()).toMatchObject({
       state: 'stuck',
@@ -179,7 +181,7 @@ describe('swaps kept in the send_onchain_swap table', () => {
   it('keeps what a hand put in a column the swap does not vouch for', async () => {
     await adopted()
     await set(`onchain_lockup_value = 77, funding_confirmed_at = 5`)
-    await swaps.save((await loaded()).refuse(FillRefusal.SettleWindowTooShort))
+    await swaps.save((await loaded()).refuse(Reason.of(ReasonCode.SettleWindowTooShort)))
     expect(await row()).toMatchObject({ state: 'refused', onchainLockupValue: 77, fundingConfirmedAt: 5 })
   })
 })
@@ -190,7 +192,7 @@ describe('a row whose state a hand set back behind a funding that is on it', () 
     await set(`state = 'funded'`)
     const again = await loaded()
     expect([again.state, again.to.state, again.to.fact('funding')]).toEqual(['awaiting_claim', 'locked', 'fund:1'])
-    expect(() => again.refuse(FillRefusal.SettleWindowTooShort)).toThrow('our payout may be out')
+    expect(() => again.refuse(Reason.of(ReasonCode.SettleWindowTooShort))).toThrow('our payout may be out')
   })
 
   it('is read as still funding when the funding is signed and no outpoint is on it', async () => {
@@ -202,11 +204,15 @@ describe('a row whose state a hand set back behind a funding that is on it', () 
 })
 
 describe('the lockup of a refused onchain send', () => {
-  const refused = async (): Promise<Swap> => swaps.save((await adopted()).refuse(FillRefusal.SettleWindowTooShort))
+  const refused = async (): Promise<Swap> =>
+    swaps.save((await adopted()).refuse(Reason.of(ReasonCode.SettleWindowTooShort)))
 
   it('is written with all it holds when it is refused before it is adopted', async () => {
     const held = { units: 20_060n, reference: ref('asset:0:10030,a:0:6030,b:1:4000') }
-    const unusable = Observation.unusable('lockup funded on an asset vtxo a claim cannot spend', held)
+    const unusable = Observation.unusableHolding(
+      Reason.lockupOnAssetOutput({ heldSats: 20_060, spendableSats: 10_030 }),
+      held,
+    )
     await swaps.save((await loaded()).record('from', unusable, t(now)))
     expect(await row()).toMatchObject({
       state: 'refused',
@@ -218,7 +224,7 @@ describe('the lockup of a refused onchain send', () => {
   })
 
   it('is written with no value when nothing is there', async () => {
-    await swaps.save((await loaded()).refuse('lockup timeout'))
+    await swaps.save((await loaded()).refuse(Reason.of(ReasonCode.LockupTimeout)))
     expect(await row()).toMatchObject({ state: 'refused', onchainLockupValue: null })
   })
 
@@ -251,7 +257,7 @@ describe('a save over an onchain send someone else changed', () => {
   it('throws StaleSwap, even when both writes fall in the same second', async () => {
     const [mine, theirs] = [await loaded(), await loaded()]
     await swaps.save(theirs.record('from', ADOPTED, t(now)))
-    await expect(swaps.save(mine.refuse('lockup timeout'))).rejects.toBeInstanceOf(StaleSwap)
+    await expect(swaps.save(mine.refuse(Reason.of(ReasonCode.LockupTimeout)))).rejects.toBeInstanceOf(StaleSwap)
     expect((await row()).state).toBe('funded')
   })
 

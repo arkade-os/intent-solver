@@ -1,19 +1,16 @@
 import { sha256 } from '@noble/hashes/sha2.js'
-import { LockupRefusal } from '../../domain/contract/arkade_lockup.js'
 import { CSV_MARGIN } from '../../domain/contract/onchain_htlc.js'
 import { RuleViolated, StaleSwap, SwapNotFound } from '../../domain/shared/error.js'
 import type { SwapId } from '../../domain/shared/ids.js'
 import { Duration, type Timestamp } from '../../domain/shared/time.js'
 import { FactKind, LegState } from '../../domain/swap/leg.js'
-import { FillRefusal, HaltReason } from '../../domain/swap/next_step.js'
 import { Swap } from '../../domain/swap/swap.js'
 import { SwapOutcome } from '../../domain/swap/swap_state.js'
 import type { SwapRepository } from '../../ports/swap_repository.js'
 import { AdoptedOutputs } from '../../domain/contract/adopted_outputs.js'
-import { LockupUnusable } from '../legs/from_arkade_reader.js'
-import { HtlcUnusable } from '../legs/to_onchain_reader.js'
 import { OnchainSendRowState, swapFromOnchainSendRow, type OnchainSendSwapRecord } from './onchain_send_row.js'
-import { OnchainSendFailure } from './onchain_send_step.js'
+import { ONCHAIN_SEND_ROW_WORDS } from './onchain_send_reasons.js'
+import { wordsOf } from './reason_words.js'
 import { RefundOutcome } from './refund_outcome.js'
 import type { SqlConnection } from './sql_connection.js'
 
@@ -64,33 +61,13 @@ const WRITTEN = [...HELD, 'updated_at'] as const satisfies readonly (keyof Writt
 
 type Stored = Written & Readonly<Record<string, Column>>
 
-/** The words clients and logs already see. A reason that needs figures the swap does not keep stays as it is. */
-const FAILURE_WORDS: Partial<Record<string, string>> = {
-  [LockupUnusable.KeyRotated]: OnchainSendFailure.KeyRotated,
-  [HtlcUnusable.SpentByAnother]: OnchainSendFailure.ForeignSpend,
-  [FillRefusal.SettleWindowTooShort]: OnchainSendFailure.RefundWindowClosing,
-  [FillRefusal.RefundOpensTooLate]: OnchainSendFailure.LockupEndsTooSoon,
-  [FillRefusal.DepositTakenElsewhere]: OnchainSendFailure.LockupTaken,
-  [HaltReason.ClaimedWithoutPreimage]: OnchainSendFailure.ClaimingNoPreimage,
-}
-const CLAIM_FAILING = 'claim failing past the refund deadline'
-
-// A reason worded from what the swap and the row still hold. One that needs figures only the read had stays a code.
+// A reason the swap does not hold leaves the row's words alone.
 const failureReasonOf = (swap: Swap, held: Written): string | null => {
-  const reason = swap.outcomeReason
-  if (reason === null) {
+  const { outcomeReason } = swap
+  if (outcomeReason === null) {
     return held.failure_reason
   }
-  if (reason.startsWith(HaltReason.SettleFailedRefundOpen)) {
-    return `${CLAIM_FAILING}${reason.slice(HaltReason.SettleFailedRefundOpen.length)}`
-  }
-  if (reason === LockupRefusal.ArrivedLate) {
-    return `lockup timeout with partial ${swap.from.amount.units} sats`
-  }
-  if (reason === HtlcUnusable.NoFundingOutpoint) {
-    return `${held.state} state with no funding txid/vout`
-  }
-  return FAILURE_WORDS[reason] ?? reason
+  return wordsOf(ONCHAIN_SEND_ROW_WORDS, outcomeReason, { amountUnits: swap.from.amount.units, rowState: held.state })
 }
 
 const numberOrNull = (value: Column | undefined): number | null =>

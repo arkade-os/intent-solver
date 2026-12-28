@@ -1,4 +1,5 @@
 import type { ValueOf } from './brand.js'
+import type { Reason } from './reason.js'
 
 export const ErrorCode = {
   Invalid: 'invalid',
@@ -52,6 +53,10 @@ export class UnknownRoute extends DomainError {
 /** The rail will not take the fill and trying again cannot change that. The swap is left to a person. */
 export class FillBlocked extends DomainError {
   readonly code = ErrorCode.FillBlocked
+
+  constructor(readonly reason: Reason) {
+    super(`fill blocked: ${reason.code}`)
+  }
 }
 
 export class NothingSent extends DomainError {
@@ -69,9 +74,9 @@ export class SettleBlocked extends DomainError {
 
   /** `claim` names a claim that did go out and must stay on record. */
   constructor(
-    message: string,
+    readonly reason: Reason,
     readonly claim: string | null = null,
   ) {
-    super(message)
+    super(`settle blocked: ${reason.code}`)
   }
 }

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { Reason, ReasonCode } from '@arkade-os/solver-next/domain/shared/reason.js'
 import { Route } from '@arkade-os/solver-next/application/route.js'
 import { ONCHAIN_SEND_ENDS } from '@arkade-os/solver-next/application/routes.js'
 import { Duration } from '@arkade-os/solver-next/domain/shared/time.js'
@@ -40,14 +41,17 @@ describe('the last gates before a fill', () => {
   })
 
   it('refuses when the deposit already backs another swap', async () => {
-    expect(await stepWith(gates(true, false))).toEqual({ kind: 'refuse', reason: 'deposit_taken_elsewhere' })
+    expect(await stepWith(gates(true, false))).toEqual({
+      kind: 'refuse',
+      reason: Reason.of(ReasonCode.DepositTakenElsewhere),
+    })
   })
 
   it('halts a fill already started when the deposit backs another swap: it may be out', async () => {
     const again = { from: legs.from, to: { observe: async () => Observation.pendingResendable(PAYOUT) } }
     const route = new Route(ONCHAIN_SEND_ENDS, again, WINDOWS, gates(true, false))
     const { step } = await route.decide(funded.startFill(t(1_150)), t(1_200))
-    expect(step).toEqual({ kind: 'halt', reason: 'deposit_taken_elsewhere' })
+    expect(step).toEqual({ kind: 'halt', reason: Reason.of(ReasonCode.DepositTakenElsewhere) })
   })
 
   it('asks no gate when the fill is already stopped', async () => {

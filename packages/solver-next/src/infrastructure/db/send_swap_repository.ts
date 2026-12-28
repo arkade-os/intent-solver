@@ -3,15 +3,14 @@ import { RuleViolated, StaleSwap, SwapNotFound } from '../../domain/shared/error
 import type { SwapId } from '../../domain/shared/ids.js'
 import type { Timestamp } from '../../domain/shared/time.js'
 import { FactKind, LegState } from '../../domain/swap/leg.js'
-import { FillRefusal, HaltReason } from '../../domain/swap/next_step.js'
 import { Swap } from '../../domain/swap/swap.js'
 import { SwapOutcome } from '../../domain/swap/swap_state.js'
 import type { SwapRepository } from '../../ports/swap_repository.js'
 import { AdoptedOutputs } from '../../domain/contract/adopted_outputs.js'
-import { PaymentUnusable, idempotencyKeyOf } from '../legs/to_lightning.js'
+import { idempotencyKeyOf } from '../legs/to_lightning.js'
 import { RefundOutcome } from './refund_outcome.js'
 import { SendRowState, swapFromSendRow, type SendSwapRecord } from './send_swap_row.js'
-import { REFUSED_TO_PAY } from './send_swap_step.js'
+import { sendReasonOf, sendWords } from './send_swap_reasons.js'
 import type { SqlConnection } from './sql_connection.js'
 
 type Column = string | number | null
@@ -56,39 +55,6 @@ const WRITTEN = [
 ] as const satisfies readonly (keyof Written)[]
 
 type Stored = Written & Readonly<Record<string, Column>>
-
-/** The words clients and logs already see. A reason already in them comes back as it is. */
-const SendFailure = {
-  LockupTaken: 'lockup already assigned to another swap',
-  ClaimingNoPreimage: 'claiming state with no preimage',
-  ClaimFailing: 'claim failing past the refund deadline',
-  NotSubmitted: 'refused before Lightning submission',
-  ClientRefunded: `${PaymentUnusable.Failed}; client refunded`,
-  RefundDidNotLand: 'the refund did not land',
-} as const
-
-const failureReasonOf = (reason: string): string => {
-  if (reason === FillRefusal.DepositTakenElsewhere) {
-    return SendFailure.LockupTaken
-  }
-  if (reason === FillRefusal.NotSent) {
-    return SendFailure.NotSubmitted
-  }
-  if (reason === HaltReason.ClaimedWithoutPreimage) {
-    return SendFailure.ClaimingNoPreimage
-  }
-  if (reason === PaymentUnusable.Failed) {
-    return SendFailure.ClientRefunded
-  }
-  if (reason.endsWith(HaltReason.DepositNotReturned)) {
-    return `${reason.slice(0, -HaltReason.DepositNotReturned.length)}${SendFailure.RefundDidNotLand}`
-  }
-  if (reason.startsWith(HaltReason.SettleFailedRefundOpen)) {
-    return `${SendFailure.ClaimFailing}${reason.slice(HaltReason.SettleFailedRefundOpen.length)}`
-  }
-  const refusal = REFUSED_TO_PAY[reason as FillRefusal]
-  return refusal === undefined ? reason : `refused to pay: ${refusal}`
-}
 
 const numberOrNull = (value: Column | undefined): number | null =>
   value === null || value === undefined ? null : Number(value)
@@ -189,10 +155,15 @@ const payAttemptedAt = (swap: Swap, held: Written, at: number): number | null =>
 const written = (swap: Swap, held: Written, at: number, node: PayingNodeNow | null): Written => {
   const state = stateOf(swap, held)
   const refundOutcome = refundOutcomeOf(swap, held)
+  const { outcomeReason } = swap
   // A reason read from the row is worded again only when the swap moved since: saving must not rewrite history.
-  const isReasonFromRow = swap.outcomeReason === held.failure_reason
+  const isReasonFromRow =
+    outcomeReason === null
+      ? held.failure_reason === null
+      : held.failure_reason !== null && outcomeReason.equals(sendReasonOf(held.failure_reason))
   const hasMoved = state !== held.state || refundOutcome !== held.refund_outcome
   const isReasonKept = swap.outcome === null || (isReasonFromRow && !hasMoved)
+  const reworded = outcomeReason === null ? '' : sendWords(outcomeReason)
 
   const next: Written = {
     ...held,
@@ -207,7 +178,7 @@ const written = (swap: Swap, held: Written, at: number, node: PayingNodeNow | nu
     claim_ark_txid: swap.from.fact(FactKind.Claim) ?? held.claim_ark_txid,
     refund_ark_txid: swap.from.fact(FactKind.Refund) ?? held.refund_ark_txid,
     refund_outcome: refundOutcome,
-    failure_reason: isReasonKept ? held.failure_reason : failureReasonOf(swap.outcomeReason ?? ''),
+    failure_reason: isReasonKept ? held.failure_reason : reworded,
   }
   const isUnchanged = WRITTEN.every((column) => next[column] === held[column])
   return isUnchanged ? held : { ...next, updated_at: at }

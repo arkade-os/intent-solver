@@ -3,6 +3,7 @@ import { Rail } from '../../domain/shared/endpoint.js'
 import { Amount } from '../../domain/shared/amount.js'
 import { Asset } from '../../domain/shared/asset.js'
 import { RfqId, SwapId } from '../../domain/shared/ids.js'
+import { Reason } from '../../domain/shared/reason.js'
 import { Timestamp } from '../../domain/shared/time.js'
 import { Binding } from '../../domain/swap/binding.js'
 import { Hashlock, Preimage } from '../../domain/swap/hashlock.js'
@@ -139,7 +140,7 @@ export const swapFromReceiveRow = (row: ReceiveSwapRecord): Swap => {
         fillStarted ?? updatedAt,
       ),
       outcome: hasFailed ? (row.state === ReceiveRowState.Refused ? SwapOutcome.Refused : SwapOutcome.Stuck) : null,
-      outcomeReason: hasFailed ? row.failureReason : null,
+      outcomeReason: hasFailed && row.failureReason !== null ? Reason.legacyUnmapped(row.failureReason) : null,
     },
     revisionOf(row),
   )

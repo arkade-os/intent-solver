@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { Reason, ReasonCode } from '@arkade-os/solver-next/domain/shared/reason.js'
 import { Route } from '@arkade-os/solver-next/application/route.js'
 import { RouteRegistry } from '@arkade-os/solver-next/application/route_registry.js'
 import { ONCHAIN_SEND_ENDS, SEND_ENDS } from '@arkade-os/solver-next/application/routes.js'
@@ -122,7 +123,7 @@ describe('advance, one step at a time', () => {
     const { service, states, calls } = world(funded(), { from: DEPOSIT, to: PAYOUT })
     const pass = await service.advance(ID, t(3_500))
     expect([pass.step, states(), calls]).toEqual([
-      { kind: 'refuse', reason: 'quote_expired' },
+      { kind: 'refuse', reason: Reason.of(ReasonCode.QuoteExpired) },
       ['refused locked/pending'],
       [],
     ])
@@ -156,7 +157,7 @@ describe('a fill the rail did not take', () => {
     const { service, states } = world(funded(), { from: DEPOSIT, to: PAYOUT, fill: nothingSent })
     const pass = await service.advance(ID, t(1_200))
     expect(states()).toEqual(['filling locked/locking', 'refused locked/pending', 'refused refunded/pending'])
-    expect(pass.swap.outcomeReason).toBe('fill_not_sent')
+    expect(pass.swap.outcomeReason).toEqual(Reason.of(ReasonCode.FillNotSent))
   })
 
   it('is not refused on a resend: that says nothing of the send before it', async () => {
@@ -201,14 +202,20 @@ describe('a fill that never left and is sent again as it stands', () => {
     const { service, states, calls } = world(filling(), { from: DEPOSIT, to: neverLeft, fill: nothingSent })
     const pass = await service.advance(ID, t(1_300))
     expect(states()).toEqual(['refused locked/pending', 'refused refunded/pending'])
-    expect([pass.swap.outcomeReason, calls]).toEqual(['fill_not_sent', ['fill after 0 saves', 'return after 1 saves']])
+    expect([pass.swap.outcomeReason, calls]).toEqual([
+      Reason.of(ReasonCode.FillNotSent),
+      ['fill after 0 saves', 'return after 1 saves'],
+    ])
   })
 
   it('is refused where it could not be sent now, and nothing is sent', async () => {
     const late = Observation.locked({ units: 10_000n, refundOpensAt: t(3_050) })
     const { service, calls } = world(filling(), { from: late, to: neverLeft })
     const pass = await service.advance(ID, t(1_300))
-    expect([pass.step, pass.swap.state]).toEqual([{ kind: 'refuse', reason: 'refund_opens_too_late' }, 'refused'])
+    expect([pass.step, pass.swap.state]).toEqual([
+      { kind: 'refuse', reason: Reason.of(ReasonCode.RefundOpensTooLate) },
+      'refused',
+    ])
     expect(calls.filter((call) => call.startsWith('fill'))).toEqual([])
   })
 
@@ -218,19 +225,19 @@ describe('a fill that never left and is sent again as it stands', () => {
     const pass = await service.advance(ID, t(1_300))
     await service.advance(ID, t(1_400))
     expect([pass.step, states(), calls]).toEqual([
-      { kind: 'halt', reason: 'deposit_taken_elsewhere' },
+      { kind: 'halt', reason: Reason.of(ReasonCode.DepositTakenElsewhere) },
       ['stuck locked/locking'],
       [],
     ])
   })
 
   it('halts, and hands nothing back, once the rail will never take it', async () => {
-    const blocked = async () => Promise.reject(new FillBlocked('orphaned registration: left to a person'))
+    const blocked = async () => Promise.reject(new FillBlocked(Reason.orphanedRegistration('left to a person')))
     const { service, states, calls } = world(filling(), { from: DEPOSIT, to: neverLeft, fill: blocked })
     const pass = await service.advance(ID, t(2_500))
     await service.advance(ID, t(2_600))
     expect([pass.swap.outcomeReason, states(), calls]).toEqual([
-      'orphaned registration: left to a person',
+      Reason.orphanedRegistration('left to a person'),
       ['stuck locked/locking'],
       ['fill after 0 saves'],
     ])
@@ -238,7 +245,7 @@ describe('a fill that never left and is sent again as it stands', () => {
 })
 
 describe('the deposit of a swap that ended', () => {
-  const failed = Observation.unusableNotSent('lightning payment failed terminally')
+  const failed = Observation.unusableNotSent(Reason.of(ReasonCode.PaymentFailed))
 
   it('is handed back before the swap is closed when the payment failed for good', async () => {
     const { service, states, calls } = world(filling(), { to: failed })
@@ -257,7 +264,7 @@ describe('the deposit of a swap that ended', () => {
     const pass = await service.advance(ID, t(1_300))
     await service.advance(ID, t(1_400))
     expect([states(), calls.length <= 1]).toEqual([['stuck locked/locking'], true])
-    expect(pass.swap.outcomeReason).toBe('lightning payment failed terminally; the deposit was not handed back')
+    expect(pass.swap.outcomeReason).toEqual(Reason.depositNotReturned(Reason.of(ReasonCode.PaymentFailed)))
   })
 
   it('is refused on a part handed back, and the rest follows on later passes', async () => {
@@ -280,20 +287,24 @@ describe('the deposit of a swap that ended', () => {
     const pass = await service.advance(ID, t(1_200))
     await service.advance(ID, t(1_300))
     expect([pass.step, states(), calls]).toEqual([
-      { kind: 'refuse', reason: 'deposit_taken_elsewhere' },
+      { kind: 'refuse', reason: Reason.of(ReasonCode.DepositTakenElsewhere) },
       ['refused locked/pending'],
       [],
     ])
   })
 
   it('is not handed back while the rail shows a fill the swap has no record of', async () => {
-    const { service, states, calls } = world(funded().refuse('too late'), { hasUnrecordedFill: true })
+    const { service, states, calls } = world(funded().refuse(Reason.of(ReasonCode.QuoteExpired)), {
+      hasUnrecordedFill: true,
+    })
     await expect(service.advance(ID, t(1_300))).rejects.toBeInstanceOf(RuleViolated)
     expect([states(), calls]).toEqual([[], []])
   })
 
   it('is never handed back by a swap that halted', async () => {
-    const { service, calls } = world(filling(), { to: Observation.unusable('our own node may still collect') })
+    const { service, calls } = world(filling(), {
+      to: Observation.unusable(Reason.of(ReasonCode.OwnInvoiceMayCollect)),
+    })
     const pass = await service.advance(ID, t(1_300))
     await service.advance(ID, t(1_400))
     expect([pass.swap.state, calls]).toEqual(['stuck', []])
@@ -309,14 +320,14 @@ describe('a settle that fails', () => {
     expect((await swaps.load(ID)).state).toBe('settling')
   })
 
-  it('halts in the words of the leg when the deposit can never be collected, whatever the deadline', async () => {
-    const blocked = async () => Promise.reject(new SettleBlocked('an output is left out', 'claim-tx'))
+  it('halts for the reason the leg gives when the deposit can never be collected, whatever the deadline', async () => {
+    const blocked = async () => Promise.reject(new SettleBlocked(Reason.outputsUncollected(['b:0']), 'claim-tx'))
     const { service, calls } = world(paid(), { from: DEPOSIT, settle: blocked })
     const pass = await service.advance(ID, t(1_200))
     await service.advance(ID, t(1_300))
     expect([pass.swap.state, pass.swap.outcomeReason, pass.swap.from.fact('claim'), calls.length]).toEqual([
       'stuck',
-      'an output is left out',
+      Reason.outputsUncollected(['b:0']),
       'claim-tx',
       1,
     ])
@@ -327,7 +338,7 @@ describe('a settle that fails', () => {
     const pass = await service.advance(ID, t(4_100))
     expect([pass.swap.state, pass.swap.outcomeReason]).toEqual([
       'stuck',
-      'the settle failed and the deposit can already be taken back: server down',
+      Reason.settleFailedRefundOpen(Reason.unexpectedError('server down')),
     ])
   })
 })
@@ -335,7 +346,8 @@ describe('a settle that fails', () => {
 describe('a swap another writer saved first', () => {
   it('throws StaleSwap, and nothing is sent on the stale read', async () => {
     const { service, swaps, calls } = world(funded(), { from: DEPOSIT, to: PAYOUT })
-    swaps.beforeSave = async () => void (await swaps.save((await swaps.load(ID)).refuse('by another writer')))
+    swaps.beforeSave = async () =>
+      void (await swaps.save((await swaps.load(ID)).refuse(Reason.of(ReasonCode.QuoteExpired))))
     await expect(service.advance(ID, t(1_200))).rejects.toBeInstanceOf(StaleSwap)
     expect([calls, (await swaps.load(ID)).state]).toEqual([[], 'refused'])
   })

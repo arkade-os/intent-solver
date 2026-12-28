@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { Reason, ReasonCode } from '@arkade-os/solver-next/domain/shared/reason.js'
 import { Duration } from '@arkade-os/solver-next/domain/shared/time.js'
 import { Observation, Reference } from '@arkade-os/solver-next/domain/swap/leg.js'
 import { SECRET, t } from '../support.js'
@@ -51,17 +52,18 @@ describe('Observation factories', () => {
   })
 
   it('always states whether anything of ours is out on an unusable leg', () => {
-    expect(Observation.unusable('short')).toStrictEqual({ state: 'unusable', reason: 'short', wasNotSent: false })
-    expect(Observation.unusable('short', { figures, units: 5n })).toStrictEqual({
+    const short = Reason.of(ReasonCode.DepositShort)
+    const failed = Reason.of(ReasonCode.PaymentFailed)
+    expect(Observation.unusable(short)).toStrictEqual({ state: 'unusable', reason: short, wasNotSent: false })
+    expect(Observation.unusable(short, { units: 5n })).toStrictEqual({
       state: 'unusable',
-      reason: 'short',
-      figures,
+      reason: short,
       units: 5n,
       wasNotSent: false,
     })
-    expect(Observation.unusableNotSent('failed')).toStrictEqual({
+    expect(Observation.unusableNotSent(failed)).toStrictEqual({
       state: 'unusable',
-      reason: 'failed',
+      reason: failed,
       wasNotSent: true,
     })
   })

@@ -5,7 +5,7 @@ import { StaleSwap, SwapNotFound } from '@arkade-os/solver-next/domain/shared/er
 import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
 import { Hashlock } from '@arkade-os/solver-next/domain/swap/hashlock.js'
 import { Observation } from '@arkade-os/solver-next/domain/swap/leg.js'
-import { FillRefusal, HaltReason } from '@arkade-os/solver-next/domain/swap/next_step.js'
+import { Reason, ReasonCode } from '@arkade-os/solver-next/domain/shared/reason.js'
 import type { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
 import { SendSwapRepository } from '@arkade-os/solver-next/infrastructure/db/send_swap_repository.js'
 import { ref, SECRET, t } from '../../domain/support.js'
@@ -130,18 +130,18 @@ describe('swaps kept in the send_swap table', () => {
 
   it('words a refusal and a halt as production does', async () => {
     const refusals = [
-      [FillRefusal.QuoteExpired, 'refused to pay: invoice_expired'],
-      [FillRefusal.DepositTakenElsewhere, 'lockup already assigned to another swap'],
-      [FillRefusal.NotSent, 'refused before Lightning submission'],
-      ['lockup timeout', 'lockup timeout'],
-    ]
+      [Reason.of(ReasonCode.QuoteExpired), 'refused to pay: invoice_expired'],
+      [Reason.of(ReasonCode.DepositTakenElsewhere), 'lockup already assigned to another swap'],
+      [Reason.of(ReasonCode.FillNotSent), 'refused before Lightning submission'],
+      [Reason.of(ReasonCode.LockupTimeout), 'lockup timeout'],
+    ] as const
     for (const [reason, words] of refusals) {
       await driver.exec(`UPDATE send_swap SET state = 'quoted', failure_reason = NULL`)
-      await swaps.save((await loaded()).refuse(reason!))
-      expect(await row(), reason).toMatchObject({ state: 'refused', failureReason: words })
+      await swaps.save((await loaded()).refuse(reason))
+      expect(await row(), words).toMatchObject({ state: 'refused', failureReason: words })
     }
     await driver.exec(`UPDATE send_swap SET state = 'quoted', failure_reason = NULL`)
-    const halted = (await paying()).halt(`${HaltReason.SettleFailedRefundOpen}: server down`)
+    const halted = (await paying()).halt(Reason.settleFailedRefundOpen(Reason.unexpectedError('server down')))
     await swaps.save(halted)
     expect(await row()).toMatchObject({
       state: 'stuck',
@@ -158,24 +158,24 @@ describe('swaps kept in the send_swap table', () => {
 
   it('keeps what a hand put in a column the swap does not vouch for', async () => {
     await driver.exec(`UPDATE send_swap SET lockup_value = 77, payment_backend = 'by-hand'`)
-    await swaps.save((await loaded()).refuse(FillRefusal.QuoteExpired))
+    await swaps.save((await loaded()).refuse(Reason.of(ReasonCode.QuoteExpired)))
     expect(await row()).toMatchObject({ state: 'refused', lockupValue: 77, paymentBackend: 'by-hand' })
   })
 
   it('keeps the node a payment started on when another one is answering by the time it is read', async () => {
     const started = await paying()
     node = { backend: 'node-b', wallet: 'wallet-b' }
-    await swaps.save(started.halt('left to a person'))
+    await swaps.save(started.halt(Reason.of(ReasonCode.FillNeverSeen)))
     expect(await row()).toMatchObject({ state: 'stuck', paymentBackend: 'node-a', paymentWallet: 'wallet-a' })
   })
 })
 
 describe('the lockup of a refused send', () => {
   const refused = async (): Promise<Swap> =>
-    swaps.save((await paying()).abortFill(t(now)).refuse('lightning payment failed terminally'))
+    swaps.save((await paying()).abortFill(t(now)).refuse(Reason.of(ReasonCode.PaymentFailed)))
 
   it('words a failed payment by how handing the lockup back went, as production does', async () => {
-    const failed = (await paying()).abortFill(t(now)).refuse('lightning payment failed terminally')
+    const failed = (await paying()).abortFill(t(now)).refuse(Reason.of(ReasonCode.PaymentFailed))
     await swaps.save(failed.record('from', Observation.refunded(ref('refund-tx')), t(now)))
     expect(await row()).toMatchObject({
       state: 'refused',
@@ -183,8 +183,8 @@ describe('the lockup of a refused send', () => {
       refundOutcome: 'pushed',
     })
     await driver.exec(`UPDATE send_swap SET state = 'paying', failure_reason = NULL, refund_outcome = NULL`)
-    const reason = `lightning payment failed terminally; ${HaltReason.DepositNotReturned}`
-    await swaps.save((await loaded()).halt(reason))
+    const notReturned = Reason.depositNotReturned(Reason.of(ReasonCode.PaymentFailed))
+    await swaps.save((await loaded()).halt(notReturned))
     expect(await row()).toMatchObject({
       state: 'stuck',
       failureReason: 'lightning payment failed terminally; the refund did not land',
@@ -237,11 +237,10 @@ describe('the lockup of a refused send', () => {
 })
 
 describe('a lockup refused before it was adopted', () => {
-  const overfunded = Observation.unusableHolding('overfunded lockup: 10031 > 10030 sats', {
-    units: 10_031n,
-    reference: ref('a:0:10031'),
-    figures: null,
-  })
+  const overfunded = Observation.unusableHolding(
+    Reason.lockupOverfunded({ claimableSats: 10_031, amountSats: 10_030 }),
+    { units: 10_031n, reference: ref('a:0:10031') },
+  )
 
   it('leaves only what it holds on the row, and is handed back from there', async () => {
     await swaps.save((await loaded()).record('from', overfunded, t(now)))
@@ -279,7 +278,7 @@ describe('a save over a send someone else changed', () => {
   it('throws StaleSwap, even when both writes fall in the same second', async () => {
     const [mine, theirs] = [await loaded(), await loaded()]
     await swaps.save(theirs.record('from', ADOPTED, t(now)))
-    await expect(swaps.save(mine.refuse(FillRefusal.QuoteExpired))).rejects.toBeInstanceOf(StaleSwap)
+    await expect(swaps.save(mine.refuse(Reason.of(ReasonCode.QuoteExpired)))).rejects.toBeInstanceOf(StaleSwap)
     expect((await row()).state).toBe('funded')
   })
 

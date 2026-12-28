@@ -1,4 +1,6 @@
 import { readFileSync } from 'node:fs'
+import { ReasonCode } from '@arkade-os/solver-next/domain/shared/reason.js'
+import { MODEL_WORDS } from '@arkade-os/solver-next/infrastructure/db/reason_words.js'
 import { describe, expect, it } from 'vitest'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { hex } from '@scure/base'
@@ -13,7 +15,7 @@ import {
 } from '@arkade-os/solver-core/core/onchainSendPlan.js'
 import { COLLATERAL_ALREADY_ASSIGNED } from '@arkade-os/solver-core/core/sendCollateral.js'
 import { rawDelaySeconds } from '@arkade-os/solver-core/core/timelocks.js'
-import { FromArkadeReader, LockupUnusable } from '@arkade-os/solver-next/infrastructure/legs/from_arkade_reader.js'
+import { FromArkadeReader } from '@arkade-os/solver-next/infrastructure/legs/from_arkade_reader.js'
 import { ToOnchainReader } from '@arkade-os/solver-next/infrastructure/legs/to_onchain_reader.js'
 import { Route } from '@arkade-os/solver-next/application/route.js'
 import { ONCHAIN_SEND_ENDS, ONCHAIN_SEND_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
@@ -218,7 +220,7 @@ const intended = async (s: Situation, old: Old, ours: OnchainSendStep): Promise<
   const fillOrHeld = isFill(old) || (s.state === 'funded' && old.do === 'wait' && !s.approved)
   const fundingAsked = s.state === 'funded' || s.state === 'funding_onchain'
 
-  if (fundingAsked && why === LockupUnusable.UnilateralRefundTooEarly) {
+  if (fundingAsked && why === MODEL_WORDS[ReasonCode.UnilateralRefundTooEarly]) {
     const early = rawDelaySeconds(s.rawRefundAloneDelay) < s.refundLocktime - s.createdAt
     if (early) {
       return 'the client could refund alone before the quoted refund: refused as a Lightning send is'

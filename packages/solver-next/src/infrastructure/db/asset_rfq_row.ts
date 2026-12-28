@@ -3,6 +3,7 @@ import { Rail } from '../../domain/shared/endpoint.js'
 import { Amount } from '../../domain/shared/amount.js'
 import { Asset } from '../../domain/shared/asset.js'
 import { RfqId, SwapId } from '../../domain/shared/ids.js'
+import { Reason } from '../../domain/shared/reason.js'
 import { Timestamp } from '../../domain/shared/time.js'
 import { Binding } from '../../domain/swap/binding.js'
 import { ContractKind, ContractVersion, Leg, LegState, Reference, Side } from '../../domain/swap/leg.js'
@@ -119,7 +120,7 @@ export const swapFromAssetRfqRow = (row: AssetRfqSwapRecord): Swap => {
         to === LegState.Locking ? updatedAt : null,
       ),
       outcome,
-      outcomeReason: outcome === null ? null : row.failureReason,
+      outcomeReason: outcome === null || row.failureReason === null ? null : Reason.legacyUnmapped(row.failureReason),
     },
     revisionOf(row),
   )

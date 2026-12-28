@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { Reason } from '@arkade-os/solver-next/domain/shared/reason.js'
 import { ToPayment } from '@arkade-os/solver-next/infrastructure/legs/to_payment.js'
 import { swapFromAssetRfqRow } from '@arkade-os/solver-next/infrastructure/db/asset_rfq_row.js'
 import type { FillPhase, Offer } from '@arkade-os/solver-next/ports/arkade.js'
@@ -67,14 +68,9 @@ describe('a payment not yet made', () => {
   })
 
   it('is unusable while we hold less, of that asset and no other', async () => {
-    const short = {
-      state: 'unusable',
-      reason: 'insufficient_inventory',
-      figures: { held: '24999', needed: '25000' },
-      wasNotSent: false,
-    }
+    const short = { state: 'unusable', reason: Reason.insufficientInventory(24_999n, 25_000n), wasNotSent: false }
     expect((await see('funded', new Map([[ASSET, PAYOUT - 1n]]))).seen).toEqual(short)
-    const none = { ...short, figures: { held: '0', needed: '25000' } }
+    const none = { ...short, reason: Reason.insufficientInventory(0n, 25_000n) }
     expect((await see('funded', new Map([[null, PAYOUT]]))).seen).toEqual(none)
   })
 

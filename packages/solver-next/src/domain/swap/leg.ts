@@ -2,6 +2,7 @@ import type { Amount } from '../shared/amount.js'
 import { nonEmpty, type Brand, type ValueOf } from '../shared/brand.js'
 import type { Rail } from '../shared/endpoint.js'
 import { IllegalTransition, InvalidValue } from '../shared/error.js'
+import type { Reason } from '../shared/reason.js'
 import type { Duration, Timestamp } from '../shared/time.js'
 import type { Preimage } from './hashlock.js'
 
@@ -125,15 +126,14 @@ type HeldDetails = Omit<Held<never>, 'state'>
 
 /**
  * What a rail says about a leg. `locked`: it cannot be undone before `refundOpensAt`. `claimed` and `refunded` only
- * once final. `unknown` whenever the rail cannot say for sure. `unusable`: the leg cannot be used as agreed, in
- * the rail's own words; `units` is what sits there for its owner to take back.
+ * once final. `unknown` whenever the rail cannot say for sure. `unusable`: the leg cannot be used as agreed;
+ * `units` is what sits there for its owner to take back.
  */
 export type Observation =
   | { readonly state: typeof ObservedState.Unknown }
   | {
       readonly state: typeof ObservedState.Unusable
-      readonly reason: string
-      readonly figures?: Figures
+      readonly reason: Reason
       readonly units?: bigint
       /** Names what sits there. With it the swap keeps the value as held, so that it can be handed back. */
       readonly reference?: Reference
@@ -155,23 +155,24 @@ type Seen<S extends keyof typeof ObservedState> = Extract<Observation, { readonl
 
 export const Observation = {
   unknown: (): Seen<'Unknown'> => ({ state: ObservedState.Unknown }),
-  unusable: (
-    reason: string,
-    details: { readonly figures?: Figures; readonly units?: bigint } = {},
-  ): Seen<'Unusable'> => ({ state: ObservedState.Unusable, reason, ...details, wasNotSent: false }),
+  unusable: (reason: Reason, details: { readonly units?: bigint } = {}): Seen<'Unusable'> => ({
+    state: ObservedState.Unusable,
+    reason,
+    ...details,
+    wasNotSent: false,
+  }),
   /** Unusable with value at it. A reference names what sits there, so that it can be handed back. */
   unusableHolding: (
-    reason: string,
-    held: { readonly units: bigint; readonly reference: Reference | null; readonly figures: Figures | null },
+    reason: Reason,
+    held: { readonly units: bigint; readonly reference: Reference | null },
   ): Seen<'Unusable'> => ({
     state: ObservedState.Unusable,
     reason,
     units: held.units,
     ...(held.reference === null ? {} : { reference: held.reference }),
-    ...(held.figures === null ? {} : { figures: held.figures }),
     wasNotSent: false,
   }),
-  unusableNotSent: (reason: string): Seen<'Unusable'> => ({ state: ObservedState.Unusable, reason, wasNotSent: true }),
+  unusableNotSent: (reason: Reason): Seen<'Unusable'> => ({ state: ObservedState.Unusable, reason, wasNotSent: true }),
   pending: (fill?: FillTerms): Seen<'Pending'> => ({
     state: ObservedState.Pending,
     ...termsOf(fill),

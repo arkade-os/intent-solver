@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { Reason } from '@arkade-os/solver-next/domain/shared/reason.js'
 import {
   swapFromReceiveRow,
   type ReceiveSwapRecord,
@@ -76,7 +77,7 @@ describe('a receive_swap row read as a swap', () => {
     const refused = swapFromReceiveRow(row({ state: 'refused', failureReason: 'too late', ...ARMED }))
     expect([refused.state, refused.outcomeReason, refused.from.state, refused.to.state]).toEqual([
       'refused',
-      'too late',
+      Reason.legacyUnmapped('too late'),
       'locked',
       'pending',
     ])

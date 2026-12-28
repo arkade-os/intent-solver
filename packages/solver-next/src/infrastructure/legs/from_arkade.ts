@@ -1,4 +1,5 @@
 import { NothingSent, RuleViolated, SettleBlocked } from '../../domain/shared/error.js'
+import { Reason } from '../../domain/shared/reason.js'
 import type { Timestamp } from '../../domain/shared/time.js'
 import { LegState, Observation, Reference } from '../../domain/swap/leg.js'
 import type { Swap } from '../../domain/swap/swap.js'
@@ -12,9 +13,6 @@ import type {
 } from '../../ports/arkade.js'
 import { Transfer, type FromLeg } from '../../ports/leg.js'
 import { FromArkadeReader, type ClientLockupSettings } from './from_arkade_reader.js'
-
-/** Rows halted with these words are put back on the claim path at boot, so they must stay as they are. */
-const CLAIM_UNPROVEN = 'while claiming; no claim txid recorded'
 
 const key = (output: Outpoint): string => `${output.txid}:${output.vout}`
 const total = (outputs: readonly { value: number }[]): number => outputs.reduce((sum, output) => sum + output.value, 0)
@@ -76,7 +74,7 @@ export class FromArkade implements FromLeg {
       if (await this.spends.isClaimedByUs(contract)) {
         return Transfer.final()
       }
-      throw new SettleBlocked(`${short} ${CLAIM_UNPROVEN}; needs review`)
+      throw new SettleBlocked(Reason.claimUnproven({ heldSats, amountSats: contract.amountSats }))
     }
 
     const { txid, spent } = await this.spends.claim(contract, outputs, preimage)
@@ -111,7 +109,7 @@ export class FromArkade implements FromLeg {
       return Transfer.final(reference)
     }
     if (left !== null && (await this.spends.isRefundOpen(contract))) {
-      throw new SettleBlocked(`lockup output(s) ${left.join(', ')} uncollected at the refund deadline`, reference)
+      throw new SettleBlocked(Reason.outputsUncollected(left), reference)
     }
     return Transfer.partial(reference)
   }

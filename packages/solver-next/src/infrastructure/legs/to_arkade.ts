@@ -1,6 +1,7 @@
 import { hex } from '@scure/base'
 import type { ValueOf } from '../../domain/shared/brand.js'
 import { NothingSent, RuleViolated } from '../../domain/shared/error.js'
+import { Reason, ReasonCode } from '../../domain/shared/reason.js'
 import { Duration, Timestamp } from '../../domain/shared/time.js'
 import { Preimage } from '../../domain/swap/hashlock.js'
 import { FactKind, LegState, Reference, Observation } from '../../domain/swap/leg.js'
@@ -84,8 +85,8 @@ export class ToArkade implements ToLeg {
   async observe(swap: Swap, now: Timestamp): Promise<Observation> {
     const isFillRecorded = isFillRecordedOn(swap)
     if (isFillRecorded && !this.hasRecordedOutpoint(swap)) {
-      const state = swap.to.state === LegState.Refunding ? 'refunding' : 'funded'
-      return Observation.unusable(`${state} state with no funded outpoint recorded`)
+      const isRefunding = swap.to.state === LegState.Refunding
+      return Observation.unusable(Reason.noFundedOutpoint({ isRefunding }))
     }
     const lockup = await this.read(swap)
     if (lockup.outpoint === null) {
@@ -128,7 +129,7 @@ export class ToArkade implements ToLeg {
     const isWithinGrace = now.isBefore(to.since.plus(CLAIM_LOOKUP_GRACE))
     return isWithinGrace || isHoldOpen
       ? Observation.unknown()
-      : Observation.unusable('funded output gone during refunding with no matching claim found; needs review')
+      : Observation.unusable(Reason.of(ReasonCode.FundedOutputGone))
   }
 
   private async refundTimes(swap: Swap): Promise<RefundTimes> {

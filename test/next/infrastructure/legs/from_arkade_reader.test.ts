@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
+import { Reason, ReasonCode } from '@arkade-os/solver-next/domain/shared/reason.js'
 import { SendSwapService } from '@arkade-os/solver-corridors/send/orchestrator.js'
 import {
   Cover,
   FromArkadeReader,
-  LockupUnusable,
   type ClientLockupSettings,
 } from '@arkade-os/solver-next/infrastructure/legs/from_arkade_reader.js'
 import { Quote } from '@arkade-os/solver-next/domain/swap/quote.js'
@@ -135,7 +135,7 @@ describe('a client lockup: what it shows the swap', () => {
   it('is unusable when it holds too much, saying what the client has to take back', async () => {
     expect(await legOn([output('a', 10_001)]).observe(fresh, t(NOW))).toEqual({
       state: 'unusable',
-      reason: 'overfunded lockup: 10001 > 10000 sats',
+      reason: Reason.lockupOverfunded({ claimableSats: 10_001, amountSats: 10_000 }),
       units: 10_001n,
       reference: 'a:0:10001',
       wasNotSent: false,
@@ -151,18 +151,18 @@ describe('a client lockup: what it shows the swap', () => {
   })
 
   it.each([
-    ['our claim key was rotated', taken, false, LockupUnusable.KeyRotated],
+    ['our claim key was rotated', taken, false, ReasonCode.KeyRotated],
     [
       'the client could refund alone before the quoted refund',
       adopted(whole),
       true,
-      LockupUnusable.UnilateralRefundTooEarly,
+      ReasonCode.UnilateralRefundTooEarly,
     ],
-    ['less than the amount is locked', { ...taken, lockedSats: 9_999 }, true, 'refused to pay: lockup_insufficient'],
-  ] as const)('is unusable when %s', async (_what, contract, keyStillOurs, reason) => {
+    ['less than the amount is locked', { ...taken, lockedSats: 9_999 }, true, ReasonCode.LockupInsufficient],
+  ] as const)('is unusable when %s', async (_what, contract, keyStillOurs, code) => {
     expect(await legOn([whole], contract, false, keyStillOurs).observe(funded, t(NOW))).toEqual({
       state: 'unusable',
-      reason,
+      reason: Reason.of(code),
       wasNotSent: false,
     })
   })
@@ -193,7 +193,7 @@ describe('a client lockup: what it shows the swap', () => {
     expect(await leg(PLAIN).observe(open, t(NOW + 899))).toEqual(ADOPTED_WHOLE)
     expect(await leg(PLAIN).observe(open, t(NOW + 900))).toMatchObject({
       state: 'unusable',
-      reason: 'lockup arrived after the funding deadline',
+      reason: Reason.of(ReasonCode.LockupArrivedLate),
       wasNotSent: false,
     })
     await expect(leg(LIGHTNING).observe(open, t(NOW))).rejects.toThrow('must expire')
@@ -216,8 +216,7 @@ describe('a client lockup: what it shows the swap', () => {
     })
     expect(await leg(early).observe(fresh, t(NOW))).toEqual({
       state: 'unusable',
-      reason: 'lockup_expires_too_soon',
-      figures: { expiresAt: until - 9, neededUntil: until },
+      reason: Reason.lockupExpiresTooSoon({ expiresAt: until - 9, neededUntil: until }),
       units: 10_000n,
       reference: `a:0:6000:${until},b:0:3000:${until - 1},c:0:1000:${until - 9}`,
       wasNotSent: false,

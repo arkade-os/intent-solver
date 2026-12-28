@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { Preimage } from '@arkade-os/solver-next/domain/swap/hashlock.js'
 import { LEG_MOVES, type LegState, Observation, type Side } from '@arkade-os/solver-next/domain/swap/leg.js'
 import type { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
-import { btc, quoted, ref, SECRET, t } from '../support.js'
+import { btc, quoted, ref, SECRET, t, why } from '../support.js'
 
 const WRONG = Preimage.of('22'.repeat(32))
 const FULL = 10_000n
@@ -109,19 +109,18 @@ describe('recording what a rail shows', () => {
   })
 
   it('ends the swap on what a rail calls unusable: refused with nothing of ours out, stuck otherwise', () => {
-    const unusable = Observation.unusable('why')
+    const unusable = Observation.unusable(why('why'))
     expect(funded().record('to', unusable, t(1_200)).state).toBe('refused')
     const stuck = filled().record('to', unusable, t(1_400))
     expect(stuck.state).toBe('stuck')
-    expect(stuck.outcomeReason).toBe('why')
-    expect(stuck.record('to', Observation.unusable('again'), t(1_500))).toBe(stuck)
+    expect(stuck.outcomeReason).toEqual(why('why'))
+    expect(stuck.record('to', Observation.unusable(why('again')), t(1_500))).toBe(stuck)
   })
 
   it('keeps an unusable deposit the rail names as held, so that the refused swap can hand it back', () => {
-    const named = Observation.unusableHolding('overfunded', {
+    const named = Observation.unusableHolding(why('overfunded'), {
       units: 10_001n,
       reference: ref('a:0:10001'),
-      figures: null,
     })
     const refused = quoted().record('from', named, t(1_100))
     expect([states(refused), refused.from.fact('funding'), refused.hasDepositToReturn]).toEqual([
@@ -129,12 +128,12 @@ describe('recording what a rail shows', () => {
       'a:0:10001',
       true,
     ])
-    const unnamed = quoted().record('from', Observation.unusable('late', { units: 0n }), t(1_100))
+    const unnamed = quoted().record('from', Observation.unusable(why('late'), { units: 0n }), t(1_100))
     expect([states(unnamed), unnamed.hasDepositToReturn]).toEqual(['pending/pending/refused', false])
   })
 
   it('still records what the rails show on a stuck swap', () => {
-    const stuck = filled().halt('needs a look')
+    const stuck = filled().halt(why('needs a look'))
     const claimed = stuck.record('to', { state: 'claimed', preimage: SECRET }, t(1_400))
     expect(claimed.state).toBe('stuck')
     expect(claimed.preimage).toBe(SECRET)
@@ -144,10 +143,10 @@ describe('recording what a rail shows', () => {
   it('takes back a fill the rail is certain never left, and refuses the swap', () => {
     const paying = quoted({ to: { rail: 'lightning', amount: btc(9_990n), contract: 'lightning', version: null } })
     const filling = paying.record('from', locked(), t(1_100)).startFill(t(1_200), ref('pay-1'))
-    const gone: Observation = { state: 'unusable', reason: 'the payment failed', wasNotSent: true }
+    const gone: Observation = { state: 'unusable', reason: why('the payment failed'), wasNotSent: true }
     const refused = filling.record('to', gone, t(1_300))
     expect(states(refused)).toBe('locked/pending/refused')
-    expect(refused.outcomeReason).toBe('the payment failed')
+    expect(refused.outcomeReason).toEqual(why('the payment failed'))
     // Without that certainty our money may be out, so a person has to look.
     expect(states(filling.record('to', { ...gone, wasNotSent: false }, t(1_300)))).toBe('locked/locking/stuck')
   })
@@ -166,7 +165,7 @@ describe('recording what a rail shows', () => {
 
   it('does not take back a fill whose transaction may still land, whatever the rail says', () => {
     const onchain = quoted().record('from', locked(), t(1_100)).startFill(t(1_200), ref('txid'))
-    const gone: Observation = { state: 'unusable', reason: 'gone', wasNotSent: true }
+    const gone: Observation = { state: 'unusable', reason: why('gone'), wasNotSent: true }
     expect(states(onchain.record('to', gone, t(1_300)))).toBe('locked/locking/stuck')
   })
 
@@ -186,7 +185,7 @@ describe('recording what a rail shows', () => {
         { state: 'claimed' },
         { state: 'claimed', preimage: pick([SECRET, WRONG]) },
         { state: 'refunded' },
-        Observation.unusable('why'),
+        Observation.unusable(why('why')),
       ])
     for (let run = 0; run < 2_000; run++) {
       let swap = quoted()

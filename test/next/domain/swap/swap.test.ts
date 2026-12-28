@@ -7,6 +7,7 @@ import {
   RuleViolated,
 } from '@arkade-os/solver-next/domain/shared/error.js'
 import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
+import { Reason } from '@arkade-os/solver-next/domain/shared/reason.js'
 import { Hashlock, Preimage } from '@arkade-os/solver-next/domain/swap/hashlock.js'
 import {
   ContractKind,
@@ -19,7 +20,7 @@ import {
 import { Quote } from '@arkade-os/solver-next/domain/swap/quote.js'
 import { Swap, type NewSwap } from '@arkade-os/solver-next/domain/swap/swap.js'
 import { SwapState } from '@arkade-os/solver-next/domain/swap/swap_state.js'
-import { btc, ref, t } from '../support.js'
+import { btc, ref, t, why } from '../support.js'
 
 const SECRET = Preimage.of('11'.repeat(32))
 const OTHER_SECRET = Preimage.of('22'.repeat(32))
@@ -63,7 +64,7 @@ const toLocked = seen('to', { state: 'locked' }, 3)
 const settled = seen('from', { state: 'claimed' }, 6)
 const refunded = seen('to', { state: 'refunded' }, 5)
 const clientRefunded = seen('from', { state: 'refunded' }, 6)
-const stuck: Step = (swap) => swap.halt('x')
+const stuck: Step = (swap) => swap.halt(why('x'))
 const onArkade = (): Swap => quoted({ to: leg('vhtlc') })
 
 describe('Swap.quote', () => {
@@ -113,7 +114,7 @@ describe('a swap', () => {
     ])
     expect(filled(locked).startSettle(t(5), ref('collect')).from.fact('claim')).toBe('collect')
     expect(funded(quoted()).startFill(t(3), ref('pay')).to.fact('funding')).toBe('pay')
-    const released = funded(quoted()).refuse('x').startClientRefund(t(5), ref('sent'))
+    const released = funded(quoted()).refuse(why('x')).startClientRefund(t(5), ref('sent'))
     expect([released.from.state, released.from.fact('refund')]).toEqual(['refunding', 'sent'])
   })
 
@@ -167,28 +168,32 @@ describe('an offer', () => {
 
 describe('a failed swap', () => {
   it('takes its outcome as its state, the reason with it, and is not counted as exposed', () => {
-    const refused = funded(quoted()).refuse('quote_expired')
-    expect([refused.state, refused.outcome, refused.outcomeReason]).toEqual(['refused', 'refused', 'quote_expired'])
+    const refused = funded(quoted()).refuse(why('quote_expired'))
+    expect([refused.state, refused.outcome, refused.outcomeReason]).toEqual([
+      'refused',
+      'refused',
+      why('quote_expired'),
+    ])
     const out = run(onArkade(), funded, toLocked)
     expect([out.isExposed, stuck(out).isExposed]).toEqual([true, false])
   })
 
   it('is the same swap when told its outcome again', () => {
-    const refused = funded(quoted()).refuse('first')
-    expect(refused.refuse('second')).toBe(refused)
+    const refused = funded(quoted()).refuse(why('first'))
+    expect(refused.refuse(why('second'))).toBe(refused)
   })
 
   it('may be judged again only while stuck', () => {
-    const lost = run(quoted(), funded, filling, stuck).markLost('y')
+    const lost = run(quoted(), funded, filling, stuck).markLost(why('y'))
     expect(lost.state).toBe('lost')
-    expect(() => lost.halt('z')).toThrow('already lost')
-    expect(() => funded(quoted()).refuse('x').halt('z')).toThrow('already refused')
+    expect(() => lost.halt(why('z'))).toThrow('already lost')
+    expect(() => funded(quoted()).refuse(why('x')).halt(why('z'))).toThrow('already refused')
     const done = settled(run(quoted(), funded, filling, filled).startSettle(t(5)))
-    expect(() => done.halt('z')).toThrow('already settled')
+    expect(() => done.halt(why('z'))).toThrow('already settled')
   })
 
   it('still records what the rails do, so the client lock of a refused swap can go back', () => {
-    const released = clientRefunded(funded(quoted()).refuse('x').startClientRefund(t(5)))
+    const released = clientRefunded(funded(quoted()).refuse(why('x')).startClientRefund(t(5)))
     expect([released.state, released.from.state]).toEqual(['refused', 'refunded'])
   })
 
@@ -206,31 +211,31 @@ describe('a failed swap', () => {
 
 describe('refuse', () => {
   it('is turned down while our payout is out', () => {
-    expect(() => run(quoted(), funded, filling).refuse('x')).toThrow('our payout may be out')
+    expect(() => run(quoted(), funded, filling).refuse(why('x'))).toThrow('our payout may be out')
   })
 
   it('is turned down on a stuck swap whose payout went out after it stuck', () => {
     const after: Step[] = [filling, toLocked, filled]
     for (const step of after) {
-      expect(() => run(onArkade(), stuck, step).refuse('y')).toThrow('may be out')
+      expect(() => run(onArkade(), stuck, step).refuse(why('y'))).toThrow('may be out')
     }
     const paidAndClientRefunded = run(onArkade(), funded, filling, stuck, clientRefunded)
-    expect(() => paidAndClientRefunded.refuse('y')).toThrow('may be out')
+    expect(() => paidAndClientRefunded.refuse(why('y'))).toThrow('may be out')
   })
 
   it('is the same swap when already refused, whatever the rails did since', () => {
-    const refused = funded(onArkade()).refuse('x').startFill(t(5))
-    expect(refused.refuse('again')).toBe(refused)
+    const refused = funded(onArkade()).refuse(why('x')).startFill(t(5))
+    expect(refused.refuse(why('again'))).toBe(refused)
   })
 
   it('says a final swap is final before it looks at the payout', () => {
-    const lost = run(onArkade(), funded, filling).markLost('x')
-    expect(() => lost.refuse('y')).toThrow('already lost')
+    const lost = run(onArkade(), funded, filling).markLost(why('x'))
+    expect(() => lost.refuse(why('y'))).toThrow('already lost')
   })
 
   it('is allowed on a stuck swap once nothing of ours is out', () => {
-    expect(run(onArkade(), funded, stuck).refuse('y').state).toBe('refused')
-    expect(run(onArkade(), funded, toLocked, stuck, refunded).refuse('y').state).toBe('refused')
+    expect(run(onArkade(), funded, stuck).refuse(why('y')).state).toBe('refused')
+    expect(run(onArkade(), funded, toLocked, stuck, refunded).refuse(why('y')).state).toBe('refused')
   })
 })
 
@@ -247,14 +252,14 @@ describe('a restored swap whose legs disagree', () => {
     expect([swap.state, swap.outcome, swap.outcomeReason, swap.version]).toEqual([
       'stuck',
       null,
-      'legs claimed/pending contradict each other',
+      Reason.legsContradict('claimed', 'pending'),
       4,
     ])
-    expect(swap.halt('operator').outcomeReason).toBe('operator')
+    expect(swap.halt(why('operator')).outcomeReason).toEqual(why('operator'))
   })
 
   it('is not refused while its payout may be out, and its fill is not aborted into another contradiction', () => {
-    expect(() => stored('pending', 'locked').refuse('x')).toThrow('may be out')
+    expect(() => stored('pending', 'locked').refuse(why('x'))).toThrow('may be out')
     expect(() => stored('refunded', 'locking').abortFill(t(9))).toThrow('make no sense')
   })
 })
@@ -280,7 +285,7 @@ const SEEN: Observation[] = [
   { state: 'claimed', preimage: SECRET },
   { state: 'claimed', preimage: OTHER_SECRET },
   { state: 'refunded' },
-  Observation.unusable('u'),
+  Observation.unusable(why('u')),
 ]
 
 const MOVES: Move[] = [
@@ -291,9 +296,9 @@ const MOVES: Move[] = [
   { name: 'startSettle', step: (s) => s.startSettle(t(9)) },
   { name: 'startRefund', step: (s) => s.startRefund(t(9)) },
   { name: 'startClientRefund', step: (s) => s.startClientRefund(t(9)) },
-  { name: 'refuse', step: (s) => s.refuse('r') },
-  { name: 'markLost', step: (s) => s.markLost('l') },
-  { name: 'halt', step: (s) => s.halt('s') },
+  { name: 'refuse', step: (s) => s.refuse(why('r')) },
+  { name: 'markLost', step: (s) => s.markLost(why('l')) },
+  { name: 'halt', step: (s) => s.halt(why('s')) },
   { name: 'rearm', step: (s) => s.rearm() },
 ]
 
@@ -395,7 +400,7 @@ describe('a payer who is our own client', () => {
   it.each([
     ['the deposit is there', funded],
     ['our fill has started', (s: Swap) => run(s, funded, filling)],
-    ['the swap has ended', seen('from', Observation.unusable('why'), 2)],
+    ['the swap has ended', seen('from', Observation.unusable(why('why')), 2)],
   ])('cannot change the deposit once %s', (_, step) => {
     expect(() => step(overLightning()).replaceDeposit(onArkade, t(9))).toThrow(IllegalTransition)
   })

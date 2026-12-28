@@ -1,4 +1,5 @@
 import type { ValueOf } from '../../domain/shared/brand.js'
+import { Reason, ReasonCode } from '../../domain/shared/reason.js'
 import { FillBlocked, NothingSent, PreimageMismatch, RuleViolated } from '../../domain/shared/error.js'
 import type { Timestamp } from '../../domain/shared/time.js'
 import { Preimage } from '../../domain/swap/hashlock.js'
@@ -48,25 +49,13 @@ const seenAs = (status: PaymentStatus, known: Partial<PaymentSeen> = {}): Paymen
   ...known,
 })
 
-export const PaymentUnusable = {
-  NoIdempotencyKey: 'paying state with no idempotency key',
-  WrongPreimage: 'preimage does not match the payment hash',
-  Failed: 'lightning payment failed terminally',
-  OwnInvoiceUnpaid: 'self-payment failed terminally; our own node says it was never paid',
-} as const
-
 // The key production already sends, so a payment started by today's code is not paid again.
 export const idempotencyKeyOf = (swap: Swap): string => `swap-${swap.hashlock}`
-
-// The words of the send orchestrator: an operator finds such a row by them.
-const orphanedRegistration = (error: Error): string =>
-  `orphaned registration: ${error.message}, yet it reports no commitment for this hash — ` +
-  'unpayable and unclearable by retrying. Read the wallet transfers before refunding or claiming.'
 
 // A node that answers with a wrong preimage is not asked again: a person looks at the payment.
 const unusableOnMismatch = (error: unknown): Observation => {
   if (error instanceof PreimageMismatch) {
-    return Observation.unusable(PaymentUnusable.WrongPreimage)
+    return Observation.unusable(Reason.of(ReasonCode.WrongPreimage))
   }
   throw error
 }
@@ -87,6 +76,14 @@ interface NodeIdentity {
 const isKnownToDiffer = (one: string | null, other: string | null): boolean => Boolean(one && other && one !== other)
 
 const nameOf = ({ backend, wallet }: NodeIdentity): string => `${backend ?? '?'}/${wallet ?? '?'}`
+
+interface OtherNode {
+  readonly startedOn: string
+  readonly answeringOn: string
+}
+
+const invisibleHere = ({ startedOn, answeringOn }: OtherNode): string =>
+  `payment attempted on ${startedOn}, now on ${answeringOn}; a payment there is invisible here`
 
 /** The `to` leg of a Lightning send: our node pays the client's invoice and learns the preimage. */
 export class ToLightning implements ToLeg {
@@ -111,7 +108,7 @@ export class ToLightning implements ToLeg {
     const isExpiringSoon =
       validUntil !== null && validUntil.isAfter(now) && now.until(validUntil).isShorterThan(MIN_INVOICE_LIFE)
     if (isExpiringSoon) {
-      return Observation.unusable('refused to pay: invoice_expires_too_soon')
+      return Observation.unusable(Reason.of(ReasonCode.InvoiceExpiresTooSoon))
     }
     return Observation.pending(await this.fillTerms(swap, now))
   }
@@ -129,7 +126,7 @@ export class ToLightning implements ToLeg {
     const hasNoPaymentId = swap.to.fact(FactKind.Funding) === null
     const node = hasNoPaymentId ? await this.answeringNode(swap) : null
     if (node?.other) {
-      return Observation.unusable(`refused to re-submit: ${node.other} — reconcile before retry`)
+      return Observation.unusable(Reason.paymentOnAnotherNode(node.other))
     }
 
     const { status, preimage, hasNoRecord } = await this.read(swap)
@@ -144,14 +141,16 @@ export class ToLightning implements ToLeg {
     if (status === PaymentStatus.NotSent && isWithinGrace) {
       // Never waited on: a row without its key was not written by a send of ours, so no answer is on its way.
       const { idempotencyKey } = await this.invoices.of(swap)
-      return idempotencyKey === null ? Observation.unusable(PaymentUnusable.NoIdempotencyKey) : Observation.unknown()
+      return idempotencyKey === null
+        ? Observation.unusable(Reason.of(ReasonCode.NoIdempotencyKey))
+        : Observation.unknown()
     }
 
     const canOnlyResend = hasNoPaymentId && !this.node.getSendHtlcState
     if (status === PaymentStatus.NotSent || canOnlyResend) {
       const { idempotencyKey } = await this.invoices.of(swap)
       if (idempotencyKey === null) {
-        return Observation.unusable(PaymentUnusable.NoIdempotencyKey)
+        return Observation.unusable(Reason.of(ReasonCode.NoIdempotencyKey))
       }
       // Sent again from where it stands: an invoice about to lapse is the node's to turn down.
       if (!canOnlyResend) {
@@ -168,7 +167,7 @@ export class ToLightning implements ToLeg {
     // Thrown, not halted: a node that was the wrong one for a minute must not strand a payment in flight.
     const { other, isUnconfirmed } = await this.answeringNode(swap)
     if (other !== null || isUnconfirmed) {
-      const why = other ?? 'cannot read which Lightning node is answering'
+      const why = other === null ? 'cannot read which Lightning node is answering' : invisibleHere(other)
       throw new RuleViolated(`swap ${swap.id}: not believing that the payment failed: ${why}`)
     }
     return this.observeFailed(swap)
@@ -177,9 +176,7 @@ export class ToLightning implements ToLeg {
   // The invoice may be our own: then the payer is another client of ours, and our node could still collect on
   // this hash after the payment to it failed. Nothing is certain until our node says the invoice was never paid.
   private async observeFailed(swap: Swap): Promise<Observation> {
-    const notAsked = Observation.unusable(
-      'lightning payment failed terminally; the self-payment probe could not be asked',
-    )
+    const notAsked = Observation.unusable(Reason.of(ReasonCode.OwnInvoiceNotAsked))
     let own
     try {
       if (!this.node.getOwnInvoiceState) {
@@ -192,27 +189,23 @@ export class ToLightning implements ToLeg {
     if (own !== null) {
       const isUnpaid = own.status === HoldStatus.Pending || own.status === HoldStatus.Cancelled
       return isUnpaid
-        ? Observation.unusableNotSent(PaymentUnusable.OwnInvoiceUnpaid)
-        : Observation.unusable(
-            'lightning payment failed terminally; refund withheld — our own node may still collect against this hash',
-          )
+        ? Observation.unusableNotSent(Reason.of(ReasonCode.OwnInvoiceUnpaid))
+        : Observation.unusable(Reason.of(ReasonCode.OwnInvoiceMayCollect))
     }
     // A failure learned by the hash is handled like one learned by polling the payment id.
-    return Observation.unusableNotSent(PaymentUnusable.Failed)
+    return Observation.unusableNotSent(Reason.of(ReasonCode.PaymentFailed))
   }
 
   // A payment committed on another node is invisible to this one, so asking by the hash proves nothing and
   // sending again would pay twice. A side that kept nothing cannot be compared and does not count as different.
-  private async answeringNode(swap: Swap): Promise<{ other: string | null; isUnconfirmed: boolean }> {
+  private async answeringNode(swap: Swap): Promise<{ other: OtherNode | null; isUnconfirmed: boolean }> {
     const { startedOn } = await this.invoices.of(swap)
     const wallet = await this.node.walletFingerprint?.().catch(() => undefined)
     const started: NodeIdentity = { backend: startedOn?.backend ?? null, wallet: startedOn?.wallet ?? null }
     const answering: NodeIdentity = { backend: this.backendName ?? null, wallet: wallet ?? null }
     const isDifferent =
       isKnownToDiffer(started.backend, answering.backend) || isKnownToDiffer(started.wallet, answering.wallet)
-    const other = isDifferent
-      ? `payment attempted on ${nameOf(started)}, now on ${nameOf(answering)}; a payment there is invisible here`
-      : null
+    const other = isDifferent ? { startedOn: nameOf(started), answeringOn: nameOf(answering) } : null
     return { other, isUnconfirmed: Boolean(started.wallet && !answering.wallet) }
   }
 
@@ -288,7 +281,7 @@ export class ToLightning implements ToLeg {
       // Counted from the start of the fill, which is on record, so a restart does not start the count again.
       const isRefusingTheHash = error instanceof PaymentHashRegistered && this.node.getSendHtlcState !== undefined
       if (isRefusingTheHash && now.since(swap.to.since).isAtLeast(MAX_ORPHANED_REGISTRATION)) {
-        throw new FillBlocked(orphanedRegistration(error))
+        throw new FillBlocked(Reason.orphanedRegistration(error.message))
       }
       throw error
     }

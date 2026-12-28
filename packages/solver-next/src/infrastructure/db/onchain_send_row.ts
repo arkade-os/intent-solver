@@ -11,6 +11,7 @@ import { ContractKind, ContractVersion, Leg, LegState, Reference, Side } from '.
 import { Quote } from '../../domain/swap/quote.js'
 import { Swap } from '../../domain/swap/swap.js'
 import { SwapOutcome } from '../../domain/swap/swap_state.js'
+import { onchainSendReasonOf } from './onchain_send_reasons.js'
 
 const BTC = Asset.of('BTC')
 
@@ -218,7 +219,7 @@ export const swapFromOnchainSendRow = (row: OnchainSendSwapRecord): Swap => {
         refundOpens,
       ),
       outcome: hasFailed ? (row.state === OnchainSendRowState.Refused ? SwapOutcome.Refused : SwapOutcome.Stuck) : null,
-      outcomeReason: hasFailed ? row.failureReason : null,
+      outcomeReason: hasFailed && row.failureReason !== null ? onchainSendReasonOf(row.failureReason) : null,
     },
     revisionOf(row),
   )

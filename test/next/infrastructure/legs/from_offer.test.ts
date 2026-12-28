@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { Reason, ReasonCode } from '@arkade-os/solver-next/domain/shared/reason.js'
 import { FromOffer } from '@arkade-os/solver-next/infrastructure/legs/from_offer.js'
 import { swapFromAssetRfqRow } from '@arkade-os/solver-next/infrastructure/db/asset_rfq_row.js'
 import type { Offer, OfferDeposit } from '@arkade-os/solver-next/ports/arkade.js'
@@ -94,7 +95,12 @@ describe('a deposit awaited at an offer', () => {
   })
 
   it('is unusable when short, with what the client has there to take back', async () => {
-    const short = { state: 'unusable', reason: 'deposit_short', units: AMOUNT - 1n, wasNotSent: false }
+    const short = {
+      state: 'unusable',
+      reason: Reason.of(ReasonCode.DepositShort),
+      units: AMOUNT - 1n,
+      wasNotSent: false,
+    }
     expect((await see('quoted', OFFER, sats(AMOUNT - 1n))).seen).toEqual(short)
     expect((await see('quoted', FOR_SATS, asset(AMOUNT - 1n))).seen).toEqual(short)
   })

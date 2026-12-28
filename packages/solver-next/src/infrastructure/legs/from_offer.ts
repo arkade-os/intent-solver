@@ -1,10 +1,9 @@
+import { Reason, ReasonCode } from '../../domain/shared/reason.js'
 import type { Timestamp } from '../../domain/shared/time.js'
 import { LegState, Reference, Observation } from '../../domain/swap/leg.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import type { OfferDeposit, OfferDeposits, Offers } from '../../ports/arkade.js'
 import type { LegReader } from '../../ports/leg.js'
-
-export const DepositUnusable = { Short: 'deposit_short' } as const
 
 const heldOf = (deposit: OfferDeposit, assetId: string | null): bigint =>
   assetId === null
@@ -43,7 +42,7 @@ export class FromOffer implements LegReader {
     }
     // Left to the swap, a short deposit would wait for more. Today it is refused, so it is refused here.
     if (hasNoDeposit && held < amount) {
-      return Observation.unusable(DepositUnusable.Short, { units: held })
+      return Observation.unusable(Reason.of(ReasonCode.DepositShort), { units: held })
     }
     const reference = Reference.of(`${deposit.txid}:${deposit.vout}`)
     // The client can refund a deposit at an offer at any moment.

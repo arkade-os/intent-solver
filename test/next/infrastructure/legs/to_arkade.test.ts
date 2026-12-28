@@ -1,4 +1,5 @@
 import { Binding } from '@arkade-os/solver-next/domain/swap/binding.js'
+import { Reason, ReasonCode } from '@arkade-os/solver-next/domain/shared/reason.js'
 import { hex } from '@scure/base'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { NothingSent } from '@arkade-os/solver-next/domain/shared/error.js'
@@ -452,7 +453,7 @@ describe('our lockup on Arkade: what it shows the swap', () => {
     expect(await lockup.observe(refunding(), t(7_999))).toEqual({ state: 'unknown' })
     expect(await lockup.observe(refunding(), t(8_000))).toEqual({
       state: 'unusable',
-      reason: 'funded output gone during refunding with no matching claim found; needs review',
+      reason: Reason.of(ReasonCode.FundedOutputGone),
       wasNotSent: false,
     })
   })
@@ -460,7 +461,7 @@ describe('our lockup on Arkade: what it shows the swap', () => {
   it('is unusable when the swap says it was filled and no outpoint is on record', async () => {
     expect(await lockup.observe(lockedAt('pay'), t(2_000))).toEqual({
       state: 'unusable',
-      reason: 'funded state with no funded outpoint recorded',
+      reason: Reason.noFundedOutpoint({ isRefunding: false }),
       wasNotSent: false,
     })
     expect(world.reads).toEqual([])

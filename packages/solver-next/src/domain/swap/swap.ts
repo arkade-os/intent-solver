@@ -1,5 +1,6 @@
 import { type DomainError, IllegalTransition, InvalidValue, RuleViolated } from '../shared/error.js'
 import type { RfqId, SwapId } from '../shared/ids.js'
+import { Reason, ReasonCode } from '../shared/reason.js'
 import type { Duration, Timestamp } from '../shared/time.js'
 import { Binding, BindingKind } from './binding.js'
 import { Preimage, type Hashlock } from './hashlock.js'
@@ -15,7 +16,7 @@ import {
   type Observation,
   type Reference,
 } from './leg.js'
-import { FillRefusal, HaltReason, Step, waitingOn, type FillWindows, type Observations } from './next_step.js'
+import { Step, waitingOn, type FillWindows, type Observations } from './next_step.js'
 import type { Quote } from './quote.js'
 import { SwapOutcome, SwapState, type DerivedSwapState } from './swap_state.js'
 
@@ -27,7 +28,7 @@ export interface SwapProps {
   readonly from: Leg
   readonly to: Leg
   readonly outcome: SwapOutcome | null
-  readonly outcomeReason: string | null
+  readonly outcomeReason: Reason | null
 }
 
 export interface NewSwap {
@@ -73,7 +74,7 @@ export class Swap {
     readonly from: Leg,
     readonly to: Leg,
     readonly outcome: SwapOutcome | null,
-    private readonly reason: string | null,
+    private readonly reason: Reason | null,
     /** What the store held at load. */
     readonly version: number,
   ) {}
@@ -117,11 +118,11 @@ export class Swap {
     throw new RuleViolated(`swap ${this.id} is atomic: it has no hashlock`)
   }
 
-  get outcomeReason(): string | null {
+  get outcomeReason(): Reason | null {
     if (this.outcome !== null) {
       return this.reason
     }
-    return this.legsState === null ? `legs ${this.from.state}/${this.to.state} contradict each other` : null
+    return this.legsState === null ? Reason.legsContradict(this.from.state, this.to.state) : null
   }
 
   // The fallback is only reached by a restored row whose legs disagree: no command produces one.
@@ -230,7 +231,7 @@ export class Swap {
       seen.state !== ObservedState.Locked &&
       leg.state === (seen.state === ObservedState.Claimed ? LegState.Refunded : LegState.Claimed)
     if (isOutcomeContradicted) {
-      return this.stuckOn(`${side} leg is ${leg.state}, the rail says ${seen.state}`)
+      return this.stuckOn(Reason.railContradictsLeg({ side, recorded: leg.state, seen: seen.state }))
     }
 
     if (!leg.canMoveTo(seen.state)) {
@@ -241,14 +242,14 @@ export class Swap {
     const { binding } = this
     if (seen.state === ObservedState.Claimed && binding.kind === BindingKind.Hashlock) {
       if (side === Side.From && binding.preimage === null) {
-        return this.stuckOn('the from leg was collected and no preimage is known')
+        return this.stuckOn(Reason.of(ReasonCode.DepositClaimedWithoutPreimage))
       }
       if (side === Side.To) {
         if (seen.preimage === undefined) {
           return this
         }
         if (!Preimage.opens(seen.preimage, binding.hash)) {
-          return this.stuckOn('the to leg showed a preimage that does not open the hashlock')
+          return this.stuckOn(Reason.of(ReasonCode.PreimageDoesNotOpenHashlock))
         }
         known = this.with({ binding: Binding.hashlock(binding.hash, seen.preimage) })
       }
@@ -271,11 +272,11 @@ export class Swap {
   }
 
   // `halt` throws on a swap that already ended, and what a rail shows must never throw.
-  private stuckOn(reason: string): Swap {
+  private stuckOn(reason: Reason): Swap {
     return this.outcome === null && !SwapState.isTerminal(this.state) ? this.halt(reason) : this
   }
 
-  private endedOn(reason: string): Swap {
+  private endedOn(reason: Reason): Swap {
     const hasNothingOut = this.to.state === LegState.Pending || this.to.state === LegState.Refunded
     return hasNothingOut && this.outcome === null && !SwapState.isTerminal(this.state)
       ? this.refuse(reason)
@@ -283,7 +284,7 @@ export class Swap {
   }
 
   /** Nothing of ours went out. Asked of the leg: a stuck swap can hold legs that name no swap state. */
-  refuse(reason: string): Swap {
+  refuse(reason: Reason): Swap {
     const refused = this.fail(SwapOutcome.Refused, reason)
     const hasNothingOut = this.to.state === LegState.Pending || this.to.state === LegState.Refunded
     if (refused !== this && !hasNothingOut) {
@@ -292,11 +293,11 @@ export class Swap {
     return refused
   }
 
-  markLost(reason: string): Swap {
+  markLost(reason: Reason): Swap {
     return this.fail(SwapOutcome.Lost, reason)
   }
 
-  halt(reason: string): Swap {
+  halt(reason: Reason): Swap {
     return this.fail(SwapOutcome.Stuck, reason)
   }
 
@@ -333,8 +334,10 @@ export class Swap {
     payout: { readonly refundOpensAt: Timestamp; readonly unilateralRefundAfter?: Duration },
     now: Timestamp,
     windows: FillWindows,
-  ): FillRefusal | null {
-    return this.quote.expiredAt(now) ? FillRefusal.QuoteExpired : this.resendRefusal(deposit, payout, now, windows)
+  ): Reason | null {
+    return this.quote.expiredAt(now)
+      ? Reason.of(ReasonCode.QuoteExpired)
+      : this.resendRefusal(deposit, payout, now, windows)
   }
 
   /** A fill sent again is held to everything but the quote, which was live when the fill started. */
@@ -343,25 +346,27 @@ export class Swap {
     payout: { readonly refundOpensAt: Timestamp; readonly unilateralRefundAfter?: Duration },
     now: Timestamp,
     windows: FillWindows,
-  ): FillRefusal | null {
-    const isLockedInFull = deposit.state === ObservedState.Locked && (deposit.units ?? 0n) >= this.from.amount.units
+  ): Reason | null {
+    const needed = this.from.amount.units
+    const isLockedInFull = deposit.state === ObservedState.Locked && (deposit.units ?? 0n) >= needed
     if (!isLockedInFull || deposit.refundOpensAt === undefined) {
-      return FillRefusal.DepositNotLocked
+      const held = 'units' in deposit ? (deposit.units ?? 0n) : 0n
+      return Reason.depositNotLocked(held, needed)
     }
     const depositRefundOpensAt = deposit.refundOpensAt
     const { unilateralRefundAfter } = payout
     if (depositRefundOpensAt.isBefore(now.plus(windows.timeToSettle))) {
-      return FillRefusal.SettleWindowTooShort
+      return Reason.of(ReasonCode.SettleWindowTooShort)
     }
     if (depositRefundOpensAt.isBefore(payout.refundOpensAt.plus(windows.refundMargin))) {
-      return FillRefusal.RefundOpensTooLate
+      return Reason.of(ReasonCode.RefundOpensTooLate)
     }
     const unilateralOpensAt = unilateralRefundAfter === undefined ? undefined : now.plus(unilateralRefundAfter)
     if (
       unilateralOpensAt !== undefined &&
       depositRefundOpensAt.isBefore(unilateralOpensAt.plus(windows.unilateralMargin))
     ) {
-      return FillRefusal.UnilateralRefundTooLate
+      return Reason.of(ReasonCode.UnilateralRefundTooLate)
     }
     return null
   }
@@ -409,7 +414,7 @@ export class Swap {
     }
     // Only a restored row can be in this state. Without the preimage the deposit cannot be claimed.
     if (to.state === LegState.Claimed && this.isAwaitingPreimage) {
-      return Step.halt(HaltReason.ClaimedWithoutPreimage)
+      return Step.halt(Reason.of(ReasonCode.ClaimedWithoutPreimage))
     }
     if (this.isPayoutLocked && observed.to.state === ObservedState.Refundable) {
       return Step.refund()
@@ -421,7 +426,7 @@ export class Swap {
       return this.stepBeforeFill(observed, now, windows)
     }
     if (from.state === LegState.Pending && this.quote.expiredAt(now)) {
-      return Step.refuse(FillRefusal.QuoteExpired)
+      return Step.refuse(Reason.of(ReasonCode.QuoteExpired))
     }
     return waitingOn(observed)
   }
@@ -453,11 +458,11 @@ export class Swap {
     }
     const { refundOpensAt } = this.to
     const isRefundDue = refundOpensAt !== null && now.isAtOrAfter(refundOpensAt)
-    return isRefundDue ? Step.halt(HaltReason.FillNeverSeen) : waitingOn(observed)
+    return isRefundDue ? Step.halt(Reason.of(ReasonCode.FillNeverSeen)) : waitingOn(observed)
   }
 
   // Halt where the first attempt may already be sent. Refuse only where the rail is certain that none left.
-  private stepToResend(refusal: FillRefusal | null, isCertainNothingLeft: boolean): Step {
+  private stepToResend(refusal: Reason | null, isCertainNothingLeft: boolean): Step {
     if (refusal === null) {
       return Step.fill()
     }
@@ -469,7 +474,7 @@ export class Swap {
     now: Timestamp,
     windows: FillWindows,
     isResendOfUnsent = false,
-  ): FillRefusal | null | typeof TERMS_UNKNOWN {
+  ): Reason | null | typeof TERMS_UNKNOWN {
     const payout = observed.to
     if (payout.state !== ObservedState.Pending || payout.refundOpensAt === undefined) {
       return TERMS_UNKNOWN
@@ -480,7 +485,7 @@ export class Swap {
       : this.fillRefusal(observed.from, terms, now, windows)
   }
 
-  private fail(outcome: SwapOutcome, reason: string): Swap {
+  private fail(outcome: SwapOutcome, reason: Reason): Swap {
     const current = this.outcome
     if (current === outcome) {
       return this
@@ -501,15 +506,15 @@ export class Swap {
       return {}
     }
     const { from, to } = legs
-    const end = (outcome: SwapOutcome, outcomeReason: string) => ({ outcome, outcomeReason })
+    const end = (outcome: SwapOutcome, outcomeReason: Reason) => ({ outcome, outcomeReason })
     if (to === LegState.Claimed && from === LegState.Refunded) {
-      return end(SwapOutcome.Lost, 'the client claimed our payout and took the deposit back')
+      return end(SwapOutcome.Lost, Reason.of(ReasonCode.ClientTookBoth))
     }
     const hasNothingOut = to === LegState.Pending || to === LegState.Refunded
     const hasTheirDeposit = from === LegState.Claiming || from === LegState.Claimed
     return hasNothingOut && !hasTheirDeposit
-      ? end(SwapOutcome.Refused, 'the deposit went back before anything of ours went out')
-      : end(SwapOutcome.Stuck, `legs ${from}/${to} make no sense`)
+      ? end(SwapOutcome.Refused, Reason.of(ReasonCode.DepositReturnedBeforeFill))
+      : end(SwapOutcome.Stuck, Reason.legsMakeNoSense(from, to))
   }
 
   private get isResolved(): boolean {
