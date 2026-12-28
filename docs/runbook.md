@@ -170,20 +170,32 @@ agree: a wallet file older than the swap file can lack the journal row of a fill
 its parent already latched, and the wallet may then spend that fill's coins on
 other work while its outcome is still unknown. litestream streams each file on
 its own, so restore every file to a time all the streams cover. Before starting
-a restored set, check that every latched parent has its journal row:
+a restored set, check that every latched parent has its journal row.
+
+In `storage.swapDb`, collect the RFQ ids and check whether the offer table exists.
 
 ```sql
--- swap file(s): each parent latched for a direct fill
 SELECT 'rfq:' || id FROM asset_rfq_swap
   WHERE state = 'filling' AND fill_phase = 'submitting' AND carrier_attempt IS NULL;
+SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'offer_fill';
+```
+
+If the second query returns `offer_fill`, collect the offer ids in the same file.
+The table may be absent on a solver that never served offers. In that case,
+use an empty offer list and continue to the journal check.
+
+```sql
 SELECT 'offer:' || id FROM offer_fill WHERE state = 'filling' AND fill_phase = 'submitting';
--- storage.walletDb: the journal's unresolved attempts
+```
+
+In a separate SQLite session on `storage.walletDb`, list the unresolved attempts.
+
+```sql
 SELECT id FROM direct_fill_attempt WHERE acknowledged = 0;
 ```
 
-Every id the first two queries return must appear in the third. The swap file
-and `storage.walletDb` are separate databases, so run each block in its own
-SQLite session and compare the ids by hand. A missing id blocks startup.
+Compare both lists with the journal. **A missing `rfq:` or `offer:` id blocks
+startup.** An absent offer table does not prove that the restore is complete.
 The queries miss parked parents and a fill submitted **after** the restore
 point, which can be absent from both files. Keep every wallet writer stopped
 until you account for the interval through the last possible submission.
@@ -1145,6 +1157,11 @@ quotes — clients carry their own `quoteTtlFloorSeconds` — so this refusal
 means no window at all, never just a short one.
 
 ### An asset RFQ row parked by its Taxi carrier
+
+If the Taxi attempt is already `settled`, a racing `park-swap` cannot stop
+publication of that fill. Recheck the row after the next sweep. The solver
+uses the saved transaction id without submitting another payment. A park
+recorded first keeps the row `stuck` and its inputs pinned, even on restart.
 
 An asset RFQ fill on Taxi carrier terms (`recycle_receiver`)
 spends solver coins as carrier inputs, pinned while the attempt is unresolved.

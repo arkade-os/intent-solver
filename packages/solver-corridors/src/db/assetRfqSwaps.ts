@@ -658,6 +658,9 @@ export class AssetRfqSwapStore extends BaseSwapStore<AssetRfqSwapRow, AssetRfqSw
     if (!NON_TERMINAL.includes(from)) {
       throw new Error(`fail() cannot act on ${from}: it is terminal, so there is nothing left to fail`)
     }
+    // The SDK can commit settlement before the sweep publishes the fill. Keep that row recoverable.
+    if (from === 'filling')
+      return this.transitionWhere(id, from, 'stuck', { failure_reason: reason }, sql.carrierNotSettled)
     return super.fail(id, from, reason)
   }
 

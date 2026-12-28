@@ -150,6 +150,9 @@ export const resolveDirectFill = `UPDATE asset_rfq_swap SET state = ?, updated_a
 
 export const carrierAttemptById = `SELECT carrier_attempt FROM asset_rfq_swap WHERE id = ?`
 
+export const carrierNotSettled = `CASE WHEN json_valid(carrier_attempt)
+       THEN json_extract(carrier_attempt, '$.phase') END IS NOT 'settled'`
+
 export const prepareCarrierAttempt = `UPDATE asset_rfq_swap SET carrier_attempt = ?
        WHERE id = ? AND state = 'filling' AND carrier_attempt IS NULL`
 

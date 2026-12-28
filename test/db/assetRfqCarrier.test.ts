@@ -114,8 +114,20 @@ describe('an asset RFQ carrier attempt', () => {
       expect(
         (await store.listUnresolvedCarrierAttempts()).records.map(({ row, attempt }) => [row.id, attempt.phase]),
       ).toEqual([['a', 'settled']])
-      await store.transition('a', 'filling', 'filled', { fill_txid: txid })
+      expect(await store.failByOperator('a', 'filling', 'halt market')).toBe(false)
+      expect(await store.fail('a', 'filling', 'stale sweep')).toBe(false)
+      expect(await store.transition('a', 'filling', 'filled', { fill_txid: txid })).toBe(true)
       expect(await store.listUnresolvedCarrierAttempts()).toEqual({ records: [], quarantined: [] })
+    }))
+
+  it('keeps an operator park that won before the Taxi settlement was recorded', () =>
+    withStore(async (store) => {
+      await filling(store, 'a', receiver)
+      const current = await submitted(store, 'a')
+      expect(await store.failByOperator('a', 'filling', 'halt market')).toBe(true)
+      expect(await store.settleCarrierAttempt('a', current, txid)).toBe(false)
+      expect(await store.get('a')).toMatchObject({ state: 'stuck', fillTxid: null })
+      expect((await store.listUnresolvedCarrierAttempts()).records).toMatchObject([{ attempt: current }])
     }))
 
   it('refuses never-submitted or cancelled attempts with their parent and audit transitions', () =>
