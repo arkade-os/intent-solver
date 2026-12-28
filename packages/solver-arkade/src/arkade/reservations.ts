@@ -1,10 +1,3 @@
-/**
- * The ledger pins work in flight in one solver process. An unresolved
- * withdrawal can outlive that process, so read its claims from the journal
- * after the wallet read. Callers still check local pins and reserve their
- * selection together, without an intervening await.
- */
-
 import { outpointKey } from './lockupFunding.js'
 import type { ArkadeContext } from './wallet.js'
 
@@ -13,6 +6,7 @@ export const unclaimedSpendableVtxos = async (
   filter?: Parameters<ArkadeContext['wallet']['getSpendableVtxos']>[0],
 ) => {
   const coins = await ctx.wallet.getSpendableVtxos(filter)
+  // A withdrawal can claim coins during the wallet read and keep them reserved across restarts.
   const pending = await ctx.pendingWithdrawalInputs?.()
   return pending?.size ? coins.filter(({ txid, vout }) => !pending.has(outpointKey(txid, vout))) : coins
 }

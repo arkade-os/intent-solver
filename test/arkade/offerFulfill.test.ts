@@ -196,6 +196,23 @@ describe('which refusals a caller may retry', () => {
     expect(error).toBeInstanceOf(OfferNotSubmittedError)
   })
 
+  it.each(['wallet', 'withdrawal journal'])('allows a retry after a failed %s read', async (source) => {
+    const cause = new Error(`${source} unavailable`)
+    const spending = ctx({ getSpendableVtxos: async () => [coin] })
+    if (source === 'wallet') vi.spyOn(spending.wallet, 'getSpendableVtxos').mockRejectedValue(cause)
+    else spending.pendingWithdrawalInputs = vi.fn().mockRejectedValue(cause)
+    const reserve = vi.spyOn(spending.reservations, 'reserve')
+    const markSubmitting = vi.fn(async () => true)
+
+    const error = await rejectionOf(
+      fulfillOffer(spending, 'http://emulator.test', offerWith({ swapPkScript: honest }), deposit, { markSubmitting }),
+    )
+    expect(reserve).not.toHaveBeenCalled()
+    expect(markSubmitting).not.toHaveBeenCalled()
+    expect(error).toBeInstanceOf(OfferNotSubmittedError)
+    expect(error).toMatchObject({ cause })
+  })
+
   it('leaves the § 5.1 abort untyped', async () => {
     const error = await rejectionOf(
       fulfillOffer(ctx(), 'http://emulator.test', offerWith({ swapPkScript: new Uint8Array(34).fill(0xab) }), deposit),
