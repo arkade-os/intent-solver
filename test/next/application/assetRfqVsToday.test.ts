@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { setImmediate } from 'node:timers/promises'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { betterSqliteDriver, type SqlDriver } from '@arkade-os/solver-corridors/db/driver.js'
 import { AssetRfqSwapStore, type AssetRfqSwapRow } from '@arkade-os/solver-corridors/db/assetRfqSwaps.js'
@@ -238,6 +239,9 @@ describe('the asset swap decision', () => {
 
     for (s of situations()) {
       rows += 1
+      if (rows % 1_000 === 0) {
+        await setImmediate()
+      }
       const row = await rowOf(s, rows)
       const before = swapFromAssetRfqRow(row)
       const gates = { isApproved: async () => s.approval !== 'withheld', takeDeposit: async () => true }
