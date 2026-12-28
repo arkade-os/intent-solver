@@ -409,9 +409,9 @@ export const ACTIONS: Record<string, ActionDefinition> = {
     expectedConfirm: bodyId,
     target: bodyId,
     warning:
-      'STOPS this swap being driven. The sweep will not touch it again and it cannot resolve itself afterwards; an ' +
-      'exposed row lands in `stuck` for a human, an unexposed one in `refused`. Use it when a swap is failing in a ' +
-      'way that retrying cannot fix. It does NOT refund or claim — decide that separately, with read-payment.',
+      'Parking stops retries without refunding or claiming. Exposed swaps enter `stuck`. Others become `refused`. ' +
+      'An asset swap in flight can still complete. The solver records proven delivery or cancellation without ' +
+      'starting another spend. For Lightning sends, check read-payment before acting.',
     // Through the registry, like `tick`. This reached the Lightning-send store
     // directly, so the button the console renders on EVERY row threw on
     // onchain-send, both receive legs and every EVM pair — the one lever that

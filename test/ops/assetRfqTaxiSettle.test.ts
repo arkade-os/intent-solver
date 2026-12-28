@@ -417,22 +417,32 @@ describe('the carrier fill settle', () => {
     expect(pins.heldFor('row')).toHaveLength(1)
   })
 
-  it.each([true, false])(
-    'records only proven delivery across a parked restart with Taxi enabled=%s',
-    async (enabled) => {
+  const parkedOutcomes = [
+    [true, 'filled'],
+    [false, 'filled'],
+    [true, 'refused'],
+    [false, 'refused'],
+  ] as const
+  it.each(parkedOutcomes)(
+    'after a parked restart with Taxi enabled=%s records %s only on proof of the saved transaction',
+    async (enabled, outcome) => {
       const dir = mkdtempSync(join(tmpdir(), 'parked-taxi-'))
       const path = join(dir, 'swaps.db')
       onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
-      const { store: source } = await submitted(undefined, undefined, undefined, path)
+      const { store: source, coin, pins: originalPins } = await submitted(undefined, undefined, undefined, path)
       const graph = await boundGraph(source)
       const finalTx = txOf(graph.ark_tx)
-      const attempt = (await source.readCarrierAttempt('row'))!
-      if (!enabled)
-        await source.cancelCarrierAttempt('row', attempt, {
-          ...attempt,
-          phase: 'cancelling',
-          binding: { ...attempt.binding, conflict: 'pending' },
+      const conflicts: string[] = []
+      if (!enabled || outcome === 'refused') {
+        const cancel = cancellerFor(source, {
+          pins: originalPins,
+          chain: { ...emptyChain, getVtxos: async () => ({ vtxos: [coin] }) },
+          coins: async () => [coin],
+          ark: () => recordingArk(conflicts),
         })
+        await cancel(await source.get('row'), (await source.readCarrierAttempt('row'))!)
+        expect(conflicts).toHaveLength(1)
+      }
       await source.failByOperator('row', 'filling', 'halt market')
       await source.close()
 
@@ -442,8 +452,18 @@ describe('the carrier fill settle', () => {
       const release = vi.fn()
       const records = (await store.listUnresolvedCarrierAttempts()).records
       await restoreCarrierAttemptPins({ attempts: async () => records, reserve: () => release, pins })
-      let delivered = false
-      const chain = settlementChain(finalTx, txOf(graph.checkpoints[0]!), () => (delivered ? 0 : 1))
+      let proven = false
+      const chain: CarrierChainReader =
+        outcome === 'filled'
+          ? settlementChain(finalTx, txOf(graph.checkpoints[0]!), () => (proven ? 0 : 1))
+          : {
+              ...emptyChain,
+              getVtxos: async ({ outpoints }) => ({
+                vtxos: outpoints
+                  .filter(({ txid }) => txid === conflicts[0])
+                  .map(({ txid }) => ({ txid, vout: proven ? 0 : 1 })),
+              }),
+            }
       const write = vi.fn((): never => {
         throw new Error('unexpected write')
       })
@@ -452,9 +472,9 @@ describe('the carrier fill settle', () => {
           arkServerPublicKey: SERVER_KEY,
           indexerProvider: chain,
           getAddress: async () => new ArkAddress(SERVER_KEY, solverKey, 'tark').encode(),
-          arkProvider: { submitTx: write, finalizeTx: write },
+          arkProvider: { submitTx: write, finalizeTx: write, getPendingTxs: write },
         },
-        identity: solver,
+        identity: { xOnlyPublicKey: async () => solverKey, sign: write },
         advertisedExitDelay: 10,
         hrp: 'tark',
         dustSats: 330n,
@@ -473,8 +493,10 @@ describe('the carrier fill settle', () => {
         : await taxiReceiveCarrierObserverFor(args)
       const reconcile = vi.spyOn(adapter, 'reconcile')
       const posted = captureFetch(() => new Response(null, { status: 503 }))
+      const onError = vi.fn()
       const service = new AssetRfqSwapService({
         store,
+        onError,
         markets: [],
         solverPubkey: me,
         quoteValiditySeconds: 30,
@@ -491,13 +513,16 @@ describe('the carrier fill settle', () => {
       await service.tick('row')
       expect(await store.get('row')).toMatchObject({ state: 'stuck', fillTxid: null })
       expect(pins.heldFor('row')).toHaveLength(1)
-      delivered = true
+      expect(onError).not.toHaveBeenCalled()
+      proven = true
       store.onTransition = vi.fn()
       await service.tickAll()
       await service.stop()
-      expect(await store.get('row')).toMatchObject({ state: 'filled', fillTxid: finalTx.id })
-      expect(store.onTransition).toHaveBeenCalledOnce()
+      const fillTxid = outcome === 'filled' ? finalTx.id : null
+      expect(await store.get('row')).toMatchObject({ state: outcome, fillTxid })
+      expect(store.onTransition).toHaveBeenCalledExactlyOnceWith({ id: 'row', from: 'stuck', to: outcome })
       expect(reconcile).not.toHaveBeenCalled()
+      expect(onError).not.toHaveBeenCalledWith('row', expect.anything())
       expect(posted).toEqual([])
       expect(write).not.toHaveBeenCalled()
       expect(release).toHaveBeenCalledOnce()
@@ -506,7 +531,12 @@ describe('the carrier fill settle', () => {
       onTestFinished(() => recovered.close())
       expect(await recovered.listForSweep()).toEqual([])
       expect(await recovered.listUnresolvedCarrierAttempts()).toEqual({ records: [], quarantined: [] })
-      expect(await recovered.readCarrierAttempt('row')).toMatchObject({ phase: 'settled', fillTxid: finalTx.id })
+      if (outcome === 'filled') {
+        expect(await recovered.readCarrierAttempt('row')).toMatchObject({ phase: 'settled', fillTxid: finalTx.id })
+      } else {
+        expect((await recovered.readCarrierAttempt('row'))?.phase).toBe('cancelled')
+        expect((await recovered.get('row')).failureReason).toContain(conflicts[0])
+      }
     },
   )
 

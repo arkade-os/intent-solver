@@ -667,9 +667,12 @@ describe('claim-now', () => {
 })
 
 describe('park-swap', () => {
-  it('is armed, and warns that it forecloses the automatic path', () => {
+  it('warns that parking stops retries but an asset outcome can still be recorded', () => {
     expect(ACTIONS['park-swap']?.tier).toBe('armed')
-    expect(ACTIONS['park-swap']?.warning).toMatch(/stops/i)
+    const warning = ACTIONS['park-swap']?.warning
+    expect(warning).toMatch(/stops.*retr/i)
+    expect(warning).toMatch(/asset.*delivery or cancellation/i)
+    expect(warning).toMatch(/Lightning sends.*read-payment/i)
   })
 
   it('refuses without a reason, even with a matching confirm', async () => {

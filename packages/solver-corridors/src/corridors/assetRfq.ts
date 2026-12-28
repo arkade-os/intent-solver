@@ -214,15 +214,23 @@ export const assetRfqCorridor = (
   // Wrapped rather than prefixed before the call, so `parkVia` still validates the operator's raw text.
   park: async (id, reason) => {
     let recorded = false
+    let observed: AssetRfqSwapRow
     const parked = await parkVia(
       {
-        get: async (swapId) => ({ state: assetRfqOutcome(await store.get(swapId)) }),
+        get: async (swapId) => {
+          observed = await store.get(swapId)
+          if (observed.pair !== descriptor.pair) throw new Error(`no asset rfq swap ${swapId} for ${descriptor.pair}`)
+          return { state: assetRfqOutcome(observed) }
+        },
         fail: async (swapId, from, why) => {
-          recorded = await store.failByOperator(swapId, from, why)
+          recorded = from !== 'stuck' && (await store.failByOperator(swapId, from, why))
+          if (!recorded && (from === 'stuck' || from === 'filling'))
+            recorded = await store.parkStuckDirectFill(observed, why)
+          if (from === 'stuck' && !recorded) throw new Error(`swap ${swapId} is already stuck`)
           return recorded
         },
       },
-      { live: NON_TERMINAL, parked: ASSET_RFQ_PARKED },
+      { live: [...NON_TERMINAL, 'stuck'], parked: ASSET_RFQ_PARKED },
       id,
       reason,
     )

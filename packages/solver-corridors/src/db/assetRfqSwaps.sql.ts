@@ -136,6 +136,11 @@ export const phaseIsSubmitting = `fill_phase = 'submitting'`
 export const markSubmitting = `UPDATE asset_rfq_swap SET fill_phase = 'submitting', updated_at = ?
        WHERE id = ? AND state = 'filling' AND fill_phase = 'selecting'`
 
+export const parkStuckDirectFill = `UPDATE asset_rfq_swap SET failure_reason = ?, updated_at = ?
+       WHERE id = ? AND state = 'stuck' AND fill_phase = 'submitting' AND fill_txid IS NULL AND carrier_attempt IS NULL
+       AND deposit_txid = ? AND deposit_vout = ? AND offer_pk_script = ?
+       AND substr(COALESCE(failure_reason, ''), 1, ?) <> ?`
+
 // Guarded HERE, not only in TypeScript: repairing and declining to repair must be one write.
 // `substr` over `COALESCE`, never `LIKE` — that is case-insensitive and reads `_` as a wildcard.
 export const repairStuckDirectFill = `UPDATE asset_rfq_swap SET state = 'funded', fill_phase = NULL,
@@ -161,7 +166,7 @@ export const forSweep = (liveStates: string): string =>
        AND CASE WHEN json_valid(carrier_attempt) THEN json_extract(carrier_attempt, '$.phase') END IN ('submitting', 'cancelling')
      ) ORDER BY created_at`
 
-export const settleParkedCarrier = `UPDATE asset_rfq_swap
+export const resolveParkedCarrier = `UPDATE asset_rfq_swap
        SET state = ?, updated_at = ?, fill_txid = ?, failure_reason = ?, carrier_attempt = ?
        WHERE id = ? AND state = 'stuck' AND fill_txid IS NULL AND failure_reason = ? AND carrier_attempt = ?`
 

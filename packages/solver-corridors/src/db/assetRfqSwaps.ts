@@ -662,10 +662,29 @@ export class AssetRfqSwapStore extends BaseSwapStore<AssetRfqSwapRow, AssetRfqSw
     return this.failWith(id, from, withoutOperatorPark(reason))
   }
 
-  /** Marked so the direct-fill journal cannot walk it back. The marker's only writer: `fail` strips
-   * it, so neither free operator text nor an error message can impersonate the other kind of park. */
+  /** Marked so the direct-fill journal cannot walk it back. Automatic failures strip this prefix. */
   async failByOperator(id: string, from: AssetRfqSwapState, reason: string): Promise<boolean> {
     return this.failWith(id, from, `${OPERATOR_PARK}${withoutOperatorPark(reason)}`)
+  }
+
+  async parkStuckDirectFill(row: AssetRfqSwapRow, reason: string): Promise<boolean> {
+    if (row.carrierTerms?.mode === 'recycle_receiver') return false
+    const marker = `${OPERATOR_PARK}${withoutOperatorPark(reason)}`
+    return this.driver.transaction(async () => {
+      const result = await this.driver.run(sql.parkStuckDirectFill, [
+        marker,
+        this.now(),
+        row.id,
+        row.depositTxid,
+        row.depositVout,
+        row.offerPkScript,
+        OPERATOR_PARK.length,
+        OPERATOR_PARK,
+      ])
+      if (result.changes !== 1) return false
+      await this.recordEvent(row.id, 'stuck', 'stuck', marker)
+      return true
+    })
   }
 
   private async failWith(id: string, from: AssetRfqSwapState, reason: string): Promise<boolean> {
@@ -763,7 +782,7 @@ export class AssetRfqSwapStore extends BaseSwapStore<AssetRfqSwapRow, AssetRfqSw
       if (!row || !parkedCarrier(row)) return false
       const holder = await this.findLiveByOfferScript(row.offerPkScript)
       const next = holder ? 'stuck' : 'filled'
-      const result = await this.driver.run(sql.settleParkedCarrier, [
+      const result = await this.driver.run(sql.resolveParkedCarrier, [
         next,
         this.now(),
         fillTxid,
@@ -887,20 +906,30 @@ export class AssetRfqSwapStore extends BaseSwapStore<AssetRfqSwapRow, AssetRfqSw
     next: TaxiAttempt,
     reason: string,
   ): Promise<boolean> {
-    const refused = await this.driver.transaction(async () => {
-      const result = await this.driver.run(sql.refuseCarrierAttempt, [
-        encodeTaxiAttempt(next),
-        reason,
-        this.now(),
-        id,
-        encodeTaxiAttempt(expected),
-      ])
-      if (result.changes !== 1) return false
-      await this.recordEvent(id, 'filling', 'refused', null)
-      return true
+    const from = await this.driver.transaction(async () => {
+      const before = encodeTaxiAttempt(expected)
+      const after = encodeTaxiAttempt(next)
+      const row = next.phase === 'cancelled' ? await this.findById(id) : undefined
+      const parked = row && parkedCarrier(row)
+      const result = parked
+        ? await this.driver.run(sql.resolveParkedCarrier, [
+            'refused',
+            this.now(),
+            null,
+            reason,
+            after,
+            id,
+            row.failureReason,
+            before,
+          ])
+        : await this.driver.run(sql.refuseCarrierAttempt, [after, reason, this.now(), id, before])
+      if (result.changes !== 1) return
+      const state = parked ? 'stuck' : 'filling'
+      await this.recordEvent(id, state, 'refused', parked ? reason : null)
+      return state
     })
-    if (!refused) return false
-    announceTransition(this.onTransition, id, 'filling', 'refused')
+    if (!from) return false
+    announceTransition(this.onTransition, id, from, 'refused')
     return true
   }
 }

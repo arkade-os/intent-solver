@@ -1070,10 +1070,12 @@ overview, newest first, each linking to its detail.
 
    It does NOT refund or claim. Decide that separately, with `read-payment`.
 
-   For an asset RFQ, recovery can still record proof of a payment or a
-   previously submitted direct-fill conflict. Parking blocks new recovery
-   submissions and finalizations. An operation already in flight can still
-   land. Check the original deposit and journal before moving any inputs.
+   For an asset RFQ, a request already in flight can still land. Parking
+   blocks new recovery submissions and finalizations. The solver can still
+   record proof of a payment or a previously submitted conflict. If an
+   ordinary direct fill went `stuck` during submission, you can still run
+   `park-swap` to stop the wallet journal from retrying it. Check the original
+   deposit and journal before moving any inputs.
 
 5. **Once nothing is left at the lockup, `resolve-stuck`.** A stuck row whose
    lockup was already spent (by the client's refund, your claim, or the
@@ -1163,17 +1165,30 @@ means no window at all, never just a short one.
 
 ### An asset RFQ row parked by its Taxi carrier
 
-**If you ran `park-swap`**, the solver checks a submitted Taxi fill for
-delivery on its usual sweep, even after restart or with `TAXI_URL` unset.
-It cannot retry the payment, submit a conflict or finalize one. Until the
-original graph and recipient output are proven, the row stays `stuck` and
-the inputs stay reserved. The solver records the receipt and releases those
-reservations once it has proof. A fill already recorded as `settled` is
-published on the next sweep.
+**If you ran `park-swap`**, the usual sweep checks for proof, even after a
+restart with `TAXI_URL` unset. It cannot retry the payment, sign a new
+transaction, submit a conflict or finalize one.
 
-If another negotiation now holds the same offer address, its claim stays
-intact. The earlier raw row keeps `state = 'stuck'` and gains a `fill_txid`.
-The payment status, console and fee report count it as delivered.
+- If the original transaction graph and recipient output are proven, the
+  solver records delivery. A fill already recorded as `settled` is published
+  on the next sweep.
+- If cancellation was already underway, the solver can instead verify the
+  saved conflict against the reserved inputs and the solver's return script.
+  Once the indexer shows output zero of that exact transaction, the attempt
+  becomes `cancelled` and the swap becomes `refused`. The client still needs
+  to reclaim its deposit.
+
+The solver releases the hold only after recording the outcome. A missing
+or unrelated spend leaves the row `stuck` and the inputs reserved.
+If the store rejects a write after proof, each sweep can report the same
+error. Check database health and the saved attempt before intervening.
+The observer uses the cancellation built by this solver. It checks where
+the inputs went, without recomputing their value from the indexer.
+
+If another negotiation now holds the same offer address when delivery is
+proven, its claim stays intact. The earlier raw row keeps `state = 'stuck'`
+and gains a `fill_txid`. The payment status, console and fee report count
+it as delivered.
 
 **If recovery parked the row automatically**, check the reason below.
 
@@ -1200,9 +1215,9 @@ For these two automatic stops:
 - **The console shows these rows but has no action for them.** While the row's
   asset market still serves RFQ, the swaps list shows it, and its detail shows
   `failure_reason` and, under _raw row_, the deposit outpoint and carrier
-  terms. Neither shows `carrier_attempt`, and no console action closes the row
-  or releases its pins: `park-swap` takes only a live row, and `resolve-stuck`
-  only a Lightning one. For the attempt, or a row on a market no longer served,
+  terms. Neither shows `carrier_attempt`. The `park-swap` command cannot
+  override an automatic Taxi stop, and `resolve-stuck` applies only to
+  Lightning. For the attempt, or a row on a market no longer served,
   read the store: `asset_rfq_swap` rows with `state = 'stuck'` and a
   `carrier_attempt` value.
 

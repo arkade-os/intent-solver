@@ -754,7 +754,7 @@ export class AssetRfqSwapService {
   }
 
   /**
-   * Drive live rows and check parked Taxi submissions for delivery.
+   * Drive live rows and check parked Taxi submissions for proof of delivery or cancellation.
    *
    * REQUIRED, and genuinely not `findRecoverable` + `tick` in a loop: a row
    * waiting on a DEADLINE — a quote nobody funded — produces no script activity
@@ -1218,7 +1218,7 @@ export class AssetRfqSwapService {
     }
   }
 
-  /** A parked fill may still land, but must never enter normal retry or cancellation. */
+  /** After a park, only observe transactions already in flight. */
   private async reconcileCarrier(row: AssetRfqSwapRow): Promise<void> {
     const adapter = this.deps.receiveCarrierQuotes ?? this.deps.receiveCarrierObserver
     if (!adapter) {

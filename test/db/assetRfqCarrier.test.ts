@@ -209,6 +209,35 @@ describe('an asset RFQ carrier attempt', () => {
       ])
     }))
 
+  it('records only the exact parked cancellation and leaves an automatic stop alone', () =>
+    withStore(async (store) => {
+      for (const id of ['a', 'b']) {
+        await filling(store, id, receiver)
+        const sent = await submitted(store, id)
+        await store.cancelCarrierAttempt(id, sent, {
+          ...sent,
+          phase: 'cancelling',
+          binding: { ...sent.binding, conflict: txid },
+        })
+      }
+      await store.failByOperator('a', 'filling', 'halt market')
+      await store.fail('b', 'filling', 'unrelated spender')
+      const current = await attempt(store, 'a')
+      const stale = { ...current, binding: { ...current.binding, conflict: 'other' } }
+      store.onTransition = vi.fn()
+      expect(await store.refuseCancelledCarrierAttempt('a', stale, 'stale')).toBe(false)
+      expect(await store.refuseCancelledCarrierAttempt('b', current, 'automatic')).toBe(false)
+      expect((await store.listUnresolvedCarrierAttempts()).records).toHaveLength(2)
+      expect(await store.refuseCancelledCarrierAttempt('a', current, 'conflict landed')).toBe(true)
+      expect(await store.refuseCancelledCarrierAttempt('a', current, 'duplicate')).toBe(false)
+      expect(await store.settleCarrierAttempt('a', current, txid)).toBe(false)
+      expect(await store.get('a')).toMatchObject({ state: 'refused', fillTxid: null, failureReason: 'conflict landed' })
+      expect(await attempt(store, 'a')).toEqual({ ...current, phase: 'cancelled' })
+      expect(await rawIds(store)).toEqual(['b'])
+      expect((await store.history('a')).at(-1)).toMatchObject({ from: 'stuck', to: 'refused' })
+      expect(store.onTransition).toHaveBeenCalledExactlyOnceWith({ id: 'a', from: 'stuck', to: 'refused' })
+    }))
+
   it('refuses an unattempted fill only on a recycle row, and never one with an attempt', () =>
     withStore(async (store) => {
       await filling(store, 'd', receiver)

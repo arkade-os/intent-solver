@@ -9,6 +9,10 @@
  * possible moment.
  */
 
+import { randomUUID } from 'node:crypto'
+import { rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, it, expect, vi } from 'vitest'
 import { createCorridorSet } from '@arkade-os/solver-core/core/corridor.js'
 import {
@@ -55,11 +59,11 @@ const SELL = assetRfqDescriptor(MARKET, 'buy_base')
 
 const harness = async (
   markets: (typeof MARKET)[] = [MARKET],
-  options: { dustSats?: bigint; carrier?: Partial<ReceiveCarrierQuote> } = {},
+  options: { dustSats?: bigint; carrier?: Partial<ReceiveCarrierQuote>; path?: string } = {},
 ) => {
   let clock = 1_000
   let sequence = 0
-  const store = await AssetRfqSwapStore.open(':memory:', () => clock)
+  const store = await AssetRfqSwapStore.open(options.path ?? ':memory:', () => clock)
   const service = new AssetRfqSwapService({
     store,
     markets,
@@ -389,7 +393,66 @@ describe('park — the one lever that stops the sweep', () => {
     expect(park).not.toHaveBeenCalled()
   })
 
-  it('refuses to report a park that a sweep beat to stuck, since that row can still be reopened', async () => {
+  it.for(['before', 'during'])('stops a direct fill stuck %s the park', async (when, { onTestFinished }) => {
+    const path = join(tmpdir(), `rfq-park-${randomUUID()}.sqlite`)
+    onTestFinished(() => rmSync(path, { force: true }))
+    const { corridor, store, service } = await harness(undefined, { path })
+    onTestFinished(() => store.close())
+    const id = 'swap-1'
+    const depositTxid = 'aa'.repeat(32)
+    await corridor.quote(rfqRequest())
+    await store.transition(id, 'quoted', 'funded', { deposit_txid: depositTxid, deposit_vout: 0 })
+    await store.transition(id, 'funded', 'filling', { fill_phase: 'selecting' })
+    expect(await store.markSubmitting(id)).toBe(true)
+    const proof = { id, depositTxid, depositVout: 0, offerPkScript: (await store.get(id)).offerPkScript }
+    const peer = await AssetRfqSwapStore.open(path, () => 1_001)
+    onTestFinished(() => peer.close())
+    const operator = assetRfqCorridor(BUY, service, peer)
+    if (when === 'before') {
+      await service.tick(id)
+      const stale = { ...(await store.get(id)), depositVout: 1 }
+      vi.spyOn(peer, 'get').mockResolvedValueOnce(stale)
+      await expect(operator.park(id, 'stale deposit')).rejects.toThrow('already stuck')
+      await expect(assetRfqCorridor(SELL, service, peer).park(id, 'other pair')).rejects.toThrow('no asset rfq swap')
+    } else {
+      const write = peer.failByOperator.bind(peer)
+      vi.spyOn(peer, 'failByOperator').mockImplementationOnce(async (...args) => {
+        await service.tick(id)
+        return write(...args)
+      })
+    }
+    const guard = await store.directFillGuard(proof)
+    expect(guard).not.toBeNull()
+    await expect(operator.park(id, '   ')).rejects.toThrow('reason is required')
+    expect(await operator.park(id, '  halt  ')).toEqual({ state: 'stuck' })
+    const send = vi.fn(async () => 'sent')
+    expect(await guard!(send)).toBeNull()
+    expect(send).not.toHaveBeenCalled()
+    await expect(operator.park(id, 'overwrite')).rejects.toThrow('already stuck')
+    await service.stop()
+    await peer.close()
+    await store.close()
+    const reopened = await AssetRfqSwapStore.open(path)
+    onTestFinished(() => reopened.close())
+    expect(await reopened.directFillGuard(proof)).toBeNull()
+    expect(await reopened.revertDirectFill(proof)).toBe('unneeded')
+    expect(await reopened.get(id)).toMatchObject({ state: 'stuck', failureReason: 'operator park: halt' })
+    expect((await reopened.history(id)).at(-1)).toMatchObject({
+      from: 'stuck',
+      to: 'stuck',
+      detail: 'operator park: halt',
+    })
+    const txid = 'cc'.repeat(32)
+    if (when === 'before') {
+      expect(await reopened.recoverDirectFill(proof, txid)).toBe(true)
+      expect(await reopened.get(id)).toMatchObject({ state: 'filled', fillTxid: txid })
+    } else {
+      expect(await reopened.cancelDirectFill(proof, txid)).toBe(true)
+      expect(await reopened.get(id)).toMatchObject({ state: 'refused', fillTxid: null })
+    }
+  })
+
+  it('refuses a sweep that went stuck before the direct submission latch', async () => {
     const { corridor, store } = await harness()
     await corridor.quote(rfqRequest())
     await store.transition('swap-1', 'quoted', 'funded', { deposit_txid: 'aa'.repeat(32), deposit_vout: 0 })
@@ -540,6 +603,17 @@ describe('profile.carrier through the corridor', () => {
   })
   const carrierOf = (outcome: { kind: string; payload?: unknown }) =>
     (outcome.payload as { profile: { carrier?: Record<string, unknown> } }).profile.carrier
+
+  it('does not turn a stuck Taxi quote into an operator park', async ({ onTestFinished }) => {
+    const { corridor, store } = await harness(undefined, { dustSats: 330n, carrier: {} })
+    onTestFinished(() => store.close())
+    await corridor.quote(receiverRequest, V2)
+    await store.transition('swap-1', 'quoted', 'funded', { deposit_txid: 'aa'.repeat(32), deposit_vout: 0 })
+    await store.transition('swap-1', 'funded', 'filling', { fill_phase: 'submitting' })
+    await store.fail('swap-1', 'filling', 'unknown')
+    await expect(corridor.park('swap-1', 'halt')).rejects.toThrow('already stuck')
+    expect((await store.get('swap-1')).failureReason).toBe('unknown')
+  })
 
   it('echoes the pinned purchase terms, a zero loan included', async () => {
     const { corridor } = await harness(undefined, { dustSats: 330n })
