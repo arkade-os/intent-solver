@@ -178,9 +178,7 @@ export const Observation = {
     wasNotSent: false,
     canResend: false,
   }),
-  /** The fill we started never left, and is taken back. */
   pendingNotSent: (): Seen<'Pending'> => ({ state: ObservedState.Pending, wasNotSent: true, canResend: false }),
-  /** The fill we started never left: it stays started and is sent again under these terms. */
   pendingNotSentResendable: (fill: FillTerms): Seen<'Pending'> => ({
     state: ObservedState.Pending,
     ...termsOf(fill),

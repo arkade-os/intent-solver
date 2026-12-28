@@ -149,7 +149,6 @@ export class ToLightning implements ToLeg {
 
     const canOnlyResend = hasNoPaymentId && !this.node.getSendHtlcState
     if (status === PaymentStatus.NotSent || canOnlyResend) {
-      // Either way the payment is sent again, and never without the key that makes it the same payment.
       const { idempotencyKey } = await this.invoices.of(swap)
       if (idempotencyKey === null) {
         return Observation.unusable(PaymentUnusable.NoIdempotencyKey)
@@ -256,7 +255,6 @@ export class ToLightning implements ToLeg {
     }
   }
 
-  /** A refused swap is not looked up on this rail again. */
   async hasUnrecordedFill(): Promise<boolean> {
     return false
   }
@@ -287,8 +285,7 @@ export class ToLightning implements ToLeg {
       if (error instanceof PaymentNotStarted) {
         throw new NothingSent(`swap ${swap.id}: ${error.message}`)
       }
-      // The node refuses the hash yet holds nothing for it. Counted from the start of the fill, which is on
-      // record, so a restart does not start the count again. A node that cannot be asked by hash contradicts nothing.
+      // Counted from the start of the fill, which is on record, so a restart does not start the count again.
       const isRefusingTheHash = error instanceof PaymentHashRegistered && this.node.getSendHtlcState !== undefined
       if (isRefusingTheHash && now.since(swap.to.since).isAtLeast(MAX_ORPHANED_REGISTRATION)) {
         throw new FillBlocked(orphanedRegistration(error))

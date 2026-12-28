@@ -54,7 +54,6 @@ export class FillBlocked extends DomainError {
   readonly code = ErrorCode.FillBlocked
 }
 
-/** It is certain the call moved nothing. */
 export class NothingSent extends DomainError {
   readonly code = ErrorCode.NothingSent
 }

@@ -32,8 +32,7 @@ export class FromArkade implements FromLeg {
     this.reader = new FromArkadeReader(contracts, arkade, settings)
   }
 
-  // Once the payment is claimed this only reads. A lockup that reads short is not a lockup claimed: a swept or
-  // lagging output reads the same as a spent one, and a claim on record does not tell them apart. `settle` finds out.
+  // A lockup that reads short is not a lockup claimed: a swept or lagging output reads the same. `settle` finds out.
   async observe(swap: Swap, now: Timestamp): Promise<Observation> {
     const isPaid = swap.to.state !== LegState.Pending && swap.to.state !== LegState.Locking
     if (!isPaid) {
@@ -82,8 +81,7 @@ export class FromArkade implements FromLeg {
 
     const { txid, spent } = await this.spends.claim(contract, outputs, preimage)
 
-    // A payment that reached the address after adoption is the client's: it goes back with the claim, not at the
-    // refund deadline. A refund that fails must not undo a claim that is out, so the deadline is left to return it.
+    // What arrived after adoption is the client's. A refund that fails must not undo a claim that is already out.
     const adoptedKeys = new Set((contract.adopted ?? all).map(key))
     const later = all.filter((output) => !adoptedKeys.has(key(output)))
     if (later.length > 0) {
@@ -92,8 +90,7 @@ export class FromArkade implements FromLeg {
     return this.transferOf(contract, Reference.of(txid), outputs, spent)
   }
 
-  // What a claim left out once the client can take it back is a person's to look at, and the transaction of
-  // the claim stays on record either way.
+  // What a claim left out once the client can take it back is a person's to look at.
   private async transferOf(
     contract: ClientLockupContract,
     reference: Reference,
