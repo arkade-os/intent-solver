@@ -1,0 +1,138 @@
+import { LockupPreimageReader } from '@arkade-os/solver-arkade/arkade/lockupPreimage.js'
+import type { ReceiveArkadeOps } from '@arkade-os/solver-arkade/arkade/arkadeOps.js'
+import type { ReceiveAction } from '@arkade-os/solver-core/core/receivePlan.js'
+import { rawDelaySeconds } from '@arkade-os/solver-core/core/timelocks.js'
+import type { HoldState } from '@arkade-os/solver-core/ports/lightning.js'
+import type { OnchainBackend } from '@arkade-os/solver-core/ports/onchain.js'
+import { hex } from '@scure/base'
+import { refundDeadlineReached, refundDeadlineSeconds } from '@arkade-os/solver-corridors/chainClock.js'
+import type { ReceiveSwapRow } from '@arkade-os/solver-corridors/db/receiveSwaps.js'
+import type { ReceiveReadsSeen } from '@arkade-os/solver-corridors/receive/readsSeen.js'
+import { FromLightning } from '@arkade-os/solver-next/infrastructure/legs/from_lightning.js'
+import { ToArkade } from '@arkade-os/solver-next/infrastructure/legs/to_arkade.js'
+import { RECEIVE_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
+import { SwapService } from '@arkade-os/solver-next/application/swap_service.js'
+import { Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
+import { swapFromReceiveRow } from '@arkade-os/solver-next/infrastructure/db/receive_swap_row.js'
+import {
+  collapseRefunds,
+  receiveStep,
+  type ReceiveStep,
+} from '@arkade-os/solver-next/infrastructure/db/receive_swap_step.js'
+import type { FundedOutput, LockupContract, LockupOutpoint } from '@arkade-os/solver-next/ports/arkade.js'
+import type { ChainTipProvider } from '@arkade-os/solver-rails/onchain/chainTip.js'
+import { shadowReport, type ShadowCounts } from './shadowReport.js'
+
+export type { ShadowCounts }
+
+export interface ReceiveShadowDeps {
+  readonly ln: { getHoldState(paymentHash: string): Promise<HoldState> }
+  readonly arkade: Pick<
+    ReceiveArkadeOps,
+    'findLockups' | 'findLockupOutpoints' | 'findClaimPreimage' | 'refundUnrolled'
+  >
+  readonly onchain?: Pick<OnchainBackend, 'findSpendWitness'>
+  readonly chainTip?: ChainTipProvider
+  /** A payment between two of our own clients is not compared yet. */
+  readonly coupledSend: (paymentHash: string) => Promise<unknown>
+  readonly now: () => number
+  readonly acceptUnilateralGap: boolean
+  readonly log: (line: string) => void
+}
+
+const readOnly = async (): Promise<never> => {
+  throw new Error('the shadow only reads')
+}
+
+const contractOf = (row: ReceiveSwapRow): LockupContract => ({
+  id: row.id,
+  paymentHash: row.paymentHash,
+  pkScript: row.pkScript,
+  lockupAddress: row.lockupAddress,
+  payoutSats: row.payoutSats,
+  payoutAddress: row.payoutAddress,
+  claimPacket: row.claimPacket,
+  refundLocktime: row.refundLocktime,
+  claimDelay: row.claimDelay,
+  refundDelay: row.refundDelay,
+  refundWithoutReceiverDelay: row.refundWithoutReceiverDelay,
+  receiverPubkey: row.payoutPubkey,
+  receiverPkScript: row.payoutPkScript,
+  serverPubkey: row.serverPubkey,
+  emulatorPubkey: row.emulatorPubkey,
+  clientRefundPubkey: null,
+  refundPkScript: row.solverRefundPkScript,
+  nonInteractiveParameters: row.nonInteractiveParameters,
+})
+
+const NOT_COMPARED: readonly ReceiveAction['do'][] = ['arm_coupled', 'record_settled']
+
+/**
+ * Asks the new model what it would do with a `receive_swap` row and logs where that differs from what
+ * today's planner decided. It answers the new model from what today's planner already read on this tick,
+ * and reads for itself only what the planner did not. It holds no way to fund, settle, refund or write.
+ */
+export const createReceiveShadow = (deps: ReceiveShadowDeps) => {
+  const preimages = new LockupPreimageReader(deps.arkade, deps.onchain, () => {})
+  const report = shadowReport('receive_shadow', deps.log)
+
+  const ourStep = async (row: ReceiveSwapRow, seen: ReceiveReadsSeen): Promise<ReceiveStep> => {
+    const legs = {
+      from: new FromLightning({
+        getHoldState: async (hash) => seen.hold ?? deps.ln.getHoldState(hash),
+        settleHold: readOnly,
+      }),
+      to: new ToArkade(
+        { contract: async () => contractOf(row) },
+        {
+          canRefundUnrolled: deps.arkade.refundUnrolled !== undefined,
+          spendable: async () =>
+            (seen.spendable as FundedOutput[] | undefined) ?? deps.arkade.findLockups(row.pkScript),
+          history: async () =>
+            (seen.history as LockupOutpoint[] | undefined) ?? deps.arkade.findLockupOutpoints(row.pkScript),
+          claimPreimage: async (_contract, outpoints) => {
+            if (seen.claim === undefined) return preimages.find(row, outpoints)
+            return seen.claim.preimage === null ? null : hex.decode(seen.claim.preimage)
+          },
+          fund: readOnly,
+          refund: readOnly,
+          // Asking the server to finish a refund is an action. Only its answer to today's planner is passed on.
+          finalizePendingRefund: async () => seen.ownRefund ?? null,
+          isRefundOpen: async () =>
+            seen.refundOpen ?? refundDeadlineReached(row.refundLocktime, deps.now, deps.chainTip),
+          refundOpensAt: async () =>
+            seen.refundDeadline ??
+            refundDeadlineSeconds(row.refundLocktime, deps.now, deps.chainTip, 'compare with the new model'),
+          unilateralRefundDelay: () => rawDelaySeconds(row.refundWithoutReceiverDelay),
+        },
+        { isUnilateralRefundIgnored: deps.acceptUnilateralGap },
+      ),
+    }
+    const swap = swapFromReceiveRow(row)
+    return receiveStep(
+      swap,
+      await new SwapService(legs, RECEIVE_WINDOWS).decide(swap, Timestamp.ofUnixSeconds(deps.now())),
+    )
+  }
+
+  // A payment between two of our own clients is not compared yet.
+  const coupled = async (row: ReceiveSwapRow, old: ReceiveAction, seen: ReceiveReadsSeen): Promise<boolean> => {
+    if (NOT_COMPARED.includes(old.do) || ('coupled' in old && old.coupled)) return true
+    return Boolean('coupledSend' in seen ? seen.coupledSend : await deps.coupledSend(row.paymentHash))
+  }
+
+  return {
+    counts: report.counts,
+
+    /** Never throws: a shadow that fails is counted, and today's code goes on as if it were not there. */
+    async compare(row: ReceiveSwapRow, old: ReceiveAction, seen: ReceiveReadsSeen = {}): Promise<void> {
+      try {
+        if (await coupled(row, old, seen)) return report.skipped()
+        const reason = 'reason' in old ? old.reason : undefined
+        report.compared(row, { kind: collapseRefunds(old).kind, reason }, await ourStep(row, seen))
+      } catch (error) {
+        report.failed(row, error)
+      }
+    },
+  }
+}

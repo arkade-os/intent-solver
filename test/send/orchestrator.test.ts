@@ -1,3 +1,4 @@
+import { createSendShadow } from '@arkade-os/solver-app/ops/sendShadow.js'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { copyFileSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -5135,5 +5136,227 @@ describe('refundSweptLockup', () => {
 
     expect(await service.refundSweep()).toEqual([])
     expect(refundSwept).not.toHaveBeenCalled()
+  })
+})
+
+describe('SendSwapService.tick — onPlanned', () => {
+  type OnPlanned = NonNullable<ConstructorParameters<typeof SendSwapService>[0]['onPlanned']>
+  const watched = (onPlanned: OnPlanned) =>
+    new SendSwapService({
+      store,
+      ln,
+      arkade,
+      limits: { minSats: 500, maxSats: 10_000 },
+      invoicePrefix: 'bc',
+      maxExposedSats: 5_000,
+      totalCommitted: () => store.committedSats(),
+      admission: new AdmissionControl(),
+      now: () => clock,
+      onPlanned,
+    })
+  const lines: string[] = []
+  const shadow = (override: Partial<Parameters<typeof createSendShadow>[0]> = {}) =>
+    createSendShadow({
+      providerPubkey: () => arkade.providerPubkey,
+      ln,
+      hintDenylist: new Set(),
+      lockupTimeout: service.lockupTimeout,
+      maxLockupOutputs: 16,
+      now: () => clock,
+      log: (line) => lines.push(line),
+      ...override,
+    })
+  const fundedWith = async (svc: SendSwapService, value = AMOUNT, invoice = INVOICE) => {
+    const outcome = await svc.quote(invoice, REFUND_ADDRESS, { clientRefundPubkey: CLIENT_REFUND_PUBKEY })
+    if (!outcome.accepted) throw new Error(`fixture quote refused: ${outcome.reason}`)
+    arkade.lockups = [{ txid: 'f1', vout: 0, value }]
+    ln.payments.set('pay-1', { id: 'pay-1', status: 'pending' })
+    return outcome.swap.id
+  }
+
+  beforeEach(() => {
+    lines.length = 0
+  })
+
+  it('is told the step and the reads behind it, before the step is carried out', async () => {
+    const told: unknown[] = []
+    const svc = watched(async (row, next, seen) => {
+      told.push([row.state, next.do, seen.available?.length, seen.payDeadline !== undefined, ln.payCalls.length])
+    })
+    await svc.tick(await fundedWith(svc))
+    expect(told).toEqual([
+      ['quoted', 'adopt_lockup', 1, false, 0],
+      ['funded', 'start_paying', 1, true, 0],
+    ])
+    expect(ln.payCalls).toHaveLength(1)
+  })
+
+  it('stops waiting for a listener that never answers', async () => {
+    const silent = watched(() => new Promise<void>(() => {}))
+    const id = await fundedWith(silent)
+    vi.useFakeTimers()
+    try {
+      const ticked = silent.tick(id)
+      await vi.advanceTimersByTimeAsync(10_000)
+      await ticked
+    } finally {
+      vi.useRealTimers()
+    }
+    expect((await store.get(id)).state).toBe('paid')
+    expect(ln.payCalls).toHaveLength(1)
+  })
+
+  it('goes on as planned when the listener throws', async () => {
+    const svc = watched(async () => {
+      throw new Error('listener broke')
+    })
+    expect((await svc.tick(await fundedWith(svc))).state).toBe('paid')
+  })
+
+  it('lets the new model agree on a swap driven from the quote to the payment', async () => {
+    const it = shadow()
+    const svc = watched(it.compare)
+    expect((await svc.tick(await fundedWith(svc))).state).toBe('paid')
+    expect(lines).toEqual([])
+    expect(it.counts()).toEqual({ compared: 2, same: 2, different: 0, skipped: 0, failed: 0, onPurpose: 0 })
+  })
+
+  it('lets the new model agree on a refusal, with what the client has to take back', async () => {
+    const it = shadow()
+    const svc = watched(it.compare)
+    const row = await svc.tick(await fundedWith(svc, AMOUNT + 1))
+    expect([row.state, row.lockupValue]).toEqual(['refused', AMOUNT + 1])
+    expect(lines).toEqual([])
+    expect(it.counts()).toMatchObject({ compared: 1, same: 1 })
+  })
+
+  it('logs one line where the new model differs, with no invoice and no payment hash in it', async () => {
+    const it = shadow({ lockupTimeout: 1 })
+    const svc = watched(it.compare)
+    const id = await fundedWith(svc)
+    arkade.lockups = []
+    clock += 5
+    await svc.tick(id)
+    await svc.tick(id)
+    expect(lines).toEqual([
+      `send_shadow_diff {"swapId":"${id}","state":"quoted","old":"wait","next":"fail","nextReason":"lockup timeout"}`,
+    ])
+    expect(lines[0]).not.toContain(PAYMENT_HASH)
+    expect(it.counts()).toMatchObject({ compared: 2, different: 2 })
+  })
+
+  it('is told where each step left a row whose payment is started, and what the node answered', async () => {
+    const told: unknown[] = []
+    const svc = new SendSwapService({
+      store,
+      ln,
+      arkade,
+      limits: { minSats: 500, maxSats: 10_000 },
+      invoicePrefix: 'bc',
+      maxExposedSats: 5_000,
+      totalCommitted: () => store.committedSats(),
+      admission: new AdmissionControl(),
+      now: () => clock,
+      onStepped: async (before, after, seen) => {
+        told.push([before.state, after.state, seen.payment?.status])
+      },
+    })
+    const id = await fundedWith(svc, AMOUNT, FORGED.invoice)
+    await svc.tick(id)
+    expect(told).toEqual([['paid', 'paid', 'pending']])
+    ln.payments.set('pay-1', { id: 'pay-1', status: 'succeeded', preimage: FORGED_PREIMAGE })
+    await svc.tick(id)
+    expect(told[1]).toEqual(['paid', 'claiming', 'succeeded'])
+  })
+
+  it('is not told about a step that threw', async () => {
+    const told: string[] = []
+    const svc = watched(async () => undefined)
+    const id = await fundedWith(svc)
+    await svc.tick(id)
+    const listening = new SendSwapService({
+      store,
+      ln,
+      arkade,
+      limits: { minSats: 500, maxSats: 10_000 },
+      invoicePrefix: 'bc',
+      maxExposedSats: 5_000,
+      totalCommitted: () => store.committedSats(),
+      admission: new AdmissionControl(),
+      now: () => clock,
+      onStepped: async (before) => void told.push(before.state),
+    })
+    ln.payments.delete('pay-1')
+    await expect(listening.tick(id)).rejects.toThrow()
+    expect(told).toEqual([])
+  })
+
+  it('lets the new model agree on a payment in flight and on one that shows its preimage', async () => {
+    const it = shadow()
+    const svc = new SendSwapService({
+      store,
+      ln,
+      arkade,
+      limits: { minSats: 500, maxSats: 10_000 },
+      invoicePrefix: 'bc',
+      maxExposedSats: 5_000,
+      totalCommitted: () => store.committedSats(),
+      admission: new AdmissionControl(),
+      now: () => clock,
+      onStepped: it.compareStep,
+    })
+    const id = await fundedWith(svc, AMOUNT, FORGED.invoice)
+    await svc.tick(id)
+    ln.payments.set('pay-1', { id: 'pay-1', status: 'succeeded', preimage: FORGED_PREIMAGE })
+    await svc.tick(id)
+    expect(lines).toEqual([])
+    expect(it.counts()).toEqual({ compared: 2, same: 2, different: 0, skipped: 0, failed: 0, onPurpose: 0 })
+  })
+
+  it('logs where a step left a row somewhere the new model would not, with the reason the row was given', async () => {
+    const it = shadow()
+    const svc = watched(async () => undefined)
+    const paid = await svc.tick(await fundedWith(svc))
+    await it.compareStep(
+      paid,
+      { ...paid, state: 'stuck', failureReason: 'a reason' },
+      {
+        canAskByHash: false,
+        canAskOwnInvoice: false,
+        claimsOutlastTheBatch: false,
+        payment: { id: 'pay-1', status: 'pending' },
+      },
+    )
+    expect(lines).toEqual([
+      `send_shadow_diff {"swapId":"${paid.id}","state":"paid","old":"stuck","next":"in_flight","note":"a reason"}`,
+    ])
+  })
+
+  it('counts apart, and does not log, a row the new model claims on the preimage it holds', async () => {
+    const it = shadow()
+    const svc = watched(async () => undefined)
+    const funded = await store.get(await fundedWith(svc, AMOUNT, FORGED.invoice))
+    await it.compare(
+      { ...funded, state: 'funded', preimage: FORGED_PREIMAGE },
+      { do: 'start_paying' },
+      {
+        claimsOutlastTheBatch: false,
+      },
+    )
+    expect(lines).toEqual([])
+    expect(it.counts()).toMatchObject({ compared: 0, onPurpose: 1 })
+  })
+
+  it('counts what it does not compare yet, and a comparison it could not make, without throwing', async () => {
+    const it = shadow()
+    const svc = watched(async () => undefined)
+    const row = await store.get(await fundedWith(svc))
+    await it.compare(row, { do: 'hand_over' }, { claimsOutlastTheBatch: false })
+    await it.compare(row, { do: 'wait' }, { claimsOutlastTheBatch: false, coupledReceive: {} as never })
+    await it.compare(row, { do: 'wait' }, { claimsOutlastTheBatch: false })
+    expect(it.counts()).toEqual({ compared: 0, same: 0, different: 0, skipped: 2, failed: 1, onPurpose: 0 })
+    expect(lines).toEqual([
+      `send_shadow_failed {"swapId":"${row.id}","state":"quoted","error":"today's planner did not read the lockup"}`,
+    ])
   })
 })

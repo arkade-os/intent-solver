@@ -62,9 +62,10 @@ pnpm -r build          # sibling packages resolve via dist/; a stale build gives
 pnpm typecheck         # NOT implied by build, and vice versa — both have caught what the other missed
 pnpm test              # vitest, e2e excluded (see below)
 pnpm format:check      # prettier over test + packages
+pnpm lint              # eslint, `packages/solver-next` and `test/next` only; rules in eslint.config.mjs
 ```
 
-Run all four. `build` passing while `typecheck` fails, and the reverse, have both
+Run all five. `build` passing while `typecheck` fails, and the reverse, have both
 happened here.
 
 ## e2e does not run in the unit suite
