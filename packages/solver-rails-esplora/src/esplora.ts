@@ -5,9 +5,6 @@
  * `mempool.space`, `blockstream.info`, and any self-hosted `esplora` instance
  * all share.
  *
- * `fetch`-only, so this is Cloudflare Workers-compatible, unlike a raw TCP
- * Electrum client would be.
- *
  * Callers reach endpoints beyond the two named ones through {@link
  * EsploraClient.getJson} / {@link EsploraClient.getText} rather than their own
  * `fetch`. That is not a convenience: the credentials live here, and an adapter
