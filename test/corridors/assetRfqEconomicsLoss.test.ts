@@ -3,9 +3,9 @@
  * the store itself produced rather than hand-built ones.
  */
 import { describe, expect, it } from 'vitest'
+import { summarise } from '@arkade-os/solver-core/analytics/aggregate.js'
 import { AssetRfqSwapStore } from '@arkade-os/solver-corridors/db/assetRfqSwaps.js'
-import { assetRfqDescriptor } from '@arkade-os/solver-corridors/corridors/assetRfq.js'
-import { assetRfqEconomics } from '@arkade-os/solver-corridors/corridors/economics.js'
+import { assetRfqDescriptor, assetRfqReader } from '@arkade-os/solver-corridors/corridors/assetRfq.js'
 import { RFQ_ASSET_SWAP_DIRECTED_NONCE_V2 } from '@arkade-os/solver-core/core/rfqContract.js'
 
 const ASSET = `${'aa'.repeat(32)}0000`
@@ -32,30 +32,50 @@ const quote = (id: string, offerPkScript: string) => ({
   contractVersion: RFQ_ASSET_SWAP_DIRECTED_NONCE_V2,
 })
 
-const filling = async (store: AssetRfqSwapStore, id: string, script: string) => {
+const filling = async (store: AssetRfqSwapStore, id: string, script: string, depositTxid: string) => {
   await store.insertQuote(quote(id, script))
-  await store.transition(id, 'quoted', 'funded', { deposit_txid: DEPOSIT, deposit_vout: 0 })
+  await store.transition(id, 'quoted', 'funded', { deposit_txid: depositTxid, deposit_vout: 0 })
   await store.transition(id, 'funded', 'filling')
 }
 
 describe('asset RFQ economics', () => {
-  it('does not report a stuck row whose fill is proven as a loss', async () => {
+  it('counts a proven fill once while a later row holds its script', async ({ onTestFinished }) => {
     const store = await AssetRfqSwapStore.open(':memory:', () => 1_000)
+    onTestFinished(() => store.close())
+    const reader = assetRfqReader(DESCRIPTOR, store)
+    const ledger = () => reader.economics!({ since: 0, until: 2_000, limit: 10 })
     const script = `5120${'dd'.repeat(32)}`
-    await filling(store, 'proven', script)
+    await filling(store, 'proven', script, DEPOSIT)
     await store.fail('proven', 'filling', 'lost reply')
-    expect(assetRfqEconomics(await store.get('proven'), DESCRIPTOR).atRiskUnknown).toBe(true)
+    expect(await reader.statusFor('proven')).toMatchObject({ state: 'stuck' })
+    expect((await reader.detail('proven'))?.swap).toMatchObject({ state: 'stuck', phase: 'failed' })
+    expect((await ledger()).records[0]).toMatchObject({
+      atRiskUnknown: true,
+      realized: false,
+      nativePnl: [],
+    })
 
-    await filling(store, 'later', script)
+    await filling(store, 'later', script, 'ef'.repeat(32))
     expect(
       await store.recoverDirectFill(
         { id: 'proven', depositTxid: DEPOSIT, depositVout: 0, offerPkScript: script },
         FILL,
       ),
     ).toBe(true)
-    const recovered = await store.get('proven')
-    expect(recovered).toMatchObject({ state: 'stuck', fillTxid: FILL })
-    expect(assetRfqEconomics(recovered, DESCRIPTOR).atRiskUnknown).toBe(false)
-    await store.close()
+    expect(await reader.statusFor('proven')).toMatchObject({ state: 'settled', profile: { fill_txid: FILL } })
+    expect(await reader.detail('proven')).toMatchObject({
+      raw: { state: 'stuck', fillTxid: FILL },
+      swap: { state: 'filled', phase: 'done' },
+    })
+    expect((await store.findLiveByOfferScript(script))?.id).toBe('later')
+    const { records } = await ledger()
+    expect(records.find((row) => row.id === 'proven')).toMatchObject({ phase: 'done', atRiskUnknown: false })
+    expect(summarise(records, 0, 2_000).nativePnl).toMatchObject({
+      recordCount: 1,
+      assets: [
+        { assetId: null, inputFlatFee: '10' },
+        { assetId: ASSET, outputSpread: '2' },
+      ],
+    })
   })
 })

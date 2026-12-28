@@ -41,6 +41,7 @@ import { parseRfq } from './rfq.js'
 import {
   AssetRfqRequest,
   assetRfqCarrierChoice,
+  assetRfqOutcome,
   assetRfqPairFor,
   assetRfqQuotePayload,
   assetRfqStatusPayload,
@@ -126,20 +127,23 @@ export const assetRfqDescriptor = (
  * sats — a number labelled sats that is actually 10^18 units of a stablecoin is
  * worse than no number.
  */
-export const projectAssetRfq = (row: AssetRfqSwapRow): AdminSwap => ({
-  ...diagnose(row.state, row.failureReason),
-  id: row.id,
-  corridor: row.pair,
-  state: row.state,
-  phase: phaseOfStates(ASSET_RFQ_STATES, row.state),
-  amountSats: row.fromAssetId === null ? Number(row.fromAmount) : 0,
-  payoutSats: row.toAssetId === null ? Number(row.toAmount) : null,
-  // No hash lock anywhere in this class, so there is no payment hash to show.
-  paymentHash: null,
-  createdAt: row.createdAt,
-  updatedAt: row.updatedAt,
-  failureReason: row.failureReason,
-})
+export const projectAssetRfq = (row: AssetRfqSwapRow): AdminSwap => {
+  const state = assetRfqOutcome(row)
+  return {
+    ...diagnose(state, row.failureReason),
+    id: row.id,
+    corridor: row.pair,
+    state,
+    phase: phaseOfStates(ASSET_RFQ_STATES, state),
+    amountSats: row.fromAssetId === null ? Number(row.fromAmount) : 0,
+    payoutSats: row.toAssetId === null ? Number(row.toAmount) : null,
+    // No hash lock anywhere in this class, so there is no payment hash to show.
+    paymentHash: null,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+    failureReason: row.failureReason,
+  }
+}
 
 const jsonSafeBigints = (value: unknown): unknown => {
   if (typeof value === 'bigint') return value.toString()

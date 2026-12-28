@@ -187,6 +187,10 @@ export const assetRfqQuotePayload = (
   },
 })
 
+// Recovery keeps the row stuck when a later negotiation holds its script.
+export const assetRfqOutcome = (row: AssetRfqSwapRow): AssetRfqSwapRow['state'] =>
+  row.state === 'stuck' && row.fillTxid !== null ? 'filled' : row.state
+
 /**
  * This corridor's states in § 8's shared vocabulary.
  *
@@ -197,7 +201,7 @@ export const assetRfqQuotePayload = (
  * so when it lands both sides are done, which is `settled`.
  */
 export const assetRfqStateFromRow = (row: AssetRfqSwapRow): RfqState => {
-  switch (row.state) {
+  switch (assetRfqOutcome(row)) {
     case 'quoted':
       return 'quoted'
     // The client's offer covenant holds a deposit matching the quoted terms.
@@ -210,9 +214,8 @@ export const assetRfqStateFromRow = (row: AssetRfqSwapRow): RfqState => {
       return 'filling'
     case 'filled':
       return 'settled'
-    // Recovery proves a fill yet keeps the row stuck while a later negotiation holds its script.
     case 'stuck':
-      return row.fillTxid !== null ? 'settled' : 'stuck'
+      return 'stuck'
     // Both a declined quote and one that lapsed unfunded. § 8 folds expiry into
     // `refused` for the send leg the same way, distinguished by the reason —
     // and here nothing was ever exposed in either case.

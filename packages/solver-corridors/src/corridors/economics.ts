@@ -21,6 +21,7 @@ import { amountSatsOf } from '@arkade-os/solver-core/invoice/decode.js'
 import type { CorridorDescriptor } from '@arkade-os/solver-core/core/corridorDescriptor.js'
 import { LN_SEND, LN_RECEIVE, ONCHAIN_SEND } from './index.js'
 import { presentedState } from './projections.js'
+import { assetRfqOutcome } from '../wire/assetRfqPayloads.js'
 import type { SendSwapRow } from '../db/swaps.js'
 import type { ReceiveSwapRow } from '../db/receiveSwaps.js'
 import type { OnchainSendSwapRow } from '../db/onchainSwaps.js'
@@ -186,10 +187,11 @@ export const onchainSendEconomics = (row: OnchainSendSwapRow): SwapEconomics =>
  * config (`admin_market`), which this store does not hold, and an assumed 8
  * against a 6-decimal stablecoin is wrong by a hundredfold.
  */
-export const assetRfqEconomics = (row: AssetRfqSwapRow, descriptor: CorridorDescriptor): SwapEconomics =>
-  economicsOf({
-    ...common(descriptor, row),
-    lost: row.state === LOST && row.fillTxid === null,
+export const assetRfqEconomics = (row: AssetRfqSwapRow, descriptor: CorridorDescriptor): SwapEconomics => {
+  const state = assetRfqOutcome(row)
+  return economicsOf({
+    ...common(descriptor, row, state),
+    lost: state === LOST,
     // The deposit outpoint is exact evidence: until one is observed at the
     // offer script, the quoted `fromAmount` is terms and not an intake.
     inbound: {
@@ -199,7 +201,7 @@ export const assetRfqEconomics = (row: AssetRfqSwapRow, descriptor: CorridorDesc
     },
     outbound: { assetId: row.toAssetId, amount: row.toAmount.toString(), decimals: row.toDecimals },
     nativePnl:
-      row.state !== 'filled' || row.fromFlatFee === null || row.toSpread === null
+      state !== 'filled' || row.fromFlatFee === null || row.toSpread === null
         ? []
         : [
             {
@@ -231,3 +233,4 @@ export const assetRfqEconomics = (row: AssetRfqSwapRow, descriptor: CorridorDesc
         ? null
         : { mantissa: row.fillPriceMantissa.toString(), scale: row.fillPriceScale },
   })
+}
