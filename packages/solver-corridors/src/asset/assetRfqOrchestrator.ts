@@ -66,6 +66,14 @@ import {
 } from '@arkade-os/solver-arkade/arkade/offerFulfill.js'
 import { assetRfqPairFor } from '../wire/assetRfqPayloads.js'
 import { AssetRfqSwapStore, type AssetRfqSwapRow } from '../db/assetRfqSwaps.js'
+import {
+  AssetRfqMove,
+  LEFT_ALONE,
+  movedTo,
+  type AssetRfqDecided,
+  type AssetRfqReadsSeen,
+  type AssetRfqTickNotes,
+} from './assetRfqReadsSeen.js'
 
 /**
  * A market this deployment serves, plus where its price comes from.
@@ -175,9 +183,13 @@ export interface AssetRfqDeps {
    * deferral, not only the first: `validUntil` bounds the count.
    */
   onDeferred?: (id: string, error: unknown) => void
+  /** For comparing another model against this one. Not told of a tick that threw before it decided. */
+  onDriven?: (row: AssetRfqSwapRow, decided: AssetRfqDecided, seen: AssetRfqReadsSeen) => Promise<void>
   now?: () => number
   newId?: () => string
 }
+
+const ON_DRIVEN_DEADLINE_MS = 2_000
 
 export type AssetRfqQuoteRefusal =
   | 'rate_limited'
@@ -418,16 +430,39 @@ export class AssetRfqSwapService {
   private async drive(id: string): Promise<void> {
     const row = await this.deps.store.findById(id)
     if (!row) return
+    const notes: AssetRfqTickNotes = { seen: {}, decided: null }
+    try {
+      await this.driveRow(row, notes)
+    } finally {
+      await this.tellDriven(row, notes)
+    }
+  }
+
+  private async driveRow(row: AssetRfqSwapRow, notes: AssetRfqTickNotes): Promise<void> {
     switch (row.state) {
       case 'quoted':
-        return this.whenQuoted(row)
+        return this.whenQuoted(row, notes)
       case 'funded':
-        return this.whenFunded(row)
+        return this.whenFunded(row, notes)
       case 'filling':
-        return this.whenFilling(row)
+        return this.whenFilling(row, notes)
       default:
         return
     }
+  }
+
+  // After the tick, never inside it: nothing here may sit between a decision and its write, or the settle.
+  private async tellDriven(row: AssetRfqSwapRow, { seen, decided }: AssetRfqTickNotes): Promise<void> {
+    const { onDriven } = this.deps
+    if (!onDriven || decided === null) return
+    let deadline: ReturnType<typeof setTimeout> | undefined
+    await Promise.race([
+      Promise.resolve()
+        .then(() => onDriven(row, decided, seen))
+        .catch(() => undefined),
+      new Promise<void>((resolve) => (deadline = setTimeout(resolve, ON_DRIVEN_DEADLINE_MS))),
+    ])
+    clearTimeout(deadline)
   }
 
   /**
@@ -457,7 +492,7 @@ export class AssetRfqSwapService {
   }
 
   /** Awaiting the client's deposit, until `valid_until`. */
-  private async whenQuoted(row: AssetRfqSwapRow): Promise<void> {
+  private async whenQuoted(row: AssetRfqSwapRow, notes: AssetRfqTickNotes): Promise<void> {
     // EXPIRY FIRST, and before the deposit is even read. § 5: a lockup "first
     // observed after `valid_until` MUST be refused... never silently filled,
     // never silently re-priced". Advancing a lapsed negotiation to `funded`
@@ -468,13 +503,17 @@ export class AssetRfqSwapService {
     // Nothing is owed to the client by this refusal: its deposit, if any, was
     // never this solver's, and § 7.2's `cancel` reclaims it as a 2-of-2 of the
     // funder and the Arkade Service, needing nothing from here.
-    if (this.now() > row.validUntil) {
-      await this.deps.store.fail(row.id, 'quoted', 'quote expired before the deposit was observed')
+    if ((notes.seen.now = this.now()) > row.validUntil) {
+      const reason = 'quote expired before the deposit was observed'
+      notes.decided = movedTo(AssetRfqMove.Refused, reason)
+      await this.deps.store.fail(row.id, 'quoted', reason)
       return
     }
 
-    const deposit = await this.findDeposit(row)
+    const deposit = (notes.seen.deposit = await this.findDeposit(row))
+    notes.decided = LEFT_ALONE
     if (!deposit || heldOf(deposit, row.fromAssetId) <= 0n) return
+    notes.decided = movedTo(AssetRfqMove.Funded)
     await this.deps.store.transition(row.id, 'quoted', 'funded', {
       deposit_txid: deposit.txid,
       deposit_vout: deposit.vout,
@@ -496,29 +535,37 @@ export class AssetRfqSwapService {
    * A deposit is at the offer's script. Decide, at THIS instant, whether to
    * spend it — § 9's action-time gate.
    */
-  private async whenFunded(row: AssetRfqSwapRow): Promise<void> {
+  private async whenFunded(row: AssetRfqSwapRow, notes: AssetRfqTickNotes): Promise<void> {
     const [deposit, available] = await Promise.all([this.findDeposit(row), this.deps.balance()])
+    Object.assign(notes.seen, { deposit, available })
     const decision = evaluateAssetFill({
       toAmount: row.toAmount,
       toAssetId: row.toAssetId,
       fromAmount: row.fromAmount,
       depositedAmount: deposit ? heldOf(deposit, row.fromAssetId) : 0n,
       available,
-      now: this.now(),
+      now: (notes.seen.now = this.now()),
       validUntil: row.validUntil,
     })
     if (!decision.fill) {
       // Nothing has been submitted, so every refusal here is clean: the row
       // ends `refused` and the client's deposit — which was never ours —
       // remains its own to reclaim with `cancel`.
-      await this.deps.store.fail(row.id, 'funded', `not filled: ${decision.reason}`)
+      const reason = `not filled: ${decision.reason}`
+      notes.decided = movedTo(AssetRfqMove.Refused, reason)
+      await this.deps.store.fail(row.id, 'funded', reason)
       return
     }
 
     // AFTER the fill decision, BEFORE the CAS. The TO leg is what the solver pays,
     // and `decision.fill` is false past `validUntil`, so a hold still terminates.
-    if (!(await askApprovalFor(this.deps.approvalGate, row.id, { assetId: row.toAssetId, amount: row.toAmount })))
-      return
+    const approved = await askApprovalFor(this.deps.approvalGate, row.id, {
+      assetId: row.toAssetId,
+      amount: row.toAmount,
+    })
+    notes.seen.approved = approved
+    notes.decided = approved ? movedTo(AssetRfqMove.FillStarted) : LEFT_ALONE
+    if (!approved) return
     // Intent BEFORE the irreversible step. A crash between this CAS and the
     // submission leaves a row that says something may be in flight, rather than
     // one that still reads fillable and would be submitted twice.
@@ -620,11 +667,14 @@ export class AssetRfqSwapService {
    * pays the client twice out of this solver's float. § 8's stuck-over-silence
    * is exactly this case: exposure exists and progress needs a human.
    */
-  private async whenFilling(row: AssetRfqSwapRow): Promise<void> {
+  private async whenFilling(row: AssetRfqSwapRow, notes: AssetRfqTickNotes): Promise<void> {
     if (row.fillPhase === 'selecting') {
+      notes.decided = movedTo(AssetRfqMove.Funded)
       await this.deps.store.revertUnsubmitted(row.id)
       return
     }
-    await this.deps.store.fail(row.id, 'filling', 'fill outcome unknown after restart; check the offer address')
+    const reason = 'fill outcome unknown after restart; check the offer address'
+    notes.decided = movedTo(AssetRfqMove.Stuck, reason)
+    await this.deps.store.fail(row.id, 'filling', reason)
   }
 }

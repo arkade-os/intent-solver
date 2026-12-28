@@ -1407,3 +1407,205 @@ describe('a tick whose exit another writer already took', () => {
     expect(errors).toEqual([])
   })
 })
+
+describe('tick — onDriven', () => {
+  type OnDriven = NonNullable<AssetRfqDeps['onDriven']>
+  type Told = [state: string, to: string | null, reason: string | null, seen: string]
+
+  const listening = (told: Told[]): OnDriven => {
+    return async (row, decided, seen) => {
+      told.push([row.state, decided.to, decided.reason, Object.keys(seen).sort().join()])
+    }
+  }
+
+  it('is told each decision once with the reads behind it, and nothing of a row it does not drive', async () => {
+    const told: Told[] = []
+    let live: ObservedDeposit | null = null
+    const { service } = await harness({ depositAt: async () => live, onDriven: listening(told) })
+    await service.quote(request())
+    await service.tick('swap-1')
+    live = deposit()
+    await service.tick('swap-1')
+    await service.tick('swap-1')
+    await service.tick('swap-1')
+    await service.tick('no-such-swap')
+    expect(told).toEqual([
+      ['quoted', null, null, 'deposit,now'],
+      ['quoted', 'funded', null, 'deposit,now'],
+      ['funded', 'filling', null, 'approved,available,deposit,now'],
+    ])
+  })
+
+  it('hands over what each read answered, and leaves a read the tick did not make absent', async () => {
+    const seenAt: Parameters<OnDriven>[2][] = []
+    const built = await harness({
+      depositAt: async () => deposit({ sats: 99_999_999n }),
+      approvalGate: async () => ({ proceed: false, reason: 'held' }),
+      onDriven: async (_row, _decided, seen) => void seenAt.push(seen),
+    })
+    await built.service.quote(request())
+    await built.service.tick('swap-1')
+    await built.service.tick('swap-1')
+    expect(seenAt[0]).toEqual({ now: 1_000, deposit: deposit({ sats: 99_999_999n }) })
+    expect(seenAt[1]).toMatchObject({ now: 1_000, deposit: { sats: 99_999_999n } })
+    expect(seenAt[1]?.available?.get(ASSET_A)).toBe(10n ** 18n)
+    expect(seenAt[1]).not.toHaveProperty('approved')
+  })
+
+  it.each([
+    ['a lapsed quote', 1_031, null, ['quoted', 'refused', 'quote expired before the deposit was observed', 'now']],
+    ['a short deposit', 1_000, deposit({ sats: 1n }), ['funded', 'refused', 'not filled: deposit_short']],
+    ['a deposit that left', 1_000, null, ['funded', 'refused', 'not filled: deposit_short']],
+    ['a quote lapsed over a deposit', 1_031, deposit(), ['funded', 'refused', 'not filled: quote_expired']],
+  ])('is told of %s as the refusal the row ends on', async (_what, at, later, expected) => {
+    const told: Told[] = []
+    let live: ObservedDeposit | null = expected[0] === 'funded' ? deposit() : null
+    const { service, store, tick } = await harness({ depositAt: async () => live, onDriven: listening(told) })
+    await service.quote(request())
+    if (expected[0] === 'funded') await service.tick('swap-1')
+    live = later
+    tick(at)
+    await service.tick('swap-1')
+    expect(told.at(-1)).toEqual([...expected, 'available,deposit,now'].slice(0, 4))
+    expect(await store.get('swap-1')).toMatchObject({ state: 'refused', failureReason: expected[2] })
+  })
+
+  it('is told of a held fill as a row left alone, with the answer of the approval', async () => {
+    const told: unknown[] = []
+    const { service, store, settled } = await harness({
+      depositAt: async () => deposit(),
+      approvalGate: async () => ({ proceed: false, reason: 'held' }),
+      onDriven: async (row, decided, seen) => void told.push([row.state, decided, seen.approved]),
+    })
+    await service.quote(request())
+    await service.tick('swap-1')
+    await service.tick('swap-1')
+    expect(told.at(-1)).toEqual(['funded', { to: null, reason: null }, false])
+    expect([settled, (await store.get('swap-1')).state]).toEqual([[], 'funded'])
+  })
+
+  it.each([
+    ['selecting', 'funded', null],
+    ['submitting', 'stuck', 'fill outcome unknown after restart; check the offer address'],
+    [null, 'stuck', 'fill outcome unknown after restart; check the offer address'],
+  ] as const)('is told what a restart in phase %s does, which reads nothing', async (phase, to, reason) => {
+    const told: Told[] = []
+    const { service, store } = await harness({ depositAt: async () => deposit(), onDriven: listening(told) })
+    await service.quote(request())
+    await service.tick('swap-1')
+    await store.transition('swap-1', 'funded', 'filling', phase === null ? {} : { fill_phase: phase })
+    await service.tick('swap-1')
+    expect(told.at(-1)).toEqual(['filling', to, reason, ''])
+  })
+
+  it('is told only once the tick is over: the fill is submitted and recorded by then', async () => {
+    const order: string[] = []
+    let stateWhenTold = ''
+    const built = await harness({
+      depositAt: async () => deposit(),
+      settle: async (_row, options) => {
+        order.push(`latched ${await options?.markSubmitting?.()}`)
+        return 'fa'.repeat(32)
+      },
+      onDriven: async (row, decided) => {
+        order.push(`told ${decided.to}`)
+        stateWhenTold = (await built.store.get(row.id)).state
+      },
+    })
+    await built.service.quote(request())
+    await built.service.tick('swap-1')
+    await built.service.tick('swap-1')
+    expect(order).toEqual(['told funded', 'latched true', 'told filling'])
+    expect(stateWhenTold).toBe('filled')
+  })
+
+  it.each([
+    ['a settle that threw', new Error('emulator refused'), 'stuck'],
+    ['a fill that never left', new OfferNotSubmittedError('float pinned'), 'funded'],
+  ])('is told the fill was started after %s, whatever became of it', async (_what, error, state) => {
+    const told: Told[] = []
+    const { service, store } = await harness({
+      depositAt: async () => deposit(),
+      settle: async () => Promise.reject(error),
+      onDriven: listening(told),
+    })
+    await service.quote(request())
+    await service.tick('swap-1')
+    await service.tick('swap-1')
+    expect(told.at(-1)?.slice(0, 2)).toEqual(['funded', 'filling'])
+    expect((await store.get('swap-1')).state).toBe(state)
+  })
+
+  it('is not told of a tick that threw before it chose, and the tick still throws', async () => {
+    const told: Told[] = []
+    const { service } = await harness({
+      depositAt: async () => Promise.reject(new Error('indexer down')),
+      onDriven: listening(told),
+    })
+    await service.quote(request())
+    await expect(service.tick('swap-1')).rejects.toThrow('indexer down')
+    expect(told).toEqual([])
+  })
+
+  it('makes the same reads in the same order with a listener as without one', async () => {
+    const drive = async (onDriven?: OnDriven) => {
+      const made: string[] = []
+      const { service, store, tick } = await harness({
+        now: () => (made.push('now'), 1_000),
+        depositAt: async () => (made.push('depositAt'), deposit()),
+        balance: async () => (made.push('balance'), new Map([[ASSET_A, 10n ** 18n]])),
+        approvalGate: async () => (made.push('approval'), { proceed: true }),
+        fetchPrice: async () => (made.push('fetchPrice'), { mantissa: 100_000n, scale: 0 }),
+        onDriven,
+      })
+      tick(1_000)
+      await service.quote(request())
+      await service.tick('swap-1')
+      await service.tick('swap-1')
+      return { made, row: await store.get('swap-1') }
+    }
+    const alone = await drive()
+    const listened = await drive(async () => undefined)
+    expect(alone.made.slice(-7)).toEqual(['now', 'depositAt', 'depositAt', 'balance', 'now', 'approval', 'fetchPrice'])
+    expect(listened).toEqual(alone)
+  })
+
+  it.each([
+    ['rejects', async () => Promise.reject(new Error('listener broke'))],
+    [
+      'throws before it returns',
+      () => {
+        throw new Error('listener broke')
+      },
+    ],
+  ])('goes on as it would alone when the listener %s', async (_how, onDriven) => {
+    const errors: unknown[] = []
+    const { service, store, settled } = await harness({
+      depositAt: async () => deposit(),
+      onDriven: onDriven as OnDriven,
+      onError: (_id, error) => void errors.push(error),
+    })
+    await service.quote(request())
+    await service.tick('swap-1')
+    await service.tick('swap-1')
+    expect(await store.get('swap-1')).toMatchObject({ state: 'filled', fillTxid: 'fa'.repeat(32) })
+    expect([settled, errors]).toEqual([['swap-1'], []])
+  })
+
+  it('stops waiting for a listener that never answers', async () => {
+    const { service, store } = await harness({
+      depositAt: async () => deposit(),
+      onDriven: () => new Promise<void>(() => {}),
+    })
+    await service.quote(request())
+    vi.useFakeTimers()
+    try {
+      const ticked = service.tick('swap-1').then(() => service.tick('swap-1'))
+      await vi.advanceTimersByTimeAsync(10_000)
+      await ticked
+      expect((await store.get('swap-1')).state).toBe('filled')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})

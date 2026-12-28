@@ -88,6 +88,7 @@ import {
   planSend,
   submittedWithinGrace,
   type FailedPaymentRecourse,
+  type SendAction,
   type SendReads,
 } from '@arkade-os/solver-core/core/sendPlan.js'
 import { UniqueConstraintError } from '@arkade-os/solver-core/core/driver.js'
@@ -95,6 +96,7 @@ import { UniqueConstraintError } from '@arkade-os/solver-core/core/driver.js'
 import type { CovenantScriptRow } from '@arkade-os/solver-arkade/arkade/covenantRow.js'
 import { adoptedOnly, outpointKey, unadopted } from '../legs/arkadeLockup.js'
 import { claimClientLockup } from '../legs/clientLockupClaim.js'
+import { recordingReads, THREW, type SendReadsSeen, type SendStepSeen } from './readsSeen.js'
 export type { CovenantScriptRow }
 
 import type { ArkadeOps } from '@arkade-os/solver-arkade/arkade/arkadeOps.js'
@@ -317,8 +319,21 @@ export interface SendServiceDeps {
    * claim or refund, which move money toward the solver.
    */
   approvalGate?: ApprovalCheck
+  /**
+   * Told what the planner chose for a row, and what it read to choose it, before that step is carried out.
+   * For comparing another model against this one. It cannot change the step, and the tick stops waiting for it
+   * after `ON_PLANNED_DEADLINE_MS`.
+   */
+  onPlanned?: (row: SendSwapRow, next: SendAction, seen: SendReadsSeen) => Promise<void>
+  /**
+   * Told what one step did to a row whose payment is started, and what the node answered during it. These
+   * states decide and send in one step, so there is no plan to hand over first. Given up on after the same deadline.
+   */
+  onStepped?: (before: SendSwapRow, after: SendSwapRow, seen: SendStepSeen) => Promise<void>
   now?: () => number
 }
+
+const ON_PLANNED_DEADLINE_MS = 2_000
 
 /**
  * How many swaps one sweep drives at once.
@@ -419,6 +434,8 @@ type SelfPaymentVerdict =
 /** The planner's reads for one tick, and the lockup outputs it read, which adopting them needs in full. */
 interface TickReads extends SendReads {
   lockupOutputs: FundedOutput[] | null
+  /** Every output a read of this tick found at the lockup address. */
+  available: FundedOutput[] | null
 }
 
 export class SendSwapService {
@@ -426,6 +443,14 @@ export class SendSwapService {
   private readonly quoteLimiter: RateLimiter
   /** Swaps a tick is currently driving, so overlapping loops skip rather than race. */
   private readonly inFlight = new Set<string>()
+
+  /** What the node answered during the step now running on a row, while someone is listening. */
+  private readonly stepReads = new Map<string, SendStepSeen>()
+
+  private noteStepRead(row: SendSwapRow, read: Partial<SendStepSeen>): void {
+    const seen = this.stepReads.get(row.id)
+    if (seen) Object.assign(seen, read)
+  }
 
   private readonly sweepConcurrency: number
 
@@ -1074,9 +1099,9 @@ export class SendSwapService {
       case 'funded':
         return this.whenFunded(row)
       case 'paying':
-        return this.whenPaying(row)
+        return this.stepped(row, () => this.whenPaying(row))
       case 'paid':
-        return this.settleFromBackend(row, 'paid')
+        return this.stepped(row, () => this.settleFromBackend(row, 'paid'))
       case 'claiming':
         return this.whenClaiming(row)
       default:
@@ -1088,6 +1113,7 @@ export class SendSwapService {
     const { ln, arkade, coupling } = this.deps
     const reads: TickReads = {
       lockupOutputs: null,
+      available: null,
       now: this.now,
       lockupTimeout: () => this.lockupTimeout,
       maxLockupOutputs: () => MAX_LOCKUP_SPEND_INPUTS,
@@ -1101,6 +1127,7 @@ export class SendSwapService {
         const all = await this.availableLockups(row)
         const spendable = satsOutputs(all)
         reads.lockupOutputs = spendable
+        reads.available = all
         return { held: all.reduce((sum, o) => sum + o.value, 0), spendable }
       },
       refundDeadline: () =>
@@ -1123,16 +1150,80 @@ export class SendSwapService {
           : await ln.getKnownInvoiceState?.(row.paymentHash)
         return own?.status ?? null
       },
-      payDeadline: (refundDeadline) => this.payDeadline(row, refundDeadline),
+      payDeadline: async (refundDeadline) => {
+        reads.available = await this.availableLockups(row)
+        this.noteStepRead(row, { available: reads.available, refundDeadline })
+        return this.payDeadline(row, refundDeadline, reads.available)
+      },
       approved: async () => Boolean(await askApproval(this.deps.approvalGate, row.id, row.amountSats)),
     }
     return reads
   }
 
+  private async stepped(row: SendSwapRow, run: () => Promise<boolean>): Promise<boolean> {
+    const { onStepped, store } = this.deps
+    if (!onStepped) return run()
+    const { ln } = this.deps
+    const seen: SendStepSeen = {
+      canAskByHash: ln.getSendHtlcState !== undefined,
+      canAskOwnInvoice: ln.getOwnInvoiceState !== undefined,
+      claimsOutlastTheBatch: this.claimsOutlastTheBatch(row),
+    }
+    this.stepReads.set(row.id, seen)
+    let again: boolean
+    // A step that throws decided nothing: the throw leaves from here, and the listener is not told.
+    try {
+      again = await run()
+    } finally {
+      this.stepReads.delete(row.id)
+    }
+    let deadline: ReturnType<typeof setTimeout> | undefined
+    await Promise.race([
+      store
+        .get(row.id)
+        .then((after) => onStepped(row, after, seen))
+        .catch(() => undefined),
+      new Promise<void>((resolve) => (deadline = setTimeout(resolve, ON_PLANNED_DEADLINE_MS))),
+    ])
+    clearTimeout(deadline)
+    return again
+  }
+
+  private claimsOutlastTheBatch(row: SendSwapRow): boolean {
+    return this.deps.network === 'regtest' || (this.batchClaimReady(row) && row.lockupOutpoints !== null)
+  }
+
+  private async plan(row: SendSwapRow, reads: TickReads): Promise<SendAction> {
+    const { onPlanned } = this.deps
+    if (!onPlanned) return this.unlessLockupIsTaken(row, await planSend(row, reads))
+    const recording = recordingReads(reads)
+    const planned = await planSend(row, recording.reads)
+    const next = await this.unlessLockupIsTaken(row, planned)
+    const seen = {
+      ...recording.seen,
+      ...(planned.do === 'start_paying' ? { ownsLockup: next === planned } : {}),
+      claimsOutlastTheBatch: this.claimsOutlastTheBatch(row),
+      ...(reads.available ? { available: reads.available } : {}),
+    }
+    let deadline: ReturnType<typeof setTimeout> | undefined
+    await Promise.race([
+      onPlanned(row, next, seen).catch(() => undefined),
+      new Promise<void>((resolve) => (deadline = setTimeout(resolve, ON_PLANNED_DEADLINE_MS))),
+    ])
+    clearTimeout(deadline)
+    return next
+  }
+
+  // The last gate before the payment: the lockup is taken for this swap alone, or the swap is refused.
+  private async unlessLockupIsTaken(row: SendSwapRow, next: SendAction): Promise<SendAction> {
+    if (next.do !== 'start_paying' || !this.deps.claimCollateral) return next
+    return (await this.deps.claimCollateral(row)) ? next : { do: 'fail', reason: COLLATERAL_ALREADY_ASSIGNED }
+  }
+
   private async whenQuoted(row: SendSwapRow): Promise<boolean> {
     const { store } = this.deps
     const reads = this.readsFor(row)
-    const next = await planSend(row, reads)
+    const next = await this.plan(row, reads)
     if (next.do === 'fail') {
       if (next.lockupValue !== undefined) await store.patch(row.id, { lockup_value: next.lockupValue })
       await store.fail(row.id, 'quoted', next.reason)
@@ -1154,7 +1245,7 @@ export class SendSwapService {
 
   private async whenFunded(row: SendSwapRow): Promise<boolean> {
     const { store } = this.deps
-    const next = await planSend(row, this.readsFor(row))
+    const next = await this.plan(row, this.readsFor(row))
     if (next.do === 'wait' && next.alert !== undefined) this.onTickError?.(row.id, new Error(next.alert))
     if (next.do === 'fail') {
       await store.fail(row.id, 'funded', next.reason)
@@ -1167,10 +1258,6 @@ export class SendSwapService {
       return false
     }
     if (next.do !== 'start_paying') return false
-    if (this.deps.claimCollateral && !(await this.deps.claimCollateral(row))) {
-      await store.fail(row.id, 'funded', COLLATERAL_ALREADY_ASSIGNED)
-      return false
-    }
 
     // Commit intent before the irreversible call. The idempotency key is
     // derived from the payment hash, so even a retry from a different process
@@ -1197,6 +1284,7 @@ export class SendSwapService {
   /** The live Lightning node compared with the one this row paid on. */
   private async payingNode(row: SendSwapRow): Promise<{ other: string | null; unconfirmed: boolean }> {
     const liveWallet = await this.deps.ln.walletFingerprint?.().catch(() => undefined)
+    this.noteStepRead(row, { wallet: liveWallet ?? null })
     // A side that recorded nothing cannot be compared, so it does not count as different.
     const foreignBackend = Boolean(
       row.paymentBackend && this.deps.backendName && row.paymentBackend !== this.deps.backendName,
@@ -1256,6 +1344,7 @@ export class SendSwapService {
     // classes and the method reads its own instance state.
     const { ln } = this.deps
     const committed = await ln.getSendHtlcState?.(row.paymentHash)
+    this.noteStepRead(row, { htlc: committed ?? null })
     // A settled answer proves itself with its preimage; anything else needs to know which node answered.
     // Thrown, not parked, for the reason `believeFailureOnlyFromPayingNode` gives.
     if (unconfirmed && committed?.status !== 'settled') {
@@ -1495,6 +1584,7 @@ export class SendSwapService {
       return false
     }
     let result
+    this.noteStepRead(row, { resent: true })
     try {
       result = await ln.payInvoice({
         invoice: row.invoice,
@@ -1582,8 +1672,8 @@ export class SendSwapService {
     return [...spendable, ...swept.filter((output) => !seen.has(outpointKey(output)))]
   }
 
-  private async payDeadline(row: SendSwapRow, refundDeadline: number): Promise<number> {
-    const outputs = await this.availableLockups(row)
+  private async payDeadline(row: SendSwapRow, refundDeadline: number, read?: FundedOutput[]): Promise<number> {
+    const outputs = read ?? (await this.availableLockups(row))
     const held = outputs.reduce((sum, o) => sum + o.value, 0)
     const funded = row.lockupValue ?? held
     const adopted = adoptedOutpoints(row)
@@ -1648,7 +1738,9 @@ export class SendSwapService {
     try {
       if (ln.getOwnInvoiceState === undefined) return 'unknown'
       own = (await ln.getOwnInvoiceState(row.paymentHash)) ?? null
+      this.noteStepRead(row, { ownInvoice: own })
     } catch {
+      this.noteStepRead(row, { ownInvoice: THREW })
       // The probe itself failed: nothing was learned about the payee side, so
       // the ordinary terminal-failure rule applies on its own evidence — but
       // the row stays flagged, because "not asked" is not "not ours".
@@ -1743,6 +1835,7 @@ export class SendSwapService {
       return row.preimage ? this.claimWithPreimage(row.id, row.paymentHash, row.preimage) : false
     }
     const polled = await ln.getPayment(row.paymentId)
+    this.noteStepRead(row, { payment: polled })
     // Before anything of this answer is recorded. A success needs no such check: its preimage proves it.
     if (polled.status === 'failed') await this.believeFailureOnlyFromPayingNode(row)
     // Record what the backend knew before acting on it, so a fill that has

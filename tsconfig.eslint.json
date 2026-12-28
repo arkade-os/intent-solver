@@ -1,0 +1,5 @@
+{
+  "extends": "./tsconfig.json",
+  "include": ["packages/solver-next/src/**/*", "test/next/**/*"],
+  "exclude": ["node_modules", "dist"]
+}

@@ -80,6 +80,7 @@ import {
   type OnchainSendReads,
 } from '@arkade-os/solver-core/core/onchainSendPlan.js'
 import { adoptedOnly, providerKeyCurrent, unadopted } from '../legs/arkadeLockup.js'
+import { recordingOnchainReads, type OnchainSendReadsSeen } from './onchainReadsSeen.js'
 import { claimClientLockup } from '../legs/clientLockupClaim.js'
 import { QUOTE_RATE_LIMIT, QUOTE_RATE_WINDOW_SECONDS, RateLimiter } from '@arkade-os/solver-core/core/rateLimit.js'
 import { UniqueConstraintError } from '@arkade-os/solver-core/core/driver.js'
@@ -135,8 +136,16 @@ export interface OnchainSendServiceDeps {
   peerStores?: readonly { findLiveByPaymentHash(paymentHash: string): Promise<unknown> }[]
   /** The large-swap approval gate. Absent means no gate. @see core/approvalGate.ts */
   approvalGate?: ApprovalCheck
+  /**
+   * Told what the planner chose for a row, and what it read to choose it, before that step is carried out.
+   * For comparing another model against this one. It cannot change the step, and the tick stops waiting for it
+   * after `ON_PLANNED_DEADLINE_MS`.
+   */
+  onPlanned?: (row: OnchainSendSwapRow, next: OnchainSendAction, seen: OnchainSendReadsSeen) => Promise<void>
   now?: () => number
 }
+
+const ON_PLANNED_DEADLINE_MS = 2_000
 
 export type QuoteRefusal =
   | OnchainSendAcceptanceRefusal
@@ -338,6 +347,8 @@ type FailAction = Extract<OnchainSendAction, { do: 'fail' }>
 /** The planner's reads for one tick, and the lockup outputs it read, which adopting them needs in full. */
 interface TickReads extends OnchainSendReads {
   lockupOutputs: FundedOutput[] | null
+  /** Every output at the lockup address, once a read fetched them. Only `onPlanned` is handed these. */
+  available?: FundedOutput[]
 }
 
 export class OnchainSendSwapService {
@@ -980,10 +991,11 @@ export class OnchainSendSwapService {
         const all = await arkade.findLockups(row.pkScript)
         const spendable = satsOutputs(all)
         reads.lockupOutputs = spendable
+        reads.available = all
         return { held: all.reduce((sum, o) => sum + o.value, 0), spendable }
       },
       approved: async () => Boolean(await askApproval(this.deps.approvalGate, row.id, row.amountSats)),
-      lockupHeld: () => this.lockupHeld(row),
+      lockupHeld: () => this.lockupHeld(row, reads),
       payoutOutputs: () => onchain.findOutputs({ address: row.onchainAddress }),
       spend: async () => {
         if (!row.fundingTxid || row.fundingVout === null) {
@@ -1015,6 +1027,35 @@ export class OnchainSendSwapService {
     return reads
   }
 
+  private async plan(row: OnchainSendSwapRow, reads: TickReads): Promise<OnchainSendAction> {
+    const { onPlanned } = this.deps
+    if (!onPlanned) return this.unlessLockupIsTaken(row, await planOnchainSend(row, reads))
+    const recording = recordingOnchainReads(reads)
+    const planned = await planOnchainSend(row, recording.reads)
+    const next = await this.unlessLockupIsTaken(row, planned)
+    const seen = {
+      ...recording.seen,
+      ...(planned.do === 'enter_funding' ? { ownsLockup: next === planned } : {}),
+      ...(reads.available ? { available: reads.available } : {}),
+    }
+    let deadline: ReturnType<typeof setTimeout> | undefined
+    await Promise.race([
+      // Inside the chain, so a listener that throws before its first await is swallowed too.
+      Promise.resolve()
+        .then(() => onPlanned(row, next, seen))
+        .catch(() => undefined),
+      new Promise<void>((resolve) => (deadline = setTimeout(resolve, ON_PLANNED_DEADLINE_MS))),
+    ])
+    clearTimeout(deadline)
+    return next
+  }
+
+  // The last gate before the funding: the lockup is taken for this swap alone, or the swap is refused.
+  private async unlessLockupIsTaken(row: OnchainSendSwapRow, next: OnchainSendAction): Promise<OnchainSendAction> {
+    if (next.do !== 'enter_funding' || !this.deps.claimCollateral) return next
+    return (await this.deps.claimCollateral(row)) ? next : { do: 'fail', reason: COLLATERAL_ALREADY_ASSIGNED }
+  }
+
   private async failAs(row: OnchainSendSwapRow, next: FailAction): Promise<false> {
     const { store } = this.deps
     if (next.lockupValue !== undefined) await store.patch(row.id, { onchain_lockup_value: next.lockupValue })
@@ -1024,7 +1065,7 @@ export class OnchainSendSwapService {
 
   private async whenQuoted(row: OnchainSendSwapRow): Promise<boolean> {
     const reads = this.readsFor(row)
-    const next = await planOnchainSend(row, reads)
+    const next = await this.plan(row, reads)
     if (next.do === 'fail') return this.failAs(row, next)
     if (next.do !== 'adopt_lockup') return false
     const outputs = wasRead(reads.lockupOutputs, 'lockups')
@@ -1050,20 +1091,18 @@ export class OnchainSendSwapService {
 
   private async whenFunded(row: OnchainSendSwapRow): Promise<boolean> {
     const { store } = this.deps
-    const next = await planOnchainSend(row, this.readsFor(row))
+    const next = await this.plan(row, this.readsFor(row))
     if (next.do === 'fail') return this.failAs(row, next)
     if (next.do !== 'enter_funding') return false
-    if (this.deps.claimCollateral && !(await this.deps.claimCollateral(row))) {
-      await store.fail(row.id, 'funded', COLLATERAL_ALREADY_ASSIGNED)
-      return false
-    }
     if (!(await store.enterFunding(row.id))) return false
     return this.submitFunding(await store.get(row.id), true)
   }
 
-  private async lockupHeld(row: OnchainSendSwapRow): Promise<number> {
+  private async lockupHeld(row: OnchainSendSwapRow, reads?: TickReads): Promise<number> {
+    const all = await this.deps.arkade.findLockups(row.pkScript)
+    if (reads) reads.available = all
     // Sats outputs only, as at adoption: value on an asset vtxo a claim cannot spend is not cover.
-    return satsOutputs(await this.deps.arkade.findLockups(row.pkScript)).reduce((sum, o) => sum + o.value, 0)
+    return satsOutputs(all).reduce((sum, o) => sum + o.value, 0)
   }
 
   /** Read again right before money moves: an approval wait or a failing `fund()` is time the client can spend unrolling it. */
@@ -1073,7 +1112,7 @@ export class OnchainSendSwapService {
 
   private async whenFundingOnchain(row: OnchainSendSwapRow): Promise<boolean> {
     const { store } = this.deps
-    const next = await planOnchainSend(row, this.readsFor(row))
+    const next = await this.plan(row, this.readsFor(row))
     if (next.do === 'record_funded') return store.transition(row.id, 'funding_onchain', 'awaiting_claim', {})
     if (next.do === 'publish_recorded' && row.fundingTx) return this.publishFunding(row, row.fundingTx, true)
     if (next.do === 'adopt_funding') {
@@ -1183,7 +1222,7 @@ export class OnchainSendSwapService {
 
   private async whenAwaitingClaim(row: OnchainSendSwapRow): Promise<boolean> {
     const { store } = this.deps
-    const next = await planOnchainSend(row, this.readsFor(row))
+    const next = await this.plan(row, this.readsFor(row))
     if ((next.do === 'wait' || next.do === 'record_claim') && next.alert !== undefined) {
       this.onTickError?.(row.id, new Error(next.alert))
     }
@@ -1226,7 +1265,7 @@ export class OnchainSendSwapService {
    */
   private async whenRefundingOnchain(row: OnchainSendSwapRow): Promise<boolean> {
     const { store, onchain } = this.deps
-    const next = await planOnchainSend(row, this.readsFor(row))
+    const next = await this.plan(row, this.readsFor(row))
     if ((next.do === 'wait' || next.do === 'replace_covenant_refund') && next.alert !== undefined) {
       this.onTickError?.(row.id, new Error(next.alert))
     }
