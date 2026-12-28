@@ -1,6 +1,6 @@
 import { hex } from '@scure/base'
 import type { ValueOf } from '../../domain/shared/brand.js'
-import { RuleViolated } from '../../domain/shared/error.js'
+import { NothingSent, RuleViolated } from '../../domain/shared/error.js'
 import { Duration, Timestamp } from '../../domain/shared/time.js'
 import { Preimage } from '../../domain/swap/hashlock.js'
 import { FactKind, LegState, Reference, Observation } from '../../domain/swap/leg.js'
@@ -205,19 +205,17 @@ export class ToArkade implements ToLeg {
       : lockupAt(LockupStatus.Refunded, ours, { refundTx: Reference.of(provenRefund) })
   }
 
-  /** Funding our output is one call: nothing goes on record ahead of it. */
-  async prepareFill(): Promise<boolean> {
-    return false
-  }
-
   /** As today: a refused swap is not looked up on this rail again. */
   async hasUnrecordedFill(): Promise<boolean> {
     return false
   }
 
-  async fill(swap: Swap): Promise<Reference | null> {
+  async fill(swap: Swap): Promise<Reference> {
     const txid = await this.arkade.fund(await this.contracts.contract(swap.id))
-    return txid === null ? null : Reference.of(txid)
+    if (txid === null) {
+      throw new NothingSent(`swap ${swap.id}: the lockup was not funded`)
+    }
+    return Reference.of(txid)
   }
 
   // Call it only after `read` answered `funded` for a leg already `refunding`: that read looked for a claim.

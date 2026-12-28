@@ -6,7 +6,7 @@ import {
   isBumpDue,
 } from '../../domain/contract/onchain_refund.js'
 import { FUND_LEASE_TIME } from '../../domain/contract/onchain_htlc.js'
-import { RuleViolated, StaleSwap } from '../../domain/shared/error.js'
+import { FillPrepared, RuleViolated, StaleSwap } from '../../domain/shared/error.js'
 import { Timestamp } from '../../domain/shared/time.js'
 import { LegState, Observation, ObservedState, Reference } from '../../domain/swap/leg.js'
 import type { Swap } from '../../domain/swap/swap.js'
@@ -88,14 +88,8 @@ export class ToOnchain implements ToLeg {
       : Observation.unusable(unaffordableRefund(htlc.payoutSats, vsize))
   }
 
-  /**
-   * Signs the funding and saves it, unless one is on record. Signing takes time a window can close in, so the
-   * pass that signs sends nothing. Saving lets one of two be sent; the lease lets one of two passes sign at all.
-   */
-  async prepareFill(swap: Swap, now: Timestamp): Promise<boolean> {
-    if ((await this.sends.signedFunding(swap.id)) !== null) {
-      return false
-    }
+  // Saving lets one of two fundings be sent; the lease lets one of two passes sign at all.
+  private async signFunding(swap: Swap, now: Timestamp): Promise<void> {
     if (!(await this.sends.takeFundLease(swap.id, now, now.minus(FUND_LEASE_TIME)))) {
       throw new StaleSwap(`swap ${swap.id}: another pass is signing its funding`)
     }
@@ -110,14 +104,15 @@ export class ToOnchain implements ToLeg {
     if (!(await this.sends.saveSignedFunding(swap.id, signed))) {
       throw new StaleSwap(`swap ${swap.id}: another funding was signed first, so this one is not sent`)
     }
-    return true
   }
 
   /** Only the funding on record is ever sent, so sending again cannot pay the HTLC twice. */
-  async fill(swap: Swap): Promise<Reference> {
+  async fill(swap: Swap, now: Timestamp): Promise<Reference> {
     const funding = await this.sends.signedFunding(swap.id)
     if (funding === null) {
-      throw new RuleViolated(`swap ${swap.id}: no signed funding is on record to send`)
+      // Signing takes time a window can close in, so the pass that signs sends nothing.
+      await this.signFunding(swap, now)
+      throw new FillPrepared(`swap ${swap.id}: its funding is signed and on record, not sent yet`)
     }
     if ((await this.wallet.outcome(funding.txid)) === TxOutcome.Unknown) {
       await this.wallet.broadcast(funding.tx)

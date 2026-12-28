@@ -8,38 +8,31 @@ export interface LegReader {
   observe(swap: Swap, now: Timestamp): Promise<Observation>
 }
 
-/** What an act on the client's deposit sent. */
-export interface Transfer {
-  /** The transaction, on a rail that names one. */
-  readonly reference: Reference | null
-  /** False while part of the deposit is still where it was: a later pass says how it ended. */
-  readonly isFinal: boolean
-}
+/** What an act on the client's deposit sent. Not final: part of it is still there, and a later pass says how it ended. */
+export type Transfer =
+  | { readonly isFinal: true; readonly reference: Reference | null }
+  | { readonly isFinal: false; readonly reference: Reference }
 
 export const Transfer = {
   final: (reference: Reference | null = null): Transfer => ({ reference, isFinal: true }),
   partial: (reference: Reference): Transfer => ({ reference, isFinal: false }),
-  none: (): Transfer => ({ reference: null, isFinal: false }),
 }
 
-/** The client's side. A throw does not mean nothing was sent: observe again. */
+/** The client's side. `NothingSent` is certain that nothing moved. After any other throw: observe again. */
 export interface FromLeg extends LegReader {
   settle(swap: Swap): Promise<Transfer>
   /** Hands the deposit back to the client. Only for a swap that was refused. */
   refund(swap: Swap): Promise<Transfer>
 }
 
-/**
- * Our side. Null means it is certain the call moved nothing: a first fill is then refused.
- * A throw means nothing is certain: observe again.
- */
+/** Our side. `NothingSent` is certain that nothing moved. After any other throw: observe again. */
 export interface ToLeg extends LegReader {
   /**
-   * Puts on record what a fill needs before it can be sent. True when it did: nothing was sent, and the fill
-   * goes out on a later pass, once the gates were asked again at that pass's time.
+   * Throws `FillPrepared` when it put the fill on record without sending it: the fill goes out on a later
+   * pass, once the gates were asked again at that pass's time.
    */
-  prepareFill(swap: Swap, now: Timestamp): Promise<boolean>
-  fill(swap: Swap, now: Timestamp): Promise<Reference | null>
+  fill(swap: Swap, now: Timestamp): Promise<Reference>
+  /** Null when no transaction is sent on this pass: the rail has none, or one is already out. */
   refund(swap: Swap, now: Timestamp): Promise<Reference | null>
   /** True when the rail shows a fill the swap has no record of. The deposit is not handed back over one. */
   hasUnrecordedFill(swap: Swap): Promise<boolean>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { RuleViolated, SettleBlocked } from '@arkade-os/solver-next/domain/shared/error.js'
+import { NothingSent, RuleViolated, SettleBlocked } from '@arkade-os/solver-next/domain/shared/error.js'
 import { Observation } from '@arkade-os/solver-next/domain/swap/leg.js'
 import { Quote } from '@arkade-os/solver-next/domain/swap/quote.js'
 import type { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
@@ -257,7 +257,7 @@ describe('handing a client lockup back', () => {
   })
 
   it('takes an empty address as given back only on proof that it was spent', async () => {
-    expect(await legOn({ at: [] }).leg.refund(refused())).toEqual({ reference: null, isFinal: false })
+    await expect(legOn({ at: [] }).leg.refund(refused())).rejects.toBeInstanceOf(NothingSent)
     expect(await legOn({ at: [], isSpendProven: true }).leg.refund(refused())).toEqual({
       reference: null,
       isFinal: true,
@@ -266,7 +266,7 @@ describe('handing a client lockup back', () => {
 
   it('sends nothing while the contract lets no refund through', async () => {
     const { leg, calls } = legOn({ at: [A, B], canRefundNow: false })
-    expect(await leg.refund(refused())).toEqual({ reference: null, isFinal: false })
+    await expect(leg.refund(refused())).rejects.toBeInstanceOf(NothingSent)
     expect(calls).toEqual([])
   })
 

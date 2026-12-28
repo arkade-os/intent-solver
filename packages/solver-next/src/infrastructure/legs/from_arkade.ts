@@ -1,4 +1,4 @@
-import { RuleViolated, SettleBlocked } from '../../domain/shared/error.js'
+import { NothingSent, RuleViolated, SettleBlocked } from '../../domain/shared/error.js'
 import type { Timestamp } from '../../domain/shared/time.js'
 import { LegState, Observation, Reference } from '../../domain/swap/leg.js'
 import type { Swap } from '../../domain/swap/swap.js'
@@ -136,11 +136,14 @@ export class FromArkade implements FromLeg {
     }
     const contract = await this.contracts.contract(swap.id)
     if (!(await this.spends.canRefundNow(contract))) {
-      return Transfer.none()
+      throw new NothingSent(`swap ${swap.id}: the lockup cannot be handed back yet`)
     }
     const outputs = await this.arkade.available(contract)
     if (outputs.length === 0) {
-      return (await this.spends.isSpendProven(contract)) ? Transfer.final() : Transfer.none()
+      if (await this.spends.isSpendProven(contract)) {
+        return Transfer.final()
+      }
+      throw new NothingSent(`swap ${swap.id}: the lockup is empty and no spend of it is proven`)
     }
     const { txid, spent } = await this.spends.refund(contract, outputs)
     const reference = Reference.of(txid)

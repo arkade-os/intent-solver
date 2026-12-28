@@ -1,5 +1,5 @@
 import type { ValueOf } from '../../domain/shared/brand.js'
-import { FillBlocked, PreimageMismatch, RuleViolated } from '../../domain/shared/error.js'
+import { FillBlocked, NothingSent, PreimageMismatch, RuleViolated } from '../../domain/shared/error.js'
 import type { Timestamp } from '../../domain/shared/time.js'
 import { Preimage } from '../../domain/swap/hashlock.js'
 import { FactKind, LegState, Reference, ObservedState, Observation, type FillTerms } from '../../domain/swap/leg.js'
@@ -261,17 +261,12 @@ export class ToLightning implements ToLeg {
     }
   }
 
-  /** A payment is one call to the node: nothing goes on record ahead of it. */
-  async prepareFill(): Promise<boolean> {
-    return false
-  }
-
   /** As today: a refused swap is not looked up on this rail again. */
   async hasUnrecordedFill(): Promise<boolean> {
     return false
   }
 
-  async fill(swap: Swap, now: Timestamp): Promise<Reference | null> {
+  async fill(swap: Swap, now: Timestamp): Promise<Reference> {
     const deadline = swap.from.refundOpensAt
     if (deadline === null) {
       throw new RuleViolated(`swap ${swap.id}: the deposit has no deadline to pay within`)
@@ -295,7 +290,7 @@ export class ToLightning implements ToLeg {
       return Reference.of((await this.node.payInvoice(order)).id)
     } catch (error) {
       if (error instanceof PaymentNotStarted) {
-        return null
+        throw new NothingSent(`swap ${swap.id}: ${error.message}`)
       }
       throw this.isOrphanedRegistration(swap, now, error) ? new FillBlocked(orphanedRegistration(error)) : error
     }

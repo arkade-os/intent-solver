@@ -10,6 +10,8 @@ export const ErrorCode = {
   FillBlocked: 'fill_blocked',
   SettleBlocked: 'settle_blocked',
   PreimageMismatch: 'preimage_mismatch',
+  NothingSent: 'nothing_sent',
+  FillPrepared: 'fill_prepared',
 } as const
 
 export type ErrorCode = ValueOf<typeof ErrorCode>
@@ -51,6 +53,16 @@ export class UnknownRoute extends DomainError {
 /** The rail will not take the fill and trying again cannot change that. The swap is left to a person. */
 export class FillBlocked extends DomainError {
   readonly code = ErrorCode.FillBlocked
+}
+
+/** It is certain the call moved nothing. */
+export class NothingSent extends DomainError {
+  readonly code = ErrorCode.NothingSent
+}
+
+/** What the fill needs went on record and nothing was sent. A later pass sends it. */
+export class FillPrepared extends DomainError {
+  readonly code = ErrorCode.FillPrepared
 }
 
 /** A rail showed a preimage that does not open the hashlock of the swap. */

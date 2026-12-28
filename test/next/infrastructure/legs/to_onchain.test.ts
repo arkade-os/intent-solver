@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { StaleSwap } from '@arkade-os/solver-next/domain/shared/error.js'
+import { FillPrepared, StaleSwap } from '@arkade-os/solver-next/domain/shared/error.js'
 import { Observation } from '@arkade-os/solver-next/domain/swap/leg.js'
 import { ToOnchain } from '@arkade-os/solver-next/infrastructure/legs/to_onchain.js'
 import {
@@ -94,44 +94,37 @@ const refunding = filling.record('to', Observation.locked({ reference: ref('fund
 describe('funding an HTLC on Bitcoin', () => {
   it('signs at a whole fee rate under the lease and saves the transaction, sending nothing', async () => {
     const { leg, log } = legIn({ estimate: 2.6 })
-    expect(await leg.prepareFill(filling, t(NOW))).toBe(true)
+    await expect(leg.fill(filling, t(NOW))).rejects.toBeInstanceOf(FillPrepared)
     expect(log).toEqual(['lease at 0, stale before -600', 'sign funding at 3', 'save fund'])
   })
 
   it('signs nothing while another pass holds the lease', async () => {
     const { leg, log } = legIn({ isLeaseHeld: true })
-    await expect(leg.prepareFill(filling, t(NOW))).rejects.toBeInstanceOf(StaleSwap)
+    await expect(leg.fill(filling, t(NOW))).rejects.toBeInstanceOf(StaleSwap)
     expect(log).toEqual(['lease at 0, stale before -600'])
   })
 
   it('gives the lease back when signing fails', async () => {
     const { leg, log } = legIn({ isSigningDown: true })
-    await expect(leg.prepareFill(filling, t(NOW))).rejects.toThrow('wallet down')
+    await expect(leg.fill(filling, t(NOW))).rejects.toThrow('wallet down')
     expect(log).toEqual(['lease at 0, stale before -600', 'release lease'])
   })
 
   it('signs no other funding once one is on record, and sends that one as it is', async () => {
     const { leg, log } = legIn({ fundingOnRecord: SIGNED })
-    expect(await leg.prepareFill(filling, t(NOW))).toBe(false)
-    expect(await leg.fill(filling)).toBe('fund:1')
+    expect(await leg.fill(filling, t(NOW))).toBe('fund:1')
     expect(log).toEqual(['send fund-hex'])
   })
 
   it('sends nothing the wallet already has', async () => {
     const { leg, log } = legIn({ fundingOnRecord: SIGNED, seenByWallet: ['fund'] })
-    expect(await leg.fill(filling)).toBe('fund:1')
-    expect(log).toEqual([])
-  })
-
-  it('sends nothing while no signed funding is on record', async () => {
-    const { leg, log } = legIn()
-    await expect(leg.fill(filling)).rejects.toThrow('no signed funding is on record')
+    expect(await leg.fill(filling, t(NOW))).toBe('fund:1')
     expect(log).toEqual([])
   })
 
   it('is told the swap is stale when another funding was saved while it signed', async () => {
     const { leg, log } = legIn({ isAnotherFundingSaved: true })
-    await expect(leg.prepareFill(filling, t(NOW))).rejects.toBeInstanceOf(StaleSwap)
+    await expect(leg.fill(filling, t(NOW))).rejects.toBeInstanceOf(StaleSwap)
     expect(log).toEqual(['lease at 0, stale before -600', 'sign funding at 2', 'save fund'])
   })
 

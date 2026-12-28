@@ -1,6 +1,7 @@
 import { Binding } from '@arkade-os/solver-next/domain/swap/binding.js'
 import { hex } from '@scure/base'
 import { beforeEach, describe, expect, it } from 'vitest'
+import { NothingSent } from '@arkade-os/solver-next/domain/shared/error.js'
 import { ToArkade } from '@arkade-os/solver-next/infrastructure/legs/to_arkade.js'
 import { Hashlock } from '@arkade-os/solver-next/domain/swap/hashlock.js'
 import type { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
@@ -363,9 +364,9 @@ describe('our lockup on Arkade: funding and refunding', () => {
     expect(await lockup.fill(armed())).toBe('pay')
   })
 
-  it('gives nothing only when the wallet is certain nothing left it, and passes on any other failure', async () => {
+  it('says nothing was sent only when the wallet is certain nothing left it, and passes on any other failure', async () => {
     world.fund = async () => null
-    expect(await lockup.fill(armed())).toBeNull()
+    await expect(lockup.fill(armed())).rejects.toBeInstanceOf(NothingSent)
     world.fund = async () => {
       throw new Error('arkd timed out')
     }

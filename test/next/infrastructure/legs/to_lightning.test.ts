@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { ToLightning } from '@arkade-os/solver-next/infrastructure/legs/to_lightning.js'
-import { FillBlocked, PreimageMismatch, RuleViolated } from '@arkade-os/solver-next/domain/shared/error.js'
+import { FillBlocked, NothingSent, PreimageMismatch, RuleViolated } from '@arkade-os/solver-next/domain/shared/error.js'
 import { Hashlock } from '@arkade-os/solver-next/domain/swap/hashlock.js'
 import { Observation } from '@arkade-os/solver-next/domain/swap/leg.js'
 import type { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
@@ -147,9 +147,9 @@ describe('paying', () => {
     await expect(nodeSaying({ payment: DOWN }).leg.fill(filling(), t(1_002))).rejects.toThrow('node unreachable')
   })
 
-  it('answers null when the node is certain that the call sent nothing', async () => {
+  it('says nothing was sent when the node is certain that the call sent nothing', async () => {
     const { leg } = nodeSaying({ payment: new PaymentNotStarted('insufficient balance') })
-    expect(await leg.fill(filling(), t(1_002))).toBeNull()
+    await expect(leg.fill(filling(), t(1_002))).rejects.toBeInstanceOf(NothingSent)
   })
 
   describe('a hash the node refuses while it holds nothing for it', () => {

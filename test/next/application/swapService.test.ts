@@ -5,6 +5,8 @@ import { ONCHAIN_SEND_ENDS, SEND_ENDS } from '@arkade-os/solver-next/application
 import { SwapService } from '@arkade-os/solver-next/application/swap_service.js'
 import {
   FillBlocked,
+  FillPrepared,
+  NothingSent,
   RuleViolated,
   SettleBlocked,
   StaleSwap,
@@ -38,12 +40,14 @@ const funded = (swap = send()): Swap => swap.record('from', DEPOSIT, t(1_100)).r
 const filling = (): Swap => funded().startFill(t(1_150))
 const paid = (): Swap => filling().record('to', Observation.claimed({ preimage: SECRET }), t(1_160))
 
+const nothingSent = async (): Promise<never> => Promise.reject(new NothingSent('nothing left'))
+const fillPrepared = async (): Promise<never> => Promise.reject(new FillPrepared('signed, not sent'))
+
 interface Script {
   from?: Observation
   to?: Observation
-  isFillPrepared?: boolean
   hasUnrecordedFill?: boolean
-  fill?: () => Promise<ReturnType<typeof ref> | null>
+  fill?: () => Promise<ReturnType<typeof ref>>
   settle?: () => Promise<Transfer>
   returned?: () => Promise<Transfer>
   payoutRefund?: () => Promise<ReturnType<typeof ref> | null>
@@ -64,7 +68,6 @@ const world = (swap: Swap, script: Script, ends = SEND_ENDS) => {
   }
   const to: ToLeg = {
     observe: async () => script.to ?? UNKNOWN,
-    prepareFill: async () => script.isFillPrepared ?? false,
     fill: () => act('fill', script.fill, ref('pay-1')),
     refund: () => act('refund', script.payoutRefund, ref('our-refund')),
     hasUnrecordedFill: async () => script.hasUnrecordedFill ?? false,
@@ -96,9 +99,9 @@ describe('advance, one step at a time', () => {
   })
 
   it('sends nothing on the pass that prepared the fill: the next one asks the gates again and sends', async () => {
-    const { service, states, calls } = world(funded(), { from: DEPOSIT, to: PAYOUT, isFillPrepared: true })
+    const { service, states, calls } = world(funded(), { from: DEPOSIT, to: PAYOUT, fill: fillPrepared })
     expect((await service.advance(ID, t(1_150))).hasMoved).toBe(true)
-    expect([states(), calls]).toEqual([['filling locked/locking'], []])
+    expect([states(), calls]).toEqual([['filling locked/locking'], ['fill after 1 saves']])
   })
 
   it('saves that it is about to settle before it settles, then the claim', async () => {
@@ -151,14 +154,14 @@ describe('advance, one step at a time', () => {
 
 describe('a fill the rail did not take', () => {
   it('is refused, and the deposit handed back, when it is certain that nothing was sent', async () => {
-    const { service, states } = world(funded(), { from: DEPOSIT, to: PAYOUT, fill: async () => null })
+    const { service, states } = world(funded(), { from: DEPOSIT, to: PAYOUT, fill: nothingSent })
     const pass = await service.advance(ID, t(1_200))
     expect(states()).toEqual(['filling locked/locking', 'refused locked/pending', 'refused refunded/pending'])
     expect(pass.swap.outcomeReason).toBe('fill_not_sent')
   })
 
   it('is not refused on a resend: that says nothing of the send before it', async () => {
-    const again = { from: DEPOSIT, to: Observation.pendingResendable(PAYOUT), fill: async () => null }
+    const again = { from: DEPOSIT, to: Observation.pendingResendable(PAYOUT), fill: nothingSent }
     const { service, swaps, calls } = world(filling(), again)
     const pass = await service.advance(ID, t(1_200))
     expect([pass.swap.state, swaps.saved, calls]).toEqual(['filling', [], ['fill after 0 saves']])
@@ -196,7 +199,7 @@ describe('a fill that never left and is sent again as it stands', () => {
   })
 
   it('is refused and the deposit handed back when the rail says this send did not start either', async () => {
-    const { service, states, calls } = world(filling(), { from: DEPOSIT, to: neverLeft, fill: async () => null })
+    const { service, states, calls } = world(filling(), { from: DEPOSIT, to: neverLeft, fill: nothingSent })
     const pass = await service.advance(ID, t(1_300))
     expect(states()).toEqual(['refused locked/pending', 'refused refunded/pending'])
     expect([pass.swap.outcomeReason, calls]).toEqual(['fill_not_sent', ['fill after 0 saves', 'return after 1 saves']])
@@ -246,7 +249,7 @@ describe('the deposit of a swap that ended', () => {
 
   it.each([
     ['the refund fails', { returned: async () => Promise.reject(new Error('server down')) }],
-    ['nothing is found to refund', { returned: async () => Transfer.none() }],
+    ['nothing is found to refund', { returned: nothingSent }],
     ['it is gone with no refund of ours', { returned: async () => Transfer.final() }],
     ['it backs another swap', { gates: { isApproved: async () => true, takeDeposit: async () => false } }],
     ['the rail shows a fill the swap has no record of', { hasUnrecordedFill: true }],
