@@ -67,8 +67,11 @@ export class FromLightning implements FromLeg {
 
   async settle(swap: Swap): Promise<void> {
     const { hashlock, preimage } = swap
-    if (preimage === null || !Preimage.opens(preimage, hashlock)) {
+    if (preimage === null) {
       throw new RuleViolated(`swap ${swap.id}: no preimage to settle the hold with`)
+    }
+    if (!Preimage.opens(preimage, hashlock)) {
+      throw new RuleViolated(`swap ${swap.id}: the preimage does not open the hashlock`)
     }
     await this.node.settleHold(preimage)
   }
