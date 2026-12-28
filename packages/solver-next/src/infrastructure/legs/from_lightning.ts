@@ -1,5 +1,6 @@
 import { RuleViolated } from '../../domain/shared/error.js'
 import { Timestamp } from '../../domain/shared/time.js'
+import { Preimage } from '../../domain/swap/hashlock.js'
 import { LegState, Observation } from '../../domain/swap/leg.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import { HoldStatus, type HoldInvoiceNode } from '../../ports/lightning.js'
@@ -65,11 +66,14 @@ export class FromLightning implements LegReader {
   }
 
   async settle(swap: Swap): Promise<void> {
-    swap.hashlock
-    if (swap.preimage === null) {
+    const { hashlock, preimage } = swap
+    if (preimage === null) {
       throw new RuleViolated(`swap ${swap.id}: no preimage to settle the hold with`)
     }
-    await this.node.settleHold(swap.preimage)
+    if (!Preimage.opens(preimage, hashlock)) {
+      throw new RuleViolated(`swap ${swap.id}: the preimage does not open the hashlock`)
+    }
+    await this.node.settleHold(preimage)
   }
 
   // Cleanup only: a failure here is ignored so that it cannot stop the swap from ending.
