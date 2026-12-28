@@ -237,9 +237,10 @@ describe('the lockup of a refused send', () => {
 })
 
 describe('a lockup refused before it was adopted', () => {
-  const overfunded = Observation.unusable('overfunded lockup: 10031 > 10030 sats', {
+  const overfunded = Observation.unusableHolding('overfunded lockup: 10031 > 10030 sats', {
     units: 10_031n,
     reference: ref('a:0:10031'),
+    figures: null,
   })
 
   it('leaves only what it holds on the row, and is handed back from there', async () => {

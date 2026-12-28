@@ -157,8 +157,20 @@ export const Observation = {
   unknown: (): Seen<'Unknown'> => ({ state: ObservedState.Unknown }),
   unusable: (
     reason: string,
-    details: { readonly figures?: Figures; readonly units?: bigint; readonly reference?: Reference } = {},
+    details: { readonly figures?: Figures; readonly units?: bigint } = {},
   ): Seen<'Unusable'> => ({ state: ObservedState.Unusable, reason, ...details, wasNotSent: false }),
+  /** Unusable with value at it. A reference names what sits there, so that it can be handed back. */
+  unusableHolding: (
+    reason: string,
+    held: { readonly units: bigint; readonly reference: Reference | null; readonly figures: Figures | null },
+  ): Seen<'Unusable'> => ({
+    state: ObservedState.Unusable,
+    reason,
+    units: held.units,
+    ...(held.reference === null ? {} : { reference: held.reference }),
+    ...(held.figures === null ? {} : { figures: held.figures }),
+    wasNotSent: false,
+  }),
   unusableNotSent: (reason: string): Seen<'Unusable'> => ({ state: ObservedState.Unusable, reason, wasNotSent: true }),
   pending: (fill?: FillTerms): Seen<'Pending'> => ({
     state: ObservedState.Pending,
@@ -166,12 +178,14 @@ export const Observation = {
     wasNotSent: false,
     canResend: false,
   }),
-  /** With terms the fill stays started and is sent again under them. Without, it is taken back. */
-  pendingNotSent: (fill?: FillTerms): Seen<'Pending'> => ({
+  /** The fill we started never left, and is taken back. */
+  pendingNotSent: (): Seen<'Pending'> => ({ state: ObservedState.Pending, wasNotSent: true, canResend: false }),
+  /** The fill we started never left: it stays started and is sent again under these terms. */
+  pendingNotSentResendable: (fill: FillTerms): Seen<'Pending'> => ({
     state: ObservedState.Pending,
     ...termsOf(fill),
     wasNotSent: true,
-    canResend: fill !== undefined,
+    canResend: true,
   }),
   pendingResendable: (pending: Seen<'Pending'>): Seen<'Pending'> => ({ ...pending, canResend: true }),
   locked: (held: HeldDetails = {}): Seen<'Locked'> => ({ state: ObservedState.Locked, ...held }),

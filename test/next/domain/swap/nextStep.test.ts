@@ -157,7 +157,7 @@ describe('the next step of a swap, whatever its rails', () => {
 
   it('sends a fill that never left again as it stands, and refuses it where it could not be sent now', () => {
     const filling = funded().startFill(t(1_200))
-    const neverLeft = { to: Observation.pendingNotSent(TERMS) }
+    const neverLeft = { to: Observation.pendingNotSentResendable(TERMS) }
     expect(step(filling, 1_300, neverLeft)).toEqual({ kind: 'fill' })
     expect(step(funded(REFUND_OPENS_AT + 99).startFill(t(1_200)), 1_300, neverLeft)).toEqual({
       kind: 'refuse',
@@ -167,7 +167,7 @@ describe('the next step of a swap, whatever its rails', () => {
 
   it('does not hold a fill sent again to the quote: it was live when the fill started', () => {
     const filling = funded().startFill(t(1_200))
-    const neverLeft = { to: Observation.pendingNotSent(TERMS) }
+    const neverLeft = { to: Observation.pendingNotSentResendable(TERMS) }
     expect(step(filling, 2_500, neverLeft)).toEqual({ kind: 'fill' })
     expect(step(filling, 2_500, { to: Observation.pendingResendable(Observation.pending(TERMS)) })).toEqual({
       kind: 'halt',

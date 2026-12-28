@@ -118,7 +118,11 @@ describe('recording what a rail shows', () => {
   })
 
   it('keeps an unusable deposit the rail names as held, so that the refused swap can hand it back', () => {
-    const named = Observation.unusable('overfunded', { units: 10_001n, reference: ref('a:0:10001') })
+    const named = Observation.unusableHolding('overfunded', {
+      units: 10_001n,
+      reference: ref('a:0:10001'),
+      figures: null,
+    })
     const refused = quoted().record('from', named, t(1_100))
     expect([states(refused), refused.from.fact('funding'), refused.hasDepositToReturn]).toEqual([
       'locked/pending/refused',
@@ -154,7 +158,9 @@ describe('recording what a rail shows', () => {
     const back = filling.record('to', Observation.pendingNotSent(), t(1_300))
     expect(states(back)).toBe('locked/pending/funded')
     const terms = { refundOpensAt: t(3_000), unilateralRefundAfter: null }
-    expect(states(filling.record('to', Observation.pendingNotSent(terms), t(1_300)))).toBe('locked/locking/filling')
+    expect(states(filling.record('to', Observation.pendingNotSentResendable(terms), t(1_300)))).toBe(
+      'locked/locking/filling',
+    )
     expect(states(filling.record('to', Observation.pending(), t(1_300)))).toBe('locked/locking/filling')
   })
 

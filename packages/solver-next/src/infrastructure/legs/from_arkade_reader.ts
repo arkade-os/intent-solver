@@ -56,8 +56,8 @@ const total = (outputs: readonly { value: number }[]): number => outputs.reduce(
 const key = (output: Outpoint): string => `${output.txid}:${output.vout}`
 
 // A refused lockup that holds something is written down, so that a later pass hands it back.
-const referenceOf = ({ all }: ClientLockup): { reference?: Reference } =>
-  all.length === 0 ? {} : { reference: Reference.of(AdoptedOutputs.of(all).packed) }
+const referenceOf = ({ all }: ClientLockup): Reference | null =>
+  all.length === 0 ? null : Reference.of(AdoptedOutputs.of(all).packed)
 
 const isLockupUnchanged = (contract: ClientLockupContract, outputs: readonly ClientLockupOutput[]): boolean => {
   const { adopted, amountSats } = contract
@@ -140,7 +140,11 @@ export class FromArkadeReader implements LegReader {
     if (step.heldSats === null) {
       return Observation.unusable(step.reason)
     }
-    return Observation.unusable(step.reason, { units: BigInt(step.heldSats), ...referenceOf(lockup) })
+    return Observation.unusableHolding(step.reason, {
+      units: BigInt(step.heldSats),
+      reference: referenceOf(lockup),
+      figures: null,
+    })
   }
 
   private async batchExpiryRefusal(
@@ -159,10 +163,10 @@ export class FromArkadeReader implements LegReader {
     if (early.length === 0) {
       return null
     }
-    return Observation.unusable(LockupUnusable.ExpiresTooSoon, {
-      figures: { expiresAt: Math.min(...early), neededUntil: until },
+    return Observation.unusableHolding(LockupUnusable.ExpiresTooSoon, {
       units: BigInt(lockup.heldSats),
-      ...referenceOf(lockup),
+      reference: referenceOf(lockup),
+      figures: { expiresAt: Math.min(...early), neededUntil: until },
     })
   }
 

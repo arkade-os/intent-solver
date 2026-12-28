@@ -189,7 +189,7 @@ describe('a fill the rail did not take', () => {
 })
 
 describe('a fill that never left and is sent again as it stands', () => {
-  const neverLeft = Observation.pendingNotSent(TERMS)
+  const neverLeft = Observation.pendingNotSentResendable(TERMS)
 
   it('keeps the moment it started, and is not started a second time', async () => {
     const { service, states, calls } = world(filling(), { from: DEPOSIT, to: neverLeft })

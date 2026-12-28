@@ -41,6 +41,12 @@ describe('Observation factories', () => {
       canResend: false,
     })
     expect(Observation.pendingNotSent()).toStrictEqual({ state: 'pending', wasNotSent: true, canResend: false })
+    expect(Observation.pendingNotSentResendable(fill)).toStrictEqual({
+      state: 'pending',
+      ...fill,
+      wasNotSent: true,
+      canResend: true,
+    })
     expect(Observation.pendingResendable(pending)).toStrictEqual({ ...pending, canResend: true })
   })
 

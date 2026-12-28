@@ -156,7 +156,7 @@ export class ToLightning implements ToLeg {
       }
       // Sent again from where it stands: an invoice about to lapse is the node's to turn down.
       if (!canOnlyResend) {
-        return Observation.pendingNotSent(await this.fillTerms(swap, now))
+        return Observation.pendingNotSentResendable(await this.fillTerms(swap, now))
       }
       const again = await this.observeUnsent(swap, now)
       return again.state === ObservedState.Pending ? Observation.pendingResendable(again) : again
