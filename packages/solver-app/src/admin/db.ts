@@ -88,6 +88,7 @@ export interface OperatorWithdrawal {
   amountSats: number
   asset?: { assetId: string; amount: string }
   assetInput?: string
+  btcInput?: string
   feeSats: number | null
   reference: string | null
   state: OperatorWithdrawalState
@@ -106,6 +107,7 @@ const operatorWithdrawalFrom = (row: Record<string, string | number | null>): Op
     amountSats: Number(row.amount_sats),
     ...(row.asset_id != null && { asset: { assetId: String(row.asset_id), amount: String(row.asset_amount) } }),
     ...(row.asset_input != null && { assetInput: String(row.asset_input) }),
+    ...(row.btc_input != null && { btcInput: String(row.btc_input) }),
     feeSats: row.fee_sats === null ? null : Number(row.fee_sats),
     reference: row.reference === null ? null : String(row.reference),
     state: row.state === 'asset_sent' && row.asset_id != null ? 'sent' : (String(row.state) as OperatorWithdrawalState),
@@ -541,14 +543,16 @@ export class AdminStore {
     return true
   }
 
-  async recordBalanceCheckpoint(entry: Omit<BalanceCheckpoint, 'id'>): Promise<BalanceCheckpoint> {
+  async recordBalanceCheckpoint(entry: Omit<BalanceCheckpoint, 'id'>): Promise<BalanceCheckpoint | undefined> {
     const row = await this.driver.get<{ id: number }>(sql.insertBalanceCheckpoint, [
       entry.scope,
       entry.totalSats === null ? 0 : 1,
       JSON.stringify(entry),
+      entry.totalSats,
+      entry.scope,
+      entry.previousId,
     ])
-    if (!row) throw new Error('balance checkpoint insert returned no id')
-    return { ...entry, id: row.id }
+    return row && { ...entry, id: row.id }
   }
 
   async latestCompleteBalanceCheckpoint(scope: string): Promise<BalanceCheckpoint | undefined> {
@@ -644,11 +648,16 @@ export class AdminStore {
     return row ? operatorWithdrawalFrom(row) : undefined
   }
 
+  async pendingWithdrawalInputs(scope: string): Promise<Set<string>> {
+    const rows = await this.driver.all<{ outpoint: string }>(sql.pendingWithdrawalInputs, [scope])
+    return new Set(rows.map((row) => row.outpoint))
+  }
+
   async transitionOperatorWithdrawal(
     id: string,
     from: OperatorWithdrawalState,
     to: OperatorWithdrawalState,
-    data: { feeSats?: number; reference?: string; assetInput?: string } = {},
+    data: { feeSats?: number; reference?: string; assetInput?: string; btcInput?: string } = {},
   ): Promise<OperatorWithdrawal> {
     if (!operatorWithdrawalTransitions[from].includes(to))
       throw new Error(`invalid operator withdrawal transition ${from} -> ${to}`)
@@ -657,24 +666,32 @@ export class AdminStore {
     if (!previous || previous.state !== from) throw new Error(`operator withdrawal ${id} is not ${from}`)
     if (data.assetInput !== undefined && (!previous.asset || to !== 'sending' || !data.assetInput))
       throw new Error('an input can only be recorded when sending an asset withdrawal')
+    if (data.btcInput !== undefined && (previous.asset || to !== 'sending' || !data.btcInput))
+      throw new Error('a BTC input can only be recorded when sending a BTC withdrawal')
     const feeSats = data.feeSats ?? previous.feeSats
     const reference = data.reference ?? previous.reference
     if (to === 'sent' && (feeSats === null || !reference))
       throw new Error('sent operator withdrawal requires fee and transaction reference')
-    const result = await this.driver.run(sql.transitionOperatorWithdrawal, [
-      // Older checkpoint writers retire 'sent' on BTC evidence alone. Keep asset payments pending for them.
-      to === 'sent' && previous.asset ? 'asset_sent' : to,
-      feeSats === null ? null : String(feeSats),
-      reference,
-      data.assetInput ?? previous.assetInput ?? null,
-      this.now(),
-      id,
-      from,
-    ])
-    if (result.changes !== 1) throw new Error(`operator withdrawal ${id} changed before transition`)
-    const row = await this.getOperatorWithdrawal(id)
-    if (!row) throw new Error(`operator withdrawal ${id} vanished after transition`)
-    return row
+    // A failed readback must roll back 'sending' before the payment callback can reject.
+    return this.driver.transaction(async () => {
+      const result = await this.driver.run(sql.transitionOperatorWithdrawal, [
+        // Older checkpoint writers retire 'sent' on BTC evidence alone. Keep asset payments pending for them.
+        to === 'sent' && previous.asset ? 'asset_sent' : to,
+        feeSats === null ? null : String(feeSats),
+        reference,
+        data.assetInput ?? previous.assetInput ?? null,
+        data.btcInput ?? previous.btcInput ?? null,
+        this.now(),
+        id,
+        from,
+        previous.scope,
+        data.assetInput ?? data.btcInput ?? null,
+      ])
+      if (result.changes !== 1) throw new Error(`operator withdrawal ${id} changed or its input is already reserved`)
+      const row = await this.getOperatorWithdrawal(id)
+      if (!row) throw new Error(`operator withdrawal ${id} vanished after transition`)
+      return row
+    })
   }
 
   /** Keeps sending/uncertain rows reachable even when they predate `since`. */

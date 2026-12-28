@@ -201,7 +201,7 @@ export interface FundSource extends FundSourceInfo {
   withdraw?(params: {
     address: string
     amount: string
-    onSending?: (feeSats: number) => Promise<void>
+    onSending?: (feeSats: number, btcInput?: string) => Promise<void>
   }): Promise<FundWithdrawal>
   assetWithdrawal?: {
     carrierSats: number

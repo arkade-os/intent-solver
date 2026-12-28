@@ -169,6 +169,8 @@ run `cli balance-checkpoint`. Read history through the admin endpoint
 `GET /api/balance-checkpoints?limit=100` (maximum 200, newest first). The response
 includes the current deployment's `scope` and only checkpoints matching it;
 records from earlier provider or backend configurations remain stored separately.
+If a manual and scheduled checkpoint overlap, the first complete result sets
+the new baseline. The other writer samples again against that baseline.
 
 Checkpoints track Arkade's total BTC and asset balances, Lightning outbound
 liquidity, and confirmed plus unconfirmed onchain BTC. Inbound Lightning
@@ -196,20 +198,21 @@ Each withdrawal requires a matching settled outgoing transaction and exact BTC
 debit. For BTC-only withdrawals the solver also waits for the source balance to
 fall. The notice does not prove destination receipt.
 
-For assets the solver records one selected input in `asset_input`. That input
-leaves the wallet with the rest of the payment. If the journal still lacks a
-transaction ID, checkpoints use the input to identify when the payment left,
-even if a deposit offset it. A checkpoint that sees the input change during
-the balance read is incomplete. Only settled history matching the transaction,
-asset ID, exact outgoing units and BTC debit can confirm the payment.
+The solver records one selected input in `asset_input` for asset withdrawals
+or `btc_input` for BTC withdrawals. Until the withdrawal resolves, other
+withdrawals skip that input. If the journal still lacks a transaction ID,
+checkpoints use the input to identify when the payment left, even if a deposit
+offset it. A checkpoint that sees the input change during the balance read is
+incomplete. Only settled history matching the transaction, asset ID, exact
+outgoing units and BTC debit can confirm an asset payment.
 
-The notice shows the full BTC carrier. The BTC comparison allows only the
-portion observed at the payment, so a later BTC loss cannot fill an earlier
-shortfall. Asset recovery targets are adjusted once for losses that predate
-the payment. A warning can arrive before confirmation. Older journals without
-`asset_input` use the recorded balance changes to estimate timing. If several
-changes could match, verify the transaction IDs in Reconciliation before
-acting on a warning.
+The notice shows the full BTC carrier. The BTC comparison reserves concurrent
+BTC withdrawals and their fees first. Only the remaining drop at the time of
+the asset payment can count toward its carrier. Asset recovery targets are
+adjusted once for losses that predate the payment. A warning can arrive before
+confirmation. Older journals without input records use the recorded balance
+changes to estimate timing. If several changes could match, verify the
+transaction IDs in Reconciliation before acting on a warning.
 
 If a withdrawal and rebalance have indistinguishable source debits, BTC
 classification stays paused until the rebalance is terminal and each funding
@@ -736,8 +739,11 @@ Bitcoin, Liquid or Lightning destination.
 The recipient receives the asset and enough sats to meet the operator's dust
 and minimum output requirements. The solver reserves spendable inputs and
 returns surplus units and any other assets to its own wallet. A partial
-withdrawal can need extra BTC to carry change. If the solver cannot fund
-both outputs within 50 inputs, it refuses the payment. On success
+withdrawal can need extra BTC to carry change. Both outputs must fit the
+operator's size limits. If the initial choices fail, the solver checks each
+asset coin individually and tries alternative groups of up to 50 inputs.
+This search is bounded. A fragmented wallet can require consolidation or a
+different amount even when the total balance is sufficient. On success
 `result.reference` is the transaction ID, `result.assetId` and `result.amount`
 identify the asset and base units, and `result.detail` separates `carrierSats`
 from `feeSats`. Reconciliation lists the asset separately from the BTC debit.
@@ -745,7 +751,8 @@ from `feeSats`. Reconciliation lists the asset separately from the BTC debit.
 If the payment settles but the solver cannot confirm its final journal write,
 the response stays successful and includes `result.journalWarning`. **Do not
 resend.** Save `result.reference` and `result.journalWarning.withdrawalId`,
-both shown in the console. Check the transaction against wallet history and
+both shown in the console. The audit entry retains those IDs, the asset ID,
+quantity, carrier and fee. Check the transaction against wallet history and
 the corresponding withdrawal in Reconciliation. Follow the
 [checkpoint recovery procedure](#balance-checkpoints) if the payment remains
 pending. BTC balance checks can stay deferred until the journal records it.

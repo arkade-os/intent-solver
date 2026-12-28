@@ -182,6 +182,7 @@ export const MIGRATIONS: ReadonlyArray<readonly [string, ReadonlyArray<readonly 
     [
       ['asset_id', 'TEXT'],
       ['asset_input', 'TEXT'],
+      ['btc_input', 'TEXT'],
     ],
   ],
 ]
@@ -258,7 +259,8 @@ export const upsertMarket =
 export const deleteMarket = 'DELETE FROM admin_market WHERE market_key = ?'
 
 export const insertBalanceCheckpoint =
-  'INSERT INTO balance_checkpoint (scope, complete, snapshot) VALUES (?, ?, ?) RETURNING id'
+  'INSERT INTO balance_checkpoint (scope, complete, snapshot) SELECT ?, ?, ? ' +
+  'WHERE ? IS NULL OR (SELECT MAX(id) FROM balance_checkpoint WHERE scope = ? AND complete = 1) IS ? RETURNING id'
 
 export const latestCompleteBalanceCheckpoint =
   'SELECT id, snapshot FROM balance_checkpoint WHERE scope = ? AND complete = 1 ORDER BY id DESC LIMIT 1'
@@ -291,8 +293,13 @@ export const insertOperatorWithdrawal =
 
 export const operatorWithdrawalById = 'SELECT * FROM operator_withdrawal WHERE id = ?'
 
+export const pendingWithdrawalInputs =
+  'SELECT COALESCE(asset_input, btc_input) AS outpoint FROM operator_withdrawal ' +
+  "WHERE scope = ? AND state IN ('sending', 'uncertain') AND COALESCE(asset_input, btc_input) IS NOT NULL"
+
 export const transitionOperatorWithdrawal =
-  'UPDATE operator_withdrawal SET state = ?, fee_sats = ?, reference = ?, asset_input = ?, updated_at = ? WHERE id = ? AND state = ?'
+  'UPDATE operator_withdrawal SET state = ?, fee_sats = ?, reference = ?, asset_input = ?, btc_input = ?, updated_at = ? ' +
+  `WHERE id = ? AND state = ? AND NOT EXISTS (SELECT 1 FROM (${pendingWithdrawalInputs}) WHERE outpoint = ?)`
 
 export const listOperatorWithdrawals =
   "SELECT * FROM operator_withdrawal WHERE scope = ? AND (created_at >= ? OR state IN ('sending', 'uncertain')) " +

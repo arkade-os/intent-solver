@@ -100,13 +100,17 @@ const build = async (
       return options.withdrawals ? options.withdrawals(scopeArg) : listWithdrawals(scopeArg, sinceArg)
     })
   }
-  await adminStore.recordBalanceCheckpoint(checkpoint(scope, NOW - 1_500, '10000'))
-  await adminStore.recordBalanceCheckpoint(checkpoint(scope, NOW - 1_300, '10500'))
-  await adminStore.recordBalanceCheckpoint(checkpoint(scope, NOW - 900, '10400'))
-  await adminStore.recordBalanceCheckpoint(
+  for (const entry of [
+    checkpoint(scope, NOW - 1_500, '10000'),
+    checkpoint(scope, NOW - 1_300, '10500'),
+    checkpoint(scope, NOW - 900, '10400'),
     checkpoint(scope, NOW - 500, null, { errors: { lightning: 'node unavailable' } }),
-  )
-  await adminStore.recordBalanceCheckpoint(checkpoint(scope, NOW - 400, '10450'))
+    checkpoint(scope, NOW - 400, '10450'),
+  ]) {
+    if (entry.totalSats !== null)
+      entry.previousId = (await adminStore.latestCompleteBalanceCheckpoint(scope))?.id ?? null
+    expect(await adminStore.recordBalanceCheckpoint(entry)).toBeDefined()
+  }
 
   clock = NOW - 5_000
   if (options.staleUncertain) {

@@ -231,7 +231,14 @@ describe('operator withdrawals', () => {
     const assetInput = `${'cd'.repeat(32)}:1`
     await store.transitionOperatorWithdrawal(input.id, 'preparing', 'sending', { feeSats: 0, assetInput })
     await store.transitionOperatorWithdrawal(input.id, 'sending', 'uncertain')
+    expect(await store.pendingWithdrawalInputs(input.scope)).toEqual(new Set([assetInput]))
+    expect(await store.pendingWithdrawalInputs('other')).toEqual(new Set())
+    await store.createOperatorWithdrawal({ ...input, asset, id: 'later' })
+    await expect(
+      store.transitionOperatorWithdrawal('later', 'preparing', 'sending', { feeSats: 0, assetInput }),
+    ).rejects.toThrow()
     await store.transitionOperatorWithdrawal(input.id, 'uncertain', 'sent', { reference: 'ef'.repeat(32) })
+    expect(await store.pendingWithdrawalInputs(input.scope)).toEqual(new Set())
     expect(await store.getOperatorWithdrawal(input.id)).toMatchObject({
       amountSats: 330,
       asset,
@@ -271,8 +278,10 @@ describe('operator withdrawals', () => {
         updatedAt: now,
       })
       now += 1
-      await first.transitionOperatorWithdrawal(input.id, 'preparing', 'sending', { feeSats: 9_275 })
+      const btcInput = `${'cd'.repeat(32)}:0`
+      await first.transitionOperatorWithdrawal(input.id, 'preparing', 'sending', { feeSats: 9_275, btcInput })
       const reopened = await AdminStore.open(driver, clock)
+      expect(await reopened.pendingWithdrawalInputs(input.scope)).toEqual(new Set([btcInput]))
       now += 1
       expect(
         await reopened.transitionOperatorWithdrawal(input.id, 'sending', 'sent', { reference: 'tx-1' }),
@@ -281,6 +290,7 @@ describe('operator withdrawals', () => {
         state: 'sent',
         reference: 'tx-1',
         feeSats: 9_275,
+        btcInput,
         createdAt: 1_000_000,
         updatedAt: 1_000_002,
       })

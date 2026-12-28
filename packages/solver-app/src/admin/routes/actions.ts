@@ -230,7 +230,7 @@ const journalPayment = async (store: Services['adminStore'], id: string, sending
       if (sending) return result
       break
     } catch (error) {
-      // The write may have committed before its readback failed. Only retry the conditional journal update.
+      // Only retry the conditional journal update, never the wallet payment.
       try {
         const saved = await store.getOperatorWithdrawal(id)
         if (saved?.state === 'sent' && saved.reference === reference) return result
@@ -849,10 +849,10 @@ export const ACTIONS: Record<string, ActionDefinition> = {
       let sending = false
       let result: FundWithdrawal
       try {
-        const onSending = async (feeSats: number, assetInput?: string) => {
+        const onSending = async (feeSats: number, input?: string) => {
           await services.adminStore.transitionOperatorWithdrawal(id, 'preparing', 'sending', {
             feeSats,
-            ...(assetInput && { assetInput }),
+            ...(asset ? { assetInput: input } : { btcInput: input }),
           })
           sending = true
         }
@@ -976,6 +976,20 @@ export const registerActionRoutes = (app: Hono, deps: AdminDeps): void => {
     ) {
       await record('error', rendered.slice(0, 500))
       return c.json({ ok: false, error: 'pool_mint_refused', message: result.refused, result: safeResult }, 409)
+    }
+    if (name === 'fund-withdraw' && safeResult && typeof safeResult === 'object' && 'journalWarning' in safeResult) {
+      // The destination is already the audit target. Preserve payment evidence within the detail limit.
+      rendered = JSON.stringify(safeResult, [
+        'journalWarning',
+        'withdrawalId',
+        'reference',
+        'assetId',
+        'amount',
+        'detail',
+        'route',
+        'carrierSats',
+        'feeSats',
+      ])
     }
     await record('ok', rendered.slice(0, 500))
     return c.json({ ok: true, result: safeResult })

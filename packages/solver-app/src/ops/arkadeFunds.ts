@@ -55,6 +55,7 @@ import { ONCHAIN_NETWORKS } from '@arkade-os/solver-rails/onchain/htlc.js'
 import { outpointKey } from '@arkade-os/solver-arkade/arkade/lockupFunding.js'
 import type { SwapNetwork } from '@arkade-os/solver-core/core/networks.js'
 import type { Services } from './services.js'
+import { balanceCheckpointScope } from './balanceCheckpoints.js'
 import {
   parseWholeSats,
   type FundBalance,
@@ -66,6 +67,12 @@ import {
 export const ARKADE_FUND_SOURCE_ID = 'arkade'
 // The SDK caps automatic settlement selection at 50; caller-selected inputs bypass that cap.
 const MAX_WITHDRAWAL_INPUTS = 50
+
+const availableInput =
+  (pinned: ReadonlySet<string>, pending: ReadonlySet<string>) => (coin: NormalizedExtendedVirtualCoin) => {
+    const key = outpointKey(coin.txid, coin.vout)
+    return !pinned.has(key) && !pending.has(key)
+  }
 
 /**
  * The funding-relevant split, not the whole balance object.
@@ -185,7 +192,7 @@ const assertOnchainNetwork = (address: string, network: SwapNetwork): void => {
  */
 const arkadeWithdraw = async (
   services: Services,
-  params: { address: string; amount: string; onSending?: (feeSats: number) => Promise<void> },
+  params: { address: string; amount: string; onSending?: (feeSats: number, btcInput: string) => Promise<void> },
 ): Promise<FundWithdrawal> => {
   const { wallet, reservations } = services.arkade
   const { address } = params
@@ -208,8 +215,8 @@ const arkadeWithdraw = async (
       const candidates = (await wallet.getSpendableVtxos({ withRecoverable: false }))
         .filter((coin) => !coin.assets?.length)
         .sort((a, b) => b.value - a.value || outpointKey(a.txid, a.vout).localeCompare(outpointKey(b.txid, b.vout)))
-      const pinned = reservations.reserved()
-      const candidate = candidates.find((coin) => !pinned.has(outpointKey(coin.txid, coin.vout)))
+      const pending = await services.adminStore.pendingWithdrawalInputs(balanceCheckpointScope(services))
+      const candidate = candidates.find(availableInput(reservations.reserved(), pending))
       if (!candidate) break
       if (selected.length === MAX_WITHDRAWAL_INPUTS)
         throw new Error(
@@ -250,7 +257,8 @@ const arkadeWithdraw = async (
       )
     if (!Number.isSafeInteger(quote.fee) || quote.fee < 0)
       throw new Error('the withdrawal quote has an invalid fee — nothing was sent')
-    await params.onSending?.(quote.fee)
+    const input = selected[0]!
+    await params.onSending?.(quote.fee, outpointKey(input.txid, input.vout))
     const { txid } = await (await quote.send()).settled()
     if (!txid) {
       throw new Error(
@@ -295,9 +303,9 @@ const assetWithdrawal = (services: Services): NonNullable<FundSource['assetWithd
         throw new Error('Arkade output minimum changed. Refresh the solver before withdrawing assets.')
 
       const coins = await wallet.getSpendableVtxos({ withRecoverable: false, requireSynced: true, maxSyncAgeMs: 0 })
+      const pending = await services.adminStore.pendingWithdrawalInputs(balanceCheckpointScope(services))
       // Keep selection and reservation synchronous so a concurrent withdrawal sees the pins.
-      const pinned = reservations.reserved()
-      const free = coins.filter((coin) => !pinned.has(outpointKey(coin.txid, coin.vout)))
+      const free = coins.filter(availableInput(reservations.reserved(), pending))
       const selected = selectAssetInputs(free, assetId, target, carrierSats, minimum, info.vtxoMaxAmount ?? -1n)
       const release = reservations.reserve(selected)
       try {
@@ -354,22 +362,31 @@ const selectAssetInputs = (
     if (a.amount === target || b.amount === target) return a.amount === target ? -1 : 1
     return a.amount > b.amount ? -1 : 1
   })
-  const limitError = () => new Error(`asset withdrawal exceeds the Arkade output limit of ${maximum} sats`)
+  const limitError = () => new Error(`no asset input set found within the Arkade output limit of ${maximum} sats`)
   if (maximum > 0n && BigInt(carrier) > maximum) throw limitError()
+  const fits = (total: number) => {
+    if (!Number.isSafeInteger(total)) throw new Error('invalid withdrawal input value')
+    return maximum <= 0n || BigInt(total - carrier) <= maximum
+  }
+  const covered = (total: number, assetChange: boolean) =>
+    (!assetChange && total === carrier) || total >= carrier + (assetChange ? carrier : minimum)
+  const plain = free.filter((coin) => !coin.assets?.length).sort((a, b) => a.value - b.value)
+  let inputLimit = false
+  let outputLimit = false
   const select = () => {
     const selected: NormalizedExtendedVirtualCoin[] = []
     let units = 0n
     let sats = 0
-    let skipped = false
     const add = (coin: NormalizedExtendedVirtualCoin) => {
       const total = sats + coin.value
-      if (!Number.isSafeInteger(total)) throw new Error('invalid withdrawal input value')
-      if (maximum > 0n && BigInt(total - carrier) > maximum) {
-        skipped = true
+      if (!fits(total)) {
+        outputLimit = true
         return false
       }
-      if (selected.length >= MAX_WITHDRAWAL_INPUTS)
-        throw new Error(`this withdrawal needs more than ${MAX_WITHDRAWAL_INPUTS} inputs. Consolidate the float first.`)
+      if (selected.length >= MAX_WITHDRAWAL_INPUTS) {
+        inputLimit = true
+        return false
+      }
       selected.push(coin)
       sats = total
       return true
@@ -380,38 +397,66 @@ const selectAssetInputs = (
       if (add(coin)) units += amount
     }
     if (units < target) {
-      if (skipped) return null
+      if (outputLimit || inputLimit) return null
       throw new Error(`insufficient spendable asset balance. Available ${units} base units, need ${target}.`)
     }
     // The SDK returns all surplus and every co-held asset on a single change output.
     let assetChange = units > target || selected.some((coin) => coin.assets!.length > 1)
-    const covered = (total: number) =>
-      (!assetChange && total === carrier) || total >= carrier + (assetChange ? carrier : minimum)
-    if (covered(sats)) return selected
-    const plain = free.filter((coin) => !coin.assets?.length).sort((a, b) => a.value - b.value)
-    const topUp = plain.find((coin) => covered(sats + coin.value))
+    if (covered(sats, assetChange)) return selected
+    const topUp = plain.find((coin) => covered(sats + coin.value, assetChange))
     if (topUp && add(topUp)) return selected
     for (const { coin } of candidates.slice(next)) {
       if (!add(coin)) continue
       // A top-up with more units makes an asset change carrier mandatory for every later coverage check.
       assetChange = true
-      if (covered(sats)) return selected
+      if (covered(sats, assetChange)) return selected
     }
-    while (!covered(sats) && plain.length) add(plain.pop()!)
-    if (covered(sats)) return selected
-    if (skipped) return null
-    throw new Error('not enough unreserved BTC for the asset payment and its change. Add BTC to the Arkade float.')
+    for (let i = plain.length - 1; i >= 0; i--) {
+      if (add(plain[i]!) && covered(sats, assetChange)) return selected
+    }
+    return null
   }
   const preferred = select()
   if (preferred) return preferred
-  // One bounded retry favors more asset units per sat when the biggest coins crowd out change.
+  // Favor more asset units per sat when the biggest coins crowd out change.
   candidates.sort((a, b) => {
     const diff = a.amount * BigInt(b.coin.value) - b.amount * BigInt(a.coin.value)
     return diff === 0n ? 0 : diff > 0n ? -1 : 1
   })
   const alternative = select()
-  if (!alternative) throw limitError()
-  return alternative
+  if (alternative) return alternative
+
+  const single = candidates.find(
+    ({ coin, amount }) =>
+      amount >= target && fits(coin.value) && covered(coin.value, amount > target || coin.assets!.length > 1),
+  )
+  if (single) return [single.coin]
+  // Bound backtracking independently of wallet size. Neither greedy order can skip an early coin that fits.
+  const options = [...candidates, ...plain.map((coin) => ({ coin, amount: 0n }))]
+  const subset: NormalizedExtendedVirtualCoin[] = []
+  let remaining = 10_000
+  const search = (start: number, units: bigint, sats: number, shared: boolean): boolean => {
+    for (let i = start; i < options.length && remaining > 0; i++) {
+      if (i >= candidates.length && units < target) break
+      remaining--
+      const { coin, amount } = options[i]!
+      const total = sats + coin.value
+      if (!fits(total)) continue
+      const next = units + amount
+      const change = shared || next > target || (coin.assets?.length ?? 0) > 1
+      subset.push(coin)
+      if (next >= target && covered(total, change)) return true
+      if (subset.length < MAX_WITHDRAWAL_INPUTS && search(i + 1, next, total, change)) return true
+      subset.pop()
+    }
+    return false
+  }
+  if (search(0, 0n, 0, false)) return subset
+  if (!remaining) throw new Error('asset input search limit reached. Consolidate the float or try a different amount.')
+  if (inputLimit)
+    throw new Error(`no withdrawal found within ${MAX_WITHDRAWAL_INPUTS} inputs. Consolidate the float first.`)
+  if (outputLimit) throw limitError()
+  throw new Error('not enough unreserved BTC for the asset payment and its change. Add BTC to the Arkade float.')
 }
 
 /**
