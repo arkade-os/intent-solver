@@ -205,7 +205,7 @@ export class ToArkade implements ToLeg {
       : lockupAt(LockupStatus.Refunded, ours, { refundTx: Reference.of(provenRefund) })
   }
 
-  /** As today: a refused swap is not looked up on this rail again. */
+  /** A refused swap is not looked up on this rail again. */
   async hasUnrecordedFill(): Promise<boolean> {
     return false
   }

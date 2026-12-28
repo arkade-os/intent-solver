@@ -154,7 +154,7 @@ const adoptionOf = (swap: Swap, held: Written): Partial<Adoption> | null => {
   if (adopted === null || first === undefined) {
     return null
   }
-  // As today: a lockup refused before it was adopted leaves only what it holds, for the refund sweep.
+  // A lockup refused before it was adopted leaves only what it holds, for the refund sweep.
   if (swap.outcome === SwapOutcome.Refused && held.state === SendRowState.Quoted) {
     return { lockup_value: adopted.totalSats }
   }
@@ -162,7 +162,7 @@ const adoptionOf = (swap: Swap, held: Written): Partial<Adoption> | null => {
     lockup_txid: first.txid,
     lockup_vout: first.vout,
     lockup_value: adopted.totalSats,
-    // As today: this table keeps no batch expiry.
+    // This table keeps no batch expiry.
     lockup_outpoints: JSON.stringify(adopted.outputs.map(({ txid, vout, value }) => ({ txid, vout, value }))),
   }
 }

@@ -63,7 +63,7 @@ const orphanedRegistration = (error: Error): string =>
   `orphaned registration: ${error.message}, yet it reports no commitment for this hash — ` +
   'unpayable and unclearable by retrying. Read the wallet transfers before refunding or claiming.'
 
-// As today: a node that answers with a wrong preimage is not asked again, a person looks at the payment.
+// A node that answers with a wrong preimage is not asked again: a person looks at the payment.
 const unusableOnMismatch = (error: unknown): Observation => {
   if (error instanceof PreimageMismatch) {
     return Observation.unusable(PaymentUnusable.WrongPreimage)
@@ -256,7 +256,7 @@ export class ToLightning implements ToLeg {
     }
   }
 
-  /** As today: a refused swap is not looked up on this rail again. */
+  /** A refused swap is not looked up on this rail again. */
   async hasUnrecordedFill(): Promise<boolean> {
     return false
   }

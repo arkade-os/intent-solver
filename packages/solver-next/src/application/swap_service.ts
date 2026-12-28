@@ -71,7 +71,7 @@ export class SwapService {
   }
 
   /**
-   * As today: the deposit goes back before the swap is closed, so a crash in between finds the fill dead again.
+   * The deposit goes back before the swap is closed, so a crash in between finds the fill dead again.
    * A swap whose deposit did not go back is left to a person; refused, nothing would tell it from one made whole.
    */
   private async closeDeadFill(route: ActingRoute, loaded: Swap, refused: Swap, now: Timestamp): Promise<Swap> {

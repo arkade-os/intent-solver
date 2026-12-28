@@ -55,7 +55,7 @@ export interface ClientLockupSettings {
 const total = (outputs: readonly { value: number }[]): number => outputs.reduce((sum, output) => sum + output.value, 0)
 const key = (output: Outpoint): string => `${output.txid}:${output.vout}`
 
-// As today: a refused lockup that holds something is written down, so that a later pass hands it back.
+// A refused lockup that holds something is written down, so that a later pass hands it back.
 const referenceOf = ({ all }: ClientLockup): { reference?: Reference } =>
   all.length === 0 ? {} : { reference: Reference.of(AdoptedOutputs.of(all).packed) }
 

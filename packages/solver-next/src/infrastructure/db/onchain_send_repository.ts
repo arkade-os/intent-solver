@@ -188,7 +188,7 @@ const adoptionOf = (swap: Swap, held: Written): Partial<Adoption> | null => {
   if (adopted === null || first === undefined) {
     return null
   }
-  // As today: a lockup refused before it was adopted leaves only what it holds, for the refund sweep.
+  // A lockup refused before it was adopted leaves only what it holds, for the refund sweep.
   if (swap.outcome === SwapOutcome.Refused && held.state === OnchainSendRowState.Quoted) {
     return { onchain_lockup_value: adopted.totalSats }
   }
