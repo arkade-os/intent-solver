@@ -255,7 +255,7 @@ describe('a restored swap whose legs disagree', () => {
       Reason.legsContradict('claimed', 'pending'),
       4,
     ])
-    expect(swap.halt(why('operator')).outcomeReason).toEqual(why('operator'))
+    expect(swap.halt(why('admin')).outcomeReason).toEqual(why('admin'))
   })
 
   it('is not refused while its payout may be out, and its fill is not aborted into another contradiction', () => {

@@ -35,7 +35,7 @@ describe('the last gates before a fill', () => {
     expect(asked).toEqual(['approved', 'takeDeposit'])
   })
 
-  it('waits while an operator holds the fill, without taking the deposit', async () => {
+  it('waits while an admin holds the fill, without taking the deposit', async () => {
     expect(await stepWith(gates(false, true))).toEqual({ kind: 'wait' })
     expect(asked).toEqual(['approved'])
   })

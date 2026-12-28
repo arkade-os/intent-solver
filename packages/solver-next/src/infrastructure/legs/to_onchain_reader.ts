@@ -177,7 +177,7 @@ export class ToOnchainReader implements LegReader {
 
 const warned = (warning: Warning | null): { warning?: Warning } => (warning === null ? {} : { warning })
 
-// An unconfirmed funding tx blocks every later spend, and only an operator can bump its fee.
+// An unconfirmed funding tx blocks every later spend, and only an admin can bump its fee.
 const stuckFundingWarning = (htlc: PayoutHtlc, times: HtlcTimes, now: Timestamp): Warning | null => {
   const { funding, fundingStartedAt } = htlc
   const { depositRefundOpensAt, depositBatchExpiresAt } = times
