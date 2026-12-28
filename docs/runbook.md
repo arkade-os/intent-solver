@@ -195,21 +195,28 @@ and backend (including the LND socket).
 The solver journals Arkade withdrawals before sending. The balance check notice
 includes the journal ID, destination and transaction reference when available.
 Each withdrawal requires a matching settled outgoing transaction and exact BTC
-debit. For BTC-only withdrawals the solver also waits for the source balance to
-fall. The notice does not prove destination receipt.
+debit. The notice does not prove destination receipt.
 
-The solver records one selected input in `asset_input` for asset withdrawals
-or `btc_input` for BTC withdrawals. Until the withdrawal resolves, other
-withdrawals skip that input. If the journal still lacks a transaction ID,
-checkpoints use the input to identify when the payment left, even if a deposit
-offset it. A checkpoint that sees the input change during the balance read is
-incomplete. Only settled history matching the transaction, asset ID, exact
-outgoing units and BTC debit can confirm an asset payment.
+The solver records the selected inputs before it calls the wallet. Other
+withdrawals skip those inputs while the send is unresolved, even after a
+restart or a change to the Lightning or onchain configuration. Reconciliation
+still lists those unresolved withdrawals for the same Arkade wallet. Settled
+totals stay with their original balance configuration. Older rows protect
+only the inputs they recorded. Reconcile outstanding sends before upgrading
+or changing backends.
 
-The notice shows the full BTC carrier. The BTC comparison reserves concurrent
-BTC withdrawals and their fees first. Only the remaining drop at the time of
-the asset payment can count toward its carrier. Asset recovery targets are
-adjusted once for losses that predate the payment. A warning can arrive before
+Checkpoints track one input from each payment, `asset_input` or `btc_input`,
+to identify when it left the wallet. A checkpoint that sees the input change
+during the balance read is incomplete. Only settled history matching the
+transaction, asset ID, exact outgoing units and BTC debit can confirm an asset
+payment.
+
+The notice shows the full BTC debit. The balance comparison uses the net
+decrease when the input was spent, counting BTC withdrawals and fees before
+asset carriers. If an incoming deposit offsets a payment, a later loss still
+raises a warning. A BTC withdrawal without a recorded input still requires
+the full source balance drop. The solver adjusts asset recovery targets once
+for losses that predate the payment. A warning can arrive before
 confirmation. Older journals without input records use the recorded balance
 changes to estimate timing. If several changes could match, verify the
 transaction IDs in Reconciliation before acting on a warning.
@@ -702,8 +709,9 @@ losing a swap database loses funds.
 #### Withdrawing an Arkade asset
 
 Open **Wallet → Assets**, choose **Withdraw** on the asset, and paste the
-treasury's Arkade address. You can also choose the asset under **Arkade float
-→ Withdraw**. Enter the amount in the displayed unit or choose **Use max**.
+treasury's Arkade address in all lowercase or all uppercase. You can also
+choose the asset under **Arkade float → Withdraw**. Enter the amount in the
+displayed unit or choose **Use max**.
 When decimals are unavailable the form uses whole base units. Review the full
 asset ID, the amount in base units, the BTC included and the destination before
 selecting **Send**. Different assets can have the same ticker.

@@ -38,13 +38,15 @@ const build = async (
     withdrawalSince?: number[]
     rebalanceSince?: number[]
     staleUncertain?: boolean
+    changeBackend?: boolean
   } = {},
 ) => {
   let clock = NOW - 2_000
   const adminStore = await AdminStore.open(':memory:', () => clock)
+  const config = { network: 'regtest', arkade: { operatorUrl: 'http://arkade.test' }, lnBackend: 'test' }
   const services = {
     adminStore,
-    config: { network: 'regtest', arkade: { operatorUrl: 'http://arkade.test' }, lnBackend: 'test' },
+    config,
     providerPubkey: 'provider',
     ln: {},
     onchain: null,
@@ -95,9 +97,9 @@ const build = async (
   }
   if (options.withdrawals || options.withdrawalSince) {
     const listWithdrawals = adminStore.listOperatorWithdrawals.bind(adminStore)
-    vi.spyOn(adminStore, 'listOperatorWithdrawals').mockImplementation(async (scopeArg, sinceArg) => {
+    vi.spyOn(adminStore, 'listOperatorWithdrawals').mockImplementation(async (scopeArg, sinceArg, view) => {
       options.withdrawalSince?.push(sinceArg)
-      return options.withdrawals ? options.withdrawals(scopeArg) : listWithdrawals(scopeArg, sinceArg)
+      return options.withdrawals ? options.withdrawals(scopeArg) : listWithdrawals(scopeArg, sinceArg, view)
     })
   }
   for (const entry of [
@@ -138,6 +140,7 @@ const build = async (
     reference: 'ab'.repeat(32),
   })
 
+  if (options.changeBackend) config.lnBackend = 'lnd'
   const app = buildAdminApp({ services, startedAt: 1, mode: 'serve', now: () => NOW })
   const response = await app.fetch(new Request(`http://admin${path}`))
   return { response, body: (await response.json()) as Record<string, any>, adminStore }
@@ -232,6 +235,17 @@ describe('GET /api/reconciliation', () => {
     expect(body.withdrawals.records).toContainEqual(
       expect.objectContaining({ id: 'stale-uncertain', state: 'uncertain', createdAt: NOW - 5_000 }),
     )
+    await adminStore.close()
+  })
+
+  it('shows an unresolved send after a backend change without importing the old BTC debit', async () => {
+    const { response, body, adminStore } = await build(undefined, { staleUncertain: true, changeBackend: true })
+    expect(response.status).toBe(200)
+    expect(body.withdrawals).toMatchObject({
+      sentCount: 0,
+      debitSats: 0,
+      records: [{ id: 'stale-uncertain', state: 'uncertain' }],
+    })
     await adminStore.close()
   })
 

@@ -247,6 +247,80 @@ describe('operator withdrawals', () => {
     })
   })
 
+  it('keeps every input claimed for the same wallet across restarts and rail changes', async () => {
+    const driver = betterSqliteDriver(':memory:')
+    try {
+      const first = await AdminStore.open(driver, clock)
+      const scope = (network = 'regtest', key = 'provider', ln = false) =>
+        JSON.stringify([
+          'excludes-user-lockups',
+          network,
+          'url',
+          key,
+          ln ? 'lnd' : 'fake',
+          ln ? 'socket' : null,
+          ln,
+          !ln,
+        ])
+      const next = scope('regtest', 'provider', true)
+      const assetInput = `${'cd'.repeat(32)}:1`
+      const topUp = `${'ab'.repeat(32)}:2`
+      const btcInput = `${'ef'.repeat(32)}:3`
+      await first.createOperatorWithdrawal({ ...input, scope: scope(), asset: { assetId: USDA, amount: '10' } })
+      await first.transitionOperatorWithdrawal(input.id, 'preparing', 'sending', {
+        feeSats: 0,
+        assetInput,
+        additionalInputs: [topUp],
+      })
+      await first.transitionOperatorWithdrawal(input.id, 'sending', 'uncertain')
+      const reopened = await AdminStore.open(driver, clock)
+      expect(await reopened.pendingWithdrawalInputs(next)).toEqual(new Set([assetInput, topUp]))
+      expect(await reopened.listOperatorWithdrawals(next, 0)).toEqual([])
+      expect(await reopened.listOperatorWithdrawals(next, 0, 'reconciliation')).toMatchObject([{ id: input.id }])
+      expect(await reopened.listOperatorWithdrawals(scope(), 0, 'reconciliation')).toHaveLength(1)
+      expect(await reopened.pendingWithdrawalInputs(scope('regtest', 'other'))).toEqual(new Set())
+      expect(await reopened.pendingWithdrawalInputs(scope('bitcoin'))).toEqual(new Set())
+      await reopened.createOperatorWithdrawal({ ...input, id: 'later', scope: next })
+      const send = () =>
+        reopened.transitionOperatorWithdrawal('later', 'preparing', 'sending', {
+          feeSats: 0,
+          btcInput,
+          additionalInputs: [topUp],
+        })
+      await expect(send()).rejects.toThrow(/already reserved/)
+      expect((await reopened.getOperatorWithdrawal('later'))?.state).toBe('preparing')
+      await reopened.transitionOperatorWithdrawal(input.id, 'uncertain', 'failed')
+      await send()
+      expect(await reopened.pendingWithdrawalInputs(scope())).toEqual(new Set([btcInput, topUp]))
+    } finally {
+      await driver.close()
+    }
+  })
+
+  it('honours the recorded input of a pre-upgrade withdrawal after a backend change', async () => {
+    const driver = betterSqliteDriver(':memory:')
+    try {
+      const first = await AdminStore.open(driver, clock)
+      const identity = ['excludes-user-lockups', 'regtest', 'url', 'key']
+      const scope = JSON.stringify([...identity, 'lnd', 'old', true, true])
+      const next = JSON.stringify([...identity, 'lnd', 'new', true, true])
+      const btcInput = `${'cd'.repeat(32)}:1`
+      await first.createOperatorWithdrawal({ ...input, scope })
+      await driver.run("UPDATE operator_withdrawal SET state = 'sending', btc_input = ? WHERE id = ?", [
+        btcInput,
+        input.id,
+      ])
+      const reopened = await AdminStore.open(driver, clock)
+      expect(await reopened.pendingWithdrawalInputs(next)).toEqual(new Set([btcInput]))
+      await reopened.createOperatorWithdrawal({ ...input, id: 'later', scope: next })
+      await expect(
+        reopened.transitionOperatorWithdrawal('later', 'preparing', 'sending', { feeSats: 0, btcInput }),
+      ).rejects.toThrow(/already reserved/)
+    } finally {
+      await driver.close()
+    }
+  })
+
   it('requires both asset fields together in the withdrawal journal', async () => {
     const driver = betterSqliteDriver(':memory:')
     try {

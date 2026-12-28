@@ -69,7 +69,8 @@ export interface BalanceCheckpoint {
       asset?: OperatorWithdrawal['asset']
       assetDebit?: 'applied' | { observedAt: 'current' | number }
       observedCarrierSats?: string
-      inputSpent?: true
+      observedBtcSats?: string
+      inputSpent?: boolean
       feeSats: number | null
       reference: string | null
       state: OperatorWithdrawal['state']
@@ -624,22 +625,31 @@ type AssetDebit = { asset: string; amount: bigint; checkpointId?: number }
 
 const withdrawalCost = (row: PendingWithdrawal) => BigInt(row.amountSats) + BigInt(row.feeSats ?? 0)
 
-const availableCarrier = (rows: PendingWithdrawal[], drop: bigint, inputSpent?: ReadonlyMap<string, boolean>) => {
-  // BTC needs the full debit. Without a recorded input, its quoted send may already have spent it.
+const allocateBtcDebits = (
+  rows: PendingWithdrawal[],
+  drop: bigint,
+  spent: (row: PendingWithdrawal) => boolean | undefined,
+) => {
+  const observed = new Map<string, bigint>()
+  let available = positive(drop)
   for (const row of rows) {
-    if (row.asset || row.inputSpent) continue
-    if (inputSpent?.get(row.id) ?? (row.reference !== null || row.feeSats !== null)) drop -= withdrawalCost(row)
+    if (row.asset) continue
+    const spentHere = spent(row)
+    // Without a recorded input, reserve the quote but keep the full source debit requirement.
+    if (!(spentHere ?? (row.reference !== null || row.feeSats !== null))) continue
+    const net = minimum(available, withdrawalCost(row))
+    available -= net
+    if (spentHere) observed.set(row.id, net)
   }
-  return positive(drop)
+  return { observed, available }
 }
 
 const observedAssetDebits = (
   rows: PendingWithdrawal[],
-  sourceDrop: bigint,
+  carrierSats: bigint,
   drop: (assetId: string) => bigint,
   inputSpent: ReadonlyMap<string, boolean> = new Map(),
 ): Map<string, bigint> => {
-  let carrierSats = availableCarrier(rows, sourceDrop, inputSpent)
   const observed = new Map<string, bigint>()
   const candidates: { row: PendingWithdrawal; assetId: string; units: bigint }[] = []
   const remaining = new Map<string, bigint>()
@@ -680,17 +690,29 @@ const observedAssetDebits = (
   return observed
 }
 
-const restoreAssetDebits = async (
+const restoreWithdrawalDebits = async (
   store: CheckpointServices['adminStore'],
   previous: BalanceCheckpoint | undefined,
   withdrawals: OperatorWithdrawal[],
 ): Promise<BalanceCheckpoint | undefined> => {
   const prior = previous?.operatorWithdrawals
-  if (!previous || !prior?.deferred || prior.assetDebitVersion === 3 || !withdrawals.some((row) => row.asset))
-    return previous
-  const assets = new Map(withdrawals.map((row) => [row.id, row.asset]))
-  const pending = prior.pending.map((row) => ({ ...row, asset: row.asset ?? assets.get(row.id) }))
-  const targets = new Map(pending.filter((row) => row.asset && row.state !== 'preparing').map((row) => [row.id, row]))
+  if (!previous || !prior?.deferred) return previous
+  const journal = new Map(withdrawals.map((row) => [row.id, row]))
+  const pending = prior.pending.map((row) => ({ ...row, asset: row.asset ?? journal.get(row.id)?.asset }))
+  const btcSpent = (row: PendingWithdrawal) => {
+    if (!journal.get(row.id)?.btcInput) return
+    // Older writers tracked the input only until the reference arrived.
+    return row.inputSpent ?? !!row.reference
+  }
+  const targets = new Map(
+    pending
+      .filter((row) => {
+        if (row.state === 'preparing') return false
+        if (row.asset) return prior.assetDebitVersion !== 3
+        return row.observedBtcSats === undefined && btcSpent(row)
+      })
+      .map((row) => [row.id, row]),
+  )
   if (!targets.size) return previous
 
   // Even a numbered observation from version 1 lacks the net carrier. Replay preserves applied debits.
@@ -706,13 +728,14 @@ const restoreAssetDebits = async (
       .filter((row) => !seen.has(row.id) && row.state !== 'preparing' && row.state !== 'failed')
       .map((row) => ({
         ...row,
-        asset: row.asset ?? assets.get(row.id),
+        asset: row.asset ?? journal.get(row.id)?.asset,
         assetDebit: observations.has(row.id) ? { observedAt: observations.get(row.id)! } : undefined,
       }))
     const drops = new Map(sample.decreases.map((d) => [d.asset, d.decrease]))
     const nextSource = BigInt(state.observedSourceDropSats)
     const nextReserved = BigInt(state.rebalanceReservedSats)
     const drop = nextSource - source - positive(nextReserved - reserved)
+    const btc = allocateBtcDebits(active, drop, btcSpent)
     const observed =
       state.assetDebitVersion === 2 || state.assetDebitVersion === 3
         ? new Map(
@@ -722,10 +745,10 @@ const restoreAssetDebits = async (
                 : [[row.id, BigInt(row.observedCarrierSats)] as const],
             ),
           )
-        : observedAssetDebits(active, drop, (id) => BigInt(drops.get(`arkade:${id}`) ?? '0'))
+        : observedAssetDebits(active, btc.available, (id) => BigInt(drops.get(`arkade:${id}`) ?? '0'))
     if (state.assetDebitVersion === 2) {
       // Older observations could include the concurrent BTC payment. Cap them at that sample, never a later one.
-      let available = availableCarrier(active, drop)
+      let available = btc.available
       for (const [id, amount] of observed) {
         if (amount > available) observed.set(id, available)
         available = positive(available - amount)
@@ -735,11 +758,13 @@ const restoreAssetDebits = async (
     reserved = nextReserved
     for (const row of active) {
       const held = targets.get(row.id)
-      if (row.reference || row.inputSpent) {
+      if (row.inputSpent ?? !!row.reference) {
         seen.add(row.id)
         targets.delete(row.id)
       }
       if (held && row.inputSpent) held.inputSpent = true
+      const observedBtc = btc.observed.get(row.id)
+      if (held && observedBtc !== undefined) held.observedBtcSats = String(observedBtc)
       const net = observed.get(row.id)
       if (!held?.asset || net === undefined) continue
       observations.set(row.id, sample.id)
@@ -768,7 +793,7 @@ const restoreAssetDebits = async (
   }
 }
 
-const accountAssetDebits = (
+const accountWithdrawalDebits = (
   previous: BalanceCheckpoint | undefined,
   arkade: NonNullable<BalanceCheckpoint['arkade']>,
   live: PendingWithdrawal[],
@@ -778,23 +803,35 @@ const accountAssetDebits = (
 ): AssetDebit[] => {
   if (!live.length) return []
   const held = new Map(previous?.operatorWithdrawals?.pending.map((row) => [row.id, row]))
+  const fresh = live.filter((row) =>
+    !row.asset && inputSpent.has(row.id) ? row.observedBtcSats === undefined : !held.get(row.id)?.reference,
+  )
+  const btc = allocateBtcDebits(fresh, carrierSats, (row) => inputSpent.get(row.id))
   const observed = observedAssetDebits(
-    live.filter((row) => !held.get(row.id)?.reference),
-    carrierSats,
+    fresh,
+    btc.available,
     (id) => BigInt(previous?.arkade?.assets[id] ?? '0') - BigInt(arkade.assets[id] ?? '0'),
     inputSpent,
   )
   const debits: AssetDebit[] = []
   for (const row of live) {
     const { id, asset } = row
-    if (inputSpent.get(id) === false) {
+    const spent = inputSpent.get(id)
+    if (!asset) {
+      if (spent !== undefined) row.inputSpent = spent
+      if (spent === false) delete row.observedBtcSats
+      const net = btc.observed.get(id)
+      if (net !== undefined) row.observedBtcSats = String(net)
+      continue
+    }
+    if (spent === false) {
       delete row.assetDebit
       delete row.observedCarrierSats
       delete row.inputSpent
       continue
     }
-    if (inputSpent.get(id)) row.inputSpent = true
-    if (!asset || row.assetDebit === 'applied') continue
+    if (spent) row.inputSpent = true
+    if (row.assetDebit === 'applied') continue
     const net = observed.get(id)
     if (net === undefined && !row.assetDebit) continue
     if (net !== undefined) row.observedCarrierSats = String(net)
@@ -948,15 +985,19 @@ const accountOperatorWithdrawals = (
       .filter(
         (row, i) =>
           disjointHistory &&
+          inputSpent.get(row.id) !== false &&
           exactDebits[i] !== null &&
           historyDebit(row.reference!, history, row.asset) === exactDebits[i],
       )
       .map((row) => row.id),
   )
-  const assetDebits = accountAssetDebits(previous, arkade, live, matched, carrierSats, inputSpent)
-  // History must prove the full carrier. A deposit can leave zero to deduct from the BTC comparison.
-  const comparisonDebit = (row: PendingWithdrawal) =>
-    row.asset ? BigInt(row.observedCarrierSats ?? 0) : withdrawalCost(row)
+  const assetDebits = accountWithdrawalDebits(previous, arkade, live, matched, carrierSats, inputSpent)
+  // History must prove the full cost. A deposit can leave zero to deduct from the BTC comparison.
+  const comparisonDebit = (row: PendingWithdrawal) => {
+    if (row.asset) return BigInt(row.observedCarrierSats ?? 0)
+    const cost = withdrawalCost(row)
+    return row.observedBtcSats === undefined ? cost : minimum(cost, BigInt(row.observedBtcSats))
+  }
   const proved =
     live.length > 0 &&
     !rebalance?.attributionDeferred &&
@@ -1063,9 +1104,12 @@ const sampleBalanceCheckpoint = async (services: CheckpointServices): Promise<Ba
   )
   const relevantWithdrawals = withdrawals?.filter((row) => row.source === 'arkade') ?? []
   const hasSentWithdrawal = relevantWithdrawals.some((row) => row.state === 'sent')
+  const seen = new Set(baseline?.operatorWithdrawals?.seenIds)
   const tracking = relevantWithdrawals.flatMap(({ id, state, assetInput, btcInput }) => {
     const input = assetInput ?? btcInput
-    return input && (state === 'sending' || state === 'uncertain') ? [{ id, input, assetInput }] : []
+    return input && (state === 'sending' || state === 'uncertain' || (btcInput && state === 'sent' && !seen.has(id)))
+      ? [{ id, input, assetInput }]
+      : []
   })
   const readWithdrawalInputs = async () => {
     const coins = await services.arkade.wallet.getVtxos({ withRecoverable: true })
@@ -1235,7 +1279,7 @@ const sampleBalanceCheckpoint = async (services: CheckpointServices): Promise<Ba
     try {
       if (withdrawals === null || arkade === null || arkadeSnapshot === null) totalSats = null
       else {
-        baseline = await restoreAssetDebits(services.adminStore, baseline, relevantWithdrawals)
+        baseline = await restoreWithdrawalDebits(services.adminStore, baseline, relevantWithdrawals)
         const accounted = accountOperatorWithdrawals(
           baseline,
           totalSats,

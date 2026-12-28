@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS operator_withdrawal (
   updated_at  INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_operator_withdrawal_scope_at ON operator_withdrawal(scope, created_at);
+CREATE INDEX IF NOT EXISTS idx_operator_withdrawal_pending ON operator_withdrawal(state) WHERE state IN ('sending', 'uncertain');
 
 CREATE TABLE IF NOT EXISTS balance_checkpoint (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -183,6 +184,7 @@ export const MIGRATIONS: ReadonlyArray<readonly [string, ReadonlyArray<readonly 
       ['asset_id', 'TEXT'],
       ['asset_input', 'TEXT'],
       ['btc_input', 'TEXT'],
+      ['selected_inputs', 'TEXT'],
     ],
   ],
 ]
@@ -293,17 +295,35 @@ export const insertOperatorWithdrawal =
 
 export const operatorWithdrawalById = 'SELECT * FROM operator_withdrawal WHERE id = ?'
 
-export const pendingWithdrawalInputs =
-  'SELECT COALESCE(asset_input, btc_input) AS outpoint FROM operator_withdrawal ' +
-  "WHERE scope = ? AND state IN ('sending', 'uncertain') AND COALESCE(asset_input, btc_input) IS NOT NULL"
+// The network and provider key in balanceCheckpointScope identify the wallet across rail changes.
+const pendingWalletWithdrawals = `
+  SELECT w.* FROM operator_withdrawal AS w, (SELECT ? AS scope) AS target
+  WHERE w.state IN ('sending', 'uncertain')
+    AND (w.scope = target.scope OR CASE WHEN json_valid(w.scope) AND json_valid(target.scope) THEN
+      json_extract(w.scope, '$[1]') = json_extract(target.scope, '$[1]') AND
+      json_extract(w.scope, '$[3]') = json_extract(target.scope, '$[3]')
+    END)`
 
-export const transitionOperatorWithdrawal =
-  'UPDATE operator_withdrawal SET state = ?, fee_sats = ?, reference = ?, asset_input = ?, btc_input = ?, updated_at = ? ' +
-  `WHERE id = ? AND state = ? AND NOT EXISTS (SELECT 1 FROM (${pendingWithdrawalInputs}) WHERE outpoint = ?)`
+export const pendingWithdrawalInputs = `
+  SELECT coin.value AS outpoint FROM (${pendingWalletWithdrawals}) AS w,
+       json_each(COALESCE(w.selected_inputs, json_array(COALESCE(w.asset_input, w.btc_input)))) AS coin
+  WHERE coin.value IS NOT NULL`
+
+export const transitionOperatorWithdrawal = `
+  UPDATE operator_withdrawal SET state = ?, fee_sats = ?, reference = ?, asset_input = ?, btc_input = ?,
+    selected_inputs = COALESCE(?, selected_inputs), updated_at = ?
+  WHERE id = ? AND state = ? AND NOT EXISTS (
+    SELECT 1 FROM (${pendingWithdrawalInputs}) WHERE outpoint IN (SELECT value FROM json_each(?))
+  )`
 
 export const listOperatorWithdrawals =
   "SELECT * FROM operator_withdrawal WHERE scope = ? AND (created_at >= ? OR state IN ('sending', 'uncertain')) " +
   'ORDER BY created_at, id'
+
+export const reconciliationWithdrawals = `
+  SELECT * FROM operator_withdrawal WHERE scope = ? AND created_at >= ?
+  UNION ${pendingWalletWithdrawals}
+  ORDER BY created_at, id`
 
 export const insertApprovalRequest =
   'INSERT INTO admin_swap_approval (swap_id, corridor, asset_id, amount, requested_at, approved_at) ' +

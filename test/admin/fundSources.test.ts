@@ -756,6 +756,21 @@ describe('withdrawing from the arkade float — both rails out, routed by the de
     return { services, wallet, reservations: services.arkade.reservations }
   }
 
+  it('points operators to Reconciliation when unresolved withdrawals hold the coins', async () => {
+    const held = [assetCoin(1, BigInt(assetRequest.assetAmount), 400), coin(2, 2000)]
+    const { services, wallet } = assetServices(held)
+    vi.mocked(services.adminStore.pendingWithdrawalInputs).mockResolvedValue(new Set(held.map((c) => `${c.txid}:0`)))
+    const btc = { source: 'arkade', address: assetRequest.address, confirm: assetRequest.address, amount: '1000' }
+    for (const body of [assetRequest, btc]) {
+      const response = await post('fund-withdraw', body, services)
+      expect(await response.json()).toMatchObject({
+        error: 'action_failed',
+        message: expect.stringMatching(/unresolved withdrawal.*Reconciliation/),
+      })
+    }
+    expect(wallet.send).not.toHaveBeenCalled()
+  })
+
   it('skips an uncertain withdrawal input until its journal is resolved', async () => {
     const first = assetCoin(1, BigInt(assetRequest.assetAmount), 400)
     const second = assetCoin(2, BigInt(assetRequest.assetAmount), 400)
@@ -797,7 +812,7 @@ describe('withdrawing from the arkade float — both rails out, routed by the de
       expect.any(String),
       'preparing',
       'sending',
-      { feeSats: 0, assetInput: `${held.txid}:0` },
+      { feeSats: 0, assetInput: `${held.txid}:0`, additionalInputs: [`${extra.txid}:0`] },
     )
     expect(services.adminStore.transitionOperatorWithdrawal).toHaveBeenLastCalledWith(
       expect.any(String),
@@ -1460,7 +1475,7 @@ describe('withdrawing from the arkade float — both rails out, routed by the de
   })
 
   it('pays out of the arkade float through the action once the typed address matches', async () => {
-    const wallet = withdrawingWallet([coin(0x01, 100_000)])
+    const wallet = withdrawingWallet([coin(0x01, 900), coin(0x02, 800)])
     const services = servicesWith(wallet)
 
     const response = await post(
@@ -1483,6 +1498,7 @@ describe('withdrawing from the arkade float — both rails out, routed by the de
     expect(journal.transitionOperatorWithdrawal).toHaveBeenNthCalledWith(1, id, 'preparing', 'sending', {
       feeSats: 0,
       btcInput: `${'01'.repeat(32)}:0`,
+      additionalInputs: [`${'02'.repeat(32)}:0`],
     })
     expect(journal.transitionOperatorWithdrawal).toHaveBeenNthCalledWith(2, id, 'sending', 'sent', {
       reference: 'ee'.repeat(32),

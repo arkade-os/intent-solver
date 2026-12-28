@@ -485,7 +485,7 @@ export const registerPnlRoutes = (app: Hono, deps: AdminDeps): void => {
     const records = [...scanned.records].sort((a, b) => b.settledAt - a.settledAt || a.id.localeCompare(b.id))
     const summary = summarise(records, window.since, window.until)
     const [withdrawalResult, rebalanceResult] = await Promise.allSettled([
-      deps.services.adminStore.listOperatorWithdrawals(ledger.scope, window.since),
+      deps.services.adminStore.listOperatorWithdrawals(ledger.scope, window.since, 'reconciliation'),
       deps.services.rebalanceStore?.checkpointTransfers(window.since) ?? Promise.resolve([]),
     ])
     const withdrawals = withdrawalResult.status === 'fulfilled' ? withdrawalResult.value : []

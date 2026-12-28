@@ -849,10 +849,12 @@ export const ACTIONS: Record<string, ActionDefinition> = {
       let sending = false
       let result: FundWithdrawal
       try {
-        const onSending = async (feeSats: number, input?: string) => {
+        const onSending = async (feeSats: number, [input, ...additionalInputs]: readonly string[] = []) => {
+          if (!input) throw new Error('Arkade withdrawal requires at least one selected input')
           await services.adminStore.transitionOperatorWithdrawal(id, 'preparing', 'sending', {
             feeSats,
             ...(asset ? { assetInput: input } : { btcInput: input }),
+            ...(additionalInputs.length > 0 && { additionalInputs }),
           })
           sending = true
         }

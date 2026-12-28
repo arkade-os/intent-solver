@@ -43,7 +43,7 @@ it(
     try {
       const arkade = await open(process.env.WALLET_MNEMONIC!, walletDbPath(process.env))
       const treasury = await open(generateMnemonic(wordlist), join(tempStoreDir(), 'treasury.sqlite'))
-      const address = await treasury.wallet.getAddress()
+      const address = (await treasury.wallet.getAddress()).toUpperCase()
       const held = (await arkade.wallet.getBalance()).availableAssets.find((a) => a.amount > 1n)
       if (!held) throw new Error('mint a regtest asset with at least two base units first')
       const { assetId } = held
@@ -67,14 +67,20 @@ it(
         during.push(await sample())
         return txid
       })
-      const response = await app.request('/api/actions/fund-withdraw', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ source: 'arkade', address, confirm: address, assetId, assetAmount }),
-      })
+      const carrier = Number(arkade.dustSats > arkade.vtxoMinSats ? arkade.dustSats : arkade.vtxoMinSats)
+      const withdraw = (carrierSats?: number) =>
+        app.request('/api/actions/fund-withdraw', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ source: 'arkade', address, confirm: address, assetId, assetAmount, carrierSats }),
+        })
+      const stale = await withdraw(carrier + 1)
+      expect(stale.ok).toBe(false)
+      expect(await stale.json()).toMatchObject({ message: expect.stringContaining('BTC sent with this asset changed') })
+      expect(during).toEqual([])
+      const response = await withdraw()
       const body = (await response.json()) as { result: { reference: string } }
       expect(response.status, JSON.stringify(body)).toBe(200)
-      const carrier = Number(arkade.dustSats > arkade.vtxoMinSats ? arkade.dustSats : arkade.vtxoMinSats)
       const asset = { assetId, amount: assetAmount }
       expect(during.map((row) => row.errors)).toEqual([{}, {}])
       expect(during[0]!.operatorWithdrawals?.pending[0]?.state).toBe('sending')

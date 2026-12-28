@@ -201,7 +201,7 @@ export interface FundSource extends FundSourceInfo {
   withdraw?(params: {
     address: string
     amount: string
-    onSending?: (feeSats: number, btcInput?: string) => Promise<void>
+    onSending?: (feeSats: number, inputs?: readonly string[]) => Promise<void>
   }): Promise<FundWithdrawal>
   assetWithdrawal?: {
     carrierSats: number
@@ -209,7 +209,7 @@ export interface FundSource extends FundSourceInfo {
       address: string
       assetId: string
       amount: string
-      onSending: (feeSats: number, assetInput: string) => Promise<void>
+      onSending: (feeSats: number, inputs: readonly string[]) => Promise<void>
     }): Promise<FundWithdrawal>
   }
 }

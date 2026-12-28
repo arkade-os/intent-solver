@@ -68,9 +68,16 @@ export const ARKADE_FUND_SOURCE_ID = 'arkade'
 // The SDK caps automatic settlement selection at 50; caller-selected inputs bypass that cap.
 const MAX_WITHDRAWAL_INPUTS = 50
 
+const inputKey = (coin: NormalizedExtendedVirtualCoin) => outpointKey(coin.txid, coin.vout)
+
+const heldByWithdrawal = () =>
+  new Error(
+    'An unresolved withdrawal holds coins in this wallet. This request sent nothing. Check Reconciliation before retrying.',
+  )
+
 const availableInput =
   (pinned: ReadonlySet<string>, pending: ReadonlySet<string>) => (coin: NormalizedExtendedVirtualCoin) => {
-    const key = outpointKey(coin.txid, coin.vout)
+    const key = inputKey(coin)
     return !pinned.has(key) && !pending.has(key)
   }
 
@@ -192,7 +199,7 @@ const assertOnchainNetwork = (address: string, network: SwapNetwork): void => {
  */
 const arkadeWithdraw = async (
   services: Services,
-  params: { address: string; amount: string; onSending?: (feeSats: number, btcInput: string) => Promise<void> },
+  params: Parameters<NonNullable<FundSource['withdraw']>>[0],
 ): Promise<FundWithdrawal> => {
   const { wallet, reservations } = services.arkade
   const { address } = params
@@ -217,6 +224,7 @@ const arkadeWithdraw = async (
         .sort((a, b) => b.value - a.value || outpointKey(a.txid, a.vout).localeCompare(outpointKey(b.txid, b.vout)))
       const pending = await services.adminStore.pendingWithdrawalInputs(balanceCheckpointScope(services))
       const candidate = candidates.find(availableInput(reservations.reserved(), pending))
+      if (!candidate && candidates.some((coin) => pending.has(inputKey(coin)))) throw heldByWithdrawal()
       if (!candidate) break
       if (selected.length === MAX_WITHDRAWAL_INPUTS)
         throw new Error(
@@ -257,8 +265,7 @@ const arkadeWithdraw = async (
       )
     if (!Number.isSafeInteger(quote.fee) || quote.fee < 0)
       throw new Error('the withdrawal quote has an invalid fee — nothing was sent')
-    const input = selected[0]!
-    await params.onSending?.(quote.fee, outpointKey(input.txid, input.vout))
+    await params.onSending?.(quote.fee, selected.map(inputKey))
     const { txid } = await (await quote.send()).settled()
     if (!txid) {
       throw new Error(
@@ -306,6 +313,13 @@ const assetWithdrawal = (services: Services): NonNullable<FundSource['assetWithd
       const pending = await services.adminStore.pendingWithdrawalInputs(balanceCheckpointScope(services))
       // Keep selection and reservation synchronous so a concurrent withdrawal sees the pins.
       const free = coins.filter(availableInput(reservations.reserved(), pending))
+      const carriesAsset = (coin: NormalizedExtendedVirtualCoin) => coin.assets?.some((a) => a.assetId === assetId)
+      if (
+        pending.size &&
+        !free.some(carriesAsset) &&
+        coins.some((coin) => pending.has(inputKey(coin)) && carriesAsset(coin))
+      )
+        throw heldByWithdrawal()
       const selected = selectAssetInputs(free, assetId, target, carrierSats, minimum, info.vtxoMaxAmount ?? -1n)
       const release = reservations.reserve(selected)
       try {
@@ -327,8 +341,7 @@ const assetWithdrawal = (services: Services): NonNullable<FundSource['assetWithd
           quote.assets.spent.amount !== target
         )
           throw new Error('the withdrawal quote does not match the requested asset payment')
-        const input = selected[0]!
-        await onSending(quote.fee, outpointKey(input.txid, input.vout))
+        await onSending(quote.fee, selected.map(inputKey))
         const { txid } = await (await quote.send()).settled()
         if (!txid) throw new Error('asset withdrawal returned no transaction ID')
         return {
@@ -371,6 +384,7 @@ const selectAssetInputs = (
   const covered = (total: number, assetChange: boolean) =>
     (!assetChange && total === carrier) || total >= carrier + (assetChange ? carrier : minimum)
   const plain = free.filter((coin) => !coin.assets?.length).sort((a, b) => a.value - b.value)
+  // Both orderings contribute to the final error if the subset search also fails.
   let inputLimit = false
   let outputLimit = false
   const select = () => {

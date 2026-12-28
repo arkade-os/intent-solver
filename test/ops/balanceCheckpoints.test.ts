@@ -626,7 +626,115 @@ describe('operator withdrawal balance accounting', () => {
     expect(formatCheckpointWarning(await f.sample(), 'regtest')).toContain('330 sats')
   })
 
-  it.each(['btc first', 'together', 'asset first'])('shares each drop once when sending %s', async (order) => {
+  it.each([
+    ['sending', 0, false],
+    ['sending', 130, true],
+    ['sent', 0, true],
+    ['sent', 330, false],
+  ] as const)(
+    'preserves a later BTC loss after a %s payment with net %i sats (asset between: %s)',
+    async (state, net, asset) => {
+      const f = await withdrawalFixture()
+      await f.sample()
+      await f.create('btc', 320)
+      await f.services.adminStore.transitionOperatorWithdrawal('btc', 'preparing', 'sending', {
+        feeSats: 10,
+        btcInput: `${'ef'.repeat(32)}:0`,
+      })
+      if (state === 'sent') {
+        await f.settle('btc')
+        f.history[0]!.settled = false
+      }
+      f.arkade.total -= net
+      expect((await f.sample()).operatorWithdrawals?.deferred).toBeDefined()
+      if (asset) {
+        const { assetId } = f.arkade.assets[0]!
+        await f.create('asset', 330, { assetId, amount: '51' })
+        await f.services.adminStore.transitionOperatorWithdrawal('asset', 'preparing', 'sending', { feeSats: 0 })
+        await f.settle('asset', 0, 'cd'.repeat(32))
+        f.history.at(-1)!.assets = [{ assetId, amount: -51n }]
+        f.arkade.assets[0]!.amount -= 51n
+        f.arkade.total -= 330
+        await f.sample()
+      }
+      if (state === 'sending') await f.settle('btc')
+      else f.history[0]!.settled = true
+      f.arkade.total -= 330
+      const proof = await f.sample()
+      expect(proof.decreases).toEqual([expect.objectContaining({ asset: 'BTC', decrease: '330' })])
+      expect(proof.operatorWithdrawals?.explained).toContainEqual(
+        expect.objectContaining({ id: 'btc', debitSats: '330' }),
+      )
+      expect(formatCheckpointWarning(await f.sample(), 'regtest')).toContain('330 sats')
+    },
+  )
+
+  it('keeps a loss visible when the sent BTC input is still in the wallet', async () => {
+    const f = await withdrawalFixture()
+    await f.sample()
+    const input = { txid: 'ef'.repeat(32), vout: 0 }
+    f.inputs.push(input)
+    await f.create('btc', 320)
+    await f.services.adminStore.transitionOperatorWithdrawal('btc', 'preparing', 'sending', {
+      feeSats: 10,
+      btcInput: `${input.txid}:0`,
+    })
+    await f.settle('btc')
+    f.arkade.total -= 330
+    const pending = await f.sample()
+    expect(pending.operatorWithdrawals?.explained).toBeUndefined()
+    expect(pending.operatorWithdrawals?.deferred).toBeDefined()
+    f.inputs.pop()
+    const proof = await f.sample()
+    expect(proof.operatorWithdrawals?.explained?.[0]?.debitSats).toBe('330')
+    expect(proof.decreases).toEqual([expect.objectContaining({ asset: 'BTC', decrease: '330' })])
+  })
+
+  it.each(['sending', 'sent'])('restores a %s BTC payment from a checkpoint without a net debit', async (state) => {
+    const f = await withdrawalFixture()
+    const store = f.services.adminStore
+    await f.sample()
+    const later = { txid: 'ef'.repeat(32), vout: 1 }
+    f.inputs.push(later)
+    await f.create('another', 320)
+    await store.transitionOperatorWithdrawal('another', 'preparing', 'sending', {
+      feeSats: 10,
+      btcInput: `${later.txid}:1`,
+    })
+    await f.create('btc', 320)
+    await store.transitionOperatorWithdrawal('btc', 'preparing', 'sending', {
+      feeSats: 10,
+      btcInput: `${'ef'.repeat(32)}:0`,
+    })
+    if (state === 'sent') {
+      await f.settle('btc')
+      f.history[0]!.settled = false
+    }
+    const insert = store.recordBalanceCheckpoint.bind(store)
+    const old = vi.spyOn(store, 'recordBalanceCheckpoint').mockImplementation((entry) => {
+      for (const row of entry.operatorWithdrawals!.pending) {
+        delete row.observedBtcSats
+        if (!row.inputSpent || row.reference) delete row.inputSpent
+      }
+      return insert(entry)
+    })
+    f.arkade.total -= 130
+    await f.sample()
+    f.inputs.pop()
+    f.arkade.total -= 330
+    await f.sample()
+    f.arkade.total -= 330
+    await f.sample()
+    old.mockRestore()
+    if (state === 'sending') await f.settle('btc')
+    else f.history[0]!.settled = true
+    await f.settle('another', 10, 'cd'.repeat(32))
+    const proof = await f.sample()
+    expect(proof.operatorWithdrawals?.explained).toHaveLength(2)
+    expect(proof.decreases).toEqual([expect.objectContaining({ asset: 'BTC', decrease: '330' })])
+  })
+
+  it.each(['btc first', 'btc sent first', 'together', 'asset first'])('shares each drop once (%s)', async (order) => {
     const f = await withdrawalFixture()
     const held = f.arkade.assets[0]!
     const asset = { txid: 'de'.repeat(32), vout: 3 }
@@ -642,7 +750,8 @@ describe('operator withdrawal balance accounting', () => {
       feeSats: 10,
       btcInput: `${btc.txid}:0`,
     })
-    if (order === 'btc first') {
+    if (order === 'btc sent first') await f.settle('btc', 10, 'cd'.repeat(32))
+    if (order === 'btc first' || order === 'btc sent first') {
       f.inputs.push(asset)
       f.arkade.total -= 330
       await f.sample()
@@ -660,8 +769,8 @@ describe('operator withdrawal balance accounting', () => {
       f.arkade.total -= 330
     }
     await f.settle('asset', 0)
-    f.history[0]!.assets = [{ assetId: held.assetId, amount: -51n }]
-    await f.settle('btc', 10, 'cd'.repeat(32))
+    f.history.at(-1)!.assets = [{ assetId: held.assetId, amount: -51n }]
+    if (order !== 'btc sent first') await f.settle('btc', 10, 'cd'.repeat(32))
     const proof = await f.sample()
     expect(proof.operatorWithdrawals?.explained).toHaveLength(2)
     expect(proof.decreases).toEqual([])
@@ -2551,6 +2660,28 @@ describe('balance checkpoints', () => {
     expect(checkpoint.previousId).toBeNull()
     expect(checkpoint.decreases).toEqual([])
     expect(await f.services.adminStore.listBalanceCheckpoints(checkpoint.scope)).toEqual([checkpoint])
+  })
+
+  it('accepts a late failed read without replacing the first complete zero balance', async () => {
+    const f = await fixture()
+    const { adminStore } = f.services
+    f.arkade.total = 0
+    f.arkade.assets = []
+    f.lightning.availableSats = 0
+    f.onchain.confirmedSats = 0
+    f.onchain.unconfirmedSats = 0
+    const { id, ...first } = await f.sample()
+    expect(first.totalSats).toBe('0')
+    expect(first.previousId).toBeNull()
+    expect(await adminStore.recordBalanceCheckpoint(first)).toBeUndefined()
+    const failed = await adminStore.recordBalanceCheckpoint({
+      ...first,
+      arkade: null,
+      totalSats: null,
+      errors: { arkade: 'offline' },
+    })
+    expect(failed?.id).toBeGreaterThan(id)
+    expect((await f.sample()).previousId).toBe(id)
   })
 
   it('does not double count a shared Lightning/onchain pool', async () => {

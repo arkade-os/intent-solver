@@ -548,6 +548,7 @@ export class AdminStore {
       entry.scope,
       entry.totalSats === null ? 0 : 1,
       JSON.stringify(entry),
+      // A null total lets a failed read be logged even if a newer complete sample won the race.
       entry.totalSats,
       entry.scope,
       entry.previousId,
@@ -657,7 +658,13 @@ export class AdminStore {
     id: string,
     from: OperatorWithdrawalState,
     to: OperatorWithdrawalState,
-    data: { feeSats?: number; reference?: string; assetInput?: string; btcInput?: string } = {},
+    data: {
+      feeSats?: number
+      reference?: string
+      assetInput?: string
+      btcInput?: string
+      additionalInputs?: readonly string[]
+    } = {},
   ): Promise<OperatorWithdrawal> {
     if (!operatorWithdrawalTransitions[from].includes(to))
       throw new Error(`invalid operator withdrawal transition ${from} -> ${to}`)
@@ -668,6 +675,9 @@ export class AdminStore {
       throw new Error('an input can only be recorded when sending an asset withdrawal')
     if (data.btcInput !== undefined && (previous.asset || to !== 'sending' || !data.btcInput))
       throw new Error('a BTC input can only be recorded when sending a BTC withdrawal')
+    const input = data.assetInput ?? data.btcInput
+    if (data.additionalInputs?.length && !input) throw new Error('additional withdrawal inputs require a primary input')
+    const inputs = input ? JSON.stringify([input, ...(data.additionalInputs ?? [])]) : null
     const feeSats = data.feeSats ?? previous.feeSats
     const reference = data.reference ?? previous.reference
     if (to === 'sent' && (feeSats === null || !reference))
@@ -681,11 +691,12 @@ export class AdminStore {
         reference,
         data.assetInput ?? previous.assetInput ?? null,
         data.btcInput ?? previous.btcInput ?? null,
+        inputs,
         this.now(),
         id,
         from,
         previous.scope,
-        data.assetInput ?? data.btcInput ?? null,
+        inputs,
       ])
       if (result.changes !== 1) throw new Error(`operator withdrawal ${id} changed or its input is already reserved`)
       const row = await this.getOperatorWithdrawal(id)
@@ -695,13 +706,18 @@ export class AdminStore {
   }
 
   /** Keeps sending/uncertain rows reachable even when they predate `since`. */
-  async listOperatorWithdrawals(scope: string, since: number): Promise<OperatorWithdrawal[]> {
+  async listOperatorWithdrawals(
+    scope: string,
+    since: number,
+    view: 'checkpoint' | 'reconciliation' = 'checkpoint',
+  ): Promise<OperatorWithdrawal[]> {
     if (!scope) throw new Error('operator withdrawal scope is required')
     if (!Number.isSafeInteger(since) || since < 0) throw new Error('operator withdrawal cursor must be non-negative')
-    const rows = await this.driver.all<Record<string, string | number | null>>(sql.listOperatorWithdrawals, [
-      scope,
-      since,
-    ])
+    const showWalletPending = view === 'reconciliation'
+    const rows = await this.driver.all<Record<string, string | number | null>>(
+      showWalletPending ? sql.reconciliationWithdrawals : sql.listOperatorWithdrawals,
+      showWalletPending ? [scope, since, scope] : [scope, since],
+    )
     return rows.map(operatorWithdrawalFrom)
   }
 
