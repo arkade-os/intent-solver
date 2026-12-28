@@ -868,26 +868,27 @@ the reasons to take one.
   swaps quoted under the old key refuse to pay (the lockup takes the covenant
   refund back to the client), and a swap already paid can only be claimed by
   the OLD key — keep it until every in-flight swap is terminal.
-- **Rolling back to a build without the direct-fill journal** is drain-first
-  too. Such a build reads neither `direct_fill_attempt` nor `carrier_attempt`,
-  so it starts without their pins and can spend a coin whose fill outcome is
-  still open. Stop quoting and let in-flight fills finish: every asset RFQ
-  quoted before the stop past its `valid_until`, and no `asset_rfq_swap` row
-  `funded` or `filling` other than the ones below that never resolve. A quote
-  still inside its funding window has no attempt for the checks below to see,
-  and the build before this journal has no Taxi carrier path to settle one.
-  Then keep this build running until `GET /api/diagnostics` reports
-  `directFills.unresolved` as `0`
-  (`null`, or a `directFillsError`, is not zero), and a restart of it logs no
-  `receive carrier: re-pinned the inputs of N unresolved attempt(s)` or
-  `receive carrier: quarantined` line. Some rows never resolve on their own: an
-  `invalid` or unfinalizable journal row, a row its Taxi carrier parked or left
-  `filling` past the deadline
-  ([both here](#an-asset-rfq-row-parked-by-its-taxi-carrier)),
-  or one an operator parked after its carrier attempt was prepared. Roll back
-  over such a row only once arkd's indexer shows every input it holds spent:
-  `funding` in the journal row's `body`, `snapshot.inputs` in its
-  `carrier_attempt`.
+- **Before rolling back to a build without the direct-fill journal**, keep
+  the recovery-capable build as the only process spending from this wallet.
+  Older daemons, including failover instances, ignore both `direct_fill_attempt`
+  and `carrier_attempt`. Even a consistent backup and a clean handoff leave
+  those inputs available to the old coin selector. If the current build has
+  to stop early, keep spending disabled until a compatible build can resume.
+  1. Stop new quotes. Let all issued asset RFQs pass `valid_until` and drain
+     the `funded` and `filling` rows. A live quote can still attract a deposit
+     without appearing in either recovery check.
+  2. On the current build, verify that `GET /api/diagnostics` reports
+     `directFills.unresolved` as `0`. A missing value, `null` or
+     `directFillsError` leaves the check incomplete.
+  3. Check Taxi separately, even with `TAXI_URL` unset. Restart the current
+     build with the same databases and quoting still stopped. Confirm startup
+     completes and the full log contains neither `receive carrier: re-pinned`
+     nor `receive carrier: quarantined`. A parked row can hold inputs too.
+  4. For an [attempt that cannot resolve](#an-asset-rfq-row-parked-by-its-taxi-carrier),
+     keep the older build off the wallet unless arkd proves **every** held
+     input spent. Check `funding` in the journal row's `body` and
+     `snapshot.inputs` in `carrier_attempt`. Missing or unreadable evidence
+     blocks the handoff. Never clear a hold to make a check pass.
 - **Unsetting `TAXI_URL` is drain-first** as well, because the knob also
   enables the adapter that settles the receiver-paid (`recycle_receiver`)
   quotes already issued. Without it, such a row that reaches `funded` is

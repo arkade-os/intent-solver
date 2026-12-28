@@ -9,6 +9,7 @@ import {
   type TaxiUrlPolicy,
 } from '@arkade-taxi/client/fills'
 import type { ArkadeContext } from '@arkade-os/solver-arkade/arkade/wallet.js'
+import { fillIndexer } from '@arkade-os/solver-arkade/arkade/indexerPaging.js'
 import type { ReceiveCarrierQuotes } from '@arkade-os/solver-corridors/asset/assetRfqOrchestrator.js'
 import { CARRIER_FILL_MARGIN_SECONDS } from '@arkade-os/solver-corridors/asset/assetRfqOrchestrator.js'
 
@@ -21,7 +22,7 @@ interface CarrierContext {
 const carrierWallet = ({ ctx, store, pins }: CarrierContext) => ({
   store,
   pins,
-  chain: ctx.wallet.indexerProvider,
+  chain: fillIndexer(ctx.wallet.indexerProvider),
   coins: () => carrierCoins(ctx.wallet),
   ark: () => ctx.wallet.arkProvider,
   serverUnrollScript: () => ctx.wallet.serverUnrollScript,

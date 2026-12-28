@@ -51,6 +51,7 @@ import { type ArkadeContext } from './wallet.js'
 import { outpointKey } from './lockupFunding.js'
 import { offerIsConsistent } from './offerConsistency.js'
 import { depositSpentBy, type DepositSpendProbe } from './depositSpend.js'
+import { fillIndexer } from './indexerPaging.js'
 import { operatorHolds } from './cosignerKey.js'
 import type { DirectFillAttempt, DirectFillParent } from './directFillAttempts.js'
 import {
@@ -514,7 +515,7 @@ const settleIfFinal = async (ctx: ArkadeContext, key: string, txid: string): Pro
     const finalized = await deadlined(
       DIRECT_FILL_PROBE_TIMEOUT_MS,
       `the finality probe for ${key}`,
-      directFillFinalized(ctx.wallet.indexerProvider, sent.graph, [sent.deposit, ...sent.funding]),
+      directFillFinalized(fillIndexer(ctx.wallet.indexerProvider), sent.graph, [sent.deposit, ...sent.funding]),
     )
     if (!finalized) return
     const settled: DirectFillAttempt = { ...sent, phase: 'settled', outcomeTxid: txid }

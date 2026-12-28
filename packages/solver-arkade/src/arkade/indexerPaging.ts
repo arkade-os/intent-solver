@@ -57,3 +57,22 @@ export async function* virtualTxPages(
     })
   }
 }
+
+// Outpoints include an encoded vout and a longer parameter name. Keep each request below 8 KiB.
+const OUTPOINTS_PER_REQUEST = 64
+
+export const fillIndexer = (indexer: Pick<IndexerProvider, 'getVtxos' | 'getVirtualTxs'>) => ({
+  async getVtxos({ outpoints }: { outpoints: NonNullable<VtxoQuery['outpoints']> }) {
+    const vtxos: VirtualCoin[] = []
+    for (let i = 0; i < outpoints.length; i += OUTPOINTS_PER_REQUEST) {
+      const chunk = outpoints.slice(i, i + OUTPOINTS_PER_REQUEST)
+      for await (const batch of vtxoPages(indexer, { outpoints: chunk })) vtxos.push(...batch)
+    }
+    return { vtxos }
+  },
+  async getVirtualTxs(ids: string[]) {
+    const txs: string[] = []
+    for await (const batch of virtualTxPages(indexer, ids)) txs.push(...batch)
+    return { txs }
+  },
+})

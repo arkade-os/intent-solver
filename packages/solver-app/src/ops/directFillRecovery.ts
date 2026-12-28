@@ -2,6 +2,7 @@ import { hex } from '@scure/base'
 import { canSpendOffchain, VtxoScript, type VirtualCoin } from '@arkade-os/sdk'
 import { messageOf } from '@arkade-os/solver-core/util/poll.js'
 import type { ArkadeContext } from '@arkade-os/solver-arkade/arkade/wallet.js'
+import { fillIndexer } from '@arkade-os/solver-arkade/arkade/indexerPaging.js'
 import {
   directFillKeyOf,
   type DirectFillAttempt,
@@ -339,7 +340,7 @@ export const directFillRecoveryFor = async (
 ) =>
   createDirectFillRecovery({
     attempts: ctx.directFills,
-    chain: ctx.wallet.indexerProvider,
+    chain: fillIndexer(ctx.wallet.indexerProvider),
     // Getters, as the fill path reads both live: SDK 0.5.21 moves them on an in-process signer rotation.
     graph: {
       ark: ctx.wallet.arkProvider,
