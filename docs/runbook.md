@@ -201,11 +201,13 @@ Each withdrawal requires a matching settled outgoing transaction and exact BTC
 debit. The notice does not prove destination receipt.
 
 The solver records the selected inputs before it calls the wallet. Other
-withdrawals skip those inputs while the send is unresolved, even after a
-restart or a change to the Lightning or onchain configuration. Reconciliation
-still lists those unresolved withdrawals for the same Arkade wallet. Settled
-totals stay with their original balance configuration. Older rows protect
-only the inputs they recorded. Reconcile outstanding sends before upgrading,
+withdrawals, receive swaps, offer fills, rebalances and float maintenance
+skip those inputs while the send is unresolved. This includes BTC inputs
+used to fund change. The claims survive restarts and changes to Lightning
+or onchain configuration. Reconciliation still lists unresolved withdrawals
+for the same Arkade wallet. Settled totals stay with their original
+balance configuration. Older rows protect only the inputs they recorded.
+Reconcile outstanding sends before upgrading,
 changing backends or switching the network or wallet key. A different network
 or wallet key has its own pending withdrawals.
 
@@ -781,6 +783,12 @@ stores a settled asset transfer as `asset_sent`. The current API reports
 `sent`, while a BTC-only checkpoint writer leaves a new asset transfer
 pending. If you roll back with one outstanding, resume checkpointing with
 an asset-aware solver on the same admin database to verify both debits.
+
+Even after reconciliation, a BTC-only solver omits the carrier and fee of
+each `asset_sent` payment from its withdrawal totals. Save the Reconciliation
+report before rolling back. For complete totals later, reopen the same admin
+database with an asset-aware solver and select the original wallet, backend
+and reporting window. Leave `asset_sent` intact.
 
 If several withdrawals were pending during an upgrade, the solver uses
 complete checkpoints from that period to identify when each payment left

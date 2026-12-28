@@ -123,6 +123,16 @@ describe('fulfillOffer refuses before it spends', () => {
     ).rejects.toThrow(/no spendable coins/)
   })
 
+  it('refuses to fund a fill from an asset coin claimed by an unresolved withdrawal', async () => {
+    const held = { ...coin, assets: [{ assetId: ASSET_ID, amount: 1_000n }] }
+    const spending = ctx({ getSpendableVtxos: async () => [held] })
+    spending.pendingWithdrawalInputs = async () => new Set([`${held.txid}:${held.vout}`])
+    const offer = offerWith({ wantAsset: asset.AssetId.fromString(ASSET_ID) })
+    offer.swapPkScript = offerVtxoScript(offer, SERVER).pkScript
+    await expect(fulfillOffer(spending, 'http://emulator.test', offer, deposit)).rejects.toThrow(/no spendable coins/)
+    expect(spending.reservations.reserved().size).toBe(0)
+  })
+
   it('pins the coins it funds the fill with, and releases them afterwards', async () => {
     const release = vi.fn()
     const reserve = vi.fn((_: readonly unknown[]) => release)

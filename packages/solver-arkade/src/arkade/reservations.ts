@@ -1,24 +1,21 @@
 /**
- * Outpoints one operation has claimed, so another does not spend them under it.
- *
- * The solver has two independent spenders of its own float: lockup funding, on
- * demand, and the renewal settle on `VTXO_LIFECYCLE_MS`. Neither knows about
- * the other, and arkd resolves the collision by failing one of them —
- * `VTXO_ALREADY_SPENT` for whichever loses. When the loser is a funding, a swap
- * fails that had no reason to.
- *
- * Process-local and in-memory ON PURPOSE. A reservation is a statement about
- * work in flight in THIS process; it has no meaning after a restart, when
- * nothing is in flight, and persisting it would create a second failure mode —
- * a stale pin outliving the crash that stranded it, quietly shrinking the
- * spendable float with no operation to release it. The durable record of a
- * lockup is its swap row, not a reservation.
- *
- * This assumes a single solver process against one wallet. Two processes
- * sharing a wallet would need arkd to arbitrate, exactly as today.
+ * The ledger pins work in flight in one solver process. An unresolved
+ * withdrawal can outlive that process, so read its claims from the journal
+ * after the wallet read. Callers still check local pins and reserve their
+ * selection together, without an intervening await.
  */
 
 import { outpointKey } from './lockupFunding.js'
+import type { ArkadeContext } from './wallet.js'
+
+export const unclaimedSpendableVtxos = async (
+  ctx: Pick<ArkadeContext, 'wallet' | 'pendingWithdrawalInputs'>,
+  filter?: Parameters<ArkadeContext['wallet']['getSpendableVtxos']>[0],
+) => {
+  const coins = await ctx.wallet.getSpendableVtxos(filter)
+  const pending = await ctx.pendingWithdrawalInputs?.()
+  return pending?.size ? coins.filter(({ txid, vout }) => !pending.has(outpointKey(txid, vout))) : coins
+}
 
 /** Releases the pin. Idempotent, so a caller may release in a `finally` and again on a later path. */
 export type ReleaseReservation = () => void

@@ -157,6 +157,34 @@ describe('fundLockup — what it proves about submission', () => {
     })
   })
 
+  it('keeps unresolved withdrawal coins out of funding until the journal releases them', async () => {
+    const asset = { ...coin(60_000), assets: [{ assetId: 'ab'.repeat(34), amount: 51n }] }
+    const alternative = { ...coin(50_000), vout: 1 }
+    const h = harness({ spendable: [asset, alternative] })
+    const send = vi.spyOn(h.ctx.wallet, 'send')
+    const pending = new Set([`${asset.txid}:0`])
+    h.ctx.pendingWithdrawalInputs = async () => pending
+    const release = h.reservations.reserve([alternative])
+    await expect(fundLockup(h.ctx, ADDRESS, 50_000)).rejects.toBeInstanceOf(FundNotSubmittedError)
+    expect(send).not.toHaveBeenCalled()
+    release()
+    await fundLockup(h.ctx, ADDRESS, 50_000)
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ selectedVtxos: [alternative] }))
+    pending.clear()
+    await fundLockup(h.ctx, ADDRESS, 55_000)
+    expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ selectedVtxos: [asset] }))
+  })
+
+  it('does not submit when the withdrawal journal cannot be read', async () => {
+    const h = harness()
+    const cause = new Error('journal unavailable')
+    h.ctx.pendingWithdrawalInputs = vi.fn().mockRejectedValue(cause)
+    const error = await fundLockup(h.ctx, ADDRESS, 50_000).catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(FundNotSubmittedError)
+    expect(error).toMatchObject({ cause })
+    expect(h.sendCalls).toBe(0)
+  })
+
   it('never lets two parallel fundings select the same coin', async () => {
     const reservations = createReservationLedger()
     let entered = 0

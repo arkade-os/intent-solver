@@ -35,6 +35,7 @@ import {
 } from '@arkade-os/swap/protocol'
 import { hex } from '@scure/base'
 import { type ArkadeContext } from './wallet.js'
+import { unclaimedSpendableVtxos } from './reservations.js'
 import { outpointKey } from './lockupFunding.js'
 import { offerIsConsistent } from './offerConsistency.js'
 import { depositSpentBy, type DepositSpendProbe } from './depositSpend.js'
@@ -194,7 +195,7 @@ export const fulfillOffer = async (
   const wantedAssetId = offer.wantAsset?.toString()
   // GATED, as `fundLockup` reads it: `getVtxos` carries the escrowed and locked buckets
   // `offerInventory.ts` keeps out of the float this fill was admitted against.
-  const spendable = (await ctx.wallet.getSpendableVtxos()) as ExtendedVirtualCoin[]
+  const spendable = (await unclaimedSpendableVtxos(ctx)) as ExtendedVirtualCoin[]
   // The gate hides escrow but not the solver's own in-flight spends. Drop what a
   // funding or renewal has pinned, then reserve our pick below in the same turn, so
   // neither side takes the other's coins. @see arkade/reservations.ts

@@ -62,6 +62,7 @@ import type { CovenantSwapScript } from './covenant.js'
 import { operatorHolds } from './cosignerKey.js'
 import { offchainInputFeeParams } from './vtxoLifecycle.js'
 import { EMPTY_RAW_WITNESS, type ArkadeContext, type FundedOutput } from './wallet.js'
+import { unclaimedSpendableVtxos } from './reservations.js'
 
 export const SWEPT_REFUND_BATCH_TIMEOUT_MS = 4 * 60_000
 
@@ -133,7 +134,7 @@ const planFee = async (
 ): Promise<FeePlan> => {
   if (priceIntent(estimator, swept, refundPkScript, changePkScript) === 0n) return { change: 0n, release: () => {} }
 
-  const candidates = await ctx.wallet.getSpendableVtxos(FEE_COIN_FILTER)
+  const candidates = await unclaimedSpendableVtxos(ctx, FEE_COIN_FILTER)
   // Read and pinned with no await between: a funding runs beside this pass.
   const reserved = ctx.reservations.reserved()
   const free = candidates
