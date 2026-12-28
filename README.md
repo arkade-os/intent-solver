@@ -150,6 +150,16 @@ Required for any deployment that talks to Arkade:
 
 `rails.lightning.backend` has no default. Required when any of the three BTC corridor blocks is present and enabled. A rail is a pair: one wallet answers Lightning and onchain. Asset-only or EVM-only deployments leave the three BTC blocks out and leave this unset.
 
+### Config — `rails.lightning.backend: "lnd"`
+
+These throw at `loadConfig` when the backend is `lnd`.
+
+| Setting | Notes |
+| --- | --- |
+| `rails.lightning.lnd.socket` | Required. `host:port` of the gRPC listener |
+| `rails.lightning.lnd.cert` / `rails.lightning.lnd.certPath` | Required. Exactly one: base64 of `tls.cert`, or a file path |
+| `rails.lightning.lnd.macaroon` / `rails.lightning.lnd.macaroonPath` | Required. Exactly one |
+
 ### Config — optional, with defaults
 
 | Setting | Default | Notes |
@@ -157,15 +167,12 @@ Required for any deployment that talks to Arkade:
 | `network` | `regtest` | `bitcoin` \| `mutinynet` \| `signet` \| `regtest`. Selects limits, prefixes, arkd network name |
 | `name` | none | Card name. Without it the solver cannot publish a card or bid on open RFQ |
 | `rails.arkade.esploraUrl` | SDK per-network | Arkade wallet's chain view. Distinct from `rails.onchain.esploraUrl` |
-| `rails.arkade.unilateralExitDelay` | believe the server | Seconds, or blocks if the value is below 512. Too low writes a script rejected at spend. Mainnet guidance: runbook § "The recourse window on mainnet" |
+| `rails.arkade.unilateralExitDelay` | believe the server | Seconds, or blocks if the value is below 512. Too low writes a script rejected at spend, after funding was accepted. Mainnet guidance: runbook § "The recourse window on mainnet" |
 | `rails.arkade.poolAutoMint` | `false` | Watch loop may reshape the float. Spends. Exact boolean |
 | `rails.arkade.contractRetentionDays` | `30` | Days a disabled contract row is kept before deletion |
 | `rails.arkade.rebalanceRecovery.adminUrl` | — | Obsolete. Accepted and ignored |
 | `rails.arkade.rebalanceRecovery.readMacaroon` | — | Obsolete. Accepted and ignored |
-| `rails.lightning.backend` | none | `lnd` \| `fake` \| a registered rail name |
-| `rails.lightning.lnd.socket` | none | Required for `lnd`. `host:port` |
-| `rails.lightning.lnd.cert` / `rails.lightning.lnd.certPath` | none | Exactly one. Base64 cert or file path |
-| `rails.lightning.lnd.macaroon` / `rails.lightning.lnd.macaroonPath` | none | Exactly one |
+| `rails.lightning.backend` | none | `lnd` \| `fake` \| a registered rail name. See the required paragraph above |
 | `rails.lightning.fake.statePath` | `<storage.dir>/fake-ln.json` | Fake backend preimage map |
 | `rails.lightning.lockupTimeoutSeconds` | `900` | Upper bound on the Lightning-send funding window; clipped to the invoice |
 | `rails.lightning.sweepConcurrency` | `8` | Lightning-send sweep fan-out only |
