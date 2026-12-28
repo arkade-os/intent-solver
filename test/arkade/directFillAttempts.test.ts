@@ -143,7 +143,7 @@ const recoveryFor = (attempts: DirectFillAttempts, opts: RecoveryOpts = {}) =>
   createDirectFillRecovery({
     attempts,
     parent: opts.parent ?? latchless,
-    chain: opts.chain ?? { getVtxos: vi.fn(), getVirtualTxs: vi.fn() },
+    chain: (opts.chain as DirectFillRecoveryDeps['chain']) ?? { getVtxos: vi.fn(), getVirtualTxs: vi.fn() },
     coins: opts.coins ?? (async () => []),
     serverUnrollScript: unroll,
     now: opts.now,
@@ -1028,6 +1028,58 @@ describe('durable direct-fill attempts', () => {
     expect(onError).toHaveBeenCalledOnce()
     // A `cancelling` pass still probes the original, which is still pending.
     expect((await recovery.diagnostics()).attempts[0]?.error).toMatch(/Missing signatures/)
+  })
+
+  it('gives each indexer page its own deadline and never settles a partial proof', async () => {
+    const pins = createReservationLedger()
+    const store = await DirectFillAttempts.open(sqlite(), pins, 'wallet', script)
+    await submitting(store)
+    const parent = parentStore()
+    const onError = vi.fn()
+    let stall = true
+    const indexerProvider = {
+      async getVtxos({ outpoints, pageIndex }: { outpoints: (typeof deposit)[]; pageIndex: number }) {
+        if (outpoints.length === 1) return { vtxos: [{ ...outpoints[0], script, value: 10_000 }] }
+        const last = pageIndex === 2
+        await new Promise((resolve) => setTimeout(resolve, last && stall ? 31_000 : 16_000))
+        return {
+          vtxos: [{ ...outpoints[last ? 1 : 0], arkTxId: fixture.arkTx.id }],
+          page: { current: last ? 2 : 1, total: 2, next: 2 },
+        }
+      },
+      async getVirtualTxs(_ids: string[], { pageIndex }: { pageIndex: number }) {
+        await new Promise((resolve) => setTimeout(resolve, 16_000))
+        const last = pageIndex === 2
+        return { txs: last ? graph.checkpoints : [graph.arkTx], page: { current: last ? 2 : 1, total: 2, next: 2 } }
+      },
+    }
+    const wallet = { arkProvider: arkStub(), indexerProvider, arkServerPublicKey: serverKey }
+    const recovery = await directFillRecoveryFor(
+      { directFills: store, identity: solver, wallet } as never,
+      () => parent,
+      onError,
+    )
+    vi.useFakeTimers()
+    try {
+      const first = recovery.sweep()
+      await vi.advanceTimersByTimeAsync(48_000)
+      await first
+      expect(onError).toHaveBeenCalledWith('offer:row', new Error('the indexer getVtxos did not answer within 30000ms'))
+      expect(parent.recoverDirectFill).not.toHaveBeenCalled()
+      expect(pins.reserved()).toEqual(fundingPin)
+      stall = false
+      const retry = recovery.sweep()
+      await vi.advanceTimersByTimeAsync(64_000)
+      await retry
+      expect(onError).toHaveBeenCalledOnce()
+      expect(parent.recoverDirectFill).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ id: 'row' }),
+        fixture.arkTx.id,
+      )
+      expect(pins.reserved().size).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('checks and cancels a fill under the signer arkd rotated to after recovery was built', async () => {

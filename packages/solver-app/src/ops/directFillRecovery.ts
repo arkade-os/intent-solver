@@ -17,7 +17,6 @@ import {
   recoverDirectFillGraph,
   submitDirectFillConflict,
   validateDirectFillGraph,
-  type DirectFillChain,
   type DirectFillCoin,
   type DirectFillGraphDeps,
   type DirectFillOutpoint,
@@ -54,7 +53,7 @@ export const unsentDirectFillProof =
 
 export interface DirectFillRecoveryDeps {
   attempts: DirectFillAttempts
-  chain: DirectFillChain
+  chain: Parameters<typeof fillIndexer>[0]
   graph: DirectFillGraphDeps
   coins: () => Promise<readonly DirectFillCoin[]>
   serverUnrollScript: ArkadeContext['wallet']['serverUnrollScript']
@@ -120,11 +119,10 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
         write('arkd finalizeTx', `finalizeTx:${arkTxid}`, () => deps.graph.ark.finalizeTx(arkTxid, final)),
     },
   }
-  // FIRST in a pass, before any arkd call: unbounded, a stalled body held `running` for ever.
-  const chain: DirectFillChain = {
+  const chain = fillIndexer({
     getVtxos: (opts) => bounded('the indexer getVtxos', deps.chain.getVtxos(opts)),
-    getVirtualTxs: (txids) => bounded('the indexer getVirtualTxs', deps.chain.getVirtualTxs(txids)),
-  }
+    getVirtualTxs: (txids, opts) => bounded('the indexer getVirtualTxs', deps.chain.getVirtualTxs(txids, opts)),
+  })
 
   // A pending graph only another signer can finish is reported once, re-asked once a minute,
   // and must not keep the attempt from its conflict; a failed lookup still rejects.
@@ -340,7 +338,7 @@ export const directFillRecoveryFor = async (
 ) =>
   createDirectFillRecovery({
     attempts: ctx.directFills,
-    chain: fillIndexer(ctx.wallet.indexerProvider),
+    chain: ctx.wallet.indexerProvider,
     // Getters, as the fill path reads both live: SDK 0.5.21 moves them on an in-process signer rotation.
     graph: {
       ark: ctx.wallet.arkProvider,

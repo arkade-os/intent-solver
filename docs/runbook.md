@@ -136,8 +136,8 @@ unresolved fill still holds (see the restore rule below).
 WHICH files those are depends on when the deployment was first started, and the
 service picks whichever it finds — it never moves rows between them.
 
-**Started fresh on this version or later — one file.** Every corridor's tables
-live in `storage.swapDb` itself. Back up that one file and you have everything.
+**Started fresh on this version or later — one swap file.** Every corridor's
+tables live in `storage.swapDb`. Back it up alongside `storage.walletDb`.
 
 **Started earlier — four files.** Each corridor opened its own database, named
 off `storage.swapDb` by suffix. At the default `<storage.dir>/swaps.sqlite`:
@@ -183,10 +183,15 @@ SELECT id FROM direct_fill_attempt WHERE acknowledged = 0;
 
 Every id the first two queries return must appear in the third. The swap file
 and `storage.walletDb` are separate databases, so run each block in its own
-SQLite session and compare the ids by hand. If one is missing, do not start the solver on that set; restore an earlier point that all
-the files cover. The queries see only parents still `filling`: one already parked
-`stuck` with `fill outcome unknown after restart` can have lost its journal row
-too, so they do not replace restoring from one point.
+SQLite session and compare the ids by hand. A missing id blocks startup.
+The queries miss parked parents and a fill submitted **after** the restore
+point, which can be absent from both files. Keep every wallet writer stopped
+until you account for the interval through the last possible submission.
+Prefer a complete backup taken after all writers stopped. Otherwise use the
+surviving journals, submission records and arkd evidence to reconcile every
+later fill. Restore any pending fill's original signed graph and input holds
+from a matching set of files. If you cannot establish coverage, keep spending
+disabled. Restarting an older snapshot cannot recover a missing signature.
 
 ### Balance checkpoints
 
@@ -875,18 +880,25 @@ the reasons to take one.
   those inputs available to the old coin selector. If the current build has
   to stop early, keep spending disabled until a compatible build can resume.
   1. Stop new quotes. Let all issued asset RFQs pass `valid_until` and drain
-     the `funded` and `filling` rows. A live quote can still attract a deposit
-     without appearing in either recovery check.
+     the `funded` and `filling` rows. Stop packet offers separately. Restart
+     the current build with `offers.markets` (`OFFER_MARKETS`) empty and no
+     enabled market serving offers (`servesOffer`). Confirm the startup log
+     omits `taking offers on`. Keep quoting, offer intake and the fill sweep
+     disabled through every restart and the handoff.
   2. On the current build, verify that `GET /api/diagnostics` reports
      `directFills.unresolved` as `0`. A missing value, `null` or
      `directFillsError` leaves the check incomplete.
   3. Check Taxi separately, even with `TAXI_URL` unset. Restart the current
-     build with the same databases and quoting still stopped. Confirm startup
+     build with the same databases and intake still stopped. Confirm startup
      completes and the full log contains neither `receive carrier: re-pinned`
      nor `receive carrier: quarantined`. A parked row can hold inputs too.
-  4. For an [attempt that cannot resolve](#an-asset-rfq-row-parked-by-its-taxi-carrier),
-     keep the older build off the wallet unless arkd proves **every** held
-     input spent. Check `funding` in the journal row's `body` and
+  4. Stop the recovery build and wait for every wallet writer to exit.
+     Before the older build can spend, run
+     `SELECT id FROM direct_fill_attempt WHERE acknowledged IS NOT 1;` on
+     `storage.walletDb`. Require no rows. A failed check blocks rollback.
+  5. For an [attempt that cannot resolve](#an-asset-rfq-row-parked-by-its-taxi-carrier),
+     keep the older build off the wallet. Verify the spender of **every** held
+     input with arkd. Check `funding` in the journal row's `body` and
      `snapshot.inputs` in `carrier_attempt`. Missing or unreadable evidence
      blocks the handoff. Never clear a hold to make a check pass.
 - **Unsetting `TAXI_URL` is drain-first** as well, because the knob also
