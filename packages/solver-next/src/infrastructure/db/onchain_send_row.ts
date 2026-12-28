@@ -147,7 +147,7 @@ const revisionOf = (row: { readonly updatedAt: number }): number => row.updatedA
 
 const time = (seconds: number | null): Timestamp | null => (seconds === null ? null : Timestamp.ofUnixSeconds(seconds))
 
-// A row can hold any text: an operator may have typed it.
+// A row can hold any text: an admin may have typed it.
 const validPreimage = (hashlock: Hashlock, text: string | null): Preimage | null => {
   const hex = text?.toLowerCase() ?? ''
   if (!/^[0-9a-f]{64}$/.test(hex)) {

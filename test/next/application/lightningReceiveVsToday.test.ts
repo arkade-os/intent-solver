@@ -66,7 +66,7 @@ interface Situation {
   /** The row says it was filled and names no output: it should never happen, and both sides must say the same. */
   outpointMissing: 'no' | 'txid' | 'vout'
   canRefundUnrolled: boolean
-  /** An operator refunded by hand: the transaction is on the row, and the row is still refunding. */
+  /** An admin refunded by hand: the transaction is on the row, and the row is still refunding. */
   refundOnRecord: boolean
   rawRefundAloneDelay: number
   isUnilateralRefundIgnored: boolean
