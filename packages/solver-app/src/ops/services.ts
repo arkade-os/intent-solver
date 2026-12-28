@@ -124,6 +124,8 @@ import { createOnchainSendShadow } from './onchainSendShadow.js'
 import { createReceiveShadow } from './receiveShadow.js'
 import { createSendShadow } from './sendShadow.js'
 import { json, log, messageOf, nowSeconds } from '@arkade-os/solver-core/util/poll.js'
+import { MIGRATIONS } from '@arkade-os/solver-next/infrastructure/db/migrations/migrations.js'
+import { Migrator } from '@arkade-os/solver-next/infrastructure/db/migrations/migrator.js'
 import { watchRail, type RailWatch } from './railWatch.js'
 import { createSerialiser } from '@arkade-os/solver-core/util/serialise.js'
 import { QUOTE_RATE_LIMIT, QUOTE_RATE_WINDOW_SECONDS, RateLimiter } from '@arkade-os/solver-core/core/rateLimit.js'
@@ -551,6 +553,10 @@ export const createServices = async (
   })
   for (const line of adminStore.seededMarkets) log(`market — ${line}`)
   for (const line of adminStore.repairedServing) log(`market serving repaired — ${line}`)
+  // After the stores: each still builds its own tables, and a migration may change one of them.
+  for (const version of await Migrator.of(MIGRATIONS, nowSeconds).migrate(swapFile)) {
+    log(`schema migration ${version} applied`)
+  }
   // Empty sinks make `post` a no-op, so a deployment that configures nothing
   // gets today's behaviour exactly: no timer, no network call, no failure.
   const notifySinks = sinksFrom(config.notify, globalThis.fetch as never)
