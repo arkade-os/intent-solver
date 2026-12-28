@@ -34,6 +34,30 @@ Pinned by `test/next/application/lightningReceiveVsToday.test.ts`.
 | refund open and our output still there: today starts the refund and reads the claim a tick later | Same outcome, one pass apart.                                                                                           | same  | agreed |
 | our output is neither spent nor spendable: a refund the server finished cannot have spent it     | A refund id on the row is not proof that our refund landed. Only the wallet's own record of the finished refund counts. | safer | agreed |
 
+### Driven by `advance`
+
+Pinned by `test/next/application/lightningReceiveAdvanceVsToday.test.ts`, which
+runs `SwapService.advance` and today's orchestrator over the same table and the
+same rails. The names are the test's own. A row coupled to a send swap of ours
+is skipped there: the model does not drive it yet.
+
+| Difference                                                                                                 | Why                                                                                                                                 | Leans  | Status |
+| ---------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | ------ | ------ |
+| an invoice that expired unpaid: cancelled only while the node calls it pending                             | Today cancels whatever the node holds. A cancel sent to a hold that was paid in the meantime would drop a payment.                  | safer  | open   |
+| a funding the wallet did not submit: the lease is given back and the pass throws, in other words           | The port says "nothing left" with a value, so the wallet's own sentence is not carried. The retry is the same.                      | same   | open   |
+| a hold that already reads settled: recorded settled without settling it again                              | The hold is read before a settle is repeated. Today sends the settle again and reads only when that fails.                          | same   | open   |
+| a settle whose answer was lost: read off the node at once, where production reads on its second try        | Same outcome, one pass sooner.                                                                                                      | same   | open   |
+| a hold the node calls settled after a settle that failed: recorded settled, where production halts         | Today reads the hold only on a repeated settle, so a first try that fails past the hold's expiry halts a swap that is in fact paid. | bolder | open   |
+| a row put back before its funding by hand that still names its lockup: the one on record stays the funding | Today adopts any output holding exactly the payout. The transaction the row names is the funding, and its claim is answered.        | bolder | open   |
+
+Not a class of the test, and deliberate all the same:
+
+- A refused swap whose hold was paid is not cancelled. Today does not cancel it
+  either: the payment fails back to its payer when its HTLC expires.
+- The note of how much CLTV headroom an armed hold had is not written to the
+  event log.
+- A lockup that left the Arkade tree is not refunded on Bitcoin by this route yet.
+
 ## Lightning send
 
 Pinned by `test/next/application/lightningSendVsToday.test.ts` and, on live rows,

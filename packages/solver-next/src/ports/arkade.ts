@@ -58,6 +58,8 @@ export interface ArkadeLockups {
   refundOpensAt(contract: LockupContract): Promise<number>
   /** After funding, with no help from the server or the client. */
   unilateralRefundDelay(contract: LockupContract): number
+  /** What a person can still do with no server. It goes on the record of a refund that keeps failing. */
+  unilateralRecourse(contract: LockupContract): string
 }
 
 export interface LockupContracts {

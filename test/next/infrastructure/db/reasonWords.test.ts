@@ -11,10 +11,16 @@ import {
   modelWords,
   wordsOf,
 } from '@arkade-os/solver-next/infrastructure/db/reason_words.js'
+import {
+  RECEIVE_WORDS,
+  receiveReasonOf,
+  receiveWords,
+} from '@arkade-os/solver-next/infrastructure/db/receive_swap_reasons.js'
 import { SEND_WORDS, sendReasonOf, sendWords } from '@arkade-os/solver-next/infrastructure/db/send_swap_reasons.js'
 
 const ROW = { amountUnits: 10_030n, rowState: 'awaiting_claim' }
 const onchainRowWords = (reason: Reason): string => wordsOf(ONCHAIN_SEND_ROW_WORDS, reason, ROW)
+const receiveRowWords = (reason: Reason): string => receiveWords(reason, { isArmed: true })
 const fixedTexts = (table: object): string[] =>
   Object.values(table).filter((words): words is string => typeof words === 'string')
 
@@ -54,6 +60,7 @@ describe('a reason read back from a row', () => {
   it.each([
     ['send_swap', SEND_WORDS, sendReasonOf, sendWords],
     ['send_onchain_swap', ONCHAIN_SEND_ROW_WORDS, onchainSendReasonOf, onchainRowWords],
+    ['receive_swap', RECEIVE_WORDS, receiveReasonOf, receiveRowWords],
     ['the model', MODEL_WORDS, modelReasonOf, modelWords],
   ] as const)(
     'is the code of every fixed text %s writes, and words it the same again',
@@ -76,6 +83,15 @@ describe('a reason read back from a row', () => {
       'settle_failed_refund_open',
       'claim failing past the refund deadline: server down',
     ])
+  })
+
+  it('words an expired invoice of a receive by whether it was ever paid into', () => {
+    const expired = Reason.of(ReasonCode.QuoteExpired)
+    expect(receiveWords(expired, { isArmed: false })).toBe('invoice expired before it was ever armed')
+    expect(receiveWords(expired, { isArmed: true })).toBe('refused to fund: invoice_expired')
+    for (const text of ['settle failing past E: node down', 'refund failing past the refund deadline: no — exit']) {
+      expect(receiveRowWords(receiveReasonOf(text))).toBe(text)
+    }
   })
 
   it('keeps any other text byte for byte', () => {

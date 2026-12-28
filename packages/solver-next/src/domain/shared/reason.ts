@@ -55,6 +55,8 @@ export const ReasonCode = {
   RefundUnaffordable: 'refund_unaffordable',
   NoFundedOutpoint: 'no_funded_outpoint',
   FundedOutputGone: 'funded_output_gone',
+  RefundFailing: 'refund_failing',
+  HoldExpiryUnknown: 'hold_expiry_unknown',
 
   InsufficientInventory: 'insufficient_inventory',
   DepositShort: 'deposit_short',
@@ -90,6 +92,7 @@ interface DataByCode {
   [ReasonCode.RefundedOffchain]: { readonly pkScript: string }
   [ReasonCode.RefundUnaffordable]: { readonly payoutSats: number; readonly vsize: number }
   [ReasonCode.NoFundedOutpoint]: { readonly isRefunding: boolean }
+  [ReasonCode.RefundFailing]: { readonly detail: string }
   [ReasonCode.InsufficientInventory]: { readonly heldUnits: string; readonly neededUnits: string }
   [ReasonCode.LegacyUnmapped]: { readonly text: string }
 }
@@ -208,6 +211,10 @@ export class Reason<C extends ReasonCode = ReasonCode> {
 
   static noFundedOutpoint(data: DataByCode[typeof ReasonCode.NoFundedOutpoint]) {
     return Reason.with(ReasonCode.NoFundedOutpoint, data)
+  }
+
+  static refundFailing(detail: string) {
+    return Reason.with(ReasonCode.RefundFailing, { detail })
   }
 
   static insufficientInventory(heldUnits: bigint, neededUnits: bigint) {

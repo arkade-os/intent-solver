@@ -6,7 +6,9 @@ import { ONCHAIN_SEND_ENDS, SEND_ENDS } from '@arkade-os/solver-next/application
 import { SwapService } from '@arkade-os/solver-next/application/swap_service.js'
 import {
   FillBlocked,
+  FillDeferred,
   NothingSent,
+  RefundBlocked,
   RuleViolated,
   SettleBlocked,
   StaleSwap,
@@ -50,7 +52,7 @@ interface Script {
   fill?: () => Promise<Fill>
   settle?: () => Promise<Transfer>
   returned?: () => Promise<Transfer>
-  payoutRefund?: () => Promise<ReturnType<typeof ref> | null>
+  payoutRefund?: () => Promise<Transfer | null>
   gates?: FillGates
 }
 
@@ -65,11 +67,12 @@ const world = (swap: Swap, script: Script, ends = SEND_ENDS) => {
     observe: async () => script.from ?? UNKNOWN,
     settle: () => act('settle', script.settle, Transfer.final(ref('claim-tx'))),
     refund: () => act('return', script.returned, Transfer.final(ref('refund-tx'))),
+    closeDeposit: () => act('close', undefined, undefined),
   }
   const to: ToLeg = {
     observe: async () => script.to ?? UNKNOWN,
     fill: () => act('fill', script.fill, Fill.sent(ref('pay-1'))),
-    refund: () => act('refund', script.payoutRefund, ref('our-refund')),
+    refund: () => act('refund', script.payoutRefund, Transfer.partial(ref('our-refund'))),
     hasUnrecordedFill: async () => script.hasUnrecordedFill ?? false,
   }
   const service = new SwapService([new Route(ends, { from, to }, WINDOWS, script.gates)], swaps)
@@ -152,7 +155,52 @@ describe('advance, one step at a time', () => {
   })
 })
 
+describe('a swap refused before anything was locked', () => {
+  it('closes the deposit on its rail before it is saved as refused', async () => {
+    const late = { from: UNKNOWN, to: PAYOUT }
+    const { service, states, calls } = world(send(), late)
+    await service.advance(ID, t(9_000_000))
+    expect([calls, states()]).toEqual([['close after 0 saves'], ['refused pending/pending']])
+  })
+})
+
+describe('a refund of our payout', () => {
+  const locked = (): Swap =>
+    funded(quoted())
+      .startFill(t(1_150))
+      .record('to', Observation.locked({ reference: ref('htlc') }), t(1_160))
+  const refunding = (payoutRefund: Script['payoutRefund']) =>
+    world(locked(), { to: Observation.refundable(), payoutRefund }, ONCHAIN_SEND_ENDS)
+
+  it('is recorded as back at once when the rail says it is final', async () => {
+    const { service, states } = refunding(async () => Transfer.final(ref('back')))
+    const pass = await service.advance(ID, t(5_000))
+    expect(states()).toEqual(['refunding locked/refunding', 'refunded locked/refunded'])
+    expect(pass.swap.to.fact('refund')).toBe('back')
+  })
+
+  it('stays started when the rail has nothing of ours to send back', async () => {
+    const { service, states } = refunding(async () => null)
+    await service.advance(ID, t(5_000))
+    expect(states()).toEqual(['refunding locked/refunding'])
+  })
+
+  it('halts for the reason the leg gives once the leg gives up', async () => {
+    const blocked = Reason.refundFailing('server down')
+    const { service } = refunding(() => Promise.reject(new RefundBlocked(blocked)))
+    const pass = await service.advance(ID, t(5_000))
+    expect([pass.swap.state, pass.swap.outcomeReason]).toEqual(['stuck', blocked])
+  })
+})
+
 describe('a fill the rail did not take', () => {
+  it('is taken back and thrown on when nothing moved and nothing says it never will', async () => {
+    const deferred = () => Promise.reject(new FillDeferred('the wallet holds too little'))
+    const { service, states } = world(funded(), { from: DEPOSIT, to: PAYOUT, fill: deferred })
+    await expect(service.advance(ID, t(1_200))).rejects.toBeInstanceOf(FillDeferred)
+    expect(states()).toEqual(['filling locked/locking', 'funded locked/pending'])
+  })
+
   it('is refused, and the deposit handed back, when it is certain that nothing was sent', async () => {
     const { service, states } = world(funded(), { from: DEPOSIT, to: PAYOUT, fill: nothingSent })
     const pass = await service.advance(ID, t(1_200))

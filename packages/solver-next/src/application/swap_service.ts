@@ -1,7 +1,14 @@
 import type { SwapId } from '../domain/shared/ids.js'
 import { Reason, ReasonCode } from '../domain/shared/reason.js'
 import type { Timestamp } from '../domain/shared/time.js'
-import { FillBlocked, NothingSent, RuleViolated, SettleBlocked } from '../domain/shared/error.js'
+import {
+  FillBlocked,
+  FillDeferred,
+  NothingSent,
+  RefundBlocked,
+  RuleViolated,
+  SettleBlocked,
+} from '../domain/shared/error.js'
 import { FactKind, LegState, Observation, ObservedState, Reference, Side } from '../domain/swap/leg.js'
 import { StepKind } from '../domain/swap/next_step.js'
 import type { Swap } from '../domain/swap/swap.js'
@@ -59,6 +66,9 @@ export class SwapService {
       case StepKind.Wait:
         return moved(swap)
       case StepKind.Refuse:
+        if (swap.from.state === LegState.Pending) {
+          await route.legs.from.closeDeposit(swap)
+        }
         return moved(await this.swaps.save(this.refused(swap, step.reason, now)))
       case StepKind.Halt:
         return moved(await this.swaps.save(swap.halt(step.reason)))
@@ -115,6 +125,10 @@ export class SwapService {
       if (error instanceof FillBlocked) {
         return this.swaps.save(started.halt(error.reason))
       }
+      // Only a first send is taken back: a send before this one may be out.
+      if (error instanceof FillDeferred && !isResend && started.canAbortFill) {
+        await this.swaps.save(started.abortFill(now))
+      }
       if (!(error instanceof NothingSent)) {
         throw error
       }
@@ -159,8 +173,22 @@ export class SwapService {
 
   private async refund(route: ActingRoute, swap: Swap, now: Timestamp): Promise<Swap> {
     const started = swap.to.state === LegState.Refunding ? swap : await this.swaps.save(swap.startRefund(now))
-    const reference = await route.legs.to.refund(started, now)
-    return reference === null ? started : this.swaps.save(started.recordFact(Side.To, FactKind.Refund, reference))
+    let transfer: Transfer | null
+    try {
+      transfer = await route.legs.to.refund(started, now)
+    } catch (error) {
+      if (error instanceof RefundBlocked) {
+        return this.swaps.save(started.halt(error.reason))
+      }
+      throw error
+    }
+    if (transfer === null) {
+      return started
+    }
+    if (transfer.isFinal) {
+      return this.swaps.save(started.record(Side.To, Observation.refunded(transfer.reference ?? undefined), now))
+    }
+    return this.swaps.save(started.recordFact(Side.To, FactKind.Refund, transfer.reference))
   }
 
   /** The deposit backs one swap alone: it is handed back only by the swap that holds it. */

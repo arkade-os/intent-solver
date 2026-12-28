@@ -11,7 +11,7 @@ import { Reason } from '../../domain/shared/reason.js'
 import { Timestamp } from '../../domain/shared/time.js'
 import { LegState, Observation, ObservedState, Reference } from '../../domain/swap/leg.js'
 import type { Swap } from '../../domain/swap/swap.js'
-import { Fill, type ToLeg } from '../../ports/leg.js'
+import { Fill, Transfer, type ToLeg } from '../../ports/leg.js'
 import {
   TxOutcome,
   type PayoutChain,
@@ -125,7 +125,7 @@ export class ToOnchain implements ToLeg {
   }
 
   /** Sends our refund, or one that outbids the refund the mempool holds once that has waited long enough. */
-  async refund(swap: Swap, now: Timestamp): Promise<Reference | null> {
+  async refund(swap: Swap, now: Timestamp): Promise<Transfer | null> {
     const htlc = await this.htlcs.htlc(swap.id)
     const last = await this.sends.latestRefund(swap.id)
     const outcome = last === null ? TxOutcome.Unknown : (await this.chain.refundOutcome(htlc)).outcome
@@ -154,7 +154,7 @@ export class ToOnchain implements ToLeg {
     const signed = await this.wallet.signRefund(htlc, fee.sats)
     await this.sends.saveRefund(htlc.id, { txid: signed.txid, feeRate: fee.feeRate, sentAt: now.toUnixSeconds() })
     await this.wallet.broadcast(signed.tx)
-    return Reference.of(signed.txid)
+    return Transfer.partial(Reference.of(signed.txid))
   }
 
   private refundOf(htlc: PayoutHtlc, vsize: number): OnchainRefund {

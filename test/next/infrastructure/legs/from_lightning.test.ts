@@ -3,6 +3,9 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { RuleViolated, SettleBlocked } from '@arkade-os/solver-next/domain/shared/error.js'
+import { Reason, ReasonCode } from '@arkade-os/solver-next/domain/shared/reason.js'
+import { Transfer } from '@arkade-os/solver-next/ports/leg.js'
 import { FromLightning } from '@arkade-os/solver-next/infrastructure/legs/from_lightning.js'
 import { Hashlock } from '@arkade-os/solver-next/domain/swap/hashlock.js'
 import { Quote } from '@arkade-os/solver-next/domain/swap/quote.js'
@@ -95,7 +98,7 @@ describe('a hold invoice on our Lightning node', () => {
   })
 
   it('closes an invoice nobody paid', async () => {
-    await invoice.cancelIfUnpaid(unfilled())
+    await invoice.closeDeposit(unfilled())
     expect((await node.getHoldState(HASH)).status).toBe('cancelled')
   })
 })
@@ -160,8 +163,68 @@ describe('the state of a hold', () => {
     const { invoice, closed } = saying('pending')
     await expect(invoice.read(offer)).rejects.toThrow('it has no hashlock')
     await expect(invoice.settle(offer)).rejects.toThrow('it has no hashlock')
-    await expect(invoice.cancelIfUnpaid(offer)).rejects.toThrow('it has no hashlock')
+    await expect(invoice.closeDeposit(offer)).rejects.toThrow('it has no hashlock')
     expect(closed).toEqual([])
+  })
+})
+
+describe('a hold on the from leg of a swap', () => {
+  const settling = (): Swap => filled().startSettle(t(1_005))
+  const failing = (status: HoldStatus) =>
+    new FromLightning({
+      getHoldState: async () => ({ status, expiresAt: null }),
+      settleHold: async () => {
+        throw new Error('no answer')
+      },
+    })
+
+  it('is the deposit once it is armed, and nothing before', async () => {
+    expect(await saying('pending').invoice.observe(unfilled(), t(1_000))).toEqual({ state: 'unknown' })
+    expect(await saying('armed', HTLC_EXPIRES_AT).invoice.observe(unfilled(), t(1_000))).toMatchObject({
+      state: 'locked',
+      units: 5_000n,
+      refundOpensAt: t(HTLC_EXPIRES_AT),
+    })
+  })
+
+  it('is not read while our payout waits for the client', async () => {
+    expect(await nodeSaying(DOWN).invoice.observe(toLocked(), t(HTLC_EXPIRES_AT))).toEqual({ state: 'unknown' })
+  })
+
+  it('reads as claimed when a settle already sent shows on the node', async () => {
+    expect(await saying('settled').invoice.observe(settling(), t(1_010))).toMatchObject({ state: 'claimed' })
+    expect(await saying('settled').invoice.observe(filled(), t(1_010))).toEqual({ state: 'unknown' })
+  })
+
+  it('goes back to its payer once the expiry it was armed under is reached', async () => {
+    const { invoice } = saying('armed', HTLC_EXPIRES_AT)
+    expect(await invoice.observe(settling(), t(HTLC_EXPIRES_AT - 1))).toEqual({ state: 'unknown' })
+    expect(await invoice.observe(settling(), t(HTLC_EXPIRES_AT))).toMatchObject({
+      state: 'refundable',
+      refundOpensAt: t(HTLC_EXPIRES_AT),
+    })
+  })
+
+  it('counts as settled when the settle fails and the node holds it settled', async () => {
+    expect(await failing('settled').settle(settling())).toEqual(Transfer.final())
+    await expect(failing('armed').settle(settling())).rejects.toThrow('no answer')
+  })
+
+  it('blocks a settle that fails with no expiry on record to stop at', async () => {
+    const paid = unfilled().record('from', { state: 'locked', units: 5_000n, reference: ref(HASH) }, t(1_001))
+    const claimedByClient = paid
+      .startFill(t(1_002))
+      .record('to', { state: 'locked', reference: ref('lockup:0') }, t(1_003))
+      .record('to', { state: 'claimed', preimage: SECRET }, t(1_004))
+    const blocked = await failing('armed')
+      .settle(claimedByClient)
+      .catch((error: unknown) => error)
+    expect(blocked).toBeInstanceOf(SettleBlocked)
+    expect((blocked as SettleBlocked).reason).toEqual(Reason.of(ReasonCode.HoldExpiryUnknown))
+  })
+
+  it('is never handed back by us', async () => {
+    await expect(saying('armed').invoice.refund(filling())).rejects.toBeInstanceOf(RuleViolated)
   })
 })
 
@@ -169,18 +232,18 @@ describe('closing an invoice', () => {
   it('closes only one the node calls pending', async () => {
     for (const status of ['armed', 'settled', 'cancelled', 'unknown'] as const) {
       const { invoice, closed } = saying(status)
-      await invoice.cancelIfUnpaid(unfilled())
+      await invoice.closeDeposit(unfilled())
       expect(closed, status).toEqual([])
     }
     const { invoice, closed } = saying('pending')
-    await invoice.cancelIfUnpaid(unfilled())
+    await invoice.closeDeposit(unfilled())
     expect(closed).toEqual([HASH])
   })
 
   it('never closes one we started filling against', async () => {
     const { invoice, closed } = saying('pending')
     for (const swap of [filling(), toLocked(), filled()]) {
-      await invoice.cancelIfUnpaid(swap)
+      await invoice.closeDeposit(swap)
     }
     expect(closed).toEqual([])
   })
@@ -191,16 +254,16 @@ describe('closing an invoice', () => {
       await new Promise((resolve) => setTimeout(resolve, 5))
       finished = true
     })
-    await invoice.cancelIfUnpaid(unfilled())
+    await invoice.closeDeposit(unfilled())
     expect(finished).toBe(true)
   })
 
   it('never stops the swap: a node that is down, or refuses, is ignored', async () => {
-    await expect(nodeSaying(DOWN).invoice.cancelIfUnpaid(unfilled())).resolves.toBeUndefined()
+    await expect(nodeSaying(DOWN).invoice.closeDeposit(unfilled())).resolves.toBeUndefined()
     const refusing = nodeSaying({ status: 'pending', expiresAt: null }, async () => {
       throw new Error('a payment just arrived')
     })
-    await expect(refusing.invoice.cancelIfUnpaid(unfilled())).resolves.toBeUndefined()
+    await expect(refusing.invoice.closeDeposit(unfilled())).resolves.toBeUndefined()
   })
 
   it('does nothing on a node that cannot close invoices', async () => {
@@ -212,14 +275,14 @@ describe('closing an invoice', () => {
       },
       settleHold: async () => undefined,
     }
-    await new FromLightning(cannotClose).cancelIfUnpaid(unfilled())
+    await new FromLightning(cannotClose).closeDeposit(unfilled())
     expect(asked).toBe(false)
   })
 })
 
 describe('a hold invoice: what it shows the swap', () => {
   it('is locked for the whole amount once armed, until its HTLC expires', async () => {
-    expect(await saying('armed', HTLC_EXPIRES_AT).invoice.observe(unfilled())).toEqual({
+    expect(await saying('armed', HTLC_EXPIRES_AT).invoice.observe(unfilled(), t(1_000))).toEqual({
       state: 'locked',
       units: 5_000n,
       refundOpensAt: t(HTLC_EXPIRES_AT),
@@ -227,7 +290,7 @@ describe('a hold invoice: what it shows the swap', () => {
   })
 
   it('shows no expiry when the node gives none, so nothing is filled against it', async () => {
-    expect(await saying('armed').invoice.observe(unfilled())).toStrictEqual({
+    expect(await saying('armed').invoice.observe(unfilled(), t(1_000))).toStrictEqual({
       state: 'locked',
       units: 5_000n,
       refundOpensAt: undefined,
@@ -237,11 +300,11 @@ describe('a hold invoice: what it shows the swap', () => {
   it.each(['pending', 'settled', 'cancelled', 'unknown'] as const)(
     'says nothing while the node calls it %s',
     async (status) => {
-      expect(await saying(status).invoice.observe(unfilled())).toEqual({ state: 'unknown' })
+      expect(await saying(status).invoice.observe(unfilled(), t(1_000))).toEqual({ state: 'unknown' })
     },
   )
 
   it('is not read once the fill is started', async () => {
-    expect(await nodeSaying(DOWN).invoice.observe(filling())).toEqual({ state: 'unknown' })
+    expect(await nodeSaying(DOWN).invoice.observe(filling(), t(1_000))).toEqual({ state: 'unknown' })
   })
 })

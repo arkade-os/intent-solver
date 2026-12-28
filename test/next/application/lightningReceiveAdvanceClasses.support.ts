@@ -1,0 +1,103 @@
+import { Leans, type DifferenceClass, type Parting, type Tick } from './advanceDifference.support.js'
+
+const INJECTED = /^(ark|ln|coupled)\.\w+ failed$|^finalize refused$/
+const NOT_FUNDED = /the lockup was not funded$/
+const PENDING_REFUND = 'pending-refund-txid'
+const SETTLE_HALTS = /^settle failing past E: |^claimed state with no htlcExpiresAt recorded$/
+const OUTPUT_GONE = 'funded output gone during refunding with no matching claim found; needs review'
+const SETTLE = 'ln.settleHold'
+const CANCEL = 'ln.cancelHold'
+const BEFORE_FUNDING = ['quoted', 'armed']
+
+const isInjected = (threw: string | null): boolean => threw !== null && INJECTED.test(threw)
+const sameRow = ({ today, model }: Parting): boolean => JSON.stringify(today.row) === JSON.stringify(model.row)
+const sameCalls = ({ today, model }: Parting): boolean => today.calls.join() === model.calls.join()
+const made = (tick: Tick, ...calls: string[]): boolean => tick.calls.join() === calls.join()
+const quiet = ({ today, model }: Parting): boolean => today.threw === null && model.threw === null
+
+/** Every way the model parts from production on a Lightning receive. The first that explains a tick names it. */
+export const KNOWN: readonly DifferenceClass[] = [
+  {
+    name: 'an invoice that expired unpaid: cancelled only while the node calls it pending',
+    leans: Leans.Safer,
+    isInRegister: true,
+    explains: (parting) =>
+      sameRow(parting) &&
+      quiet(parting) &&
+      made(parting.today, CANCEL) &&
+      made(parting.model) &&
+      parting.today.row.state === 'refused',
+  },
+  {
+    name: 'a funding the wallet did not submit: the lease is given back and the pass throws, in other words',
+    leans: Leans.Same,
+    isInRegister: true,
+    explains: (parting) =>
+      sameRow(parting) &&
+      sameCalls(parting) &&
+      parting.today.threw !== null &&
+      NOT_FUNDED.test(parting.model.threw ?? ''),
+  },
+  {
+    name: 'a hold that already reads settled: recorded settled without settling it again',
+    leans: Leans.Same,
+    isInRegister: true,
+    explains: ({ today, model }) =>
+      ['settled', 'claimed'].includes(String(today.row.state)) &&
+      model.row.state === 'settled' &&
+      made(today, SETTLE) &&
+      made(model),
+  },
+  {
+    name: 'a settle whose answer was lost: read off the node at once, where production reads on its second try',
+    leans: Leans.Same,
+    isInRegister: true,
+    explains: ({ today, model }) =>
+      today.row.state === 'claimed' &&
+      model.row.state === 'settled' &&
+      made(today, SETTLE) &&
+      made(model, SETTLE) &&
+      today.threw !== null &&
+      model.threw === null,
+  },
+  {
+    name: 'a hold the node calls settled after a settle that failed: recorded settled, where production halts',
+    leans: Leans.Bolder,
+    isInRegister: true,
+    explains: ({ today, model }) =>
+      today.row.state === 'stuck' &&
+      SETTLE_HALTS.test(String(today.row.failureReason)) &&
+      model.row.state === 'settled',
+  },
+  {
+    name: 'the same read fails on both sides: production has already written the step it came after',
+    leans: Leans.Same,
+    isInRegister: false,
+    explains: ({ today, model }) =>
+      today.threw === model.threw && isInjected(today.threw) && made(today) && made(model),
+  },
+  {
+    name: 'our output is neither spent nor spendable: a refund the server finished cannot have spent it',
+    leans: Leans.Safer,
+    isInRegister: true,
+    explains: ({ today, model }) =>
+      today.row.state === 'refunded' &&
+      today.row.refundArkTxid === PENDING_REFUND &&
+      (model.row.state === 'refunding' || model.row.failureReason === OUTPUT_GONE) &&
+      made(today) &&
+      made(model),
+  },
+  {
+    name: 'a read failed on one side only: that side keeps what it wrote before the read',
+    leans: Leans.Same,
+    isInRegister: false,
+    explains: ({ today, model }) => today.threw !== model.threw && (isInjected(today.threw) || isInjected(model.threw)),
+  },
+  {
+    name: 'a row put back before its funding by hand that still names its lockup: the one on record stays the funding',
+    leans: Leans.Bolder,
+    isInRegister: true,
+    explains: ({ today }) =>
+      BEFORE_FUNDING.includes(String(today.loaded.state)) && today.loaded.arkadeLockupTxid !== null,
+  },
+]

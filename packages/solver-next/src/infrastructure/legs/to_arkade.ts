@@ -1,6 +1,6 @@
 import { hex } from '@scure/base'
 import type { ValueOf } from '../../domain/shared/brand.js'
-import { NothingSent, RuleViolated } from '../../domain/shared/error.js'
+import { FillDeferred, RefundBlocked, RuleViolated } from '../../domain/shared/error.js'
 import { Reason, ReasonCode } from '../../domain/shared/reason.js'
 import { Duration, Timestamp } from '../../domain/shared/time.js'
 import { Preimage } from '../../domain/swap/hashlock.js'
@@ -14,10 +14,13 @@ import type {
   FundedOutput,
   Outpoint,
 } from '../../ports/arkade.js'
-import { Fill, type ToLeg } from '../../ports/leg.js'
+import { Fill, Transfer, type ToLeg } from '../../ports/leg.js'
 
 /** How long a lockup may read as gone before that is believed: its claim is readable a little after the spend. */
 export const CLAIM_LOOKUP_GRACE = Duration.minutes(2) // today's value; not derived
+
+/** How long a refund may keep failing before a person is asked: the server may be holding it back. */
+export const MAX_REFUND_FAILING = Duration.hours(6) // today's value; not derived
 
 export const LockupStatus = {
   NotFunded: 'not_funded',
@@ -206,20 +209,26 @@ export class ToArkade implements ToLeg {
       : lockupAt(LockupStatus.Refunded, ours, { refundTx: Reference.of(provenRefund) })
   }
 
-  async hasUnrecordedFill(): Promise<boolean> {
-    return false
+  // The address is public: a payout found there may be a stranger's, and the client can claim it all the same.
+  async hasUnrecordedFill(swap: Swap): Promise<boolean> {
+    if (swap.to.fact(FactKind.Funding) !== null) {
+      return false
+    }
+    const contract = await this.contracts.contract(swap.id)
+    return adoptFunding(await this.arkade.history(contract), contract.payoutSats) !== null
   }
 
+  // The wallet may only be short for now, so a funding that was not submitted is left for a later pass.
   async fill(swap: Swap): Promise<Fill> {
     const txid = await this.arkade.fund(await this.contracts.contract(swap.id))
     if (txid === null) {
-      throw new NothingSent(`swap ${swap.id}: the lockup was not funded`)
+      throw new FillDeferred(`swap ${swap.id}: the lockup was not funded`)
     }
     return Fill.sent(Reference.of(txid))
   }
 
-  // Call it only after `read` answered `funded` for a leg already `refunding`: that read looked for a claim.
-  async refund(swap: Swap): Promise<Reference | null> {
+  // Our output still being spendable is what says no claim took it.
+  async refund(swap: Swap, now: Timestamp): Promise<Transfer | null> {
     const ours = this.recordedOutpoint(swap)
     if (ours === null) {
       throw new RuleViolated(`swap ${swap.id}: no funded outpoint recorded to refund`)
@@ -230,7 +239,15 @@ export class ToArkade implements ToLeg {
     if (!outputs.some(same(ours))) {
       return null
     }
-    return Reference.of(await this.arkade.refund(contract, outputs))
+    try {
+      return Transfer.final(Reference.of(await this.arkade.refund(contract, outputs)))
+    } catch (error) {
+      if (now.isBefore(swap.to.since.plus(MAX_REFUND_FAILING))) {
+        throw error
+      }
+      const cause = error instanceof Error ? error.message : String(error)
+      throw new RefundBlocked(Reason.refundFailing(`${cause} — ${this.arkade.unilateralRecourse(contract)}`))
+    }
   }
 
   private hasRecordedOutpoint(swap: Swap): boolean {

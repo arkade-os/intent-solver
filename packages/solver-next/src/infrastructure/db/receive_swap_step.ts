@@ -49,7 +49,8 @@ export const receiveStep = (before: Swap, { swap, step }: Decision): ReceiveStep
     return { kind: ReceiveStepKind.Fail, reason: outcomeReason === null ? undefined : modelWords(outcomeReason) }
   }
   if (swap.from.state !== before.from.state) {
-    return { kind: ReceiveStepKind.Arm }
+    // A hold that already reads settled is not settled again: to the planner that is still its settle.
+    return { kind: swap.from.state === LegState.Claimed ? ReceiveStepKind.Settle : ReceiveStepKind.Arm }
   }
   if (swap.to.state !== before.to.state) {
     const recorded = RECORDED_AS[swap.to.state]

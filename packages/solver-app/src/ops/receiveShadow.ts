@@ -106,6 +106,7 @@ export const createReceiveShadow = (deps: ReceiveShadowDeps) => {
             seen.refundDeadline ??
             refundDeadlineSeconds(row.refundLocktime, deps.now, deps.chainTip, 'compare with the new model'),
           unilateralRefundDelay: () => rawDelaySeconds(row.refundWithoutReceiverDelay),
+          unilateralRecourse: () => '',
         },
         { isUnilateralRefundIgnored: deps.acceptUnilateralGap },
       ),

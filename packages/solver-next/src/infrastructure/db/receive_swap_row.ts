@@ -3,7 +3,6 @@ import { Rail } from '../../domain/shared/endpoint.js'
 import { Amount } from '../../domain/shared/amount.js'
 import { Asset } from '../../domain/shared/asset.js'
 import { RfqId, SwapId } from '../../domain/shared/ids.js'
-import { Reason } from '../../domain/shared/reason.js'
 import { Timestamp } from '../../domain/shared/time.js'
 import { Binding } from '../../domain/swap/binding.js'
 import { Hashlock, Preimage } from '../../domain/swap/hashlock.js'
@@ -11,6 +10,7 @@ import { ContractKind, ContractVersion, Leg, LegState, Reference, Side } from '.
 import { Quote } from '../../domain/swap/quote.js'
 import { Swap } from '../../domain/swap/swap.js'
 import { SwapOutcome } from '../../domain/swap/swap_state.js'
+import { receiveReasonOf } from './receive_swap_reasons.js'
 
 const BTC = Asset.of('BTC')
 
@@ -130,7 +130,8 @@ export const swapFromReceiveRow = (row: ReceiveSwapRecord): Swap => {
         from,
         { funding: [], claim: [], refund: [] },
         updatedAt,
-        time(row.htlcExpiresAt),
+        // A hold nobody paid into has no expiry, whatever an earlier life of the row left in the column.
+        from === LegState.Pending ? null : time(row.htlcExpiresAt),
       ),
       to: Leg.restore(
         Side.To,
@@ -140,7 +141,7 @@ export const swapFromReceiveRow = (row: ReceiveSwapRecord): Swap => {
         fillStarted ?? updatedAt,
       ),
       outcome: hasFailed ? (row.state === ReceiveRowState.Refused ? SwapOutcome.Refused : SwapOutcome.Stuck) : null,
-      outcomeReason: hasFailed && row.failureReason !== null ? Reason.legacyUnmapped(row.failureReason) : null,
+      outcomeReason: hasFailed && row.failureReason !== null ? receiveReasonOf(row.failureReason) : null,
     },
     revisionOf(row),
   )

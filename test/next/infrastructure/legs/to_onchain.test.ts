@@ -148,7 +148,7 @@ describe('funding an HTLC on Bitcoin', () => {
 describe('our refund of an HTLC on Bitcoin', () => {
   const refund = async (world: World) => {
     const { leg, log } = legIn({ htlc: FUNDED, ...world })
-    return [await leg.refund(refunding, t(world.now ?? NOW)), log]
+    return [(await leg.refund(refunding, t(world.now ?? NOW)))?.reference ?? null, log]
   }
 
   it('is saved with its fee rate before it is sent', async () => {

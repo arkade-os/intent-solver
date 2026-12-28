@@ -87,6 +87,8 @@ export const MODEL_WORDS = {
   [ReasonCode.NoFundedOutpoint]: ({ data }) =>
     `${data.isRefunding ? 'refunding' : 'funded'} state with no funded outpoint recorded`,
   [ReasonCode.FundedOutputGone]: 'funded output gone during refunding with no matching claim found; needs review',
+  [ReasonCode.RefundFailing]: ({ data }) => `refund failing past the refund deadline: ${data.detail}`,
+  [ReasonCode.HoldExpiryUnknown]: 'claimed state with no htlcExpiresAt recorded',
 
   [ReasonCode.InsufficientInventory]: () => INSUFFICIENT_INVENTORY,
   [ReasonCode.DepositShort]: 'deposit_short',

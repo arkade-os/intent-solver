@@ -133,6 +133,9 @@ export class FromArkade implements FromLeg {
     const reference = Reference.of(txid)
     return spent.length === outputs.length ? Transfer.final(reference) : Transfer.partial(reference)
   }
+
+  // The address is the client's to pay or not: there is nothing to close.
+  async closeDeposit(): Promise<void> {}
 }
 
 // Only what was adopted: a later payment to the public address is the client's. Outputs that carry assets are

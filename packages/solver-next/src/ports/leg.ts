@@ -8,7 +8,7 @@ export interface LegReader {
   observe(swap: Swap, now: Timestamp): Promise<Observation>
 }
 
-/** What an act on the client's deposit sent. Not final: part of it is still there, and a later pass says how it ended. */
+/** What an act on a leg sent. Not final: part of it is still there, and a later pass says how it ended. */
 export type Transfer =
   | { readonly isFinal: true; readonly reference: Reference | null }
   | { readonly isFinal: false; readonly reference: Reference }
@@ -23,6 +23,8 @@ export interface FromLeg extends LegReader {
   settle(swap: Swap): Promise<Transfer>
   /** Hands the deposit back to the client. Only for a swap that was refused. */
   refund(swap: Swap): Promise<Transfer>
+  /** Stops the rail taking a deposit for a swap refused before one came. Cleanup: it never throws. */
+  closeDeposit(swap: Swap): Promise<void>
 }
 
 /** What a fill did. Prepared: on record and not sent. A later pass sends it, once the gates were asked again. */
@@ -36,8 +38,8 @@ export const Fill = {
 /** Our side. `NothingSent` is certain that nothing moved. After any other throw: observe again. */
 export interface ToLeg extends LegReader {
   fill(swap: Swap, now: Timestamp): Promise<Fill>
-  /** Null when no transaction is sent on this pass: the rail has none, or one is already out. */
-  refund(swap: Swap, now: Timestamp): Promise<Reference | null>
+  /** Null when nothing is sent on this pass: the rail has nothing to send, or a refund is already out. */
+  refund(swap: Swap, now: Timestamp): Promise<Transfer | null>
   /** True when the rail shows a fill the swap has no record of. The deposit is not handed back over one. */
   hasUnrecordedFill(swap: Swap): Promise<boolean>
 }

@@ -2,7 +2,7 @@ import { Binding } from '@arkade-os/solver-next/domain/swap/binding.js'
 import { Reason, ReasonCode } from '@arkade-os/solver-next/domain/shared/reason.js'
 import { hex } from '@scure/base'
 import { beforeEach, describe, expect, it } from 'vitest'
-import { NothingSent } from '@arkade-os/solver-next/domain/shared/error.js'
+import { FillDeferred, RefundBlocked } from '@arkade-os/solver-next/domain/shared/error.js'
 import { ToArkade } from '@arkade-os/solver-next/infrastructure/legs/to_arkade.js'
 import { Hashlock } from '@arkade-os/solver-next/domain/swap/hashlock.js'
 import type { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
@@ -80,6 +80,7 @@ const arkade = (): ArkadeLockups => ({
   isRefundOpen: async () => world.refundOpen,
   refundOpensAt: async () => CONTRACT.refundLocktime,
   unilateralRefundDelay: () => 1_536,
+  unilateralRecourse: () => 'exit alone after 1536 blocks',
 })
 
 const armed = (): Swap =>
@@ -320,7 +321,9 @@ describe('our lockup on Arkade: its state', () => {
   it('refuses a swap that is locked or refunding with no outpoint on record, and a reference that is not one', async () => {
     const bare = lockedAt('pay')
     await expect(lockup.read(bare)).rejects.toThrow('with no funded outpoint recorded')
-    await expect(lockup.refund(bare.startRefund(t(1_010)))).rejects.toThrow('with no funded outpoint recorded')
+    await expect(lockup.refund(bare.startRefund(t(1_010)), t(1_020))).rejects.toThrow(
+      'with no funded outpoint recorded',
+    )
     for (const odd of ['pay:', 'pay:x', 'pay:0:7', 'pay:00', ':0']) {
       await expect(lockup.read(lockedAt(odd)), odd).rejects.toThrow('not an outpoint')
     }
@@ -365,9 +368,9 @@ describe('our lockup on Arkade: funding and refunding', () => {
     expect(await lockup.fill(armed())).toEqual({ isSent: true, reference: 'pay' })
   })
 
-  it('says nothing was sent only when the wallet is certain nothing left it, and passes on any other failure', async () => {
+  it('defers the fill only when the wallet is certain nothing left it, and passes on any other failure', async () => {
     world.fund = async () => null
-    await expect(lockup.fill(armed())).rejects.toBeInstanceOf(NothingSent)
+    await expect(lockup.fill(armed())).rejects.toBeInstanceOf(FillDeferred)
     world.fund = async () => {
       throw new Error('arkd timed out')
     }
@@ -376,14 +379,14 @@ describe('our lockup on Arkade: funding and refunding', () => {
 
   it('refunds everything spendable at the script', async () => {
     world.history = [output('pay'), output('dust', 330)]
-    expect(await lockup.refund(refunding())).toBe('refund-tx')
+    expect(await lockup.refund(refunding(), t(1_020))).toEqual({ isFinal: true, reference: 'refund-tx' })
     expect(world.refunded).toEqual([['pay:0', 'dust:0']])
   })
 
   it('sends no refund when our own output is not there, even with dust at the address', async () => {
-    expect(await lockup.refund(refunding())).toBeNull()
+    expect(await lockup.refund(refunding(), t(1_020))).toBeNull()
     world.history = [spentPayout(), output('dust', 330)]
-    expect(await lockup.refund(refunding())).toBeNull()
+    expect(await lockup.refund(refunding(), t(1_020))).toBeNull()
     expect(world.refunded).toEqual([])
   })
 
@@ -392,7 +395,30 @@ describe('our lockup on Arkade: funding and refunding', () => {
     world.refund = async () => {
       throw new Error('arkd refused to co-sign')
     }
-    await expect(lockup.refund(refunding())).rejects.toThrow('arkd refused to co-sign')
+    await expect(lockup.refund(refunding(), t(1_020))).rejects.toThrow('arkd refused to co-sign')
+  })
+
+  it('leaves a refund that has failed for six hours to a person, with what can be done without the server', async () => {
+    world.history = [output('pay')]
+    world.refund = async () => {
+      throw new Error('arkd refused to co-sign')
+    }
+    const sixHoursOn = t(1_010 + 6 * 3_600)
+    await expect(lockup.refund(refunding(), t(1_010 + 6 * 3_600 - 1))).rejects.toThrow('arkd refused to co-sign')
+    const blocked = await lockup.refund(refunding(), sixHoursOn).catch((error: unknown) => error)
+    expect(blocked).toBeInstanceOf(RefundBlocked)
+    expect((blocked as RefundBlocked).reason).toEqual(
+      Reason.refundFailing('arkd refused to co-sign — exit alone after 1536 blocks'),
+    )
+  })
+
+  it('shows a fill nobody recorded: an output of the payout at the address of a swap with no funding on record', async () => {
+    expect(await lockup.hasUnrecordedFill(armed())).toBe(false)
+    world.history = [output('dust', 330)]
+    expect(await lockup.hasUnrecordedFill(armed())).toBe(false)
+    world.history = [output('stray')]
+    expect(await lockup.hasUnrecordedFill(armed())).toBe(true)
+    expect(await lockup.hasUnrecordedFill(toLocked('stray:0'))).toBe(false)
   })
 })
 

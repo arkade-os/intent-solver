@@ -9,6 +9,8 @@ export const ErrorCode = {
   SwapNotFound: 'swap_not_found',
   UnknownRoute: 'unknown_route',
   FillBlocked: 'fill_blocked',
+  FillDeferred: 'fill_deferred',
+  RefundBlocked: 'refund_blocked',
   SettleBlocked: 'settle_blocked',
   PreimageMismatch: 'preimage_mismatch',
   NothingSent: 'nothing_sent',
@@ -61,6 +63,20 @@ export class FillBlocked extends DomainError {
 
 export class NothingSent extends DomainError {
   readonly code = ErrorCode.NothingSent
+}
+
+/** Certain that nothing moved, and nothing says it never will: the fill is taken back and a later pass decides anew. */
+export class FillDeferred extends DomainError {
+  readonly code = ErrorCode.FillDeferred
+}
+
+/** Our payout does not come back and trying again has not changed that. The swap is left to a person. */
+export class RefundBlocked extends DomainError {
+  readonly code = ErrorCode.RefundBlocked
+
+  constructor(readonly reason: Reason) {
+    super(`refund blocked: ${reason.code}`)
+  }
 }
 
 /** A rail showed a preimage that does not open the hashlock of the swap. */
