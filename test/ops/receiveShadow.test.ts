@@ -60,6 +60,7 @@ let coupled: unknown
 
 const shadow = (override: Partial<ReceiveShadowDeps> = {}) =>
   createReceiveShadow({
+    alert: () => {},
     ln: {
       getHoldState: async () => {
         asked.push('hold')

@@ -5157,6 +5157,7 @@ describe('SendSwapService.tick — onPlanned', () => {
   const lines: string[] = []
   const shadow = (override: Partial<Parameters<typeof createSendShadow>[0]> = {}) =>
     createSendShadow({
+      alert: () => {},
       providerPubkey: () => arkade.providerPubkey,
       ln,
       hintDenylist: new Set(),

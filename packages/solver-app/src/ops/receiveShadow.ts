@@ -38,6 +38,8 @@ export interface ReceiveShadowDeps {
   readonly now: () => number
   readonly acceptUnilateralGap: boolean
   readonly log: (line: string) => void
+  /** Differences and failures, once each: they reach a person. */
+  readonly alert: (line: string) => void
 }
 
 const readOnly = async (): Promise<never> => {
@@ -74,7 +76,7 @@ const NOT_COMPARED: readonly ReceiveAction['do'][] = ['arm_coupled', 'record_set
  */
 export const createReceiveShadow = (deps: ReceiveShadowDeps) => {
   const preimages = new LockupPreimageReader(deps.arkade, deps.onchain, () => {})
-  const report = shadowReport('receive_shadow', deps.log)
+  const report = shadowReport('receive_shadow', deps.log, deps.alert)
 
   const ourStep = async (row: ReceiveSwapRow, seen: ReceiveReadsSeen): Promise<ReceiveStep> => {
     const legs = {

@@ -46,6 +46,8 @@ export interface OnchainSendShadowDeps {
   readonly maxLockupOutputs: number
   readonly now: () => number
   readonly log: (line: string) => void
+  /** Differences and failures, once each: they reach a person. */
+  readonly alert: (line: string) => void
 }
 
 /** Batches on regtest expire sooner than any claim deadline, so nothing there is weighed against them. */
@@ -150,7 +152,7 @@ const CLAIM_RACE = 'claim race'
  * reads nothing itself. It holds no way to fund, claim, refund or write.
  */
 export const createOnchainSendShadow = (deps: OnchainSendShadowDeps) => {
-  const report = shadowReport('onchain_send_shadow', deps.log)
+  const report = shadowReport('onchain_send_shadow', deps.log, deps.alert)
 
   const keyStillOurs = (row: OnchainSendSwapRow, seen: OnchainSendReadsSeen): boolean =>
     seen.providerKeyCurrent ?? providerKeyCurrent(row.providerPubkey, deps.providerPubkey())

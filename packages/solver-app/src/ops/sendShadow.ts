@@ -26,6 +26,8 @@ export interface SendShadowDeps {
   readonly maxLockupOutputs: number
   readonly now: () => number
   readonly log: (line: string) => void
+  /** Differences and failures, once each: they reach a person. */
+  readonly alert: (line: string) => void
 }
 
 const readOnly = async (): Promise<never> => {
@@ -89,7 +91,7 @@ const notCompared = (row: SendSwapRow, old: SendAction, seen: SendReadsSeen): bo
  * nothing itself. It holds no way to pay, claim, refund or write.
  */
 export const createSendShadow = (deps: SendShadowDeps) => {
-  const report = shadowReport('send_shadow', deps.log)
+  const report = shadowReport('send_shadow', deps.log, deps.alert)
 
   const read = (row: SendSwapRow) => {
     const invoice = decodeInvoice(row.invoice, deps.hintDenylist)

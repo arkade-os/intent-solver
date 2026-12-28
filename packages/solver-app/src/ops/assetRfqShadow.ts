@@ -23,6 +23,8 @@ import { shadowReport } from './shadowReport.js'
 export interface AssetRfqShadowDeps {
   readonly nowWhereTheTickReadNoClock: () => number
   readonly log: (line: string) => void
+  /** Differences and failures, once each: they reach a person. */
+  readonly alert: (line: string) => void
 }
 
 class NotRead extends Error {}
@@ -77,7 +79,7 @@ const todayInTheWordsOfTheRow = (row: AssetRfqSwapRow, old: AssetRfqDecided, see
 
 /** Answers the new model only from what today's tick read: it reads nothing and can neither fill nor write. */
 export const createAssetRfqShadow = (deps: AssetRfqShadowDeps) => {
-  const report = shadowReport(NAME, deps.log)
+  const report = shadowReport(NAME, deps.log, deps.alert)
   // In memory only: a restart forgets them, so `filledAfterShort` is a floor.
   const shortWhenFirstSeen = new Set<string>()
   let filledAfterShort = 0

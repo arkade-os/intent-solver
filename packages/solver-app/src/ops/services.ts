@@ -560,6 +560,7 @@ export const createServices = async (
     onDeliveryFailed: (sinkName, error) =>
       log(`notification to ${sinkName} failed:`, error instanceof Error ? error.message : String(error)),
   })
+  const shadowAlert = (line: string): void => notifier.post(line)
 
   // Sampled on a timer, never on the event path: `getBalance()` awaits the same
   // unfiltered `contractSnapshot()` as `getSpendableVtxos()` (~951ms measured)
@@ -1005,7 +1006,7 @@ export const createServices = async (
     }),
     approvalGate: gateFor('arkade asset RFQ'),
     onDriven: config.assetRfqShadow
-      ? createAssetRfqShadow({ nowWhereTheTickReadNoClock: nowSeconds, log }).compare
+      ? createAssetRfqShadow({ nowWhereTheTickReadNoClock: nowSeconds, log, alert: shadowAlert }).compare
       : undefined,
     onError: (id, error) => log(`asset rfq ${id} failed:`, error instanceof Error ? error.message : String(error)),
     onDeferred: (id, error) => log(`asset rfq ${id} deferred:`, error instanceof Error ? error.message : String(error)),
@@ -1116,6 +1117,7 @@ export const createServices = async (
           maxLockupOutputs: MAX_LOCKUP_SPEND_INPUTS,
           now: nowSeconds,
           log,
+          alert: shadowAlert,
         })
       : undefined
   const service = enabled('arkade:BTC->lightning:BTC')
@@ -1236,6 +1238,7 @@ export const createServices = async (
             maxLockupOutputs: MAX_LOCKUP_SPEND_INPUTS,
             now: nowSeconds,
             log,
+            alert: shadowAlert,
           }).compare
         : undefined,
       peerStores: [store, receiveStore, ...evmSendPeers],
@@ -1310,6 +1313,7 @@ export const createServices = async (
               now: nowSeconds,
               acceptUnilateralGap: config.lnReceiveAcceptUnilateralGap,
               log,
+              alert: shadowAlert,
             }).compare
           : undefined,
         claimCoupledCollateral: selfPaymentCoupling ? claimCollateral('lightning') : undefined,

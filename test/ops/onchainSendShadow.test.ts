@@ -88,6 +88,7 @@ let asked: string[]
 
 const shadow = (override: Partial<OnchainSendShadowDeps> = {}) =>
   createOnchainSendShadow({
+    alert: () => {},
     providerPubkey: () => '02',
     network: 'bitcoin',
     maxLockupOutputs: 16,
