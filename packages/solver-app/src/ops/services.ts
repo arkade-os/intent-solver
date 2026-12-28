@@ -160,7 +160,7 @@ import { offerExitDelay, offerScriptFrom, xOnlyPubkey } from '@arkade-os/solver-
 import { quoteCosignerKey } from '@arkade-os/solver-arkade/arkade/cosignerKey.js'
 import { largestOfferOutpoint, liveOfferOutpoints } from '@arkade-os/solver-arkade/arkade/offerOutpoints.js'
 import { quotedOfferHexFor, quotedOfferSettleFor } from '@arkade-os/solver-arkade/arkade/quotedOfferSettle.js'
-import { directFillRecoveryFor, unsentDirectFillProof } from './directFillRecovery.js'
+import { directFillRecoveryFor, rfqDirectFillParent, unsentDirectFillProof } from './directFillRecovery.js'
 import { createCarrierPinLedger, restoreCarrierAttemptPins } from '@arkade-taxi/client/fills'
 import { taxiReceiveCarrierFor, taxiReceiveCarrierObserverFor } from './assetRfqTaxiAdapter.js'
 
@@ -1046,7 +1046,7 @@ export const createServices = async (
       pins: carrierPins,
       // Replayed once after a restart, as a lost reply is: the Taxi answers a same-terms repeat idempotently.
       unanswered: unresolvedAttempts.records
-        .filter(({ attempt }) => attempt.phase === 'submitting')
+        .filter(({ row, attempt }) => row.state === 'filling' && attempt.phase === 'submitting')
         .map(({ row }) => row.id),
     })
   }
@@ -1091,15 +1091,7 @@ export const createServices = async (
   })
   const directFillRecovery = await directFillRecoveryFor(
     arkade,
-    (kind) =>
-      kind === 'offer'
-        ? offerStore
-        : {
-            // Through the service, so a recovery waits out the fill it would race and marks the price.
-            recoverDirectFill: (proof, txid) => assetRfqService.recoverDirectFill(proof, txid),
-            cancelDirectFill: (proof, txid) => assetRfqStore.cancelDirectFill(proof, txid),
-            revertDirectFill: (proof) => assetRfqStore.revertDirectFill(proof),
-          },
+    (kind) => (kind === 'offer' ? offerStore : rfqDirectFillParent(assetRfqService, assetRfqStore)),
     tickErrorLogger('direct fill recovery'),
     tickErrors,
   )

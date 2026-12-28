@@ -120,13 +120,67 @@ describe('an asset RFQ carrier attempt', () => {
       expect(await store.listUnresolvedCarrierAttempts()).toEqual({ records: [], quarantined: [] })
     }))
 
-  it('keeps an operator park that won before the Taxi settlement was recorded', () =>
+  it('records proof of the same submitted fill once if park won during the lookup', () =>
     withStore(async (store) => {
       await filling(store, 'a', receiver)
       const current = await submitted(store, 'a')
       expect(await store.failByOperator('a', 'filling', 'halt market')).toBe(true)
-      expect(await store.settleCarrierAttempt('a', current, txid)).toBe(false)
+      store.onTransition = vi.fn()
+      expect(await store.settleCarrierAttempt('a', { ...current, binding: { graph: 'other' } }, txid)).toBe(false)
       expect(await store.get('a')).toMatchObject({ state: 'stuck', fillTxid: null })
+      expect((await store.listUnresolvedCarrierAttempts()).records).toMatchObject([{ attempt: current }])
+      expect(await store.settleCarrierAttempt('a', current, txid)).toBe(true)
+      expect(await store.settleCarrierAttempt('a', current, txid)).toBe(false)
+      expect(await store.get('a')).toMatchObject({ state: 'filled', fillTxid: txid, failureReason: null })
+      expect(await attempt(store, 'a')).toEqual({ ...current, phase: 'settled', fillTxid: txid })
+      expect(await store.listUnresolvedCarrierAttempts()).toEqual({ records: [], quarantined: [] })
+      expect(store.onTransition).toHaveBeenCalledExactlyOnceWith({ id: 'a', from: 'stuck', to: 'filled' })
+    }))
+
+  it('records a late fill without taking its script back from a newer negotiation', () =>
+    withStore(async (store) => {
+      await filling(store, 'a', receiver)
+      const current = await submitted(store, 'a')
+      await store.failByOperator('a', 'filling', 'freeze')
+      await store.insertQuote({ ...record('b', receiver), offerPkScript: record('a').offerPkScript })
+      expect(await store.settleCarrierAttempt('a', current, txid)).toBe(true)
+      expect(await store.get('a')).toMatchObject({ state: 'stuck', fillTxid: txid })
+      expect(await store.findLiveByOfferScript(record('a').offerPkScript)).toMatchObject({ id: 'b', state: 'quoted' })
+      expect(await store.listUnresolvedCarrierAttempts()).toEqual({ records: [], quarantined: [] })
+      expect((await store.listForSweep()).map((row) => row.id)).toEqual(['b'])
+    }))
+
+  it('limits extra sweep work to an operator park after the submission latch', () =>
+    withStore(async (store) => {
+      for (const id of ['a', 'b', 'c', 'd']) await filling(store, id, receiver)
+      await store.prepareCarrierAttempt('a', {})
+      const automatic = await submitted(store, 'b')
+      await submitted(store, 'c')
+      await store.failByOperator('a', 'filling', 'prepared only')
+      await store.fail('b', 'filling', 'operator park: ordinary error')
+      await store.failByOperator('c', 'filling', 'halt')
+      expect(await store.settleCarrierAttempt('b', automatic, txid)).toBe(false)
+      expect((await store.listNonTerminal()).map((row) => row.id)).toEqual(['d'])
+      expect((await store.listForSweep()).map((row) => row.id).sort()).toEqual(['c', 'd'])
+    }))
+
+  it('starts writes only for the current filling attempt and lets park proceed before the reply', () =>
+    withStore(async (store) => {
+      await filling(store, 'a', receiver)
+      const current = await submitted(store, 'a')
+      const write = vi.fn(async () => 'sent')
+      const stale = { ...current, binding: { graph: 'stale' } }
+      await expect(store.startCarrierWrite('a', stale, write)).rejects.toThrow('inactive')
+      let reply!: (result: string) => void
+      const pending = new Promise<string>((resolve) => (reply = resolve))
+      const started = vi.fn(() => pending)
+      const sending = store.startCarrierWrite('a', current, started)
+      await vi.waitFor(() => expect(started).toHaveBeenCalledOnce())
+      expect(await store.failByOperator('a', 'filling', 'halt market')).toBe(true)
+      await expect(store.startCarrierWrite('a', current, write)).rejects.toThrow('inactive')
+      expect(write).not.toHaveBeenCalled()
+      reply('first reply')
+      expect(await sending).toBe('first reply')
       expect((await store.listUnresolvedCarrierAttempts()).records).toMatchObject([{ attempt: current }])
     }))
 

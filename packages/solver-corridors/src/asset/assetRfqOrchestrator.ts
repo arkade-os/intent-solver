@@ -65,7 +65,12 @@ import {
   type FulfillOptions,
 } from '@arkade-os/solver-arkade/arkade/offerFulfill.js'
 import { assetRfqPairFor, type AssetRfqCarrierChoice } from '../wire/assetRfqPayloads.js'
-import { AssetRfqSwapStore, type AssetRfqCarrierTerms, type AssetRfqSwapRow } from '../db/assetRfqSwaps.js'
+import {
+  AssetRfqSwapStore,
+  parkedCarrier,
+  type AssetRfqCarrierTerms,
+  type AssetRfqSwapRow,
+} from '../db/assetRfqSwaps.js'
 import type { DirectFillParentProof } from '../db/offerFills.js'
 import {
   AssetRfqMove,
@@ -181,6 +186,7 @@ export interface ReceiveCarrierQuotes {
   settle: (row: AssetRfqSwapRow) => Promise<ReceiveCarrierSettleOutcome>
   /** Settles only on verified evidence, but may replay an unproven `submitting` attempt or cancel it by conflict. */
   reconcile: (row: AssetRfqSwapRow) => Promise<ReceiveCarrierReconcileOutcome>
+  observeDelivery: (row: AssetRfqSwapRow) => Promise<ReceiveCarrierReconcileOutcome>
 }
 
 /** `submitted` is not a failure: the row stays `filling` until reconciliation proves the fill. */
@@ -192,7 +198,8 @@ export type ReceiveCarrierReconcileOutcome =
 
 /** A row whose fill is the payee's own Taxi to answer, which nothing here trusts to be quick. */
 const payeeNamed = (row: AssetRfqSwapRow): boolean =>
-  row.carrierTerms?.mode === 'recycle_receiver' && (row.state === 'funded' || row.state === 'filling')
+  parkedCarrier(row) ||
+  (row.carrierTerms?.mode === 'recycle_receiver' && (row.state === 'funded' || row.state === 'filling'))
 
 type CarrierRead =
   | {
@@ -283,7 +290,7 @@ export interface AssetRfqDeps {
   /** The Taxi adapter, reached only for an explicit recycle_receiver. Absent is a REFUSAL, never a default. */
   receiveCarrierQuotes?: ReceiveCarrierQuotes
   /** Reconciles an attempt already open when the adapter above is absent. Reaching no Taxi, it can neither quote nor fill. */
-  receiveCarrierObserver?: Pick<ReceiveCarrierQuotes, 'reconcile'>
+  receiveCarrierObserver?: Pick<ReceiveCarrierQuotes, 'reconcile' | 'observeDelivery'>
   /** The large-swap approval gate. Absent means no gate. @see ops/approvals.ts */
   approvalGate?: ApprovalCheck
   /** Durable proof that this row's attempt reached nothing remote. @see unsentDirectFillProof */
@@ -724,6 +731,9 @@ export class AssetRfqSwapService {
         return this.whenFunded(row, notes)
       case 'filling':
         return this.whenFilling(row, notes)
+      case 'stuck':
+        if (parkedCarrier(row)) return this.reconcileCarrier(row)
+        return undefined
       default:
         return undefined
     }
@@ -744,7 +754,7 @@ export class AssetRfqSwapService {
   }
 
   /**
-   * Drive EVERY non-terminal row one step.
+   * Drive live rows and check parked Taxi submissions for delivery.
    *
    * REQUIRED, and genuinely not `findRecoverable` + `tick` in a loop: a row
    * waiting on a DEADLINE — a quote nobody funded — produces no script activity
@@ -767,7 +777,7 @@ export class AssetRfqSwapService {
     }
     const work = this.serialise(async () => {
       const driven: string[] = []
-      for (const row of await this.deps.store.listNonTerminal()) {
+      for (const row of await this.deps.store.listForSweep()) {
         // SCHEDULED, not driven: its Taxi work runs off this queue and may still fail.
         if (payeeNamed(row)) {
           background(row.id, () => this.driveNamed(row.id))
@@ -1208,7 +1218,7 @@ export class AssetRfqSwapService {
     }
   }
 
-  /** A carrier row in `filling` is never resubmitted here: it is observed until proven or parked. */
+  /** A parked fill may still land, but must never enter normal retry or cancellation. */
   private async reconcileCarrier(row: AssetRfqSwapRow): Promise<void> {
     const adapter = this.deps.receiveCarrierQuotes ?? this.deps.receiveCarrierObserver
     if (!adapter) {
@@ -1216,7 +1226,7 @@ export class AssetRfqSwapService {
       return
     }
     try {
-      const outcome = await adapter.reconcile(row)
+      const outcome = row.state === 'stuck' ? await adapter.observeDelivery(row) : await adapter.reconcile(row)
       if (outcome.status === 'stuck') await this.deps.store.fail(row.id, 'filling', outcome.reason)
       if (outcome.status === 'settled') await this.completeCarrierFill(row, outcome.txid)
     } catch (error) {
@@ -1225,8 +1235,10 @@ export class AssetRfqSwapService {
   }
 
   private async completeCarrierFill(row: AssetRfqSwapRow, txid: string): Promise<void> {
-    if (await this.deps.store.transition(row.id, 'filling', 'filled', { fill_txid: txid })) {
-      await this.recordFillMark(row)
+    if (row.state !== 'stuck' && (await this.deps.store.transition(row.id, 'filling', 'filled', { fill_txid: txid }))) {
+      return this.recordFillMark(row)
     }
+    const saved = await this.deps.store.get(row.id)
+    if (saved.fillTxid === txid && saved.fillPriceMantissa === null) await this.recordFillMark(saved)
   }
 }

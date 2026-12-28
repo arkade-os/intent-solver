@@ -192,7 +192,7 @@ describe('the four Arkade seams', () => {
   })
 
   it('records a journalled rfq fill through the service, and repairs at boot only in the daemon', () => {
-    expect(body()).toContain('recoverDirectFill: (proof, txid) => assetRfqService.recoverDirectFill(proof, txid)')
+    expect(body()).toContain('rfqDirectFillParent(assetRfqService, assetRfqStore)')
     expect(body()).toContain("if (opts?.directFills === 'active') await directFillRecovery.sweep({ localOnly: true })")
   })
 

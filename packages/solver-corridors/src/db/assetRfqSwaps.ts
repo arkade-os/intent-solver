@@ -81,6 +81,12 @@ export const EXPOSED: readonly AssetRfqSwapState[] = AssetRfqMachine.exposed
 /** `stuck` under this prefix is a DECISION, not an unknown outcome. @see AssetRfqSwapStore.failByOperator */
 export const OPERATOR_PARK = 'operator park: '
 
+export const parkedCarrier = (row: AssetRfqSwapRow): boolean =>
+  row.state === 'stuck' &&
+  row.fillTxid === null &&
+  row.carrierTerms?.mode === 'recycle_receiver' &&
+  row.failureReason?.startsWith(OPERATOR_PARK) === true
+
 const withoutOperatorPark = (reason: string): string => {
   let bare = reason
   while (bare.startsWith(OPERATOR_PARK)) bare = bare.slice(OPERATOR_PARK.length)
@@ -431,6 +437,14 @@ export class AssetRfqSwapStore extends BaseSwapStore<AssetRfqSwapRow, AssetRfqSw
     return this.findRecoverable()
   }
 
+  async listForSweep(): Promise<AssetRfqSwapRow[]> {
+    const rows = await this.driver.all<Raw>(sql.forSweep(AssetRfqMachine.sqlList(NON_TERMINAL)), [
+      OPERATOR_PARK.length,
+      OPERATOR_PARK,
+    ])
+    return rows.map(toRow)
+  }
+
   /**
    * Solver capital committed and not yet recovered, in sats.
    *
@@ -671,6 +685,46 @@ export class AssetRfqSwapStore extends BaseSwapStore<AssetRfqSwapRow, AssetRfqSw
     return decodeTaxiAttemptOrNull(raw.carrier_attempt)
   }
 
+  private startIfActive<T>(active: () => Promise<boolean>, start: () => Promise<T>) {
+    return this.driver.transaction(async () => {
+      if (!(await active())) return null
+      // SQLite serializes request start with park-swap. Never wait for the network under its write lock.
+      const reply = start()
+      void reply.catch(() => {}) // The transaction may fail to commit after dispatch.
+      return { reply }
+    })
+  }
+
+  async directFillGuard(proof: DirectFillParentProof) {
+    const active = async () => {
+      const row = await this.get(proof.id)
+      if (
+        row.depositTxid !== proof.depositTxid ||
+        row.depositVout !== proof.depositVout ||
+        row.offerPkScript !== proof.offerPkScript ||
+        row.carrierTerms?.mode === 'recycle_receiver'
+      )
+        throw new Error(`direct fill ${proof.id} does not match the RFQ`)
+      return (
+        row.fillTxid === null &&
+        (row.state === 'filling' || (row.state === 'stuck' && !row.failureReason?.startsWith(OPERATOR_PARK)))
+      )
+    }
+    if (!(await active())) return null
+    return <T>(start: () => Promise<T>) => this.startIfActive(active, start)
+  }
+
+  async startCarrierWrite<T>(id: string, expected: TaxiAttempt, start: () => Promise<T>): Promise<T> {
+    const sent = await this.startIfActive(
+      async () =>
+        (expected.phase === 'submitting' || expected.phase === 'cancelling') &&
+        !!(await this.driver.get(sql.activeCarrierAttempt, [id, encodeTaxiAttempt(expected)])),
+      start,
+    )
+    if (!sent) throw new Error(`inactive carrier attempt ${id}`)
+    return sent.reply
+  }
+
   /** Pinned before the first carrier quote is asked for: once, and only while this row's own fill is in flight. */
   async prepareCarrierAttempt(id: string, snapshot: unknown): Promise<boolean> {
     const attempt: TaxiAttempt = { phase: 'prepared', snapshot: detachTaxiJsonObject(snapshot, 'snapshot') }
@@ -702,7 +756,29 @@ export class AssetRfqSwapStore extends BaseSwapStore<AssetRfqSwapRow, AssetRfqSw
     if (expected.phase !== 'submitting' && expected.phase !== 'cancelling') {
       throw new Error(`carrier attempt ${id} is '${expected.phase}', not submitting: nothing was sent to settle`)
     }
-    return this.casCarrierAttempt(id, expected, { ...expected, phase: 'settled', fillTxid })
+    const settled: TaxiAttempt = { ...expected, phase: 'settled', fillTxid }
+    if (await this.casCarrierAttempt(id, expected, settled)) return true
+    const recorded = await this.driver.transaction(async () => {
+      const row = await this.findById(id)
+      if (!row || !parkedCarrier(row)) return false
+      const holder = await this.findLiveByOfferScript(row.offerPkScript)
+      const next = holder ? 'stuck' : 'filled'
+      const result = await this.driver.run(sql.settleParkedCarrier, [
+        next,
+        this.now(),
+        fillTxid,
+        holder ? `Taxi fill recovered as ${fillTxid} after ${holder.id} took its offer script` : null,
+        encodeTaxiAttempt(settled),
+        id,
+        row.failureReason,
+        encodeTaxiAttempt(expected),
+      ])
+      if (result.changes !== 1) return false
+      await this.recordEvent(id, 'stuck', next, fillTxid)
+      return true
+    })
+    if (recorded) announceTransition(this.onTransition, id, 'stuck', 'filled')
+    return recorded
   }
 
   /** Records the conflict's bytes before they are sent, only extending the binding: the fill graph must survive. */
@@ -784,7 +860,11 @@ export class AssetRfqSwapStore extends BaseSwapStore<AssetRfqSwapRow, AssetRfqSw
         if (row.state === 'refused') continue
         throw new Error(`asset_rfq_swap row ${id} is '${row.state}' under a '${attempt.phase}' carrier attempt`)
       }
-      if (attempt.phase === 'settled' && row.state === 'filled') continue
+      if (
+        attempt.phase === 'settled' &&
+        (row.state === 'filled' || (row.state === 'stuck' && row.fillTxid === attempt.fillTxid))
+      )
+        continue
       records.push({ row, attempt })
     }
     return { records, quarantined }

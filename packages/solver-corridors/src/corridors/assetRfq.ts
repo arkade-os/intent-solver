@@ -216,7 +216,7 @@ export const assetRfqCorridor = (
     let recorded = false
     const parked = await parkVia(
       {
-        get: (swapId) => store.get(swapId),
+        get: async (swapId) => ({ state: assetRfqOutcome(await store.get(swapId)) }),
         fail: async (swapId, from, why) => {
           recorded = await store.failByOperator(swapId, from, why)
           return recorded

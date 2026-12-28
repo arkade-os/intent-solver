@@ -15,7 +15,7 @@ import { CARRIER_FILL_MARGIN_SECONDS } from '@arkade-os/solver-corridors/asset/a
 
 interface CarrierContext {
   ctx: ArkadeContext
-  store: TaxiAttemptStore
+  store: Required<TaxiAttemptStore>
   pins: CarrierPinLedger
 }
 
@@ -30,8 +30,7 @@ const carrierWallet = ({ ctx, store, pins }: CarrierContext) => ({
   serverKey: () => ctx.wallet.arkServerPublicKey,
 })
 
-export const taxiReceiveCarrierObserverFor = (args: CarrierContext): Promise<Pick<ReceiveCarrierQuotes, 'reconcile'>> =>
-  createTaxiCarrierObserver(carrierWallet(args))
+export const taxiReceiveCarrierObserverFor = (args: CarrierContext) => createTaxiCarrierObserver(carrierWallet(args))
 
 export const taxiReceiveCarrierFor = async (
   args: CarrierContext & {

@@ -39,6 +39,7 @@ import { largestOfferOutpoint, liveOfferOutpoints } from '@arkade-os/solver-arka
 import {
   DIRECT_FILL_CONFLICT_AFTER_SECONDS,
   directFillRecoveryFor,
+  rfqDirectFillParent,
 } from '@arkade-os/solver-app/ops/directFillRecovery.js'
 import { offerExitDelay, offerScriptFrom, type OfferDerivation } from '@arkade-os/solver-arkade/arkade/offerTerms.js'
 import { quotedOfferSettleFor } from '@arkade-os/solver-arkade/arkade/quotedOfferSettle.js'
@@ -329,13 +330,7 @@ const harness = async (
   })
   // The production sweep, so a fill whose reply was lost is recovered rather than left stuck.
   const recovery = await directFillRecoveryFor({ ...arkade.ctx, directFills }, (kind) =>
-    kind === 'rfq'
-      ? {
-          recoverDirectFill: (proof, txid) => service.recoverDirectFill(proof, txid),
-          cancelDirectFill: (proof, txid) => store.cancelDirectFill(proof, txid),
-          revertDirectFill: (proof) => store.revertDirectFill(proof),
-        }
-      : null,
+    kind === 'rfq' ? rfqDirectFillParent(service, store) : null,
   )
   const mnemonic = process.env.WALLET_MNEMONIC
   if (transport === 'nostr' && !mnemonic) throw new Error('WALLET_MNEMONIC is required for the solver Nostr identity')

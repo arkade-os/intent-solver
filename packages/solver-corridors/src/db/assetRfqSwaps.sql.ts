@@ -150,6 +150,21 @@ export const resolveDirectFill = `UPDATE asset_rfq_swap SET state = ?, updated_a
 
 export const carrierAttemptById = `SELECT carrier_attempt FROM asset_rfq_swap WHERE id = ?`
 
+export const activeCarrierAttempt = `SELECT 1 FROM asset_rfq_swap
+       WHERE id = ? AND state = 'filling' AND carrier_attempt = ?`
+
+export const forSweep = (liveStates: string): string =>
+  `SELECT * FROM asset_rfq_swap WHERE state IN (${liveStates}) OR (
+       state = 'stuck' AND fill_txid IS NULL AND carrier_attempt IS NOT NULL
+       AND substr(failure_reason, 1, ?) = ?
+       AND CASE WHEN json_valid(carrier_terms) THEN json_extract(carrier_terms, '$.mode') END = 'recycle_receiver'
+       AND CASE WHEN json_valid(carrier_attempt) THEN json_extract(carrier_attempt, '$.phase') END IN ('submitting', 'cancelling')
+     ) ORDER BY created_at`
+
+export const settleParkedCarrier = `UPDATE asset_rfq_swap
+       SET state = ?, updated_at = ?, fill_txid = ?, failure_reason = ?, carrier_attempt = ?
+       WHERE id = ? AND state = 'stuck' AND fill_txid IS NULL AND failure_reason = ? AND carrier_attempt = ?`
+
 export const carrierNotSettled = `CASE WHEN json_valid(carrier_attempt)
        THEN json_extract(carrier_attempt, '$.phase') END IS NOT 'settled'`
 
@@ -177,7 +192,7 @@ const attemptIsResolved = `CASE WHEN json_valid(carrier_attempt) THEN
        WHEN 'cancelled' THEN state = 'refused'
        AND json_type(carrier_attempt, '$.binding') = 'object'
        AND json_type(carrier_attempt, '$.fill_txid') IS NULL
-       WHEN 'settled' THEN state = 'filled'
+       WHEN 'settled' THEN (state = 'filled' OR (state = 'stuck' AND fill_txid = json_extract(carrier_attempt, '$.fill_txid')))
        AND json_type(carrier_attempt, '$.binding') = 'object'
        AND json_type(carrier_attempt, '$.fill_txid') = 'text'
        AND length(json_extract(carrier_attempt, '$.fill_txid')) = 64

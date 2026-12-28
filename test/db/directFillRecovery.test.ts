@@ -215,6 +215,27 @@ for (const kind of ['public', 'rfq'] as const) {
         }))
     if (kind === 'rfq')
       describe('an operator park, which no no-send proof may walk back', () => {
+        it('binds a recovery write to the deposit and rechecks park at dispatch', () =>
+          fixture(async (store) => {
+            const rfq = store as AssetRfqSwapStore
+            await expect(rfq.directFillGuard({ ...proof, depositVout: 1 })).rejects.toThrow('does not match')
+            const guard = await rfq.directFillGuard(proof)
+            const send = vi.fn(async () => 'sent')
+            await rfq.failByOperator(proof.id, 'filling', 'halt')
+            expect(await guard!(send)).toBeNull()
+            expect(send).not.toHaveBeenCalled()
+            expect(await rfq.directFillGuard(proof)).toBeNull()
+          }))
+
+        it('permits a pending payment on an automatic park', () =>
+          fixture(async (store) => {
+            const rfq = store as AssetRfqSwapStore
+            await rfq.fail(proof.id, 'filling', 'lost reply')
+            const guard = await rfq.directFillGuard(proof)
+            const result = await guard!(async () => 'sent')
+            expect(await result!.reply).toBe('sent')
+          }))
+
         const parked = async (store: AssetRfqSwapStore, driver: SqlDriver, reason: string) => {
           await driver.run(`UPDATE asset_rfq_swap SET fill_phase = 'selecting' WHERE id = ?`, [proof.id])
           expect(await store.markSubmitting(proof.id)).toBe(true)

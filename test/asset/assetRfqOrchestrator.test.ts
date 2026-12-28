@@ -1629,6 +1629,7 @@ const carrierAdapter = (over: Partial<ReceiveCarrierQuotes> = {}): ReceiveCarrie
   available: async () => stock(),
   settle: vi.fn(async () => ({ status: 'submitted' as const })),
   reconcile: vi.fn(async () => ({ status: 'pending' as const })),
+  observeDelivery: vi.fn(async () => ({ status: 'pending' as const })),
   ...over,
 })
 
@@ -2030,7 +2031,7 @@ describe('a carrier fill', () => {
     const sweeping = await fundedCarrier(sweepingCarrier)
     let release!: () => void
     const held = new Promise<void>((resolve) => (release = resolve))
-    const list = vi.spyOn(sweeping.store, 'listNonTerminal')
+    const list = vi.spyOn(sweeping.store, 'listForSweep')
     list.mockImplementationOnce(async () => {
       await held
       return []
@@ -2056,7 +2057,9 @@ describe('a carrier fill', () => {
 
     const fundedObserver = await fundedCarrier(carrierAdapter())
     const reconcile = vi.fn(async () => ({ status: 'pending' as const }))
-    await withoutQuotes(fundedObserver.store, { receiveCarrierObserver: { reconcile } }).tick('swap-1')
+    await withoutQuotes(fundedObserver.store, { receiveCarrierObserver: { reconcile, observeDelivery: vi.fn() } }).tick(
+      'swap-1',
+    )
     expect(await fundedObserver.store.get('swap-1')).toMatchObject({
       state: 'refused',
       failureReason: 'not filled: receive-carrier adapter unavailable',
@@ -2067,7 +2070,9 @@ describe('a carrier fill', () => {
     await open.service.tick('swap-1')
     expect((await open.store.get('swap-1')).state).toBe('filling')
     const observe = vi.fn(async () => ({ status: 'settled' as const, txid: 'fc'.repeat(32) }))
-    const observed = withoutQuotes(open.store, { receiveCarrierObserver: { reconcile: observe } })
+    const observed = withoutQuotes(open.store, {
+      receiveCarrierObserver: { reconcile: observe, observeDelivery: vi.fn() },
+    })
     expect(await observed.quote(receiverRequest({ rfqId: 'b'.repeat(64), makerPublicKey: 'c'.repeat(64) }))).toEqual({
       accepted: false,
       reason: 'price_unavailable',

@@ -1063,12 +1063,17 @@ overview, newest first, each linking to its detail.
    or by the client after `refund_locktime`. No refund happened, so the row
    stays `stuck`: nothing was resolved, and it still wants a human.
 
-4. **If nothing above can move it, `park-swap`.** It stops the sweep touching
-   the row and records your reason on it. Reach for it when a swap fails in a
+4. **If nothing above can move it, `park-swap`.** It stops automatic retries
+   and records your reason. Reach for it when a swap fails in a
    way retrying cannot fix — before it existed, a row whose every tick threw
    was re-driven indefinitely, and one retried for six days.
 
    It does NOT refund or claim. Decide that separately, with `read-payment`.
+
+   For an asset RFQ, recovery can still record proof of a payment or a
+   previously submitted direct-fill conflict. Parking blocks new recovery
+   submissions and finalizations. An operation already in flight can still
+   land. Check the original deposit and journal before moving any inputs.
 
 5. **Once nothing is left at the lockup, `resolve-stuck`.** A stuck row whose
    lockup was already spent (by the client's refund, your claim, or the
@@ -1158,10 +1163,19 @@ means no window at all, never just a short one.
 
 ### An asset RFQ row parked by its Taxi carrier
 
-If the Taxi attempt is already `settled`, a racing `park-swap` cannot stop
-publication of that fill. Recheck the row after the next sweep. The solver
-uses the saved transaction id without submitting another payment. A park
-recorded first keeps the row `stuck` and its inputs pinned, even on restart.
+**If you ran `park-swap`**, the solver checks a submitted Taxi fill for
+delivery on its usual sweep, even after restart or with `TAXI_URL` unset.
+It cannot retry the payment, submit a conflict or finalize one. Until the
+original graph and recipient output are proven, the row stays `stuck` and
+the inputs stay reserved. The solver records the receipt and releases those
+reservations once it has proof. A fill already recorded as `settled` is
+published on the next sweep.
+
+If another negotiation now holds the same offer address, its claim stays
+intact. The earlier raw row keeps `state = 'stuck'` and gains a `fill_txid`.
+The payment status, console and fee report count it as delivered.
+
+**If recovery parked the row automatically**, check the reason below.
 
 An asset RFQ fill on Taxi carrier terms (`recycle_receiver`)
 spends solver coins as carrier inputs, pinned while the attempt is unresolved.
@@ -1175,7 +1189,7 @@ outcome explains. `failure_reason` says which:
 The deadline falls 900 to 930 seconds after the attempt's `valid_until`, which
 is never more than 30 seconds past the row's own.
 
-What holds after that:
+For these two automatic stops:
 
 - **Nothing retries the row and nothing releases its pins.** The attempt stays
   in `carrier_attempt`, so every boot pins its inputs again and logs

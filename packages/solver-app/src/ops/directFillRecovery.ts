@@ -9,6 +9,8 @@ import {
   type DirectFillAttempts,
 } from '@arkade-os/solver-arkade/arkade/directFillAttempts.js'
 import type { DirectFillRevert } from '@arkade-os/solver-corridors/db/offerFills.js'
+import type { AssetRfqSwapService } from '@arkade-os/solver-corridors/asset/assetRfqOrchestrator.js'
+import type { AssetRfqSwapStore } from '@arkade-os/solver-corridors/db/assetRfqSwaps.js'
 import {
   buildDirectFillConflict,
   deadlined,
@@ -29,11 +31,25 @@ export interface DirectFillParentProof {
   offerPkScript: string
 }
 
+type DirectFillGuard = <T>(start: () => Promise<T>) => Promise<{ reply: Promise<T> } | null>
+
 export interface DirectFillParentStore {
+  directFillGuard?(proof: DirectFillParentProof): Promise<DirectFillGuard | null>
   recoverDirectFill(proof: DirectFillParentProof, fillTxid: string): Promise<boolean>
   cancelDirectFill(proof: DirectFillParentProof, conflictTxid: string): Promise<boolean>
   revertDirectFill(proof: DirectFillParentProof): Promise<DirectFillRevert>
 }
+
+export const rfqDirectFillParent = (
+  service: AssetRfqSwapService,
+  store: AssetRfqSwapStore,
+): Required<DirectFillParentStore> => ({
+  // The service queues the receipt behind the live fill and records the price.
+  recoverDirectFill: (proof, txid) => service.recoverDirectFill(proof, txid),
+  directFillGuard: (proof) => store.directFillGuard(proof),
+  cancelDirectFill: (proof, txid) => store.cancelDirectFill(proof, txid),
+  revertDirectFill: (proof) => store.revertDirectFill(proof),
+})
 
 /** Whether an exact unacknowledged row proves nothing remote was reached, so the latch is still
  * owed back. Throws rather than guess if the journal is unreadable. */
@@ -105,19 +121,37 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
     work.then(forget, forget)
     return bounded(call, work)
   }
-  const graphDeps: DirectFillGraphDeps = {
-    ...deps.graph,
-    // NOT the spread's copy: `directFillRecoveryFor` hands over a live key.
-    get serverKey() {
-      return deps.graph.serverKey
-    },
-    ark: {
-      getPendingTxs: (intent) => bounded('arkd getPendingTxs', deps.graph.ark.getPendingTxs(intent)),
-      submitTx: (arkTx, checkpoints) =>
-        write('arkd submitTx', `submitTx:${arkTx}`, () => deps.graph.ark.submitTx(arkTx, checkpoints)),
-      finalizeTx: (arkTxid, final) =>
-        write('arkd finalizeTx', `finalizeTx:${arkTxid}`, () => deps.graph.ark.finalizeTx(arkTxid, final)),
-    },
+  const parked = new Error('RFQ recovery stopped')
+  const graphFor = async (attempt: DirectFillAttempt): Promise<DirectFillGraphDeps> => {
+    let guard: DirectFillGuard | null = null
+    if (attempt.parent.kind === 'rfq') {
+      const parent = deps.parent('rfq')
+      if (!parent?.directFillGuard) throw new Error(`direct fill ${attempt.key} RFQ write guard unavailable`)
+      guard = await parent.directFillGuard(proofOf(attempt))
+      if (!guard) throw parked
+    }
+    const start = async <T>(send: () => Promise<T>): Promise<T> => {
+      if (!guard) return send()
+      const sent = await guard(send)
+      if (!sent) throw parked
+      return sent.reply
+    }
+    return {
+      ...deps.graph,
+      // NOT the spread's copy: `directFillRecoveryFor` hands over a live key.
+      get serverKey() {
+        return deps.graph.serverKey
+      },
+      ark: {
+        getPendingTxs: (intent) => bounded('arkd getPendingTxs', deps.graph.ark.getPendingTxs(intent)),
+        submitTx: (arkTx, checkpoints) =>
+          write('arkd submitTx', `submitTx:${arkTx}`, () => start(() => deps.graph.ark.submitTx(arkTx, checkpoints))),
+        finalizeTx: (arkTxid, final) =>
+          write('arkd finalizeTx', `finalizeTx:${arkTxid}`, () =>
+            start(() => deps.graph.ark.finalizeTx(arkTxid, final)),
+          ),
+      },
+    }
   }
   const chain = fillIndexer({
     getVtxos: (opts) => bounded('the indexer getVtxos', deps.chain.getVtxos(opts)),
@@ -129,6 +163,7 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
   const finalizePending = async (
     attempt: DirectFillAttempt,
     expected: readonly DirectFillOutpoint[],
+    graphDeps: DirectFillGraphDeps,
   ): Promise<boolean> => {
     const pending = unfinalizable.get(attempt.key)
     if (pending !== undefined && now() < pending.recheckAt) return false
@@ -225,7 +260,8 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
     if (conflictFinalized)
       return record(attempt, 'cancelled', validateDirectFillGraph(attempt.conflict!, attempt.funding).txid)
     // In `cancelling` too: an original that reaches arkd after the conflict was recorded holds its inputs.
-    if (await finalizePending(attempt, expected)) return
+    const graphDeps = await graphFor(attempt)
+    if (await finalizePending(attempt, expected, graphDeps)) return
     if (attempt.phase === 'cancelling') {
       await submitDirectFillConflict(graphDeps, attempt.conflict!, attempt.funding)
       return
@@ -299,12 +335,16 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
           if (deps.backoff?.shouldSkip(attempt.key)) continue
           try {
             await recover(attempt)
-            errors.delete(attempt.key)
-            deps.backoff?.clear(attempt.key)
           } catch (error) {
-            errors.set(attempt.key, messageOf(error))
-            report(attempt.key, error)
+            if (error !== parked) {
+              errors.set(attempt.key, messageOf(error))
+              report(attempt.key, error)
+              continue
+            }
+            unfinalizable.delete(attempt.key)
           }
+          errors.delete(attempt.key)
+          deps.backoff?.clear(attempt.key)
         }
       })().finally(() => {
         running = undefined

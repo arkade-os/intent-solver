@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -26,6 +26,7 @@ import {
   type DirectFillRecoveryDeps,
 } from '@arkade-os/solver-app/ops/directFillRecovery.js'
 import type { DirectFillRevert } from '@arkade-os/solver-corridors/db/offerFills.js'
+import { AssetRfqSwapStore } from '@arkade-os/solver-corridors/db/assetRfqSwaps.js'
 import { TickErrorTracker } from '@arkade-os/solver-app/ops/tickErrors.js'
 import {
   DirectFillUnfinalizableError,
@@ -202,6 +203,18 @@ const arkHolding = (pending: Awaited<ReturnType<typeof pendingDirected>>) => ({
     }
   }),
   finalizeTx: vi.fn(async () => {}),
+})
+
+const provenChain = (): DirectFillChain => ({
+  getVtxos: vi.fn(async ({ outpoints }: { outpoints: Array<{ txid: string; vout: number }> }) => ({
+    vtxos: outpoints.map((point) => {
+      const index = [deposit, ...funding].findIndex((coin) => coin.txid === point.txid && coin.vout === point.vout)
+      return index >= 0
+        ? { ...point, spentBy: fixture.checkpoints[index]!.id, arkTxId: fixture.arkTx.id }
+        : { ...point, script, value: 10000 }
+    }),
+  })),
+  getVirtualTxs: vi.fn(async () => ({ txs: [graph.arkTx, ...graph.checkpoints] })),
 })
 
 const unspentRecovery = (
@@ -706,6 +719,82 @@ describe('durable direct-fill attempts', () => {
     expect(pins.reserved().size).toBe(1)
   })
 
+  it.each(['before', 'pending', 'conflict', 'finalize'] as const)(
+    'checks an RFQ park at each recovery write (%s)',
+    async (when) => {
+      const parent = await AssetRfqSwapStore.open(':memory:')
+      onTestFinished(() => parent.close())
+      await parent.insertQuote({
+        id: 'row',
+        rfqId: 'row',
+        pair: 'arkade:BTC->arkade:BTC',
+        fromAssetId: null,
+        fromAmount: 5_000n,
+        toAssetId: null,
+        toAmount: 5_000n,
+        makerPkScript: script,
+        makerPublicKey: hex.encode(serverKey),
+        offerPkScript: script,
+        offerAddress: 'ark1offer',
+        solverPubkey: hex.encode(solverKey),
+        validUntil: 1_500,
+      })
+      await parent.transition('row', 'quoted', 'funded', { deposit_txid: deposit.txid, deposit_vout: deposit.vout })
+      await parent.transition('row', 'funded', 'filling', { fill_phase: 'submitting' })
+      const park = async () => expect(await parent.failByOperator('row', 'filling', 'halt market')).toBe(true)
+      const db = sqlite()
+      const pins = createReservationLedger()
+      const store = await DirectFillAttempts.open(db, pins, 'wallet', script, () => 1_000)
+      const prepared = await store.prepare({ ...input, parent: { kind: 'rfq', id: 'row' } })
+      await store.change(prepared, { ...prepared, phase: 'submitting', graph })
+      store.finishInvocation(prepared.key)
+      const pending = await serverAccepted(graph.arkTx, graph.checkpoints)
+      const ark = arkHolding(pending)
+      ark.getPendingTxs.mockImplementation(async () => {
+        if (when === 'pending') await park()
+        return when === 'pending' || when === 'before' ? [pending] : []
+      })
+      if (when === 'before') await park()
+      if (when === 'finalize') {
+        const submit = ark.submitTx.getMockImplementation()!
+        ark.submitTx.mockImplementation(async (raw, checkpoints) => {
+          await park()
+          return submit(raw, checkpoints)
+        })
+      }
+      const onError = vi.fn()
+      const sign = vi.fn(solver.sign.bind(solver))
+      const opts = {
+        graph: { signer: { sign } },
+        parent: () => parent,
+        ark,
+        onError,
+        now: () => 2_000,
+        chain: { getVtxos: async ({ outpoints }) => ({ vtxos: outpoints }), getVirtualTxs: async () => ({ txs: [] }) },
+        coins: async () => {
+          if (when === 'conflict') await park()
+          return fundingCoins
+        },
+      } satisfies RecoveryOpts
+      await recoveryFor(store, opts).sweep()
+      const restored = createReservationLedger()
+      const restarted = await DirectFillAttempts.open(db, restored, 'wallet', script)
+      sign.mockClear()
+      await recoveryFor(restarted, opts).sweep()
+      expect(sign).not.toHaveBeenCalled()
+      expect(ark.submitTx).toHaveBeenCalledTimes(when === 'finalize' ? 1 : 0)
+      expect(ark.finalizeTx).not.toHaveBeenCalled()
+      expect(onError).not.toHaveBeenCalled()
+      expect(restored.reserved()).toEqual(fundingPin)
+      expect(await parent.get('row')).toMatchObject({ state: 'stuck', fillTxid: null })
+      await recoveryFor(restarted, { ...opts, chain: provenChain() }).sweep()
+      expect(await parent.get('row')).toMatchObject({ state: 'filled', fillTxid: fixture.arkTx.id })
+      expect(restored.reserved().size).toBe(0)
+      expect(await restarted.list()).toEqual([])
+      expect(sign).not.toHaveBeenCalled()
+    },
+  )
+
   it('leaves an active submitting invocation alone, then recovers its exact finalized graph after it finishes', async () => {
     const db = sqlite()
     const pins = createReservationLedger()
@@ -713,17 +802,7 @@ describe('durable direct-fill attempts', () => {
     const prepared = await store.prepare(input)
     const sent: DirectFillAttempt = { ...prepared, phase: 'submitting', graph }
     await store.change(prepared, sent)
-    const chain: DirectFillChain = {
-      getVtxos: vi.fn(async ({ outpoints }: { outpoints: Array<{ txid: string; vout: number }> }) => ({
-        vtxos: outpoints.map((point) => {
-          const index = [deposit, ...funding].findIndex((coin) => coin.txid === point.txid && coin.vout === point.vout)
-          return index >= 0
-            ? { ...point, spentBy: fixture.checkpoints[index]!.id, arkTxId: fixture.arkTx.id }
-            : { ...point, script, value: 10000 }
-        }),
-      })),
-      getVirtualTxs: vi.fn(async () => ({ txs: [graph.arkTx, ...graph.checkpoints] })),
-    }
+    const chain = provenChain()
     const ark = arkStub()
     const parent = parentStore()
     const coins = vi.fn(async () => [])

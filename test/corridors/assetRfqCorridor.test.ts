@@ -102,6 +102,7 @@ const harness = async (
             return {
               settle: vi.fn(),
               reconcile: vi.fn(),
+              observeDelivery: vi.fn(),
               resolve: async () => quoted(),
               available: async () => ({ inventory: new Map([[ASSET_A, 10n ** 18n]]), verified: quoted() }),
             }
@@ -376,6 +377,16 @@ describe('park — the one lever that stops the sweep', () => {
     const { corridor } = await harness()
     await corridor.quote(rfqRequest())
     await expect(corridor.park('swap-1', '   ')).rejects.toThrow(/reason is required/)
+  })
+
+  it('names the delivered outcome when asked to park a proven fill whose script was reused', async () => {
+    const { corridor, store } = await harness()
+    await corridor.quote(rfqRequest())
+    const row = await store.get('swap-1')
+    vi.spyOn(store, 'get').mockResolvedValue({ ...row, state: 'stuck', fillTxid: 'cc'.repeat(32) })
+    const park = vi.spyOn(store, 'failByOperator')
+    await expect(corridor.park('swap-1', 'halt')).rejects.toThrow('already filled')
+    expect(park).not.toHaveBeenCalled()
   })
 
   it('refuses to report a park that a sweep beat to stuck, since that row can still be reopened', async () => {

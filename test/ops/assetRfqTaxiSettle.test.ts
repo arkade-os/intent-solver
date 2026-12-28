@@ -33,6 +33,7 @@ import {
   RFQ_ASSET_SWAP_DIRECTED_NONCE_V2,
 } from '@arkade-os/solver-core/core/rfqContract.js'
 import { AssetRfqSwapStore } from '@arkade-os/solver-corridors/db/assetRfqSwaps.js'
+import { AssetRfqSwapService } from '@arkade-os/solver-corridors/asset/assetRfqOrchestrator.js'
 import {
   CARRIER_RECONCILE_CHAIN_TIMEOUT_MS,
   CarrierReplayUnsentError,
@@ -52,7 +53,7 @@ import {
   type TaxiCarrierSettleDeps,
 } from '@arkade-taxi/client/fills'
 import { createReservationLedger } from '@arkade-os/solver-arkade/arkade/reservations.js'
-import { taxiReceiveCarrierObserverFor } from '@arkade-os/solver-app/ops/assetRfqTaxiAdapter.js'
+import { taxiReceiveCarrierFor, taxiReceiveCarrierObserverFor } from '@arkade-os/solver-app/ops/assetRfqTaxiAdapter.js'
 
 const seed = (n: number) => new Uint8Array(32).fill(n)
 const SERVER_KEY = schnorr.getPublicKey(seed(0x59))
@@ -322,8 +323,9 @@ describe('the carrier fill settle', () => {
     post: () => Promise<never> = async () => ({}) as never,
     contractVersion: string = RFQ_ASSET_SWAP_DIRECTED_NONCE_V2,
     over: (opened: AssetRfqSwapStore) => Partial<TaxiCarrierSettleDeps> = () => ({}),
+    path = ':memory:',
   ) => {
-    const store = await AssetRfqSwapStore.open(':memory:', () => 1_000)
+    const store = await AssetRfqSwapStore.open(path, () => 1_000)
     // The native handle must go even when an assertion below never reaches its own close.
     onTestFinished(() => store.close())
     await store.insertQuote({
@@ -391,6 +393,122 @@ describe('the carrier fill settle', () => {
     const outcome = await settle(await store.get('row')).catch((error: unknown) => error)
     return { store, submitFill, coin, pins, wallet, outcome, unanswered, atPost }
   }
+
+  it('does not replay an unanswered fill when the operator parks during the proof lookup', async () => {
+    const { store, pins } = await submitted()
+    const before = await store.readCarrierAttempt('row')
+    const posted = captureFetch(() => new Response(null, { status: 503 }))
+    const reconcile = await carrierFor(store, {
+      pins,
+      unanswered: ['row'],
+      chain: {
+        ...emptyChain,
+        getVtxos: async () => {
+          expect(await store.failByOperator('row', 'filling', 'halt market')).toBe(true)
+          return { vtxos: [] }
+        },
+      },
+    })
+    const result = await reconcile(await store.get('row')).catch((error: unknown) => error)
+    expect(posted).toEqual([])
+    expect(result).toBeInstanceOf(CarrierReplayUnsentError)
+    expect(await store.get('row')).toMatchObject({ state: 'stuck', fillTxid: null })
+    expect(await store.readCarrierAttempt('row')).toEqual(before)
+    expect(pins.heldFor('row')).toHaveLength(1)
+  })
+
+  it.each([true, false])(
+    'records only proven delivery across a parked restart with Taxi enabled=%s',
+    async (enabled) => {
+      const dir = mkdtempSync(join(tmpdir(), 'parked-taxi-'))
+      const path = join(dir, 'swaps.db')
+      onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
+      const { store: source } = await submitted(undefined, undefined, undefined, path)
+      const graph = await boundGraph(source)
+      const finalTx = txOf(graph.ark_tx)
+      const attempt = (await source.readCarrierAttempt('row'))!
+      if (!enabled)
+        await source.cancelCarrierAttempt('row', attempt, {
+          ...attempt,
+          phase: 'cancelling',
+          binding: { ...attempt.binding, conflict: 'pending' },
+        })
+      await source.failByOperator('row', 'filling', 'halt market')
+      await source.close()
+
+      const store = await AssetRfqSwapStore.open(path)
+      onTestFinished(() => store.close())
+      const pins = createCarrierPinLedger()
+      const release = vi.fn()
+      const records = (await store.listUnresolvedCarrierAttempts()).records
+      await restoreCarrierAttemptPins({ attempts: async () => records, reserve: () => release, pins })
+      let delivered = false
+      const chain = settlementChain(finalTx, txOf(graph.checkpoints[0]!), () => (delivered ? 0 : 1))
+      const write = vi.fn((): never => {
+        throw new Error('unexpected write')
+      })
+      const ctx = {
+        wallet: {
+          arkServerPublicKey: SERVER_KEY,
+          indexerProvider: chain,
+          getAddress: async () => new ArkAddress(SERVER_KEY, solverKey, 'tark').encode(),
+          arkProvider: { submitTx: write, finalizeTx: write },
+        },
+        identity: solver,
+        advertisedExitDelay: 10,
+        hrp: 'tark',
+        dustSats: 330n,
+        vtxoMinSats: 330n,
+      }
+      const args = { store, pins, ctx: ctx as never }
+      const adapter = enabled
+        ? await taxiReceiveCarrierFor({
+            ...args,
+            taxiUrl: 'https://taxi.example',
+            policy: { isMainnet: false, allowPrivate: true },
+            quoteValiditySeconds: 30,
+            offerHex: () => '00',
+            unanswered: ['row'],
+          })
+        : await taxiReceiveCarrierObserverFor(args)
+      const reconcile = vi.spyOn(adapter, 'reconcile')
+      const posted = captureFetch(() => new Response(null, { status: 503 }))
+      const service = new AssetRfqSwapService({
+        store,
+        markets: [],
+        solverPubkey: me,
+        quoteValiditySeconds: 30,
+        carrierFundingWindowSeconds: 60,
+        dustSats: 330n,
+        deriveOffer: write,
+        depositAt: write,
+        balance: write,
+        fetchPrice: write,
+        settle: write,
+        ...('settle' in adapter ? { receiveCarrierQuotes: adapter } : { receiveCarrierObserver: adapter }),
+      })
+      onTestFinished(() => service.stop())
+      await service.tick('row')
+      expect(await store.get('row')).toMatchObject({ state: 'stuck', fillTxid: null })
+      expect(pins.heldFor('row')).toHaveLength(1)
+      delivered = true
+      store.onTransition = vi.fn()
+      await service.tickAll()
+      await service.stop()
+      expect(await store.get('row')).toMatchObject({ state: 'filled', fillTxid: finalTx.id })
+      expect(store.onTransition).toHaveBeenCalledOnce()
+      expect(reconcile).not.toHaveBeenCalled()
+      expect(posted).toEqual([])
+      expect(write).not.toHaveBeenCalled()
+      expect(release).toHaveBeenCalledOnce()
+      await store.close()
+      const recovered = await AssetRfqSwapStore.open(path)
+      onTestFinished(() => recovered.close())
+      expect(await recovered.listForSweep()).toEqual([])
+      expect(await recovered.listUnresolvedCarrierAttempts()).toEqual({ records: [], quarantined: [] })
+      expect(await recovered.readCarrierAttempt('row')).toMatchObject({ phase: 'settled', fillTxid: finalTx.id })
+    },
+  )
 
   it('replays a pre-adapter attempt envelope after reopening the solver store', async () => {
     const { store: source } = await submitted()
