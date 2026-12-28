@@ -11,7 +11,7 @@ A route is a directed pair. Clients may send the short form (`arkade:BTC->lightn
 | Pair | Settlement | Served when | Notes |
 | --- | --- | --- | --- |
 | `arkade:BTC->lightning:BTC` | paired HTLCs | the corridor block is present and `rails.lightning.backend` is set | Client funds Arkade; solver pays the BOLT11 and claims with the preimage |
-| `lightning:BTC->arkade:BTC` | paired HTLCs | same | Solver holds the Lightning payment, funds Arkade; client claims. On `bitcoin` this also needs `rails.lightning.receiveAcceptUnilateralGap: true` and an explicit `maxSats` |
+| `lightning:BTC->arkade:BTC` | paired HTLCs | same | Solver holds the Lightning payment, funds Arkade; client claims. On advertised mainnet delay, quotes refuse unless the exit delay is shortened or `rails.lightning.receiveAcceptUnilateralGap` is set |
 | `arkade:BTC->onchain:BTC` | paired HTLCs | same | Client funds Arkade; solver funds an L1 HTLC; client claims onchain |
 | `onchain:BTC->arkade:BTC` | — | never | Removed. `docs/rfq-protocol.md` § 7.1.4 |
 | Arkade asset RFQ (`BTC/<asset>` or two Arkade assets) | one Arkade swap contract | a console/`markets` row with RFQ on | Default path for asset markets. Solver is the taker |
@@ -99,7 +99,7 @@ CLI commands, all through the same orchestrators:
 
 `quote` `status` `timeline` `list` `drive` `pnl` `watch` `serve` `relay` `send` `send-onchain` `refund` `refund-now` `claim-now` `unilateral-exit` `park-swap` `onchain-refund-now` `onchain-claim-now` `reclaim-l1-htlc` `test-refund` `invoice` `card` `balance-checkpoint` `config-from-env` `balances` `pool`
 
-Incident commands that unwind one row (`refund-now`, `onchain-refund-now`, `reclaim-l1-htlc`, `claim-now`, `park-swap`) open every corridor, including ones since disabled. `unilateral-exit` without `--go` quotes a server-independent exit and spends nothing. `--go` signs and broadcasts. `pool --mint` reshapes the float and refuses while non-terminal swaps exist unless `--force`.
+Incident commands that unwind one row (`refund-now`, `onchain-refund-now`, `reclaim-l1-htlc`, `claim-now`, `park-swap`) open every corridor, including ones since disabled. `unilateral-exit` creates services first, so Arkade and the emulator must be reachable. Without `--go` it quotes the exit and spends nothing. `--go` signs the package and broadcasts the funding splitter; the operator then drives the prepared package with `UnilateralExit.Executor`. `pool --mint` reshapes the float and refuses while non-terminal swaps exist unless `--force`.
 
 Drain a corridor before setting `enabled: false`. Darkening stops the sweep for rows already on disk.
 
@@ -170,7 +170,7 @@ Required for any deployment that talks to Arkade:
 | `rails.lightning.lockupTimeoutSeconds` | `900` | Upper bound on the Lightning-send funding window; clipped to the invoice |
 | `rails.lightning.sweepConcurrency` | `8` | Lightning-send sweep fan-out only |
 | `rails.lightning.sendHintScidDenylist` | `[]` | Route-hint SCIDs this deployment will not price. Empty unless a channel is confirmed unroutable. A wrong entry is a fund risk. Runbook § denylist |
-| `rails.lightning.receiveAcceptUnilateralGap` | `false` | Required on `bitcoin` to serve Lightning receive. Accepts a bounded double-collect if the Arkade server is gone past its exit delay and the HTLC deadline has passed. `bitcoin` also requires that corridor's `maxSats` |
+| `rails.lightning.receiveAcceptUnilateralGap` | `false` | Accepts a bounded double-collect if the Arkade server is gone past its exit delay and the HTLC deadline has passed. Needed on `bitcoin` when the required final CLTV exceeds 2016 blocks, which the advertised mainnet delay does. A shorter `rails.arkade.unilateralExitDelay` can keep the strict gate. On `bitcoin`, `true` also requires that corridor's `maxSats` |
 | `rails.onchain.esploraUrl` | SDK per-network | LND-backed Bitcoin reads |
 | `rails.onchain.chainTipEsploraUrl` | `rails.onchain.esploraUrl` | Block-height deadlines |
 | `rails.onchain.feeRateRefreshMs` | `60000` | Age at which a fee-rate refresh starts |
@@ -247,13 +247,13 @@ EVM corridor keys look like `corridors["arkade:BTC->USDC@arbitrum"]`. Listing th
 | `assets.<label>.kind` | `"arkade"` for an Arkade asset. Label is the market symbol |
 | `assets.<label>.assetId` | 68-hex asset id |
 | `assets.<label>.approvalThreshold` | Large-swap approval threshold in atomic units, decimal string. Unset: no gate. `"0"`: gate every swap |
-| `markets` | Console market rows. Seeded once from the document; afterwards the console row is live |
+| `markets` | Console market rows. Seeded once from the document; afterwards the console row is live. Fees live here: `feeBps`, `sellBaseFeeFlat`, `buyBaseFeeFlat`, and optional `sellBaseFeeBps` / `buyBaseFeeBps` |
 | `offers.markets` | Deprecated packet path. `A/B` pairs. Empty serves none |
 | `offers.contractVersions` | Default `["offer-v1", "offer-v2"]` |
 | `offers.chargeCarrier` | Default `false`. Packet path only |
 | `offers.minFillAmount` / `offers.maxFillAmount` | Required once `offers.markets` is non-empty. Decimal strings |
 
-Asset RFQ uses the market feed and the same fee fields as other corridors. Two-asset quotes need `asset-swap-directed-nonce` or `asset-swap-directed-nonce-v2`. Console rows with RFQ enabled are the live serve list; add, edit, or delete without a restart.
+Asset RFQ prices from the market row: `feeBps`, `sellBaseFeeFlat`, and `buyBaseFeeFlat`. An Arkade-asset corridor block accepts only `enabled`; `feeBps` or `feeFlatSats` there refuses at startup. Two-asset quotes need `asset-swap-directed-nonce` or `asset-swap-directed-nonce-v2`. Console rows with RFQ enabled are the live serve list; add, edit, or delete without a restart.
 
 ### Environment — test and tooling only
 
@@ -266,9 +266,9 @@ Asset RFQ uses the market feed and the same fee fields as other corridors. Two-a
 
 ## Known limits
 
-- Server-independent exit exists (`cli unilateral-exit`) and is operator-driven. Nothing runs it on its own. A censoring Arkade server is a delay and a fee bill.
+- Server-independent exit exists (`cli unilateral-exit`) and is operator-driven. Nothing runs it on its own. The command still boots services, so Arkade and the emulator must answer. `--go` prepares the package and broadcasts the funding splitter; `UnilateralExit.Executor` drives the rest. A censoring Arkade server is a delay and a fee bill.
 - Covenant refund needs the Arkade server and the emulator. Permanent loss of either strands failed-swap lockups. The client also has unilateral refund leaves keyed by `client_refund_pubkey`.
-- Lightning receive on mainnet needs `rails.lightning.receiveAcceptUnilateralGap` and a bounded `maxSats`. Without the flag every quote refuses `recourse_window_unservable`.
+- Lightning receive on the advertised mainnet delay refuses every quote `recourse_window_unservable` unless `rails.arkade.unilateralExitDelay` brings the required final CLTV under 2016 blocks, or `rails.lightning.receiveAcceptUnilateralGap` is `true`. The gap accepts a bounded double-collect; on `bitcoin` it also requires that corridor's `maxSats`.
 - Onchain receive (`onchain:BTC->arkade:BTC`) is absent from this solver.
 - Open RFQ bids are signed and attributable, not bonded. Transport key and settlement key are the same key.
 - Lightning and onchain swap contracts carry BTC on both legs.
