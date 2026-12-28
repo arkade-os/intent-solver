@@ -937,7 +937,7 @@ const accountOperatorWithdrawals = (
       .map((row) => row.id),
   )
   const assetDebits = accountAssetDebits(previous, arkade, live, matched, carrierSats, inputSpent)
-  // A verified payment can coincide with a deposit. Never borrow the missing carrier from a later loss.
+  // History must prove the full carrier. A deposit can leave zero to deduct from the BTC comparison.
   const comparisonDebit = (row: PendingWithdrawal) =>
     row.asset ? BigInt(row.observedCarrierSats ?? 0) : BigInt(row.amountSats) + BigInt(row.feeSats ?? 0)
   const proved =
@@ -1057,6 +1057,7 @@ export const recordBalanceCheckpoint = async (services: CheckpointServices): Pro
     read(
       arkadeRead,
       async () => {
+        // getVtxos and getBalance can both fall back to the wallet repository. Sync it before either read.
         if (hasSentWithdrawal || tracking.length)
           await services.arkade.wallet.getSpendableVtxos({ requireSynced: true, maxSyncAgeMs: 0 })
         const history = hasSentWithdrawal ? await services.arkade.wallet.getTransactionHistory() : []
@@ -1204,18 +1205,18 @@ export const recordBalanceCheckpoint = async (services: CheckpointServices): Pro
   let assetDebits: AssetDebit[] = []
   if (totalSats !== null) {
     try {
-      if (withdrawals === null) totalSats = null
+      if (withdrawals === null || arkade === null || arkadeSnapshot === null) totalSats = null
       else {
         baseline = await restoreAssetDebits(services.adminStore, baseline, relevantWithdrawals)
         const accounted = accountOperatorWithdrawals(
           baseline,
           totalSats,
-          arkade!,
+          arkade,
           rebalance,
           rebalanceTransfers,
           relevantWithdrawals,
-          arkadeSnapshot?.history ?? [],
-          arkadeSnapshot!.inputSpent,
+          arkadeSnapshot.history,
+          arkadeSnapshot.inputSpent,
           startedAt,
         )
         operatorWithdrawals = accounted.state

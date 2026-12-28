@@ -435,6 +435,30 @@ describe('operator withdrawal balance accounting', () => {
     expect(warning).toContain('330 sats')
   })
 
+  it('requires a fresh sync before checking the input of a withdrawal without a reference', async () => {
+    const f = await withdrawalFixture()
+    const { wallet } = f.services.arkade
+    const before = await f.sample()
+    const input = { txid: 'de'.repeat(32), vout: 3 }
+    f.inputs.push(input)
+    await f.create('asset', 330, { assetId: f.arkade.assets[0]!.assetId, amount: '51' })
+    await f.services.adminStore.transitionOperatorWithdrawal('asset', 'preparing', 'sending', {
+      feeSats: 0,
+      assetInput: `${input.txid}:3`,
+    })
+    vi.mocked(wallet.getSpendableVtxos).mockRejectedValueOnce(new Error('sync unavailable'))
+    const incomplete = await f.sample()
+    expect(wallet.getSpendableVtxos).toHaveBeenCalledWith({ requireSynced: true, maxSyncAgeMs: 0 })
+    expect(wallet.getVtxos).not.toHaveBeenCalled()
+    expect(wallet.getBalance).toHaveBeenCalledTimes(1)
+    expect(incomplete.totalSats).toBeNull()
+    expect(incomplete.errors.arkade).toContain('sync unavailable')
+    const retry = await f.sample()
+    expect(retry.previousId).toBe(before.id)
+    expect(retry.operatorWithdrawals?.pending[0]?.state).toBe('sending')
+    expect(retry.operatorWithdrawals?.pending[0]?.assetDebit).toBeUndefined()
+  })
+
   it('discards a sample when the asset input is spent during the balance read', async () => {
     const f = await withdrawalFixture()
     const held = f.arkade.assets[0]!
