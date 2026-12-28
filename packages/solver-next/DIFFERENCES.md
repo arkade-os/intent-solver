@@ -148,3 +148,26 @@ logs a swap that today's later pass fills after all.
 | a short deposit is refused when it is first seen: today records it as funded and refuses it a pass later | Same outcome, one pass apart. A deposit made whole between the two passes is filled today and is refused here.      | safer | open   |
 | the inventory is short and something else stops the fill too: named by the inventory, recorded first     | Refused either way. Today names the lapsed quote or the short deposit instead.                                      | same  | open   |
 | a fill not yet submitted on a row that names a fill transaction is parked, not walked back               | Only a hand edit leaves such a row. A transaction on record may have been sent, so nothing is filled a second time. | safer | open   |
+
+### Driven by `advance`
+
+Pinned by `test/next/application/assetRfqAdvanceVsToday.test.ts`, which runs
+`SwapService.advance` and today's orchestrator over the same table and the same
+rails. It meets the three differences above again, the third also on a funded
+row that names a fill transaction: a fill of it that the server does not take
+stays started and is parked on the next pass. These two are its own:
+
+| Difference                                                                                            | Why                                                                                                               | Leans | Status |
+| ----------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ----- | ------ |
+| a fill the server did not take: taken back and the pass throws, where production notes it and goes on | The row ends the same. The model has no note to write to: the error is thrown to whoever advances the swap.       | same  | open   |
+| another deposit seen on a pass that does not fill is put on record at once, not when the fill starts  | A swap records what its rail shows on every pass. Today writes the deposit it sees only with the step that fills. | same  | open   |
+
+Not a class of the test, and deliberate all the same:
+
+- A deposit that is short when first seen is refused with that deposit on
+  record. Today's row names it too, from the pass before.
+- The price a fill is marked at is not written: it is a figure for the books,
+  and the model has no market to ask yet.
+- Today takes one step a tick, so a deposit is seen on one tick and filled on
+  the next. Whatever advances the model decides that pace; the test stops it
+  where today stops.

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { Reason, ReasonCode } from '@arkade-os/solver-next/domain/shared/reason.js'
 import { Route } from '@arkade-os/solver-next/application/route.js'
 import { RouteRegistry } from '@arkade-os/solver-next/application/route_registry.js'
-import { ONCHAIN_SEND_ENDS, SEND_ENDS } from '@arkade-os/solver-next/application/routes.js'
+import { ASSET_RFQ_ENDS, ONCHAIN_SEND_ENDS, SEND_ENDS } from '@arkade-os/solver-next/application/routes.js'
 import { SwapService } from '@arkade-os/solver-next/application/swap_service.js'
 import {
   FillBlocked,
@@ -18,6 +18,7 @@ import {
 import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
 import { Duration } from '@arkade-os/solver-next/domain/shared/time.js'
 import { Observation } from '@arkade-os/solver-next/domain/swap/leg.js'
+import { Binding } from '@arkade-os/solver-next/domain/swap/binding.js'
 import type { FillWindows } from '@arkade-os/solver-next/domain/swap/next_step.js'
 import type { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
 import type { FillGates } from '@arkade-os/solver-next/ports/gates.js'
@@ -105,6 +106,17 @@ describe('advance, one step at a time', () => {
     const { service, states, calls } = world(funded(), { from: DEPOSIT, to: PAYOUT, fill: fillPrepared })
     expect((await service.advance(ID, t(1_150))).hasMoved).toBe(true)
     expect([states(), calls]).toEqual([['filling locked/locking'], ['fill after 1 saves']])
+  })
+
+  it('ends the swap with the fill when one transaction pays the client and takes the deposit', async () => {
+    const payment = { rail: 'arkade', amount: btc(9_990n), contract: 'payment', version: null } as const
+    const offer = { rail: 'arkade', amount: btc(10_000n), contract: 'offer', version: null } as const
+    const atOffer = funded(quoted({ binding: Binding.atomic(), from: offer, to: payment }))
+    const paysAndTakes = { from: DEPOSIT, to: PAYOUT, fill: async () => Fill.final(ref('fill-tx')) }
+    const { service, states, calls } = world(atOffer, paysAndTakes, ASSET_RFQ_ENDS)
+    const { swap } = await service.advance(ID, t(1_200))
+    expect([states(), calls]).toEqual([['filling locked/locking', 'settled claimed/claimed'], ['fill after 1 saves']])
+    expect([swap.to.fact('funding'), swap.from.fact('claim')]).toEqual(['fill-tx', 'fill-tx'])
   })
 
   it('saves that it is about to settle before it settles, then the claim', async () => {

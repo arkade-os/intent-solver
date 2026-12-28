@@ -164,6 +164,22 @@ export interface OfferDeposits {
   at(offer: Offer, accept: (deposit: OfferDeposit) => boolean): Promise<OfferDeposit | null>
 }
 
+export interface OfferFills {
+  /**
+   * Pays the client and takes their deposit in one transaction, and answers its id. `beforeSending` is asked
+   * once the coins are chosen: on false nothing is sent. Throws `FillDeferred` when nothing was sent and a later
+   * try may be, `NothingSent` when the deposit is gone. After any other throw nobody knows whether it left.
+   */
+  fill(offer: Offer, beforeSending: () => Promise<boolean>): Promise<string>
+}
+
+/** Once closed, only the rail can say whether the fill was sent: a pass that finds it closed must not send again. */
+export interface FillLatch {
+  /** False when another pass holds the fill or the swap moved on: nothing may be sent. */
+  close(swapId: string): Promise<boolean>
+  reopen(swapId: string): Promise<void>
+}
+
 export interface Inventory {
   /** What can be spent right now, by asset id; sats are under null. */
   available(): Promise<ReadonlyMap<string | null, bigint>>

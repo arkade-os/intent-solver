@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { Reason } from '@arkade-os/solver-next/domain/shared/reason.js'
+import { Reason, ReasonCode } from '@arkade-os/solver-next/domain/shared/reason.js'
 import { swapFromAssetRfqRow, type AssetRfqSwapRecord } from '@arkade-os/solver-next/infrastructure/db/asset_rfq_row.js'
 import { ref, t } from '../../domain/support.js'
 
@@ -46,6 +46,8 @@ describe('an asset swap row read as a swap', () => {
     expect(read({ state: 'stuck', ...DEPOSITED })).toEqual(['stuck', 'locked', 'locking'])
     const stuck = swapFromAssetRfqRow(row({ state: 'stuck', failureReason: 'unknown' }))
     expect(stuck.outcomeReason).toEqual(Reason.legacyUnmapped('unknown'))
+    const refused = swapFromAssetRfqRow(row({ state: 'refused', failureReason: 'not filled: deposit_short' }))
+    expect(refused.outcomeReason).toEqual(Reason.of(ReasonCode.DepositShort))
     expect(stuck.isExposed).toBe(false)
   })
 

@@ -7,8 +7,8 @@ import { Route } from '@arkade-os/solver-next/application/route.js'
 import { ASSET_RFQ_ENDS, ASSET_RFQ_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
 import { swapFromAssetRfqRow } from '@arkade-os/solver-next/infrastructure/db/asset_rfq_row.js'
 import { assetRfqStep, type AssetRfqStep } from '@arkade-os/solver-next/infrastructure/db/asset_rfq_step.js'
-import { FromOffer } from '@arkade-os/solver-next/infrastructure/legs/from_offer.js'
-import { ToPayment } from '@arkade-os/solver-next/infrastructure/legs/to_payment.js'
+import { FromOfferReader } from '@arkade-os/solver-next/infrastructure/legs/from_offer_reader.js'
+import { ToPaymentReader } from '@arkade-os/solver-next/infrastructure/legs/to_payment_reader.js'
 import type { Offer, OfferDeposit } from '@arkade-os/solver-next/ports/arkade.js'
 import { t } from '../domain/support.js'
 
@@ -188,7 +188,7 @@ const today = async (before: AssetRfqSwapRow): Promise<AssetRfqStep> => {
 }
 
 const LEGS = {
-  from: new FromOffer(
+  from: new FromOfferReader(
     { offer: async (id) => offerOf(await store.get(id)) },
     {
       at: async (_offer, accept) => {
@@ -197,7 +197,10 @@ const LEGS = {
       },
     },
   ),
-  to: new ToPayment({ offer: async (id) => offerOf(await store.get(id)) }, { available: async () => inventoryOf(s) }),
+  to: new ToPaymentReader(
+    { offer: async (id) => offerOf(await store.get(id)) },
+    { available: async () => inventoryOf(s) },
+  ),
 }
 
 /**

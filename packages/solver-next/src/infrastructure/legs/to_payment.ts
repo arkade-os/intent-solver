@@ -1,35 +1,65 @@
+import { FillBlocked, FillDeferred, NothingSent } from '../../domain/shared/error.js'
 import { Reason } from '../../domain/shared/reason.js'
 import type { Timestamp } from '../../domain/shared/time.js'
-import { LegState, Observation } from '../../domain/swap/leg.js'
+import { FactKind, type Observation, Reference } from '../../domain/swap/leg.js'
 import type { Swap } from '../../domain/swap/swap.js'
-import { FillPhase, type Inventory, type Offers } from '../../ports/arkade.js'
-import type { LegReader } from '../../ports/leg.js'
+import { FillPhase, type FillLatch, type Inventory, type OfferFills, type Offers } from '../../ports/arkade.js'
+import { Fill, type ToLeg, type Transfer } from '../../ports/leg.js'
+import { ToPaymentReader } from './to_payment_reader.js'
 
-/** The `to` leg of an asset swap: what we pay the client inside the one transaction that takes their deposit. */
-export class ToPayment implements LegReader {
+/** `ToPaymentReader` as a leg that acts: one transaction pays the client and takes their deposit. */
+export class ToPayment implements ToLeg {
+  private readonly reader: ToPaymentReader
+
   constructor(
     private readonly offers: Offers,
-    private readonly inventory: Inventory,
-  ) {}
+    inventory: Inventory,
+    private readonly fills: OfferFills,
+    private readonly latch: FillLatch,
+    private readonly clock: () => Timestamp,
+  ) {
+    this.reader = new ToPaymentReader(offers, inventory)
+  }
 
-  async observe(swap: Swap, now: Timestamp): Promise<Observation> {
-    const { payoutAssetId, payoutAmount, fillPhase } = await this.offers.offer(swap.id)
-    switch (swap.to.state) {
-      case LegState.Pending: {
-        const held = (await this.inventory.available()).get(payoutAssetId) ?? 0n
-        if (held < payoutAmount) {
-          return Observation.unusable(Reason.insufficientInventory(held, payoutAmount))
-        }
-        // The payout is final in the transaction that claims the deposit, so it needs no time after now.
-        return Observation.pending({ refundOpensAt: now, unilateralRefundAfter: null })
+  observe(swap: Swap, now: Timestamp): Promise<Observation> {
+    return this.reader.observe(swap, now)
+  }
+
+  async fill(swap: Swap): Promise<Fill> {
+    const offer = await this.offers.offer(swap.id)
+    const isQuoteOver = (): boolean => swap.quote.expiredAt(this.clock())
+    // Choosing the coins takes time, so the quote is asked on both sides of the latch.
+    const beforeSending = async (): Promise<boolean> => {
+      if (isQuoteOver() || !(await this.latch.close(swap.id))) {
+        return false
       }
-      case LegState.Locking: {
-        // Once submitting, only the chain could say whether the fill landed, and it is not asked.
-        const isUnsent = fillPhase === FillPhase.Selecting
-        return isUnsent ? Observation.pendingNotSent() : Observation.unknown()
+      if (!isQuoteOver()) {
+        return true
       }
-      default:
-        return Observation.unknown()
+      await this.latch.reopen(swap.id)
+      return false
     }
+
+    let txid: string
+    try {
+      txid = await this.fills.fill(offer, beforeSending)
+    } catch (error) {
+      if (error instanceof FillDeferred || error instanceof NothingSent) {
+        throw error
+      }
+      // It may have left: the swap is not filled again, and a person finds out how it ended.
+      throw new FillBlocked(Reason.unexpectedError(error instanceof Error ? error.message : String(error)))
+    }
+    return Fill.final(Reference.of(txid))
+  }
+
+  /** A payment made is final, so there is never one to take back. */
+  async refund(): Promise<Transfer | null> {
+    return null
+  }
+
+  async hasUnrecordedFill(swap: Swap): Promise<boolean> {
+    const { fillPhase } = await this.offers.offer(swap.id)
+    return fillPhase === FillPhase.Submitting && swap.to.fact(FactKind.Funding) === null
   }
 }

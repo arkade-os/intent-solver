@@ -129,7 +129,7 @@ describe('a payment from our Lightning node', () => {
 describe('paying', () => {
   it('sends the invoice with the key production uses, capped to end two hours before the deposit does', async () => {
     const { leg, orders } = nodeSaying({})
-    expect(await leg.fill(filling(), t(1_002))).toEqual({ isSent: true, reference: 'pay-1' })
+    expect(await leg.fill(filling(), t(1_002))).toEqual({ isSent: true, isFinal: false, reference: 'pay-1' })
     expect(orders).toEqual([
       { invoice: 'lnbcrt1invoice', maxFeeSats: 30, maxCltvBlocks: 152, idempotencyKey: `swap-${HASH}` },
     ])

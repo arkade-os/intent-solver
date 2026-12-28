@@ -144,7 +144,12 @@ export class SwapService {
     if (!fill.isSent) {
       return started
     }
-    return this.swaps.save(started.recordFact(Side.To, FactKind.Funding, fill.reference))
+    const sent = started.recordFact(Side.To, FactKind.Funding, fill.reference)
+    if (!fill.isFinal) {
+      return this.swaps.save(sent)
+    }
+    const taken = Observation.claimed({ reference: fill.reference })
+    return this.swaps.save(sent.record(Side.To, taken, now).record(Side.From, taken, now))
   }
 
   private async settle(route: ActingRoute, { swap, observed }: Decision, now: Timestamp): Promise<Swap> {

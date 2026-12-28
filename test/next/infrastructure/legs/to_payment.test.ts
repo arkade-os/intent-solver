@@ -1,13 +1,15 @@
 import { describe, expect, it } from 'vitest'
+import { FillBlocked, FillDeferred, NothingSent } from '@arkade-os/solver-next/domain/shared/error.js'
 import { Reason } from '@arkade-os/solver-next/domain/shared/reason.js'
-import { ToPayment } from '@arkade-os/solver-next/infrastructure/legs/to_payment.js'
 import { swapFromAssetRfqRow } from '@arkade-os/solver-next/infrastructure/db/asset_rfq_row.js'
+import { ToPayment } from '@arkade-os/solver-next/infrastructure/legs/to_payment.js'
 import type { FillPhase, Offer } from '@arkade-os/solver-next/ports/arkade.js'
-import { t } from '../../domain/support.js'
+import { Fill } from '@arkade-os/solver-next/ports/leg.js'
+import { ref, t } from '../../domain/support.js'
 
 const NOW = 1_800_000_000
+const VALID_UNTIL = NOW + 30
 const ASSET = `${'aa'.repeat(32)}0100`
-const PAYOUT = 25_000n
 
 const OFFER: Offer = {
   id: 'swap-1',
@@ -15,87 +17,123 @@ const OFFER: Offer = {
   depositAssetId: null,
   depositAmount: 10_000n,
   payoutAssetId: ASSET,
-  payoutAmount: PAYOUT,
+  payoutAmount: 25_000n,
   deposit: { txid: 'dep', vout: 1 },
-  fillPhase: null,
+  fillPhase: 'selecting',
 }
 
-const see = async (
-  state: 'funded' | 'filling' | 'filled',
-  held: ReadonlyMap<string | null, bigint>,
-  fillPhase: FillPhase | null = null,
-  offer = OFFER,
-) => {
-  let asked = 0
-  const leg = new ToPayment(
-    { offer: async () => ({ ...offer, fillPhase }) },
-    {
-      available: async () => {
-        asked += 1
-        return held
-      },
-    },
-  )
-  const swap = swapFromAssetRfqRow({
-    id: offer.id,
-    state,
+const filling = (fillPhase: FillPhase | null = 'selecting', fillTxid: string | null = null) =>
+  swapFromAssetRfqRow({
+    id: OFFER.id,
+    state: 'filling',
     fillPhase,
     updatedAt: NOW - 10,
     rfqId: 'rfq-1',
-    fromAssetId: offer.depositAssetId,
-    fromAmount: offer.depositAmount,
+    fromAssetId: null,
+    fromAmount: OFFER.depositAmount,
     fromFlatFee: null,
-    toAssetId: offer.payoutAssetId,
-    toAmount: offer.payoutAmount,
-    validUntil: NOW + 30,
+    toAssetId: ASSET,
+    toAmount: OFFER.payoutAmount,
+    validUntil: VALID_UNTIL,
     depositTxid: 'dep',
     depositVout: 1,
-    fillTxid: null,
+    fillTxid,
     failureReason: null,
     contractVersion: null,
   })
-  return { seen: await leg.observe(swap, t(NOW)), asked }
+
+interface World {
+  /** The clock at each reading, in order; the last one stays. */
+  readonly clock?: readonly number[]
+  readonly isLatchHeld?: boolean
+  readonly fail?: Error
+  readonly fillPhase?: FillPhase | null
 }
 
-describe('a payment not yet made', () => {
-  it('is pending while we hold the payout, and needs the deposit no later than now', async () => {
-    expect((await see('funded', new Map([[ASSET, PAYOUT]]))).seen).toEqual({
-      state: 'pending',
-      refundOpensAt: t(NOW),
-      wasNotSent: false,
-      canResend: false,
-    })
+const legIn = (world: World = {}) => {
+  const said: string[] = []
+  const times = [...(world.clock ?? [NOW])]
+  const leg = new ToPayment(
+    { offer: async () => ({ ...OFFER, fillPhase: world.fillPhase ?? OFFER.fillPhase }) },
+    { available: async () => new Map() },
+    {
+      fill: async (offer, beforeSending) => {
+        if (world.fail) {
+          throw world.fail
+        }
+        if (!(await beforeSending())) {
+          throw new FillDeferred('stopped before sending')
+        }
+        said.push(`sent for ${offer.id}`)
+        return 'fill-tx'
+      },
+    },
+    {
+      close: async () => (said.push('latch closed'), !world.isLatchHeld),
+      reopen: async () => void said.push('latch reopened'),
+    },
+    () => t(times.length > 1 ? times.shift()! : times[0]!),
+  )
+  return { leg, said }
+}
+
+describe('paying the client inside the transaction that takes their deposit', () => {
+  it('closes the latch before it sends, and calls the fill final', async () => {
+    const { leg, said } = legIn()
+    expect(await leg.fill(filling())).toEqual(Fill.final(ref('fill-tx')))
+    expect(said).toEqual(['latch closed', 'sent for swap-1'])
   })
 
-  it('is unusable while we hold less, of that asset and no other', async () => {
-    const short = { state: 'unusable', reason: Reason.insufficientInventory(24_999n, 25_000n), wasNotSent: false }
-    expect((await see('funded', new Map([[ASSET, PAYOUT - 1n]]))).seen).toEqual(short)
-    const none = { ...short, reason: Reason.insufficientInventory(0n, 25_000n) }
-    expect((await see('funded', new Map([[null, PAYOUT]]))).seen).toEqual(none)
+  it('sends nothing once the quote has run out, and does not touch the latch', async () => {
+    const { leg, said } = legIn({ clock: [VALID_UNTIL + 1] })
+    await expect(leg.fill(filling())).rejects.toBeInstanceOf(FillDeferred)
+    expect(said).toEqual([])
   })
 
-  it('counts a payout in sats under no asset id', async () => {
-    const forSats = { ...OFFER, depositAssetId: ASSET, payoutAssetId: null }
-    expect((await see('funded', new Map([[null, PAYOUT]]), null, forSats)).seen.state).toBe('pending')
-    expect((await see('funded', new Map([[ASSET, PAYOUT]]), null, forSats)).seen.state).toBe('unusable')
+  it('still sends in the last second of the quote', async () => {
+    const { leg, said } = legIn({ clock: [VALID_UNTIL] })
+    await leg.fill(filling())
+    expect(said.at(-1)).toBe('sent for swap-1')
+  })
+
+  it('reopens the latch and sends nothing when the quote ran out while the latch was being closed', async () => {
+    const { leg, said } = legIn({ clock: [VALID_UNTIL, VALID_UNTIL + 1] })
+    await expect(leg.fill(filling())).rejects.toBeInstanceOf(FillDeferred)
+    expect(said).toEqual(['latch closed', 'latch reopened'])
+  })
+
+  it('sends nothing while another pass holds the latch', async () => {
+    const { leg, said } = legIn({ isLatchHeld: true })
+    await expect(leg.fill(filling())).rejects.toBeInstanceOf(FillDeferred)
+    expect(said).toEqual(['latch closed'])
+  })
+
+  it('passes on that nothing was sent, as the rail said it', async () => {
+    const gone = new NothingSent('the deposit is spent')
+    await expect(legIn({ fail: gone }).leg.fill(filling())).rejects.toBe(gone)
+  })
+
+  it('blocks the fill on any other failure: it may have left', async () => {
+    const blocked = await legIn({ fail: new Error('arkd timed out') })
+      .leg.fill(filling())
+      .catch((error: unknown) => error)
+    expect(blocked).toBeInstanceOf(FillBlocked)
+    expect((blocked as FillBlocked).reason).toEqual(Reason.unexpectedError('arkd timed out'))
   })
 })
 
-describe('a payment begun and not on record as made', () => {
-  const HELD = new Map([[ASSET, PAYOUT]])
-
-  it('is certain never to have left while its inputs were still being chosen', async () => {
-    expect(await see('filling', HELD, 'selecting')).toEqual({
-      seen: { state: 'pending', wasNotSent: true, canResend: false },
-      asked: 0,
-    })
+describe('a payment once made', () => {
+  it('is never taken back', async () => {
+    expect(await legIn().leg.refund()).toBeNull()
   })
 
-  it.each(['submitting', null] as const)('cannot be told once it may have been sent (phase %s)', async (phase) => {
-    expect(await see('filling', HELD, phase)).toEqual({ seen: { state: 'unknown' }, asked: 0 })
-  })
-
-  it('is not read once it is made', async () => {
-    expect(await see('filled', HELD)).toEqual({ seen: { state: 'unknown' }, asked: 0 })
+  it.each([
+    ['submitting', null, true],
+    ['submitting', 'fill-tx', false],
+    ['selecting', null, false],
+    [null, null, false],
+  ] as const)('may be out with no record of it only once submitting (phase %s, fill %s)', async (phase, txid, may) => {
+    const { leg } = legIn({ fillPhase: phase })
+    expect(await leg.hasUnrecordedFill(filling(phase, txid))).toBe(may)
   })
 })

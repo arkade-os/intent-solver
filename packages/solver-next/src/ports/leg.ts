@@ -27,11 +27,16 @@ export interface FromLeg extends LegReader {
   closeDeposit(swap: Swap): Promise<void>
 }
 
-/** What a fill did. Prepared: on record and not sent. A later pass sends it, once the gates were asked again. */
-export type Fill = { readonly isSent: true; readonly reference: Reference } | { readonly isSent: false }
+/**
+ * What a fill did. Prepared: on record and not sent. A later pass sends it, once the gates were asked again.
+ * Final: the one transaction that paid the client also took the deposit, so nothing is left to settle.
+ */
+export type Fill =
+  { readonly isSent: true; readonly reference: Reference; readonly isFinal: boolean } | { readonly isSent: false }
 
 export const Fill = {
-  sent: (reference: Reference): Fill => ({ reference, isSent: true }),
+  sent: (reference: Reference): Fill => ({ reference, isSent: true, isFinal: false }),
+  final: (reference: Reference): Fill => ({ reference, isSent: true, isFinal: true }),
   prepared: (): Fill => ({ isSent: false }),
 }
 

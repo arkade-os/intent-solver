@@ -3,7 +3,6 @@ import { Rail } from '../../domain/shared/endpoint.js'
 import { Amount } from '../../domain/shared/amount.js'
 import { Asset } from '../../domain/shared/asset.js'
 import { RfqId, SwapId } from '../../domain/shared/ids.js'
-import { Reason } from '../../domain/shared/reason.js'
 import { Timestamp } from '../../domain/shared/time.js'
 import { Binding } from '../../domain/swap/binding.js'
 import { ContractKind, ContractVersion, Leg, LegState, Reference, Side } from '../../domain/swap/leg.js'
@@ -11,6 +10,7 @@ import { Quote } from '../../domain/swap/quote.js'
 import { Swap } from '../../domain/swap/swap.js'
 import { SwapOutcome } from '../../domain/swap/swap_state.js'
 import type { FillPhase } from '../../ports/arkade.js'
+import { assetRfqReasonOf } from './asset_rfq_reasons.js'
 
 const BTC = Asset.of('BTC')
 
@@ -120,7 +120,7 @@ export const swapFromAssetRfqRow = (row: AssetRfqSwapRecord): Swap => {
         to === LegState.Locking ? updatedAt : null,
       ),
       outcome,
-      outcomeReason: outcome === null || row.failureReason === null ? null : Reason.legacyUnmapped(row.failureReason),
+      outcomeReason: outcome === null || row.failureReason === null ? null : assetRfqReasonOf(row.failureReason),
     },
     revisionOf(row),
   )
