@@ -269,7 +269,6 @@ Asset RFQ prices from the market row: `feeBps`, `sellBaseFeeFlat`, and `buyBaseF
 | `PAYEE_MNEMONIC` | `cli invoice` on a non-`fake` backend |
 | `E2E_ENV_FILE` | e2e and regtest scripts. Default `.env.regtest.lnd` |
 | `MOCK_RELAY_PORT`, `PROBE_WAIT_MS`, `SOLVER_PUBKEY` | `scripts/mock-relay.mjs`, `scripts/probe-relay.mjs` |
-| `ALLOW_UNDRAINED_ONCHAIN_RECEIVE` | Boot past leftover onchain-receive rows. Test/migration only |
 
 ## Known limits
 
