@@ -3,7 +3,6 @@ import { sha256 } from '@noble/hashes/sha2.js'
 import { hex } from '@scure/base'
 import { CovenantSwapScript } from '@arkade-os/solver-arkade/arkade/covenant.js'
 import { LockupPreimageReader } from '@arkade-os/solver-arkade/arkade/lockupPreimage.js'
-import { unilateralExitRecourse } from '@arkade-os/solver-arkade/arkade/unilateralExit.js'
 import { AdmissionControl } from '@arkade-os/solver-core/core/admission.js'
 import { rawDelaySeconds } from '@arkade-os/solver-core/core/timelocks.js'
 import { refundDeadlineReached, refundDeadlineSeconds } from '@arkade-os/solver-corridors/chainClock.js'
@@ -299,7 +298,6 @@ export const runScenario = async (seed: number, drive: Drive): Promise<ReceiveTr
     isRefundOpen: () => refundDeadlineReached(swap.refundLocktime, clock, undefined),
     refundOpensAt: () => refundDeadlineSeconds(swap.refundLocktime, clock, undefined, 'compare with today'),
     unilateralRefundDelay: () => rawDelaySeconds(swap.refundWithoutReceiverDelay),
-    unilateralRecourse: () => unilateralExitRecourse(covenant, { solverPubkey: arkade.solverPubkey }),
   }
   const node: HoldInvoiceNode = {
     getHoldState: () => ln.getHoldState(),

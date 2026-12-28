@@ -301,16 +301,11 @@ export class Swap {
     return this.fail(SwapOutcome.Stuck, reason)
   }
 
-  /**
-   * Refused with the deposit still locked: nothing of ours is out, so it goes back to the client.
-   * A held Lightning payment is not ours to hand back: it fails back to its payer when it expires.
-   */
+  /** Refused with the deposit still locked: nothing of ours is out, so it goes back to the client. */
   get hasDepositToReturn(): boolean {
     const hasNothingOut = this.to.state === LegState.Pending || this.to.state === LegState.Refunded
-    const isOursToReturn = this.from.contract !== ContractKind.Lightning
-    return (
-      this.outcome === SwapOutcome.Refused && hasNothingOut && this.from.state === LegState.Locked && isOursToReturn
-    )
+    const isOursToReturn = this.from.state === LegState.Locked && this.from.canMoveTo(LegState.Refunding)
+    return this.outcome === SwapOutcome.Refused && hasNothingOut && isOursToReturn
   }
 
   get canRearm(): boolean {

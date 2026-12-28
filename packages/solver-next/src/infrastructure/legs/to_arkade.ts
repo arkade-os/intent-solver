@@ -246,7 +246,7 @@ export class ToArkade implements ToLeg {
         throw error
       }
       const cause = error instanceof Error ? error.message : String(error)
-      throw new RefundBlocked(Reason.refundFailing(`${cause} — ${this.arkade.unilateralRecourse(contract)}`))
+      throw new RefundBlocked(Reason.refundFailing(cause))
     }
   }
 

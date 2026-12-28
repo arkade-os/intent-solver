@@ -8,6 +8,7 @@ const OUTPUT_GONE = 'funded output gone during refunding with no matching claim 
 const SETTLE = 'ln.settleHold'
 const CANCEL = 'ln.cancelHold'
 const BEFORE_FUNDING = ['quoted', 'armed']
+const RECOURSE = /^ — (no )?server-independent recourse/
 
 const isInjected = (threw: string | null): boolean => threw !== null && INJECTED.test(threw)
 const sameRow = ({ today, model }: Parting): boolean => JSON.stringify(today.row) === JSON.stringify(model.row)
@@ -68,6 +69,15 @@ export const KNOWN: readonly DifferenceClass[] = [
       today.row.state === 'stuck' &&
       SETTLE_HALTS.test(String(today.row.failureReason)) &&
       model.row.state === 'settled',
+  },
+  {
+    name: 'a refund failing past the deadline is left to a person without the words on the recourse',
+    leans: Leans.Same,
+    isInRegister: false,
+    explains: (parting) => {
+      const [said, kept] = [String(parting.today.row.failureReason), String(parting.model.row.failureReason)]
+      return sameCalls(parting) && said.startsWith(kept) && RECOURSE.test(said.slice(kept.length))
+    },
   },
   {
     name: 'the same read fails on both sides: production has already written the step it came after',

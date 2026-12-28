@@ -147,7 +147,6 @@ const legsWith = (isUnilateralRefundIgnored: boolean, canRefundUnrolled: boolean
       isRefundOpen: async () => s.now >= REFUND_OPENS_AT,
       refundOpensAt: async () => REFUND_OPENS_AT,
       unilateralRefundDelay: () => rawDelaySeconds(s.rawRefundAloneDelay),
-      unilateralRecourse: () => 'exit alone',
     },
     { isUnilateralRefundIgnored },
   ),

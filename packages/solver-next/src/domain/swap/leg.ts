@@ -205,8 +205,9 @@ export interface LegTerms {
 }
 
 // A payment we send is `locking` while in flight: it never waits locked, and never refunds.
+// A payment held for us is never handed back by us: it goes back to its payer when it expires.
 const UNREACHABLE_STATES: Partial<Record<ContractKind, Partial<Record<Side, readonly LegState[]>>>> = {
-  [ContractKind.Lightning]: { [Side.To]: [Locked, Refunding, Refunded] },
+  [ContractKind.Lightning]: { [Side.From]: [Refunding], [Side.To]: [Locked, Refunding, Refunded] },
   [ContractKind.Offer]: { [Side.From]: [Refunding, Refunded], [Side.To]: [Refunding, Refunded] },
   [ContractKind.Payment]: { [Side.To]: [Locked, Refunding, Refunded] },
 }

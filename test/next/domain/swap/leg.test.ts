@@ -49,6 +49,11 @@ describe('leg moves', () => {
     expect(reachable({ side: Side.From, contract: ContractKind.Lightning }).has('refunded')).toBe(true)
   })
 
+  it('never hands a held Lightning payment back: it can only expire', () => {
+    const held = reachable({ side: Side.From, contract: ContractKind.Lightning })
+    expect([held.has('refunding'), held.has('refunded')]).toEqual([false, true])
+  })
+
   it('never refunds an offer, on either side', () => {
     for (const side of Object.values(Side)) {
       const states = reachable({ side, contract: ContractKind.Offer })

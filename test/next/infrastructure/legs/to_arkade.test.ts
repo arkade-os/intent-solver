@@ -80,7 +80,6 @@ const arkade = (): ArkadeLockups => ({
   isRefundOpen: async () => world.refundOpen,
   refundOpensAt: async () => CONTRACT.refundLocktime,
   unilateralRefundDelay: () => 1_536,
-  unilateralRecourse: () => 'exit alone after 1536 blocks',
 })
 
 const armed = (): Swap =>
@@ -407,9 +406,7 @@ describe('our lockup on Arkade: funding and refunding', () => {
     await expect(lockup.refund(refunding(), t(1_010 + 6 * 3_600 - 1))).rejects.toThrow('arkd refused to co-sign')
     const blocked = await lockup.refund(refunding(), sixHoursOn).catch((error: unknown) => error)
     expect(blocked).toBeInstanceOf(RefundBlocked)
-    expect((blocked as RefundBlocked).reason).toEqual(
-      Reason.refundFailing('arkd refused to co-sign — exit alone after 1536 blocks'),
-    )
+    expect((blocked as RefundBlocked).reason).toEqual(Reason.refundFailing('arkd refused to co-sign'))
   })
 
   it('shows a fill nobody recorded: an output of the payout at the address of a swap with no funding on record', async () => {
