@@ -178,6 +178,7 @@ export interface ArkadeContext {
   /** As advertised, BEFORE `ARKADE_UNILATERAL_EXIT_DELAY`: a client compiles an
    * offer's exit leaf from this, so that covenant follows the server. */
   advertisedExitDelay: number
+  boardingExitDelay: number
   dustSats: bigint
   vtxoMinSats: bigint
   /**
@@ -392,6 +393,7 @@ export const createArkadeContext = async (config: ArkadeWalletConfig): Promise<A
       operatorUrl: config.operatorUrl,
       unilateralDelays: deriveUnilateralDelays(config.unilateralExitDelayOverride ?? advertisedExitDelay),
       advertisedExitDelay,
+      boardingExitDelay: Number(info.boardingExitDelay),
       dustSats,
       vtxoMinSats,
       timelockUnit: advertisedUnit,

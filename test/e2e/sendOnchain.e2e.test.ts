@@ -34,6 +34,7 @@
 
 import { randomBytes } from 'node:crypto'
 import { AdmissionControl } from '@arkade-os/solver-core/core/admission.js'
+import { RFQ_UNIFIED_HTLC_V1 } from '@arkade-os/solver-core/core/rfqContract.js'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { ArkAddress } from '@arkade-os/sdk'
 import { schnorr } from '@noble/curves/secp256k1.js'
@@ -88,7 +89,7 @@ describe('e2e arkade:BTC->onchain:BTC (send)', () => {
 
     // Where the solver's own reclaimed HTLC sats land, resolved once — exactly
     // as `cli.ts`'s createServices resolves it.
-    const refundAddress = await onchain.newReceiveAddress()
+    const refundAddress = await onchain.newReceiveAddress({ taproot: true })
     service = new OnchainSendSwapService({
       store,
       onchain,
@@ -107,6 +108,28 @@ describe('e2e arkade:BTC->onchain:BTC (send)', () => {
     await store?.close()
     await onchain?.close?.()
     await arkade?.close()
+  })
+
+  it('quotes a unified Bitcoin fill meeting the live boarding floor and preserves Arkade recourse', async () => {
+    const { boardingExitDelay } = await arkade.ctx.wallet.arkProvider.getInfo()
+    const payoutKey = schnorr.getPublicKey(schnorr.utils.randomSecretKey())
+    const result = await service.quote({
+      paymentHash: hex.encode(sha256(randomBytes(32))),
+      amountSats: 20_898,
+      payoutPubkey: hex.encode(payoutKey),
+      refundAddress: await arkade.ctx.wallet.getAddress(),
+      clientRefundPubkey: hex.encode(schnorr.getPublicKey(schnorr.utils.randomSecretKey())),
+      contractVersion: RFQ_UNIFIED_HTLC_V1,
+      unifiedHtlc: { payoutPkScript: hex.encode(p2tr(payoutKey).script), maxNetworkFeeSats: 300 },
+    })
+    if (!result.accepted) throw new Error(`solver refused the quote: ${result.reason}`)
+    const row = await store.get(result.swap.id)
+    const { refundDelay, claimDelay } = row.unifiedHtlc!
+    expect(refundDelay).toBeGreaterThanOrEqual(Number(boardingExitDelay))
+    expect(claimDelay).toBeGreaterThan(refundDelay)
+    const earliestRefund = row.htlcLocktime + refundDelay + row.minConfirmations * 600 + 7200
+    expect(row.refundLocktime).toBeGreaterThanOrEqual(earliestRefund)
+    expect(row.createdAt + row.refundWithoutReceiverDelay).toBeGreaterThanOrEqual(earliestRefund)
   })
 
   it(

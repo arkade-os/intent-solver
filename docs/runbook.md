@@ -1025,6 +1025,30 @@ no verdict yet, otherwise **recheck**. Everything else
 is under **More**; an armed action the last verdict does not support is labelled
 _anyway_, and its confirmation names the verdict.
 
+### Unified onchain sends and long boarding delays
+
+For `arkade:BTC->onchain:BTC` with `unified-htlc-v1`, check the operator's
+`GET /v1/info` before enabling the route. The solver reads `boardingExitDelay`
+at startup. Restart it after a policy change. The VTXO exit delay override
+does not change Bitcoin's boarding floor. Existing swaps keep their quoted
+scripts and delays. The solver refuses to sign a fresh fill under an old
+quote if its refund delay falls below the new floor.
+
+With a 7,776,256-second boarding delay and one confirmation, the Bitcoin
+solo refund takes at least that long after confirmation. The client's solo
+claim takes 7,783,936 seconds. The Arkade refund opens 7,802,056 seconds
+after quoting, with a solo delay of 7,802,368 seconds. The SDK's default
+30-day `SwapPolicy.maxRefundWindowSeconds` rejects this quote before funding.
+Check both the absolute refund horizon and solo delay against client policy.
+Changing the destination address cannot shorten either.
+
+Outside regtest the solver refuses to fund Bitcoin if any known Arkade
+lockup expiry precedes `htlc_locktime + htlc_refund_delay + 5 hours`.
+In this example the inputs need at least 7,805,656 seconds remaining from
+quote time. Check their actual expiry before locking funds. A confirmed
+Bitcoin refund can permit earlier cooperative return of the Arkade lockup.
+That path still needs the solver and operator.
+
 ### What the clock actually is
 
 Two deadlines, and they are not the same one:

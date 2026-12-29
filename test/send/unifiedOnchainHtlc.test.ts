@@ -81,9 +81,10 @@ describe('unified-htlc-v1 Bitcoin lockup', () => {
       unilateralClaimDelay: 512,
       now,
       unifiedHtlc: true,
+      boardingExitDelay: 8192,
     })
     if (!terms.accept || !terms.htlcRefundDelay || !terms.htlcClaimDelay) throw new Error('refused')
-    expect(terms.htlcRefundDelay % 512).toBe(0)
+    expect(terms.htlcRefundDelay).toBe(17_408)
     expect(terms.htlcClaimDelay).toBeGreaterThan(terms.htlcRefundDelay)
     // verifyCovenantOnchainWindow in @arkade-os/swap, for a client up to 512s behind the solver's clock.
     const clientNow = now - 512
@@ -96,5 +97,21 @@ describe('unified-htlc-v1 Bitcoin lockup', () => {
       ONCHAIN_ORDER_MARGIN_SECONDS
     expect(terms.refundLocktime).toBeGreaterThanOrEqual(clientNow + recourse)
     expect(terms.refundLocktime).toBeGreaterThan(htlcRefundOpensAt(terms))
+  })
+
+  it('refuses UnifiedHTLC if boarding or the resulting refund ladder cannot be encoded', () => {
+    const params = {
+      amountSats: 20_898,
+      limits: { minSats: 1, maxSats: 100_000 },
+      unilateralClaimDelay: 605_184,
+      now: 1_800_000_000,
+    }
+    for (const boardingExitDelay of [undefined, 0, 144, NaN, 7_776_255, 512 * 0xffff, 512 * (0xffff - 16)]) {
+      expect(evaluateOnchainSendAcceptance({ ...params, unifiedHtlc: true, boardingExitDelay })).toEqual({
+        accept: false,
+        reason: 'contract_version_unsupported',
+      })
+      expect(evaluateOnchainSendAcceptance({ ...params, boardingExitDelay }).accept).toBe(true)
+    }
   })
 })

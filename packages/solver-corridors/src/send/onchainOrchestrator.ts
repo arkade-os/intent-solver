@@ -28,6 +28,7 @@ import {
   ONCHAIN_DUST_SATS,
   arkadeClaimDeadline,
   evaluateOnchainSendAcceptance,
+  isValidBoardingDelay,
   onchainRefundConfirmDeadline,
   type OnchainSendAcceptanceRefusal,
 } from '@arkade-os/solver-core/core/onchainSend.js'
@@ -149,7 +150,6 @@ const ON_PLANNED_DEADLINE_MS = 2_000
 
 export type QuoteRefusal =
   | OnchainSendAcceptanceRefusal
-  | 'contract_version_unsupported'
   | 'rate_limited'
   | 'fee_consumes_swap'
   | 'payout_below_dust'
@@ -422,6 +422,7 @@ export class OnchainSendSwapService {
       amountSats: giveSats,
       limits,
       unilateralClaimDelay: arkade.delays.unilateralClaimDelay,
+      boardingExitDelay: arkade.boardingExitDelay,
       now: this.now(),
       unifiedHtlc: unifiedHtlc !== undefined,
     })
@@ -1172,6 +1173,10 @@ export class OnchainSendSwapService {
   }
 
   private fundingRefusal(row: OnchainSendSwapRow): string | null {
+    const floor = this.deps.arkade.boardingExitDelay
+    if (row.unifiedHtlc && (!isValidBoardingDelay(floor) || row.unifiedHtlc.refundDelay < floor)) {
+      return 'refused to fund: Bitcoin HTLC does not meet the current boarding exit delay'
+    }
     return onchainFundingRefusal(row, {
       providerKeyCurrent: providerKeyCurrent(row.providerPubkey, this.deps.arkade.providerPubkey),
       nowSeconds: this.now(),

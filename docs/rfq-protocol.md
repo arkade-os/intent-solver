@@ -1373,9 +1373,10 @@ signers choose it.
 both delays, builds them into its derivation, and refuses a quote that omits
 either or breaks any of these:
 
-- `htlc_refund_delay`, the solver's solo refund, is long enough that it cannot
-  open within the claim margin of `htlc_locktime`. It is not floored by the
-  operator's `boardingExitDelay`.
+- `htlc_refund_delay`, the solver's solo refund, MUST meet the operator's
+  `boardingExitDelay` and leave the claim margin after `htlc_locktime`. The
+  Bitcoin fill is a fresh UTXO. The `unilateralExitDelay` floor applies to
+  unrolled VTXOs.
 - `htlc_claim_delay`, the client's solo claim, is greater than
   `htlc_refund_delay`, in the same unit. With arkd withholding every signature
   the solver's solo refund then opens first; in the other order the client
@@ -1388,9 +1389,13 @@ since arkd co-signs nothing once the coin's smallest CSV is within its margin
 of maturing. A solver MUST allow for the oldest fill it could fund and the
 operator's configured safety margin.
 
-The reference solver sets `htlc_refund_delay` to the time from the quote to
-`htlc_locktime` plus the claim margin, rounded up to 512 seconds, and
-`htlc_claim_delay` two hours above it. It treats its solo refund as open at
+The reference solver takes the time from the quote to `htlc_locktime` plus
+the claim margin, rounds up to 512 seconds and adds one more 512-second unit.
+It sets `htlc_refund_delay` to the larger of that result and the boarding
+floor, and `htlc_claim_delay` a further two hours rounded up to 512-second
+units above it. It refuses this version when the boarding floor is missing,
+block-based or unencodable, or either leg would exceed its timelock limits.
+It treats its solo refund as open at
 `htlc_locktime + htlc_refund_delay`, the latest it can open for a fill that
 confirmed by `htlc_locktime`, and derives `refund_locktime` and the lockup's
 solo refund from that time instead of from `htlc_locktime`. It refuses to
