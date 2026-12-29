@@ -22,7 +22,7 @@ Public docs (reviewed 2026-12-03) list Lightning send/receive and onchain send a
 
 All served routes speak RFQ `v: 1`. Directed quotes go over HTTP (`POST /v1/swap`) or the outbound relay. Production relay dialect is Nostr: kind `24859` directed, `24860` open, card kind `38859`. Those kinds are provisional. `relay.protocol: "dev"` is the mock-broker framing for tests.
 
-Default `rfq.contractVersions` when the field is unset: `lightning-send-v2`, `lightning-receive-v2`, `onchain-send-v2`, `asset-swap-directed-nonce`, `asset-swap-directed`, `asset-swap-directed-nonce-v2`, `evm-send-v1`, `evm-receive-v1`, `unified-htlc-v1`. Lightning and onchain send both serve `unified-htlc-v1`. An explicit list replaces the defaults. Current wallets ask for `unified-htlc-v1` and `asset-swap-directed-nonce-v2`.
+Default `rfq.contractVersions` when the field is unset: `lightning-send-v2`, `lightning-receive-v2`, `onchain-send-v2`, `asset-swap-directed-nonce`, `asset-swap-directed`, `asset-swap-directed-nonce-v2`, `evm-send-v1`, `evm-receive-v1`, `unified-htlc-v1`, `unified-htlc-v2`. Lightning and onchain send both serve `unified-htlc-v1`. Only `arkade:BTC->onchain:BTC` serves `unified-htlc-v2`, which binds an exact net payout to a P2WPKH, P2WSH, P2TR, P2SH or P2PKH address. An explicit list replaces the defaults. Current wallets ask for `unified-htlc-v1` and `asset-swap-directed-nonce-v2`.
 
 ## Invariants
 

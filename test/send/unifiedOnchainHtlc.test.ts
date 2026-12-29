@@ -36,36 +36,83 @@ const terms = {
 }
 const htlc = buildUnifiedOnchainHtlc(terms)
 
-describe('unified-htlc-v1 Bitcoin lockup', () => {
+describe('unified Bitcoin lockup', () => {
+  it.each([
+    [
+      'wpkh',
+      '001462c0a046dacce86ddd0343c6d3c7c79c2208ba0d',
+      '5120aa48656effc2c8de616d190efd3ffdd8c67375749f71c863758463d2c168d34e',
+    ],
+    [
+      'wsh',
+      '002062c0a046dacce86ddd0343c6d3c7c79c2208ba0d9c9cf24a6d046d21d21f90f7',
+      '512099bb338620c560edee40c6f86831cafd6c39d6e8669f9f0b027a7b75153845e5',
+    ],
+    [
+      'tr',
+      '512062c0a046dacce86ddd0343c6d3c7c79c2208ba0d9c9cf24a6d046d21d21f90f7',
+      '5120c4832cbc0bd4d9008caf8f18cc52efb5e21da2df42dc99bcbb14995696b275a9',
+    ],
+    [
+      'sh',
+      'a91462c0a046dacce86ddd0343c6d3c7c79c2208ba0d87',
+      '51201dd9249b300990321405d724fc51a5aa8cf23e52ddccb56e4ee811867a2c74f0',
+    ],
+    [
+      'pkh',
+      '76a91462c0a046dacce86ddd0343c6d3c7c79c2208ba0d88ac',
+      '51205b43dab2780e2536807f48a74bc89a921fea427be83bdbd8854e879ba1d0f3c0',
+    ],
+  ])('matches the SDK v2 %s lockup', (_, script, expected) => {
+    const htlc = buildUnifiedOnchainHtlc({
+      ...terms,
+      contractVersion: 'unified-htlc-v2',
+      payoutPkScript: hex.decode(script),
+    })
+    expect(hex.encode(htlc.pkScript)).toBe(expected)
+  })
+
+  it('never restores an unknown version as a v1 lockup', () => {
+    expect(() => buildUnifiedOnchainHtlc({ ...terms, contractVersion: 'unknown' })).toThrow(/version/)
+  })
+
   // Derived with @arkade-os/swap's covenantOnchainHtlc from the same terms.
   it('derives the address the client derives', () => {
     expect(htlc.address).toBe('bcrt1p0r7wcfsny5y2c9x7zfhpn6f00xj7e9j7g4fh98kdpyhum5ypkxsqd6qt6g')
     expect(hex.encode(htlc.pkScript)).toBe('512078fcec26132508ac14de126e19e92f79a5ec965e4553729ecd092fcdd081b1a0')
   })
 
-  it('refunds through the solo CSV leaf with the solver key alone', async () => {
-    const params = {
-      htlc,
-      fundingTxid: 'f'.repeat(64),
-      fundingVout: 1,
-      fundingValueSats: 50_000,
-      destinationScript: p2tr(6),
-      payoutAmountSats: 49_500n,
-    }
-    const unsigned = buildOnchainRefundTx(params)
-    expect(unsigned.getInput(0).sequence).toBe((1 << 22) | (17_408 / 512))
-    expect(unsigned.lockTime).toBe(0)
-    const signed = await signOnchainRefundTx(unsigned, {
-      sign: async (tx, indexes) => {
-        const clone = tx.clone()
-        for (const index of indexes ?? [0]) clone.signIdx(secret(3), index, [SigHash.DEFAULT])
-        return clone
-      },
-    })
-    const witness = signed.getInput(0).finalScriptWitness
-    expect(witness?.map((item) => item.length)).toEqual([64, htlc.refundScript.length, htlc.refundControlBlock.length])
-    expect(signed.vsize).toBeLessThanOrEqual(estimateRefundTxVsize(params))
-  })
+  it.each([undefined, 'unified-htlc-v2'])(
+    'refunds through the solo CSV leaf with the solver key alone (%s)',
+    async (contractVersion) => {
+      const htlc = buildUnifiedOnchainHtlc({ ...terms, contractVersion })
+      const params = {
+        htlc,
+        fundingTxid: 'f'.repeat(64),
+        fundingVout: 1,
+        fundingValueSats: 50_000,
+        destinationScript: p2tr(6),
+        payoutAmountSats: 49_500n,
+      }
+      const unsigned = buildOnchainRefundTx(params)
+      expect(unsigned.getInput(0).sequence).toBe((1 << 22) | (17_408 / 512))
+      expect(unsigned.lockTime).toBe(0)
+      const signed = await signOnchainRefundTx(unsigned, {
+        sign: async (tx, indexes) => {
+          const clone = tx.clone()
+          for (const index of indexes ?? [0]) clone.signIdx(secret(3), index, [SigHash.DEFAULT])
+          return clone
+        },
+      })
+      const witness = signed.getInput(0).finalScriptWitness
+      expect(witness?.map((item) => item.length)).toEqual([
+        64,
+        htlc.refundScript.length,
+        htlc.refundControlBlock.length,
+      ])
+      expect(signed.vsize).toBeLessThanOrEqual(estimateRefundTxVsize(params))
+    },
+  )
 
   it('refuses a refund delay BIP68 cannot encode', () => {
     for (const refundDelay of [17_409, 0, 512 * 0x10000]) {

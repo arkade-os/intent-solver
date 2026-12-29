@@ -38,6 +38,15 @@ export const RFQ_LIGHTNING_SEND_V2 = 'lightning-send-v2'
 export const RFQ_LIGHTNING_RECEIVE_V2 = 'lightning-receive-v2'
 export const RFQ_ONCHAIN_SEND_V2 = 'onchain-send-v2'
 export { RFQ_UNIFIED_HTLC_V1 }
+export const RFQ_UNIFIED_HTLC_V2 = 'unified-htlc-v2'
+export const isUnifiedHtlc = (
+  version: string | null | undefined,
+): version is typeof RFQ_UNIFIED_HTLC_V1 | typeof RFQ_UNIFIED_HTLC_V2 =>
+  version === RFQ_UNIFIED_HTLC_V1 || version === RFQ_UNIFIED_HTLC_V2
+
+export const ONCHAIN_PAYOUT_SCRIPT =
+  /^(?:(?:5120|0020)[0-9a-f]{64}|0014[0-9a-f]{40}|76a914[0-9a-f]{40}88ac|a914[0-9a-f]{40}87)$/
+
 export const RFQ_EVM_SEND_V1 = 'evm-send-v1'
 export const RFQ_EVM_RECEIVE_V1 = 'evm-receive-v1'
 
@@ -52,6 +61,7 @@ export const RFQ_CONTRACT_VERSIONS = [
   RFQ_EVM_SEND_V1,
   RFQ_EVM_RECEIVE_V1,
   RFQ_UNIFIED_HTLC_V1,
+  RFQ_UNIFIED_HTLC_V2,
 ] as const
 
 /**

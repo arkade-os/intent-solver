@@ -494,9 +494,10 @@ one.
   retry without it if it supports the baseline contract for new swaps.
 - **Version-specific fields.** Some
   contract versions take request fields the baseline does not:
-  `unified-htlc-v1` takes `profile.payout_pk_script` and
+  `unified-htlc-v1` and `unified-htlc-v2` take `profile.payout_pk_script` and
   `profile.max_network_fee` on `arkade:BTC->onchain:BTC` (§ 7.1.3.1).
-  Its three pairs are BTC only and omit `profile.asset`.
+  Both versions are BTC only and omit `profile.asset`. V2 is specific to this pair.
+  A client requiring an exact payout lists only v2 and MUST refuse a downgrade.
   Negotiation strips only `contract_versions` before the corridor's strict
   schema reads the rest (`negotiatingContractVersion`,
   `packages/solver-core/src/core/corridor.ts`). A solver that negotiates but
@@ -523,7 +524,7 @@ A supported `(pair, contract_version)` has separate JSON Schemas for the
 `rfq_request` and `rfq_quote` wire messages. The schemas share the RFQ envelope
 and define the required fields, accepted encodings and allowed profile
 properties for that pair and version. The
-[RFQ contract schema bundle](schemas/rfq-contracts.schema.json) publishes the unified HTLC version
+[RFQ contract schema bundle](schemas/rfq-contracts.schema.json) publishes the unified HTLC versions
 for the three negotiated BTC pairs under Draft-07 `definitions`. The root
 accepts the union of those message shapes. To check the selected version,
 use its named `.request` or `.quote` definition.
@@ -594,7 +595,7 @@ requires a new version identifier.
   `to_amount` and `refund_locktime` are **binding fields**. HTLC send quotes
   and `unified-htlc-v1` Lightning receive quotes also bind
   `profile.refund_without_receiver_delay`: the exact BIP68 delay the client
-  must use to derive the solo-refund leaf. Quotes under `unified-htlc-v1`
+  must use to derive the solo-refund leaf. Quotes under either unified version
   (§ 7.1) also bind `profile.amount`, `profile.asset` when present and,
   for `arkade:BTC->onchain:BTC`, `profile.max_network_fee`,
   `profile.htlc_refund_delay` and `profile.htlc_claim_delay`. Each is a
@@ -602,7 +603,7 @@ requires a new version identifier.
   `profile.amount` is REQUIRED there, a canonical decimal string (§ 2.1) that
   MUST equal, as an integer, the § 7.1.1.2 derivation from `from_amount` or
   `to_amount`; `profile.asset` and `profile.max_network_fee` MUST echo the
-  request's. The two L1 delays are REQUIRED for `unified-htlc-v1` onchain
+  request's. The two L1 delays are REQUIRED for both unified versions on onchain
   sends. The solver chooses each as an exact BIP68 delay, as it chooses
   `profile.refund_without_receiver_delay`, and the client checks them against
   its own `/v1/info` (§ 7.1.3.1). A client MUST refuse a quote that omits a
@@ -887,7 +888,7 @@ for the server's key. And a receive leg's non-interactive claim by covclaimd
 (§ 7.1.2) works on a server-key lockup only if covclaimd submits that claim
 to the Arkade server; the client's own interactive claim works either way.
 
-**Under `unified-htlc-v1`**, no emulator key exists. Each covenant leaf's co-signer is
+**Under either unified version**, no emulator key exists. Each covenant leaf's co-signer is
 the Arkade server's own key `X` tweaked by that leaf's covenant, `t(X, fn)`,
 and `X` is the `signerPubkey` the client reads from its own `/v1/info`.
 `profile.emulator_pubkey` MUST be absent: a request naming it is refused
@@ -896,7 +897,7 @@ for `t(X, fn)` since `ArkLabsHQ/arkd#127`. The deprecated
 covclaimd signs through the emulator, which cannot sign for `t(X, fn)`. A
 `UnifiedHTLC` claim template for `arkade-os/executor` is to
 replace it as the claim service; until one is registered, a receiving client
-(§ 7.1.2) claims for itself. On `unified-htlc-v1` onchain sends arkd also
+(§ 7.1.2) claims for itself. On unified onchain sends arkd also
 co-signs the L1 HTLC, so every L1 path that opens before a CSV needs it
 (§ 7.1.3.1).
 
@@ -932,6 +933,7 @@ rails, with terms bound independently to each funded leg.
 | `lightning-send-v2`, `lightning-receive-v2`, `onchain-send-v2` | § 7.1.1, § 7.1.2, § 7.1.3  | `VHTLC.ScriptV2` (§ 7.1.1.1) | Two-leaf P2TR (§ 7.1.3)   |
 | `unified-htlc-v1`                                              | Lightning send and receive | `UnifiedHTLC` (§ 7.1.1.2)    |                           |
 | `unified-htlc-v1`                                              | `arkade:BTC->onchain:BTC`  | `UnifiedHTLC` (§ 7.1.1.2)    | `UnifiedHTLC` (§ 7.1.3.1) |
+| `unified-htlc-v2`                                              | `arkade:BTC->onchain:BTC`  | `UnifiedHTLC` (§ 7.1.1.2)    | Exact payout (§ 7.1.3.1)  |
 
 `(pair, contract_version)` pins the settlement derivation and the artifact's
 `codeHash`. A different derivation requires a different version. The corridor
@@ -943,7 +945,7 @@ by default. The TypeScript swap client requires this version for new Lightning
 quotes. Deployed clients that omit `contract_versions` still receive their
 baseline quote. A deployment with
 an explicit `rfq.contractVersions` allowlist needs to include
-`unified-htlc-v1` to serve the new clients. Unified settlement needs an arkd
+`unified-htlc-v1` to serve those clients and `unified-htlc-v2` for exact Bitcoin payouts. Unified settlement needs an arkd
 that runs Arkade Script in its signer. The Bitcoin schema specifies both leg
 derivations, and the solver serves both (§ 7.1.3.1). It refunds the Bitcoin
 lockup through the solo CSV leaf, which needs no co-signer, so it never asks
@@ -1313,12 +1315,12 @@ Arkade lockup.
   HTLC with `to_amount` — the amount minus this corridor's fee, fixed at
   quote time. A quote whose payout would be below the onchain dust floor is
   refused (`pricing_unavailable`), never funded.
-- **Under `unified-htlc-v1`** the
+- **Under either unified version** the
   Arkade lockup is the `UnifiedHTLC` tree of § 7.1.1.2 in § 7.1.1's roles,
   with `minClaimSat = from_amount`. The Bitcoin lockup uses the same tree
   with the terms below.
 
-##### 7.1.3.1 The `unified-htlc-v1` Bitcoin lockup
+##### 7.1.3.1 Unified Bitcoin lockups
 
 The solver funds `UnifiedHTLC` on L1. The solver is `sender` and the client is `receiver`. The
 leaves are those in § 7.1.1.2, and arkd co-signs through `CosignOnchainTx`.
@@ -1330,7 +1332,7 @@ the solo claim, so an arkd outage gives the funder the first unilateral spend.
   a hex pkScript, and `max_network_fee`, the most the covenant claim may leave
   to fees, in sats as a canonical decimal string (§ 2.1).
   `payout_pk_script` is a derivation input, not a compare-only field:
-  `payReceiver` pins it. It MUST be v1 P2TR (`5120` + 32 bytes), else the
+  `payReceiver` pins it. Under `unified-htlc-v1` it MUST be P2TR (`5120` + 32 bytes), else the
   request is refused `unsupported_payload`, `error_code` `payout_not_taproot`
   (§ 10). `payout_pubkey` stays, as `receiver`.
 - **quote.profile** adds `htlc_refund_pk_script`, the solver's P2TR refund
@@ -1359,7 +1361,28 @@ the solo claim, so an arkd outage gives the funder the first unilateral spend.
 | `claimFeeCapSat`                      | `max_network_fee`                                            |
 | `asset`                               | absent; the L1 asset leg waits on `ArkLabsHQ/arkd#202`       |
 
-**Amounts.** `to_amount` is still what the solver funds the HTLC with.
+**Exact payouts with `unified-htlc-v2`.** The Arkade leg is unchanged. For the
+Bitcoin leg use [the v2 artifact](../packages/solver-corridors/src/send/unified-htlc-v2.json)
+with `codeHash` `sha256:d2bad8c31870ce032df7b6369be97a83b84819515e183cecf159f6a45de9f50b`.
+Replace the `receiverScript` row above with the version and program returned by
+`OP_INSPECTOUTPUTSCRIPTPUBKEY`. Both values must match. Only these canonical
+scripts are accepted, with the following minimum net payout in sats.
+
+| Destination | Version | Program | Minimum |
+| --- | ---: | --- | ---: |
+| P2WPKH | 0 | 20-byte witness program | 330 |
+| P2WSH | 0 | 32-byte witness program | 330 |
+| P2TR | 1 | 32-byte witness program | 330 |
+| P2SH | -1 | SHA256 of the entire pkScript | 540 |
+| P2PKH | -1 | SHA256 of the entire pkScript | 546 |
+
+The v2 covenant requires an input of exactly `to_amount` and a matching output of
+exactly `to_amount − max_network_fee`. A fixed-out request adds the fee once.
+A single-input claim with just this payment spends the full fee budget. Clients
+must check the funding amount before revealing the preimage. Use a matching v2
+executor template for delegated claims. Refund scripts and delay rules are unchanged.
+
+**V1 amounts.** `to_amount` is still what the solver funds the HTLC with.
 `payReceiver` requires `output_i.value >= max(minClaimSat, inputValue − claimFeeCapSat)`, so
 with `minClaimSat = to_amount − max_network_fee` and `claimFeeCapSat = max_network_fee` the
 covenant claim pays the client at least the net and leaves at most
@@ -2072,7 +2095,7 @@ fixed by the code; `unit`, when present, is `blocks`, `characters` or `sats`.
 | `invoice_sub_satoshi_amount`   | use an invoice whose amount is a whole number of sats                                                 |
 | `invoice_too_long`             | use an invoice no longer than `limit` characters                                                      |
 | `invoice_wrong_network`        | use an invoice for the pair's network                                                                 |
-| `payout_not_taproot`           | use a v1 P2TR `payout_pk_script`, or request the baseline (§ 7.1.3.1)                                 |
+| `payout_not_taproot`           | use a P2TR `payout_pk_script` for v1 or request `unified-htlc-v2` (§ 7.1.3.1)                                 |
 | `unsupported_emulator_pubkey`  | omit `emulator_pubkey`, or on a baseline contract name a server signer key with no cutoff (§ 6)       |
 
 Solvers MUST NOT return free-form diagnostic text, raw request values, backend
@@ -2105,8 +2128,7 @@ The reference implementation's internal refusal names map onto the closed set
 | `provider_at_capacity`       | `exposure_cap`        |
 | `rate_limited`               | `rate_limited`        |
 
-`payout_not_taproot` is specified for `unified-htlc-v1` onchain sends (§ 7.1.3.1) and NOT
-yet implemented: no corridor raises it today.
+`payout_not_taproot` applies only to `unified-htlc-v1` onchain sends (§ 7.1.3.1).
 
 `payable_amount_unmatchable` is the Lightning receive leg's exact-in guard: a
 deployment whose backend wraps the hold invoice it publishes could not find a
@@ -2254,5 +2276,5 @@ have a tested reference in this repo.
   decreasing timelock ladder whose per-hop cost on an Arkade leg is bounded
   below by the operator's own unilateral exit delay. Neither the
   representation nor the ladder is specified here.
-- **L1 claim packet for `unified-htlc-v1`.** The client claims the Bitcoin
+- **L1 claim packet for unified Bitcoin withdrawals.** The client claims the Bitcoin
   payout itself until there is a claim packet for a third-party service.
