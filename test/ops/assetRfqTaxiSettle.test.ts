@@ -418,18 +418,20 @@ describe('the carrier fill settle', () => {
     expect(pins.heldFor('row')).toHaveLength(1)
   })
 
-  const parkedOutcomes = [
-    [true, 'filled', false],
-    [false, 'filled', false],
-    [true, 'refused', false],
-    [false, 'refused', false],
-    [true, 'refused', true],
-    [false, 'refused', true],
+  const restartOutcomes = [
+    [true, 'filled', false, 'stuck'],
+    [false, 'filled', false, 'stuck'],
+    [true, 'refused', false, 'stuck'],
+    [false, 'refused', false, 'stuck'],
+    [true, 'refused', true, 'stuck'],
+    [false, 'refused', true, 'stuck'],
+    [true, 'refused', true, 'filling'],
+    [false, 'refused', true, 'filling'],
   ] as const
-  it.each(parkedOutcomes)(
-    'after restart with Taxi enabled=%s records %s only on saved proof (deposit read fails=%s)',
-    async (enabled, outcome, depositUnavailable) => {
-      const dir = mkdtempSync(join(tmpdir(), 'parked-taxi-'))
+  it.each(restartOutcomes)(
+    'after restart with Taxi enabled=%s records %s only on saved proof (deposit read fails=%s, state=%s)',
+    async (enabled, outcome, depositUnavailable, state) => {
+      const dir = mkdtempSync(join(tmpdir(), 'restarted-taxi-'))
       const path = join(dir, 'swaps.db')
       onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
       const { store: source, coin, pins: originalPins } = await submitted(undefined, undefined, undefined, path)
@@ -446,7 +448,7 @@ describe('the carrier fill settle', () => {
         await cancel(await source.get('row'), (await source.readCarrierAttempt('row'))!)
         expect(conflicts).toHaveLength(1)
       }
-      await source.failByOperator('row', 'filling', 'halt market')
+      if (state === 'stuck') await source.failByOperator('row', 'filling', 'halt market')
       await source.close()
 
       const store = await AssetRfqSwapStore.open(path)
@@ -521,7 +523,7 @@ describe('the carrier fill settle', () => {
       })
       onTestFinished(() => service.stop())
       await service.tick('row')
-      expect(await store.get('row')).toMatchObject({ state: 'stuck', fillTxid: null })
+      expect(await store.get('row')).toMatchObject({ state, fillTxid: null })
       expect(pins.heldFor('row')).toHaveLength(1)
       expect(onError).not.toHaveBeenCalled()
       proven = true
@@ -531,8 +533,8 @@ describe('the carrier fill settle', () => {
       expect(failedDepositRead).toBe(depositUnavailable)
       const fillTxid = outcome === 'filled' ? finalTx.id : null
       expect(await store.get('row')).toMatchObject({ state: outcome, fillTxid })
-      expect(store.onTransition).toHaveBeenCalledExactlyOnceWith({ id: 'row', from: 'stuck', to: outcome })
-      expect(reconcile).not.toHaveBeenCalled()
+      expect(store.onTransition).toHaveBeenCalledExactlyOnceWith({ id: 'row', from: state, to: outcome })
+      expect(reconcile).toHaveBeenCalledTimes(state === 'stuck' ? 0 : 2)
       expect(onError).not.toHaveBeenCalledWith('row', expect.anything())
       expect(posted).toEqual([])
       expect(write).not.toHaveBeenCalled()
