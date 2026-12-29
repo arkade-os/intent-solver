@@ -741,7 +741,11 @@ describe('durable direct-fill attempts', () => {
       })
       await parent.transition('row', 'quoted', 'funded', { deposit_txid: deposit.txid, deposit_vout: deposit.vout })
       await parent.transition('row', 'funded', 'filling', { fill_phase: 'submitting' })
-      const park = async () => expect(await parent.failByOperator('row', 'filling', 'halt market')).toBe(true)
+      const sign = vi.fn(solver.sign.bind(solver))
+      const park = async () => {
+        expect(await parent.failByOperator('row', 'filling', 'halt market')).toBe(true)
+        sign.mockClear()
+      }
       const db = sqlite()
       const pins = createReservationLedger()
       const store = await DirectFillAttempts.open(db, pins, 'wallet', script, () => 1_000)
@@ -763,7 +767,6 @@ describe('durable direct-fill attempts', () => {
         })
       }
       const onError = vi.fn()
-      const sign = vi.fn(solver.sign.bind(solver))
       const opts = {
         graph: { signer: { sign } },
         parent: () => parent,
@@ -777,9 +780,10 @@ describe('durable direct-fill attempts', () => {
         },
       } satisfies RecoveryOpts
       await recoveryFor(store, opts).sweep()
+      expect(sign).not.toHaveBeenCalled()
+      expect((await store.read(prepared.key))?.phase).toBe(when === 'finalize' ? 'cancelling' : 'submitting')
       const restored = createReservationLedger()
       const restarted = await DirectFillAttempts.open(db, restored, 'wallet', script)
-      sign.mockClear()
       await recoveryFor(restarted, opts).sweep()
       expect(sign).not.toHaveBeenCalled()
       expect(ark.submitTx).toHaveBeenCalledTimes(when === 'finalize' ? 1 : 0)

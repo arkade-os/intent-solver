@@ -138,6 +138,7 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
     }
     return {
       ...deps.graph,
+      signer: { sign: (...args) => start(() => deps.graph.signer.sign(...args)) },
       // NOT the spread's copy: `directFillRecoveryFor` hands over a live key.
       get serverKey() {
         return deps.graph.serverKey
