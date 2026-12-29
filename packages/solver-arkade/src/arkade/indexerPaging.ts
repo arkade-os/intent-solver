@@ -76,3 +76,10 @@ export const fillIndexer = (indexer: Pick<IndexerProvider, 'getVtxos' | 'getVirt
     return { txs }
   },
 })
+
+export const boundedFillIndexer =
+  (indexer: Parameters<typeof fillIndexer>[0]) => (bound: <T>(call: string, work: Promise<T>) => Promise<T>) =>
+    fillIndexer({
+      getVtxos: (opts) => bound('the indexer getVtxos', indexer.getVtxos(opts)),
+      getVirtualTxs: (ids, opts) => bound('the indexer getVirtualTxs', indexer.getVirtualTxs(ids, opts)),
+    })

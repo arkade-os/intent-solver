@@ -1,6 +1,6 @@
 /** The paging loop the four indexer reads share, against a server that does not honour `pageIndex`. */
 import { describe, it, expect, vi } from 'vitest'
-import { fillIndexer, IndexerPagingError } from '@arkade-os/solver-arkade/arkade/indexerPaging.js'
+import { boundedFillIndexer, fillIndexer, IndexerPagingError } from '@arkade-os/solver-arkade/arkade/indexerPaging.js'
 import { liveOfferOutpoints } from '@arkade-os/solver-arkade/arkade/offerOutpoints.js'
 import { offerOutputsAt } from '@arkade-os/solver-arkade/arkade/offerOutputs.js'
 import {
@@ -116,6 +116,28 @@ it('bounds both fill lookups and reads every page of each batch', async () => {
   })
   expect(await chain.getVtxos({ outpoints })).toEqual({ vtxos: outpoints.map(coin) })
   expect(await chain.getVirtualTxs(ids)).toEqual({ txs: ids })
+})
+
+it('bounds each request and rejects the whole read if a later chunk fails', async () => {
+  const calls: string[] = []
+  const chain = boundedFillIndexer({
+    getVtxos: async () => ({ vtxos: [] }),
+    getVirtualTxs: async (ids) => ({ txs: ids }),
+  })(async (name, work) => {
+    calls.push(name)
+    if (calls.at(-2) === name) throw new Error('deadline')
+    return work
+  })
+  const ids = Array.from({ length: 101 }, (_, i) => i.toString(16).padStart(64, '0'))
+  const outpoints = ids.slice(0, 65).map((txid) => ({ txid, vout: 0 }))
+  await expect(chain.getVtxos({ outpoints })).rejects.toThrow('deadline')
+  await expect(chain.getVirtualTxs(ids)).rejects.toThrow('deadline')
+  expect(calls).toEqual([
+    'the indexer getVtxos',
+    'the indexer getVtxos',
+    'the indexer getVirtualTxs',
+    'the indexer getVirtualTxs',
+  ])
 })
 
 describe('vtxoPages', () => {

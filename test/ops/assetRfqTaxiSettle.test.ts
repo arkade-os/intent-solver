@@ -3,10 +3,11 @@
  * arkd gates, and the bytes it posts. The Taxi server path is replayed offline through the client's
  * own seal, sign and prepare; its app admission and arkd are not.
  */
-import { describe, expect, it, onTestFinished, vi } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { setImmediate as yieldToEventLoop } from 'node:timers/promises'
 import { schnorr } from '@noble/curves/secp256k1.js'
 import { base64, hex } from '@scure/base'
 import {
@@ -217,8 +218,9 @@ const carrierFor = async (store: AssetRfqSwapStore, over: Partial<TaxiCarrierCom
 
 const captureFetch = (respond: () => Response | Promise<Response>) => {
   const posted: string[] = []
-  vi.stubGlobal('fetch', async (input: string | URL | Request) => {
-    posted.push(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url)
+  vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+    const url = input instanceof Request ? input.url : String(input)
+    posted.push(`${init?.method ?? (input instanceof Request ? input.method : 'GET')} ${url}`)
     return respond()
   })
   onTestFinished(() => {
@@ -320,6 +322,8 @@ describe('the offer a Taxi fill rebuilds from', () => {
 })
 
 describe('the carrier fill settle', () => {
+  afterEach(() => yieldToEventLoop())
+
   const submitted = async (
     post: () => Promise<never> = async () => ({}) as never,
     contractVersion: string = RFQ_ASSET_SWAP_DIRECTED_NONCE_V2,
@@ -421,6 +425,10 @@ describe('the carrier fill settle', () => {
   const restartOutcomes = [
     [true, 'filled', false, 'stuck'],
     [false, 'filled', false, 'stuck'],
+    [true, 'filled', false, 'filling'],
+    [false, 'filled', false, 'filling'],
+    [true, 'filled', false, 'proof saved'],
+    [false, 'filled', false, 'proof saved'],
     [true, 'refused', false, 'stuck'],
     [false, 'refused', false, 'stuck'],
     [true, 'refused', true, 'stuck'],
@@ -429,8 +437,10 @@ describe('the carrier fill settle', () => {
     [false, 'refused', true, 'filling'],
   ] as const
   it.each(restartOutcomes)(
-    'after restart with Taxi enabled=%s records %s only on saved proof (deposit read fails=%s, state=%s)',
-    async (enabled, outcome, depositUnavailable, state) => {
+    'after restart with Taxi enabled=%s records %s only on saved proof (deposit read fails=%s, restart point=%s)',
+    async (enabled, outcome, depositUnavailable, restart) => {
+      const state = restart === 'stuck' ? 'stuck' : 'filling'
+      const saved = restart === 'proof saved'
       const dir = mkdtempSync(join(tmpdir(), 'restarted-taxi-'))
       const path = join(dir, 'swaps.db')
       onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
@@ -449,6 +459,22 @@ describe('the carrier fill settle', () => {
         expect(conflicts).toHaveLength(1)
       }
       if (state === 'stuck') await source.failByOperator('row', 'filling', 'halt market')
+      if (saved) {
+        const reconcile = observerFor(source, {
+          pins: originalPins,
+          chain: settlementChain(finalTx, txOf(graph.checkpoints[0]!)),
+        })
+        expect(await reconcile(await source.get('row'))).toEqual({ status: 'settled', txid: finalTx.id })
+        expect(await source.readCarrierAttempt('row')).toMatchObject({ phase: 'settled', fillTxid: finalTx.id })
+        const peer = await AssetRfqSwapStore.open(path)
+        try {
+          expect(await peer.failByOperator('row', 'filling', 'late operator stop')).toBe(false)
+          expect(await peer.fail('row', 'filling', 'stale sweep')).toBe(false)
+          expect(await peer.get('row')).toMatchObject({ state: 'filling', fillTxid: null })
+        } finally {
+          await peer.close()
+        }
+      }
       await source.close()
 
       const store = await AssetRfqSwapStore.open(path)
@@ -493,6 +519,11 @@ describe('the carrier fill settle', () => {
         vtxoMinSats: 330n,
       }
       const args = { store, pins, ctx: ctx as never }
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(1_000_000)
+      onTestFinished(() => {
+        clock.mockRestore()
+      })
+      const posted = captureFetch(() => new Response(null, { status: 503 }))
       const adapter = enabled
         ? await taxiReceiveCarrierFor({
             ...args,
@@ -504,7 +535,6 @@ describe('the carrier fill settle', () => {
           })
         : await taxiReceiveCarrierObserverFor(args)
       const reconcile = vi.spyOn(adapter, 'reconcile')
-      const posted = captureFetch(() => new Response(null, { status: 503 }))
       const onError = vi.fn()
       const service = new AssetRfqSwapService({
         store,
@@ -522,11 +552,17 @@ describe('the carrier fill settle', () => {
         ...('settle' in adapter ? { receiveCarrierQuotes: adapter } : { receiveCarrierObserver: adapter }),
       })
       onTestFinished(() => service.stop())
-      await service.tick('row')
-      expect(await store.get('row')).toMatchObject({ state, fillTxid: null })
-      expect(pins.heldFor('row')).toHaveLength(1)
-      expect(onError).not.toHaveBeenCalled()
-      proven = true
+      const replay = enabled && restart === 'filling' && outcome === 'filled'
+      if (!saved) {
+        await service.tick('row')
+        expect(posted).toEqual(replay ? ['POST https://taxi.example/v1/fills'] : [])
+        expect(await store.get('row')).toMatchObject({ state, fillTxid: null })
+        expect(pins.heldFor('row')).toHaveLength(1)
+        expect(onError).toHaveBeenCalledTimes(replay ? 1 : 0)
+        onError.mockClear()
+        posted.length = 0
+        proven = true
+      }
       store.onTransition = vi.fn()
       await service.tickAll()
       await service.stop()
@@ -534,7 +570,7 @@ describe('the carrier fill settle', () => {
       const fillTxid = outcome === 'filled' ? finalTx.id : null
       expect(await store.get('row')).toMatchObject({ state: outcome, fillTxid })
       expect(store.onTransition).toHaveBeenCalledExactlyOnceWith({ id: 'row', from: state, to: outcome })
-      expect(reconcile).toHaveBeenCalledTimes(state === 'stuck' ? 0 : 2)
+      expect(reconcile).toHaveBeenCalledTimes(state === 'stuck' ? 0 : saved ? 1 : 2)
       expect(onError).not.toHaveBeenCalledWith('row', expect.anything())
       expect(posted).toEqual([])
       expect(write).not.toHaveBeenCalled()
@@ -815,6 +851,38 @@ describe('the carrier fill settle', () => {
     expect(pins.heldFor('row')).toHaveLength(0)
   })
 
+  it('gives each page of the Taxi settlement proof a full deadline', async () => {
+    const { store, pins } = await submitted()
+    const graph = await boundGraph(store)
+    const finalTx = txOf(graph.ark_tx)
+    const chain = settlementChain(finalTx, txOf(graph.checkpoints[0]!))
+    const { txs } = await chain.getVirtualTxs([])
+    const pages: number[] = []
+    const indexerProvider = {
+      ...chain,
+      getVirtualTxs: async (_ids: string[], { pageIndex }: { pageIndex: number }) => {
+        pages.push(pageIndex)
+        await new Promise((resolve) => setTimeout(resolve, 16_000))
+        return pageIndex === 0 ? { txs: [txs[0]], page: { current: 1, total: 2, next: 2 } } : { txs: [txs[1]] }
+      },
+    }
+    const ctx = { wallet: { arkServerPublicKey: SERVER_KEY, indexerProvider }, identity: solver }
+    const adapter = await taxiReceiveCarrierObserverFor({ ctx: ctx as never, store, pins })
+    const row = await store.get('row')
+    vi.useFakeTimers()
+    onTestFinished(() => {
+      vi.useRealTimers()
+    })
+    const proof = adapter.reconcile(row).catch((error: unknown) => error)
+    await vi.advanceTimersByTimeAsync(CARRIER_RECONCILE_CHAIN_TIMEOUT_MS)
+    expect(pages).toEqual([0, 2])
+    expect(pins.heldFor('row')).toHaveLength(1)
+    expect((await store.readCarrierAttempt('row'))?.phase).toBe('submitting')
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(await proof).toEqual({ status: 'settled', txid: finalTx.id })
+    expect(pins.heldFor('row')).toHaveLength(0)
+  })
+
   it.each(['getVtxos', 'getVirtualTxs'] as const)(
     'bounds the indexer %s read both carriers make, keeping the attempt, its pin and its replay on a timeout',
     async (stalled) => {
@@ -875,7 +943,7 @@ describe('the carrier fill settle', () => {
       expect(String(failed)).toContain('POST /v1/fills failed with HTTP 500')
     }
     expect(posted).toHaveLength(2)
-    expect(posted.filter((url) => url.startsWith('https://taxi.example/'))).toHaveLength(2)
+    expect(posted).toEqual(Array(2).fill('POST https://taxi.example/v1/fills'))
     // The attempt was bound to the Taxi the row named then, so a row naming another is not replayed.
     await (store as unknown as { driver: { run: (text: string, params: unknown[]) => Promise<unknown> } }).driver.run(
       'UPDATE asset_rfq_swap SET carrier_terms = ? WHERE id = ?',

@@ -2,7 +2,7 @@ import { hex } from '@scure/base'
 import { canSpendOffchain, VtxoScript, type VirtualCoin } from '@arkade-os/sdk'
 import { messageOf } from '@arkade-os/solver-core/util/poll.js'
 import type { ArkadeContext } from '@arkade-os/solver-arkade/arkade/wallet.js'
-import { fillIndexer } from '@arkade-os/solver-arkade/arkade/indexerPaging.js'
+import { boundedFillIndexer } from '@arkade-os/solver-arkade/arkade/indexerPaging.js'
 import {
   directFillKeyOf,
   type DirectFillAttempt,
@@ -69,7 +69,7 @@ export const unsentDirectFillProof =
 
 export interface DirectFillRecoveryDeps {
   attempts: DirectFillAttempts
-  chain: Parameters<typeof fillIndexer>[0]
+  chain: Parameters<typeof boundedFillIndexer>[0]
   graph: DirectFillGraphDeps
   coins: () => Promise<readonly DirectFillCoin[]>
   serverUnrollScript: ArkadeContext['wallet']['serverUnrollScript']
@@ -153,10 +153,7 @@ export const createDirectFillRecovery = (deps: DirectFillRecoveryDeps) => {
       },
     }
   }
-  const chain = fillIndexer({
-    getVtxos: (opts) => bounded('the indexer getVtxos', deps.chain.getVtxos(opts)),
-    getVirtualTxs: (txids, opts) => bounded('the indexer getVirtualTxs', deps.chain.getVirtualTxs(txids, opts)),
-  })
+  const chain = boundedFillIndexer(deps.chain)(bounded)
 
   // A pending graph only another signer can finish is reported once, re-asked once a minute,
   // and must not keep the attempt from its conflict; a failed lookup still rejects.
