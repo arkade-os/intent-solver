@@ -23,7 +23,11 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-const open = async (sessionDuration = 10n, dispose = vi.fn(async () => {})) => {
+const open = async (
+  sessionDuration = 10n,
+  dispose = vi.fn(async () => {}),
+  boardingExitDelay: bigint | null = 7_776_256n,
+) => {
   const serverKey = new Uint8Array(32).fill(1)
   let repository!: WalletRepository
   let journal!: DelayedReleaseBatchRegistrations
@@ -37,7 +41,7 @@ const open = async (sessionDuration = 10n, dispose = vi.fn(async () => {})) => {
           network: 'regtest',
           dust: 330n,
           unilateralExitDelay: 605_184n,
-          boardingExitDelay: 7_776_256n,
+          boardingExitDelay,
           sessionDuration,
         }),
       },
@@ -67,6 +71,22 @@ it('keeps the operator boarding floor separate from the VTXO exit delay at start
     await context.close()
   }
 })
+
+it.each([null, 144n, 7776255n])(
+  'reports an unusable boarding delay %s without disabling other routes',
+  async (delay) => {
+    const logged = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const { context } = await open(undefined, undefined, delay)
+    try {
+      expect(logged).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.stringContaining(`http://arkd.test reports boardingExitDelay=${delay}`),
+      )
+    } finally {
+      await context.close()
+    }
+  },
+)
 
 describe('Arkade context shutdown', () => {
   it('drains pending wallet writes before closing SQLite and shares concurrent shutdown', async () => {

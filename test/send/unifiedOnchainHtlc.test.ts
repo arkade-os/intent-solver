@@ -106,7 +106,10 @@ describe('unified-htlc-v1 Bitcoin lockup', () => {
       unilateralClaimDelay: 605_184,
       now: 1_800_000_000,
     }
-    for (const boardingExitDelay of [undefined, 0, 144, NaN, 7_776_255, 512 * 0xffff, 512 * (0xffff - 16)]) {
+    const unaligned = 7_776_256 - 1
+    const claimOverflow = 512 * 0xffff
+    const arkadeRefundOverflow = 512 * (0xffff - 16)
+    for (const boardingExitDelay of [undefined, 0, 144, NaN, unaligned, claimOverflow, arkadeRefundOverflow]) {
       expect(evaluateOnchainSendAcceptance({ ...params, unifiedHtlc: true, boardingExitDelay })).toEqual({
         accept: false,
         reason: 'contract_version_unsupported',

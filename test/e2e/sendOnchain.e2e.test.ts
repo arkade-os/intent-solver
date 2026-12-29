@@ -125,6 +125,10 @@ describe('e2e arkade:BTC->onchain:BTC (send)', () => {
     if (!result.accepted) throw new Error(`solver refused the quote: ${result.reason}`)
     const row = await store.get(result.swap.id)
     const { refundDelay, claimDelay } = row.unifiedHtlc!
+    if (process.env.E2E_BOARDING_FLOOR) {
+      expect(Number(boardingExitDelay)).toBe(Number(process.env.E2E_BOARDING_FLOOR))
+      expect(refundDelay).toBe(Number(boardingExitDelay))
+    }
     expect(refundDelay).toBeGreaterThanOrEqual(Number(boardingExitDelay))
     expect(claimDelay).toBeGreaterThan(refundDelay)
     const earliestRefund = row.htlcLocktime + refundDelay + row.minConfirmations * 600 + 7200
