@@ -449,6 +449,10 @@ describe('park — the one lever that stops the sweep', () => {
     } else {
       expect(await reopened.cancelDirectFill(proof, txid)).toBe(true)
       expect(await reopened.get(id)).toMatchObject({ state: 'refused', fillTxid: null })
+      const reader = assetRfqCorridor(BUY, service, reopened)
+      expect((await reader.detail(id))?.swap.state).toBe('refused')
+      expect(await reader.statusFor(RFQ_ID)).toMatchObject({ state: 'stuck', profile: { recovery: 'check_deposit' } })
+      await expect(reader.park(id, 'again')).rejects.toThrow('already refused')
     }
   })
 

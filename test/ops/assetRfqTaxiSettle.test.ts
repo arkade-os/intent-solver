@@ -419,14 +419,16 @@ describe('the carrier fill settle', () => {
   })
 
   const parkedOutcomes = [
-    [true, 'filled'],
-    [false, 'filled'],
-    [true, 'refused'],
-    [false, 'refused'],
+    [true, 'filled', false],
+    [false, 'filled', false],
+    [true, 'refused', false],
+    [false, 'refused', false],
+    [true, 'refused', true],
+    [false, 'refused', true],
   ] as const
   it.each(parkedOutcomes)(
-    'after a parked restart with Taxi enabled=%s records %s only on proof of the saved transaction',
-    async (enabled, outcome) => {
+    'after restart with Taxi enabled=%s records %s only on saved proof (deposit read fails=%s)',
+    async (enabled, outcome, depositUnavailable) => {
       const dir = mkdtempSync(join(tmpdir(), 'parked-taxi-'))
       const path = join(dir, 'swaps.db')
       onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
@@ -454,16 +456,23 @@ describe('the carrier fill settle', () => {
       const records = (await store.listUnresolvedCarrierAttempts()).records
       await restoreCarrierAttemptPins({ attempts: async () => records, reserve: () => release, pins })
       let proven = false
+      let failedDepositRead = false
       const chain: CarrierChainReader =
         outcome === 'filled'
           ? settlementChain(finalTx, txOf(graph.checkpoints[0]!), () => (proven ? 0 : 1))
           : {
               ...emptyChain,
-              getVtxos: async ({ outpoints }) => ({
-                vtxos: outpoints
-                  .filter(({ txid }) => txid === conflicts[0])
-                  .map(({ txid }) => ({ txid, vout: proven ? 0 : 1 })),
-              }),
+              getVtxos: async ({ outpoints }) => {
+                if (proven && depositUnavailable && outpoints.some(({ txid }) => txid === DEPOSIT_TXID)) {
+                  failedDepositRead = true
+                  throw new Error('deposit lookup failed')
+                }
+                return {
+                  vtxos: outpoints
+                    .filter(({ txid }) => txid === conflicts[0])
+                    .map(({ txid }) => ({ txid, vout: proven ? 0 : 1 })),
+                }
+              },
             }
       const write = vi.fn((): never => {
         throw new Error('unexpected write')
@@ -519,6 +528,7 @@ describe('the carrier fill settle', () => {
       store.onTransition = vi.fn()
       await service.tickAll()
       await service.stop()
+      expect(failedDepositRead).toBe(depositUnavailable)
       const fillTxid = outcome === 'filled' ? finalTx.id : null
       expect(await store.get('row')).toMatchObject({ state: outcome, fillTxid })
       expect(store.onTransition).toHaveBeenCalledExactlyOnceWith({ id: 'row', from: 'stuck', to: outcome })

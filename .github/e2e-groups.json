@@ -22,7 +22,7 @@
     "profiles": "emulator,nostr,taxi",
     "files": ["assetRfqTaxi.e2e.test.ts"],
     "regtestRef": "d58c3271ebd2f1f844e49fc5179da3678f2dae3e",
-    "taxiRef": "e4746b8c88c74a68422544fdb12b750d3c23cb6f",
+    "taxiRef": "59082bbdc8d6804909ced7936dd1847db2568ca5",
     "mintAsset": true,
     "lnd": false,
     "evmChain": false,

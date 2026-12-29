@@ -1175,8 +1175,9 @@ transaction, submit a conflict or finalize one.
 - If cancellation was already underway, the solver can instead verify the
   saved conflict against the reserved inputs and the solver's return script.
   Once the indexer shows output zero of that exact transaction, the attempt
-  becomes `cancelled` and the solver records `refused`. The public RFQ
-  status is `stuck` with `profile.recovery = "check_deposit"`. The client
+  becomes `cancelled`. The admin console shows `refused` and `park-swap`
+  reports `already refused`. The solver has finished its work. The public
+  RFQ status is `stuck` with `profile.recovery = "check_deposit"`. The client
   checks the offer and can reclaim its deposit if it remains unspent.
 
 The solver releases the hold only after recording the outcome. A missing
