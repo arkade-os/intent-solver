@@ -50,6 +50,7 @@ import {
   type TimelockUnit,
   type UnilateralDelays,
 } from '@arkade-os/solver-core/core/timelocks.js'
+import { isValidBoardingDelay } from '@arkade-os/solver-core/core/onchainSend.js'
 import { log, nowSeconds } from '@arkade-os/solver-core/util/poll.js'
 import { latencyDiagnosticsEnabled } from '@arkade-os/solver-core/util/diagnostics.js'
 import { ensureDatabaseDir } from '@arkade-os/solver-core/util/sqlite.js'
@@ -178,6 +179,7 @@ export interface ArkadeContext {
   /** As advertised, BEFORE `ARKADE_UNILATERAL_EXIT_DELAY`: a client compiles an
    * offer's exit leaf from this, so that covenant follows the server. */
   advertisedExitDelay: number
+  boardingExitDelay: number
   dustSats: bigint
   vtxoMinSats: bigint
   /**
@@ -198,6 +200,7 @@ export interface ArkadeContext {
    * agree on nothing. @see reservations.ts
    */
   reservations: ReservationLedger
+  pendingWithdrawalInputs?: () => Promise<ReadonlySet<string>>
   batchRegistrations?: Pick<SQLiteBatchRegistrationRepository, 'getBatchRegistrationsPage'>
   observeOffboardSubmission?<T>(send: () => Promise<T>): Promise<T>
   /** Drain wallet resources before checkpointing and releasing SQLite. */
@@ -384,6 +387,13 @@ export const createArkadeContext = async (config: ArkadeWalletConfig): Promise<A
       unilateralExitDelayOverride: config.unilateralExitDelayOverride,
       isMainnet: config.isMainnet,
     })
+    const boardingExitDelay = Number(info.boardingExitDelay)
+    if (!isValidBoardingDelay(boardingExitDelay)) {
+      notices.push(
+        `Arkade server at ${config.operatorUrl} reports boardingExitDelay=${info.boardingExitDelay}. ` +
+          'Unified Bitcoin sends are disabled until the server advertises a valid BIP68 delay in seconds.',
+      )
+    }
     for (const notice of notices) log(notice)
 
     return {
@@ -392,6 +402,7 @@ export const createArkadeContext = async (config: ArkadeWalletConfig): Promise<A
       operatorUrl: config.operatorUrl,
       unilateralDelays: deriveUnilateralDelays(config.unilateralExitDelayOverride ?? advertisedExitDelay),
       advertisedExitDelay,
+      boardingExitDelay,
       dustSats,
       vtxoMinSats,
       timelockUnit: advertisedUnit,

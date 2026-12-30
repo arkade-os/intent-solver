@@ -15,7 +15,13 @@
 import { createCorridorReaderSet } from '@arkade-os/solver-core/core/corridor.js'
 import { ArkError, canRecoverOnchain, canSpendOffchain, type ExtendedVirtualCoin } from '@arkade-os/sdk'
 import { describe, it, expect, vi } from 'vitest'
-import { mintPool, poolPlan, committedAcrossCorridors, resplitFloat } from '@arkade-os/solver-app/ops/pool.js'
+import {
+  arkadeFundableSats,
+  mintPool,
+  poolPlan,
+  committedAcrossCorridors,
+  resplitFloat,
+} from '@arkade-os/solver-app/ops/pool.js'
 import { usableSatsOf } from '@arkade-os/solver-arkade/arkade/lockupFunding.js'
 import { createReservationLedger, type ReservationLedger } from '@arkade-os/solver-arkade/arkade/reservations.js'
 import type { Services } from '@arkade-os/solver-app/ops/services.js'
@@ -191,6 +197,18 @@ describe('poolPlan — an asset-bearing coin is not ordinary sats', () => {
     assets: [{ assetId: 'a'.repeat(64), amount: 500n }],
   })
   const plain = (value: number) => ({ txid: 'plain0', vout: 0, value })
+
+  it('excludes unresolved withdrawal inputs from receive capacity and pool planning until released', async () => {
+    const services = servicesWith({ coins: [withAsset(100_000), plain(10_000)] })
+    const pending = new Set(['asset0:0'])
+    services.arkade.dustSats = 330n
+    services.arkade.pendingWithdrawalInputs = async () => pending
+    expect(await arkadeFundableSats(services.arkade)).toBe(10_000)
+    expect((await poolPlan(services)).spendable).toEqual([10_000])
+    pending.clear()
+    expect(await arkadeFundableSats(services.arkade)).toBe(109_670)
+    expect((await poolPlan(services)).spendable).toEqual([99_670, 10_000])
+  })
 
   it('counts a coin at what it can fund, not at what it holds', async () => {
     const result = await poolPlan(servicesWith({ coins: [withAsset(100_000)] }))
@@ -577,6 +595,19 @@ describe('mintPool — named, pinned inputs', () => {
     const send = vi.fn().mockRejectedValue(new Error('arkd said no'))
     await expect(mintPool(servicesWith({ ledger, send }))).rejects.toThrow(/arkd said no/)
     expect([...ledger.reserved()]).toEqual([])
+  })
+
+  it('rechecks withdrawal claims after planning the split', async () => {
+    const send = vi.fn()
+    const pending = new Set<string>()
+    const services = servicesWith({ send })
+    services.arkade.pendingWithdrawalInputs = async () => pending
+    vi.mocked(services.arkade.wallet.getAddress).mockImplementationOnce(async () => {
+      pending.add('coin0:0')
+      return 'tark1solver'
+    })
+    expect(await mintPool(services)).toEqual({ skipped: 'inputs-pinned' })
+    expect(send).not.toHaveBeenCalled()
   })
 
   it('skips the pass when a funding pins a planned coin before the spend', async () => {

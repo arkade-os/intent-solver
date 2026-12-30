@@ -27,7 +27,14 @@ import { hex } from '@scure/base'
 import { claimNow, onchainClaimNow } from '../../ops/claims.js'
 import { planExitForSwap } from '../../ops/unilateralExit.js'
 import { requireLn } from '../../ops/rails.js'
-import { capabilityRefusal, fundSources, parseWholeSats, requireFundSource, summarise } from '../../ops/fundSources.js'
+import {
+  capabilityRefusal,
+  fundSources,
+  parseWholeSats,
+  requireFundSource,
+  summarise,
+  type FundWithdrawal,
+} from '../../ops/fundSources.js'
 import { ARKADE_FUND_SOURCE_ID } from '../../ops/arkadeFunds.js'
 import { balanceCheckpointScope } from '../../ops/balanceCheckpoints.js'
 import { committedAcrossCorridors, mintPool, poolPlan } from '../../ops/pool.js'
@@ -37,6 +44,7 @@ import { requestRestart } from '../../ops/restart.js'
 import type { Services } from '../../ops/services.js'
 import type { AdminDeps } from '../server.js'
 import { clampLimit } from '@arkade-os/solver-core/core/page.js'
+import { ASSET_ID_HEX } from '@arkade-os/solver-core/core/marketKey.js'
 import { json, log, messageOf } from '@arkade-os/solver-core/util/poll.js'
 import { CORRIDORS, isCorridor, type Corridor } from '@arkade-os/solver-core/core/corridorPolicy.js'
 
@@ -67,6 +75,9 @@ interface ActionBody {
    * source and silently truncate the first token one.
    */
   amount?: unknown
+  assetId?: unknown
+  assetAmount?: unknown
+  carrierSats?: unknown
 }
 
 class UncertainWithdrawalError extends Error {
@@ -192,6 +203,52 @@ const requireAmount = (body: ActionBody): string => {
     throw new Error(`amount is required and must be a decimal string in the source's own units`)
   }
   return body.amount.trim()
+}
+
+// Older solvers interpret any `amount` as sats, even when extra fields name an asset.
+const withdrawalAsset = (body: ActionBody, carrierSats?: number) => {
+  if (body.assetId === undefined && body.assetAmount === undefined && body.carrierSats === undefined) return
+  if (body.source !== ARKADE_FUND_SOURCE_ID || !carrierSats)
+    throw new Error('only the Arkade float supports asset withdrawals')
+  if (body.amount !== undefined) throw new Error('use assetAmount alone for an asset withdrawal, omit amount')
+  if (typeof body.assetId !== 'string' || !ASSET_ID_HEX.test(body.assetId))
+    throw new Error('assetId must be a 68-character lowercase Arkade asset ID')
+  if (typeof body.assetAmount !== 'string' || !/^[1-9]\d*$/.test(body.assetAmount))
+    throw new Error('assetAmount must be a positive whole number of base units as a decimal string')
+  if (body.carrierSats !== undefined) {
+    if (typeof body.carrierSats !== 'number' || !Number.isSafeInteger(body.carrierSats) || body.carrierSats <= 0)
+      throw new Error('carrierSats must be a positive safe integer in sats, supplied as a JSON number')
+    if (body.carrierSats !== carrierSats)
+      throw new Error('the BTC sent with this asset changed. Refresh the wallet and review again.')
+  }
+  return { assetId: body.assetId, amount: body.assetAmount }
+}
+
+const journalPayment = async (store: Services['adminStore'], id: string, sending: boolean, result: FundWithdrawal) => {
+  const { reference } = result
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      await store.transitionOperatorWithdrawal(id, sending ? 'sending' : 'preparing', sending ? 'sent' : 'uncertain', {
+        reference,
+      })
+      if (sending) return result
+      break
+    } catch (error) {
+      // Only retry the conditional journal update, never the wallet payment.
+      try {
+        const saved = await store.getOperatorWithdrawal(id)
+        if (saved?.state === 'sent' && saved.reference === reference) return result
+        if (sending && attempt === 0 && saved?.state === 'sending') continue
+      } catch (readError) {
+        log(`operator withdrawal ${id}: journal read failed`, messageOf(readError))
+      }
+      log(`operator withdrawal ${id}: completion journal failed`, messageOf(error))
+      break
+    }
+  }
+  const message = 'Payment sent. Do not resend. The solver could not confirm the journal update. Check Reconciliation.'
+  log(`operator withdrawal ${id}, transaction ${reference}: ${message}`)
+  return { journalWarning: { withdrawalId: id, message }, ...result }
 }
 
 /**
@@ -769,7 +826,8 @@ export const ACTIONS: Record<string, ActionDefinition> = {
       'action here whose destination is not fixed by a swap. On the lightning rail it moves the ONCHAIN wallet and ' +
       'NOT channel liquidity — that is the wallet the onchain corridors fund from, so withdrawing leaves less to ' +
       'fund them with. On the arkade float an Arkade address is paid offchain at once, while a bitcoin address ' +
-      'is paid by collaborative exit at the server’s next batch — so the request can take a minute. Either way ' +
+      'is paid by collaborative exit at the server’s next batch — so the request can take a minute. Assets go ' +
+      'only to an Arkade address and include BTC for the receiving output. Either way ' +
       'the float withdrawal reserves only the inputs needed for the amount and fees until it settles, ' +
       'and it leaves less float to fund swaps afterwards. NOT SAFE TO REPEAT: each attempt is a separate payment, so a ' +
       'withdrawal that times out must be checked against the chain before you try again.',
@@ -779,7 +837,8 @@ export const ACTIONS: Record<string, ActionDefinition> = {
         throw capabilityRefusal(source, 'withdraw', 'it has no way to pay an arbitrary destination')
       }
       const address = requireAddress(body)
-      const amount = requireAmount(body)
+      const asset = withdrawalAsset(body, source.assetWithdrawal?.carrierSats)
+      const amount = asset?.amount ?? requireAmount(body)
       if (source.id !== ARKADE_FUND_SOURCE_ID) return source.withdraw({ address, amount })
 
       const id = randomUUID()
@@ -788,30 +847,24 @@ export const ACTIONS: Record<string, ActionDefinition> = {
         scope: balanceCheckpointScope(services),
         source: source.id,
         address,
-        amountSats: parseWholeSats(amount),
+        amountSats: asset ? source.assetWithdrawal!.carrierSats : parseWholeSats(amount),
+        ...(asset && { asset }),
       })
       let sending = false
+      let result: FundWithdrawal
       try {
-        const result = await source.withdraw({
-          address,
-          amount,
-          onSending: async (feeSats) => {
-            await services.adminStore.transitionOperatorWithdrawal(id, 'preparing', 'sending', { feeSats })
-            sending = true
-          },
-        })
-        try {
-          await services.adminStore.transitionOperatorWithdrawal(
-            id,
-            sending ? 'sending' : 'preparing',
-            sending ? 'sent' : 'uncertain',
-            { reference: result.reference },
-          )
-        } catch (error) {
-          log(`operator withdrawal ${id}: completion journal failed`, messageOf(error))
+        const onSending = async (feeSats: number, [input, ...additionalInputs]: readonly string[] = []) => {
+          if (!input) throw new Error('Arkade withdrawal requires at least one selected input')
+          await services.adminStore.transitionOperatorWithdrawal(id, 'preparing', 'sending', {
+            feeSats,
+            ...(asset ? { assetInput: input } : { btcInput: input }),
+            ...(additionalInputs.length > 0 && { additionalInputs }),
+          })
+          sending = true
         }
-        if (!sending) log(`operator withdrawal ${id}: send boundary was not reported`)
-        return result
+        result = asset
+          ? await source.assetWithdrawal!.withdraw({ address, ...asset, onSending })
+          : await source.withdraw({ address, amount, onSending })
       } catch (error) {
         try {
           await services.adminStore.transitionOperatorWithdrawal(
@@ -825,6 +878,7 @@ export const ACTIONS: Record<string, ActionDefinition> = {
         if (sending) throw new UncertainWithdrawalError(id, error)
         throw error
       }
+      return journalPayment(services.adminStore, id, sending, result)
     },
   },
 }
@@ -928,6 +982,20 @@ export const registerActionRoutes = (app: Hono, deps: AdminDeps): void => {
     ) {
       await record('error', rendered.slice(0, 500))
       return c.json({ ok: false, error: 'pool_mint_refused', message: result.refused, result: safeResult }, 409)
+    }
+    if (name === 'fund-withdraw' && safeResult && typeof safeResult === 'object' && 'journalWarning' in safeResult) {
+      // The destination is already the audit target. Preserve payment evidence within the detail limit.
+      rendered = JSON.stringify(safeResult, [
+        'journalWarning',
+        'withdrawalId',
+        'reference',
+        'assetId',
+        'amount',
+        'detail',
+        'route',
+        'carrierSats',
+        'feeSats',
+      ])
     }
     await record('ok', rendered.slice(0, 500))
     return c.json({ ok: true, result: safeResult })

@@ -463,6 +463,15 @@ describe('Arkade rebalance source routes', () => {
     expect(services.arkade.reservations.reserved().size).toBe(0)
   })
 
+  it('excludes a withdrawal top-up from rebalancing without treating it as spent', async () => {
+    const row = rowFrom(await source.quote(deposit, policy, 'manual'))
+    const input = row.inputs[0]!
+    services.arkade.pendingWithdrawalInputs = async () => new Set([`${input.txid}:${input.vout}`])
+    expect((await source.quote(deposit, policy, 'manual')).inputs[0]!.txid).not.toBe(input.txid)
+    await expect(source.reserve(row, policy)).rejects.toThrow('source input no longer spendable')
+    expect((await source.inputsAbsent([row])).has(row.id)).toBe(false)
+  })
+
   it('keeps a terminal source input protected until a fresh wallet snapshot omits it', async () => {
     const row = rowFrom(await source.quote(deposit, policy, 'manual'))
     const other = { ...row, id: 'other', inputs: [{ txid: 'ff'.repeat(32), vout: 0, value: 1000 }] }

@@ -55,6 +55,14 @@ afterAll(() => {
 })
 
 describe('renewal reservation ownership', () => {
+  it('refuses to renew an unresolved withdrawal input', async () => {
+    const settle = vi.fn()
+    const arkade = context(repository('withdrawal.sqlite'), settle)
+    arkade.pendingWithdrawalInputs = async () => new Set([`${point.txid}:${point.vout}`])
+    await expect(settleReservedRenewal(arkade, params)).rejects.toThrow('reserved by another operation')
+    expect(settle).not.toHaveBeenCalled()
+  })
+
   it('keeps a registered input locked across restarts and past a bare delete ACK, until the release delay', async () => {
     const repo = repository('restart.sqlite')
     const failed = vi.fn(async () => {

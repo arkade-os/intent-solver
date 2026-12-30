@@ -3,6 +3,7 @@ import { ArkAddress, Wallet } from '@arkade-os/sdk'
 import type { WalletRepository } from '@arkade-os/sdk'
 import type { Database } from 'better-sqlite3'
 import { createArkadeContext, type DelayedReleaseBatchRegistrations } from '@arkade-os/solver-arkade/arkade/wallet.js'
+import { arkadeOpsFromContext } from '@arkade-os/solver-corridors/send/arkadeOps.js'
 
 const databases = vi.hoisted(() => [] as Database[])
 
@@ -22,7 +23,11 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-const open = async (sessionDuration = 10n, dispose = vi.fn(async () => {})) => {
+const open = async (
+  sessionDuration = 10n,
+  dispose = vi.fn(async () => {}),
+  boardingExitDelay: bigint | null = 7_776_256n,
+) => {
   const serverKey = new Uint8Array(32).fill(1)
   let repository!: WalletRepository
   let journal!: DelayedReleaseBatchRegistrations
@@ -32,7 +37,13 @@ const open = async (sessionDuration = 10n, dispose = vi.fn(async () => {})) => {
     await repository.getWalletState()
     return {
       arkProvider: {
-        getInfo: async () => ({ network: 'regtest', dust: 330, unilateralExitDelay: 86400, sessionDuration }),
+        getInfo: async () => ({
+          network: 'regtest',
+          dust: 330n,
+          unilateralExitDelay: 605_184n,
+          boardingExitDelay,
+          sessionDuration,
+        }),
       },
       arkServerPublicKey: serverKey,
       getAddress: async () => new ArkAddress(serverKey, serverKey, 'tark').encode(),
@@ -49,6 +60,33 @@ const open = async (sessionDuration = 10n, dispose = vi.fn(async () => {})) => {
   })
   return { context, dispose, repository, journal, database: databases.at(-1)! }
 }
+
+it('keeps the operator boarding floor separate from the VTXO exit delay at startup', async () => {
+  const { context } = await open()
+  try {
+    const ops = await arkadeOpsFromContext(context, { url: 'http://emulator.test', pubkey: '02' + '11'.repeat(32) })
+    expect(ops.boardingExitDelay).toBe(7_776_256)
+    expect(ops.delays.unilateralClaimDelay).toBe(605_184)
+  } finally {
+    await context.close()
+  }
+})
+
+it.each([null, 144n, 7776255n])(
+  'reports an unusable boarding delay %s without disabling other routes',
+  async (delay) => {
+    const logged = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const { context } = await open(undefined, undefined, delay)
+    try {
+      expect(logged).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.stringContaining(`http://arkd.test reports boardingExitDelay=${delay}`),
+      )
+    } finally {
+      await context.close()
+    }
+  },
+)
 
 describe('Arkade context shutdown', () => {
   it('drains pending wallet writes before closing SQLite and shares concurrent shutdown', async () => {

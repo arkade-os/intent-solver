@@ -281,6 +281,7 @@ const withdrawalRow = (withdrawal: OperatorWithdrawal) => ({
   source: withdrawal.source,
   address: withdrawal.address,
   amountSats: withdrawal.amountSats,
+  asset: withdrawal.asset,
   feeSats: withdrawal.feeSats,
   reference: withdrawal.reference,
   state: withdrawal.state,
@@ -484,12 +485,15 @@ export const registerPnlRoutes = (app: Hono, deps: AdminDeps): void => {
     const records = [...scanned.records].sort((a, b) => b.settledAt - a.settledAt || a.id.localeCompare(b.id))
     const summary = summarise(records, window.since, window.until)
     const [withdrawalResult, rebalanceResult] = await Promise.allSettled([
-      deps.services.adminStore.listOperatorWithdrawals(ledger.scope, window.since),
+      deps.services.adminStore.listOperatorWithdrawals(ledger.scope, window.since, 'reconciliation'),
       deps.services.rebalanceStore?.checkpointTransfers(window.since) ?? Promise.resolve([]),
     ])
     const withdrawals = withdrawalResult.status === 'fulfilled' ? withdrawalResult.value : []
     const rebalances = rebalanceResult.status === 'fulfilled' ? rebalanceResult.value : []
-    const withdrawalRows = withdrawals.filter((withdrawal) => withdrawal.createdAt < window.until).map(withdrawalRow)
+    // An unresolved send stays listed whatever the window: the operator has to settle it.
+    const withdrawalRows = withdrawals
+      .filter(({ createdAt, state }) => createdAt < window.until || state === 'sending' || state === 'uncertain')
+      .map(withdrawalRow)
     const rebalanceRows = rebalances
       .filter((transfer) => (transfer.chargedAt ?? transfer.createdAt) < window.until)
       .map((transfer) => ({
