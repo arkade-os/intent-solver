@@ -54,9 +54,8 @@ export interface BalanceCheckpoint {
     comparisonTotalSats: string
     seenIds: string[]
     observedSourceDropSats: string
-    // Legacy snapshots only. One drop could mark several IDs, so replay ignores this list.
-    observedAssetDropIds?: string[]
-    assetDebitVersion?: 1 | 2 | 3
+    // Absent on a checkpoint a BTC-only solver wrote, as happens after a rollback.
+    assetDebitVersion?: 3
     rebalanceReservedSats: string
     rebalanceIds: string[]
     rebalanceAllowanceBasis?: { id: string; debitSats: string }[]
@@ -714,7 +713,7 @@ const restoreWithdrawalDebits = async (
   )
   if (!targets.size) return previous
 
-  // Even a numbered observation from version 1 lacks the net carrier. Replay preserves applied debits.
+  // A BTC-only writer recorded no net carrier. Replay preserves applied debits.
   const seen = new Set<string>()
   const observations = new Map<string, number>()
   const decreases = new Map<string, string>()
@@ -736,7 +735,7 @@ const restoreWithdrawalDebits = async (
     const drop = nextSource - source - positive(nextReserved - reserved)
     const btc = allocateBtcDebits(active, drop, btcSpent)
     const observed =
-      state.assetDebitVersion === 2 || state.assetDebitVersion === 3
+      state.assetDebitVersion === 3
         ? new Map(
             active.flatMap((row) =>
               row.observedCarrierSats === undefined || row.assetDebit
@@ -745,14 +744,6 @@ const restoreWithdrawalDebits = async (
             ),
           )
         : observedAssetDebits(active, btc.available, (id) => BigInt(drops.get(`arkade:${id}`) ?? '0'))
-    if (state.assetDebitVersion === 2) {
-      // Older observations could include the concurrent BTC payment. Cap them at that sample, never a later one.
-      let available = btc.available
-      for (const [id, amount] of observed) {
-        if (amount > available) observed.set(id, available)
-        available = positive(available - amount)
-      }
-    }
     source = nextSource
     reserved = nextReserved
     for (const row of active) {
