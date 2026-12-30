@@ -1,8 +1,8 @@
+import { Fill, TransferKind } from '@arkade-os/solver-next/ports/leg.js'
 import { describe, expect, it } from 'vitest'
 import { Reason } from '@arkade-os/solver-next/domain/shared/reason.js'
 import { StaleSwap } from '@arkade-os/solver-next/domain/shared/error.js'
 import { Observation } from '@arkade-os/solver-next/domain/swap/leg.js'
-import { Fill } from '@arkade-os/solver-next/ports/leg.js'
 import { ToOnchainHtlc } from '@arkade-os/solver-next/infrastructure/legs/to_onchain_htlc.js'
 import {
   TxOutcome,
@@ -148,7 +148,8 @@ describe('funding an HTLC on Bitcoin', () => {
 describe('our refund of an HTLC on Bitcoin', () => {
   const refund = async (world: World) => {
     const { leg, log } = legIn({ htlc: FUNDED, ...world })
-    return [(await leg.refund(refunding, t(world.now ?? NOW)))?.reference ?? null, log]
+    const transfer = await leg.refund(refunding, t(world.now ?? NOW))
+    return [transfer.kind === TransferKind.Partial ? transfer.reference : null, log]
   }
 
   it('is saved with its fee rate before it is sent', async () => {
@@ -214,7 +215,7 @@ describe('a refund the HTLC cannot pay for', () => {
   it('throws, so that it is tried again, unless a refund is already out', async () => {
     await expect(legIn({ htlc: small }).leg.refund(refunding, t(NOW))).rejects.toThrow(WORDS)
     const { leg, log } = legIn({ htlc: small, ...IN_MEMPOOL })
-    expect([await leg.refund(refunding, t(NOW)), log]).toEqual([null, []])
+    expect([(await leg.refund(refunding, t(NOW))).kind, log]).toEqual([TransferKind.NotSent, []])
   })
 
   it('is left to a person only once the client can take the deposit back', async () => {

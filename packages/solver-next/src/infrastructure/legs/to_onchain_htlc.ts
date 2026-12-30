@@ -125,16 +125,16 @@ export class ToOnchainHtlc implements ToLeg {
   }
 
   /** Sends our refund, or one that outbids the refund the mempool holds once that has waited long enough. */
-  async refund(swap: Swap, now: Timestamp): Promise<Transfer | null> {
+  async refund(swap: Swap, now: Timestamp): Promise<Transfer> {
     const htlc = await this.htlcs.htlc(swap.id)
     const last = await this.sends.latestRefund(swap.id)
     const outcome = last === null ? TxOutcome.Unknown : (await this.chain.refundOutcome(htlc)).outcome
     if (outcome === TxOutcome.Confirmed) {
-      return null
+      return Transfer.notSent('our refund is confirmed')
     }
     const waiting = outcome === TxOutcome.Mempool ? last : null
     if (waiting !== null && !isBumpDue(Timestamp.ofUnixSeconds(waiting.sentAt), now)) {
-      return null
+      return Transfer.notSent('the refund in the mempool has not waited long enough to be outbid')
     }
 
     const estimate = await this.wallet.feeRate()
@@ -148,7 +148,7 @@ export class ToOnchainHtlc implements ToLeg {
       throw new RefundUnaffordable(swap.id, htlc.payoutSats, vsize, DUST_SATS)
     }
     if (fee.kind !== RefundFeeKind.Pay) {
-      return null
+      return Transfer.notSent('no fee is worth paying yet')
     }
 
     const signed = await this.wallet.signRefund(htlc, fee.sats)

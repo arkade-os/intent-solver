@@ -6,8 +6,6 @@ import {
   DepositWithoutDeadline,
   FailureOnOtherNode,
   FailureOnUnreadNode,
-  FillBlocked,
-  PaymentNeverStarted,
   PreimageMismatch,
 } from '../../domain/shared/error.js'
 import type { Timestamp } from '../../domain/shared/time.js'
@@ -26,7 +24,7 @@ import {
   type PayingNode,
   type InvoicesToPay,
 } from '../../ports/lightning.js'
-import { Fill, type ToLeg } from '../../ports/leg.js'
+import { Fill, Transfer, type ToLeg } from '../../ports/leg.js'
 
 export const PaymentStatus = {
   /** Certain: the node holds nothing against the hash. */
@@ -284,20 +282,20 @@ export class ToLightningPayment implements ToLeg {
       return Fill.sent(Reference.of((await this.node.payInvoice(order)).id))
     } catch (error) {
       if (error instanceof PaymentNotStarted) {
-        throw new PaymentNeverStarted(swap.id, error.message)
+        return Fill.notSent(`swap ${swap.id}: ${error.message}`)
       }
       // Counted from the start of the fill, which is on record, so a restart does not start the count again.
       const isRefusingTheHash = error instanceof PaymentHashRegistered && this.node.getSendHtlcState !== undefined
       if (isRefusingTheHash && now.since(swap.to.since).isAtLeast(MAX_ORPHANED_REGISTRATION)) {
-        throw new FillBlocked(Reason.orphanedRegistration(error.message))
+        return Fill.blocked(Reason.orphanedRegistration(error.message))
       }
       throw error
     }
   }
 
   /** A failed Lightning payment returns to us without a refund transaction. */
-  async refund(): Promise<null> {
-    return null
+  async refund(): Promise<Transfer> {
+    return Transfer.notSent('a failed payment returns by itself')
   }
 
   private verifiedPreimage(swap: Swap, revealed: string | undefined): Preimage | null {

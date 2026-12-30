@@ -1,8 +1,9 @@
+import { Reference } from '@arkade-os/solver-next/domain/swap/leg.js'
+import { Fill, FillKind, Transfer, TransferKind } from '@arkade-os/solver-next/ports/leg.js'
 import { Binding } from '@arkade-os/solver-next/domain/swap/binding.js'
 import { Reason, ReasonCode } from '@arkade-os/solver-next/domain/shared/reason.js'
 import { hex } from '@scure/base'
 import { beforeEach, describe, expect, it } from 'vitest'
-import { FillDeferred, RefundBlocked } from '@arkade-os/solver-next/domain/shared/error.js'
 import { ToArkadeLockup } from '@arkade-os/solver-next/infrastructure/legs/to_arkade_lockup.js'
 import { Hashlock } from '@arkade-os/solver-next/domain/swap/hashlock.js'
 import type { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
@@ -370,12 +371,12 @@ describe('our lockup on Arkade: how much it reads', () => {
 
 describe('our lockup on Arkade: funding and refunding', () => {
   it('funds and gives the transaction', async () => {
-    expect(await lockup.fill(armed())).toEqual({ isSent: true, isFinal: false, reference: 'pay' })
+    expect(await lockup.fill(armed())).toEqual(Fill.sent(Reference.of('pay')))
   })
 
   it('defers the fill only when the wallet is certain nothing left it, and passes on any other failure', async () => {
     world.fund = async () => null
-    await expect(lockup.fill(armed())).rejects.toBeInstanceOf(FillDeferred)
+    expect((await lockup.fill(armed())).kind).toBe(FillKind.Deferred)
     world.fund = async () => {
       throw new Error('arkd timed out')
     }
@@ -384,14 +385,14 @@ describe('our lockup on Arkade: funding and refunding', () => {
 
   it('refunds everything spendable at the script', async () => {
     world.history = [output('pay'), output('dust', 330)]
-    expect(await lockup.refund(refunding(), t(1_020))).toEqual({ isFinal: true, reference: 'refund-tx' })
+    expect(await lockup.refund(refunding(), t(1_020))).toEqual(Transfer.final(Reference.of('refund-tx')))
     expect(world.refunded).toEqual([['pay:0', 'dust:0']])
   })
 
   it('sends no refund when our own output is not there, even with dust at the address', async () => {
-    expect(await lockup.refund(refunding(), t(1_020))).toBeNull()
+    expect((await lockup.refund(refunding(), t(1_020))).kind).toBe(TransferKind.NotSent)
     world.history = [spentPayout(), output('dust', 330)]
-    expect(await lockup.refund(refunding(), t(1_020))).toBeNull()
+    expect((await lockup.refund(refunding(), t(1_020))).kind).toBe(TransferKind.NotSent)
     expect(world.refunded).toEqual([])
   })
 
@@ -410,9 +411,9 @@ describe('our lockup on Arkade: funding and refunding', () => {
     }
     const sixHoursOn = t(1_010 + 6 * 3_600)
     await expect(lockup.refund(refunding(), t(1_010 + 6 * 3_600 - 1))).rejects.toThrow('arkd refused to co-sign')
-    const blocked = await lockup.refund(refunding(), sixHoursOn).catch((error: unknown) => error)
-    expect(blocked).toBeInstanceOf(RefundBlocked)
-    expect((blocked as RefundBlocked).reason).toEqual(Reason.refundFailing('arkd refused to co-sign'))
+    expect(await lockup.refund(refunding(), sixHoursOn)).toEqual(
+      Transfer.blocked(Reason.refundFailing('arkd refused to co-sign')),
+    )
   })
 
   it('shows a fill nobody recorded: an output of the payout at the address of a swap with no funding on record', async () => {

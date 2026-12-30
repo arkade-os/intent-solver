@@ -1,15 +1,10 @@
+import { Fill, FillKind, TransferKind } from '@arkade-os/solver-next/ports/leg.js'
 import { describe, expect, it } from 'vitest'
-import {
-  FillBlocked,
-  FillDeferred,
-  SwapContractDepositGone,
-  SwapContractFillNotSent,
-} from '@arkade-os/solver-next/domain/shared/error.js'
+import { SwapContractDepositGone, SwapContractFillNotSent } from '@arkade-os/solver-next/domain/shared/error.js'
 import { Reason } from '@arkade-os/solver-next/domain/shared/reason.js'
 import { swapFromAssetRfqRow } from '@arkade-os/solver-next/infrastructure/db/asset_rfq_row.js'
 import { ToAssetSwapPayout } from '@arkade-os/solver-next/infrastructure/legs/to_asset_swap_payout.js'
 import type { FillPhase, SwapContract } from '@arkade-os/solver-next/ports/arkade.js'
-import { Fill } from '@arkade-os/solver-next/ports/leg.js'
 import { ref, t } from '../../domain/support.js'
 
 const NOW = 1_800_000_000
@@ -91,7 +86,7 @@ describe('paying the client inside the transaction that takes their deposit', ()
 
   it('sends nothing once the quote has run out, and does not touch the latch', async () => {
     const { leg, said } = legIn({ clock: [VALID_UNTIL + 1] })
-    await expect(leg.fill(filling())).rejects.toBeInstanceOf(FillDeferred)
+    expect((await leg.fill(filling())).kind).toBe(FillKind.Deferred)
     expect(said).toEqual([])
   })
 
@@ -103,33 +98,31 @@ describe('paying the client inside the transaction that takes their deposit', ()
 
   it('reopens the latch and sends nothing when the quote ran out while the latch was being closed', async () => {
     const { leg, said } = legIn({ clock: [VALID_UNTIL, VALID_UNTIL + 1] })
-    await expect(leg.fill(filling())).rejects.toBeInstanceOf(FillDeferred)
+    expect((await leg.fill(filling())).kind).toBe(FillKind.Deferred)
     expect(said).toEqual(['latch closed', 'latch reopened'])
   })
 
   it('sends nothing while another pass holds the latch', async () => {
     const { leg, said } = legIn({ isLatchHeld: true })
-    await expect(leg.fill(filling())).rejects.toBeInstanceOf(FillDeferred)
+    expect((await leg.fill(filling())).kind).toBe(FillKind.Deferred)
     expect(said).toEqual(['latch closed'])
   })
 
   it('passes on that nothing was sent, as the rail said it', async () => {
     const gone = new SwapContractDepositGone('the deposit is spent')
-    await expect(legIn({ fail: gone }).leg.fill(filling())).rejects.toBe(gone)
+    expect(await legIn({ fail: gone }).leg.fill(filling())).toEqual(Fill.notSent('the deposit is spent'))
   })
 
   it('blocks the fill on any other failure: it may have left', async () => {
-    const blocked = await legIn({ fail: new Error('arkd timed out') })
-      .leg.fill(filling())
-      .catch((error: unknown) => error)
-    expect(blocked).toBeInstanceOf(FillBlocked)
-    expect((blocked as FillBlocked).reason).toEqual(Reason.unexpectedError('arkd timed out'))
+    expect(await legIn({ fail: new Error('arkd timed out') }).leg.fill(filling())).toEqual(
+      Fill.blocked(Reason.unexpectedError('arkd timed out')),
+    )
   })
 })
 
 describe('a payment once made', () => {
   it('is never taken back', async () => {
-    expect(await legIn().leg.refund()).toBeNull()
+    expect((await legIn().leg.refund()).kind).toBe(TransferKind.NotSent)
   })
 
   it.each([

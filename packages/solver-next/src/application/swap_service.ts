@@ -5,18 +5,14 @@ import {
   DepositSettledByFill,
   RouteRegisteredTwice,
   UnknownRoute,
-  FillBlocked,
   FillDeferred,
-  NothingSent,
-  RefundBlocked,
-  SettleBlocked,
   UnrecordedFill,
 } from '../domain/shared/error.js'
 import { FactKind, LegState, Observation, ObservedState, Reference, Side } from '../domain/swap/leg.js'
 import { StepKind } from '../domain/swap/next_step.js'
 import type { Swap } from '../domain/swap/swap.js'
 import { SwapOutcome } from '../domain/swap/swap_state.js'
-import { DepositReturnKind, SettlementKind, type Fill, type FromLeg, type Transfer } from '../ports/leg.js'
+import { DepositReturnKind, FillKind, SettlementKind, Transfer, TransferKind, type FromLeg } from '../ports/leg.js'
 import type { SwapRepository } from '../ports/swap_repository.js'
 import type { Decision } from '../domain/swap/route.js'
 import type { ActingRoute } from './route_legs.js'
@@ -107,37 +103,57 @@ export class SwapService {
     if (!(await route.gates.takeDeposit(refused)) || (await route.legs.to.hasUnrecordedFill(refused))) {
       return this.swaps.save(notReturned)
     }
-    let transfer: Transfer | null
+    let transfer: Transfer
     try {
       transfer = await this.handBack(route.legs.from, refused)
     } catch {
       // Whatever stopped the hand-back, the fill is dead and the deposit is still held: both go to a person.
       return this.swaps.save(notReturned)
     }
-    if (transfer === null || transfer.reference === null) {
-      return this.swaps.save(notReturned)
+    switch (transfer.kind) {
+      case TransferKind.Final:
+      case TransferKind.Partial:
+        return this.swaps.save(this.withRefund(refused, Side.From, transfer, now))
+      case TransferKind.NothingLeft:
+      case TransferKind.NotSent:
+      case TransferKind.Blocked:
+      case TransferKind.BlockedAfterPartial:
+        return this.swaps.save(notReturned)
+      default:
+        return assertUnreachable(transfer)
     }
-    return this.swaps.save(this.withReturned(refused, transfer, now))
   }
 
-  /** Null where the deposit is not ours to hand back. */
-  private async handBack({ depositReturn }: FromLeg, swap: Swap): Promise<Transfer | null> {
+  private async handBack({ depositReturn }: FromLeg, swap: Swap): Promise<Transfer> {
     switch (depositReturn.kind) {
       case DepositReturnKind.ByUs:
         return depositReturn.refund(swap)
       case DepositReturnKind.ByExpiry:
       case DepositReturnKind.ByClient:
-        return null
+        return Transfer.notSent('the deposit is not ours to hand back')
       default:
         return assertUnreachable(depositReturn)
     }
   }
 
-  private withReturned(swap: Swap, transfer: Transfer, now: Timestamp): Swap {
-    if (transfer.isFinal) {
-      return swap.record(Side.From, Observation.refunded(transfer.reference ?? undefined), now)
+  /** The swap with a transfer on `side` recorded as a refund. Unchanged where nothing was sent. */
+  private withRefund(swap: Swap, side: Side, transfer: Transfer, now: Timestamp): Swap {
+    switch (transfer.kind) {
+      case TransferKind.Final:
+        return swap.record(side, Observation.refunded(transfer.reference), now)
+      case TransferKind.NothingLeft:
+        return swap.record(side, Observation.refunded(), now)
+      case TransferKind.Partial:
+        return swap.recordFact(side, FactKind.Refund, transfer.reference)
+      case TransferKind.NotSent:
+        return swap
+      case TransferKind.Blocked:
+        return swap.halt(transfer.reason)
+      case TransferKind.BlockedAfterPartial:
+        return swap.recordFact(side, FactKind.Refund, transfer.reference).halt(transfer.reason)
+      default:
+        return assertUnreachable(transfer)
     }
-    return swap.recordFact(Side.From, FactKind.Refund, transfer.reference)
   }
 
   // A refusal while the fill is started comes only where the rail is certain that it never left.
@@ -148,38 +164,38 @@ export class SwapService {
   private async fill(route: ActingRoute, { swap, observed }: Decision, now: Timestamp): Promise<Swap> {
     const isResend = swap.isFilling
     const started = isResend ? swap : await this.swaps.save(swap.startFill(now))
-    let fill: Fill
-    try {
-      fill = await route.legs.to.fill(started, now)
-    } catch (error) {
-      if (error instanceof FillBlocked) {
-        return this.swaps.save(started.halt(error.reason))
+    const fill = await route.legs.to.fill(started, now)
+    switch (fill.kind) {
+      case FillKind.Sent:
+        return this.swaps.save(started.recordFact(Side.To, FactKind.Funding, fill.reference))
+      case FillKind.Final: {
+        const taken = Observation.claimed({ reference: fill.reference })
+        const sent = started.recordFact(Side.To, FactKind.Funding, fill.reference)
+        return this.swaps.save(sent.record(Side.To, taken, now).record(Side.From, taken, now))
       }
-      // Only a first send is taken back: a send before this one may be out.
-      if (error instanceof FillDeferred && !isResend && started.canAbortFill) {
-        await this.swaps.save(started.abortFill(now))
-      }
-      if (!(error instanceof NothingSent)) {
-        throw error
-      }
-
-      // A resend that sent nothing says nothing of the send before it, unless the rail was certain of that too.
-      const isNothingOut = !isResend || (observed.to.state === ObservedState.Pending && observed.to.wasNotSent)
-      if (!isNothingOut || !started.canAbortFill) {
+      case FillKind.Prepared:
         return started
+      case FillKind.Blocked:
+        return this.swaps.save(started.halt(fill.reason))
+      case FillKind.Deferred:
+        // Only a first send is taken back: a send before this one may be out.
+        if (!isResend && started.canAbortFill) {
+          await this.swaps.save(started.abortFill(now))
+        }
+        // TODO(shadow): thrown because today's code throws here, and the comparison holds the two alike.
+        throw new FillDeferred(fill.cause)
+      case FillKind.NotSent: {
+        // A resend that sent nothing says nothing of the send before it, unless the rail was certain of that too.
+        const isNothingOut = !isResend || (observed.to.state === ObservedState.Pending && observed.to.wasNotSent)
+        if (!isNothingOut || !started.canAbortFill) {
+          return started
+        }
+        const refused = await this.swaps.save(this.refused(started, Reason.of(ReasonCode.FillNotSent), now))
+        return this.returnDeposit(route, refused, now)
       }
-      const refused = await this.swaps.save(this.refused(started, Reason.of(ReasonCode.FillNotSent), now))
-      return this.returnDeposit(route, refused, now)
+      default:
+        return assertUnreachable(fill)
     }
-    if (!fill.isSent) {
-      return started
-    }
-    const sent = started.recordFact(Side.To, FactKind.Funding, fill.reference)
-    if (!fill.isFinal) {
-      return this.swaps.save(sent)
-    }
-    const taken = Observation.claimed({ reference: fill.reference })
-    return this.swaps.save(sent.record(Side.To, taken, now).record(Side.From, taken, now))
   }
 
   private async settle(route: ActingRoute, { swap, observed }: Decision, now: Timestamp): Promise<Swap> {
@@ -192,42 +208,33 @@ export class SwapService {
     try {
       transfer = await settlement.settle(started)
     } catch (error) {
-      if (error instanceof SettleBlocked) {
-        const { claim } = error
-        const kept = claim === null ? started : started.recordFact(Side.From, FactKind.Claim, Reference.of(claim))
-        return this.swaps.save(kept.halt(error.reason))
-      }
       if (observed.from.state !== ObservedState.Refundable) {
         throw error
       }
       return this.swaps.save(started.halt(Reason.settleFailedRefundOpen(Reason.unexpectedError(causeOf(error)))))
     }
-    if (transfer.isFinal) {
-      const { reference } = transfer
-      const claimed = reference === null ? Observation.claimed() : Observation.claimed({ reference })
-      return this.swaps.save(started.record(Side.From, claimed, now))
+    switch (transfer.kind) {
+      case TransferKind.Final:
+        return this.swaps.save(started.record(Side.From, Observation.claimed({ reference: transfer.reference }), now))
+      case TransferKind.NothingLeft:
+        return this.swaps.save(started.record(Side.From, Observation.claimed(), now))
+      case TransferKind.Partial:
+        return this.swaps.save(started.recordFact(Side.From, FactKind.Claim, transfer.reference))
+      case TransferKind.NotSent:
+        return started
+      case TransferKind.Blocked:
+        return this.swaps.save(started.halt(transfer.reason))
+      case TransferKind.BlockedAfterPartial:
+        return this.swaps.save(started.recordFact(Side.From, FactKind.Claim, transfer.reference).halt(transfer.reason))
+      default:
+        return assertUnreachable(transfer)
     }
-    return this.swaps.save(started.recordFact(Side.From, FactKind.Claim, transfer.reference))
   }
 
   private async refund(route: ActingRoute, swap: Swap, now: Timestamp): Promise<Swap> {
     const started = swap.isRefunding ? swap : await this.swaps.save(swap.startRefund(now))
-    let transfer: Transfer | null
-    try {
-      transfer = await route.legs.to.refund(started, now)
-    } catch (error) {
-      if (error instanceof RefundBlocked) {
-        return this.swaps.save(started.halt(error.reason))
-      }
-      throw error
-    }
-    if (transfer === null) {
-      return started
-    }
-    if (transfer.isFinal) {
-      return this.swaps.save(started.record(Side.To, Observation.refunded(transfer.reference ?? undefined), now))
-    }
-    return this.swaps.save(started.recordFact(Side.To, FactKind.Refund, transfer.reference))
+    const transfer = await route.legs.to.refund(started, now)
+    return this.saveIfChanged(started, this.withRefund(started, Side.To, transfer, now))
   }
 
   /** The deposit backs one swap alone: it is handed back only by the swap that holds it. */
@@ -238,20 +245,8 @@ export class SwapService {
     if (await route.legs.to.hasUnrecordedFill(swap)) {
       throw new UnrecordedFill(swap.id)
     }
-    let transfer: Transfer | null
-    try {
-      transfer = await this.handBack(route.legs.from, swap)
-    } catch (error) {
-      if (error instanceof NothingSent) {
-        // Not open yet, or not readable: a later pass hands it back.
-        return swap
-      }
-      throw error
-    }
-    if (transfer === null) {
-      return swap
-    }
-    return this.saveIfChanged(swap, this.withReturned(swap, transfer, now))
+    const transfer = await this.handBack(route.legs.from, swap)
+    return this.saveIfChanged(swap, this.withRefund(swap, Side.From, transfer, now))
   }
 
   private saveIfChanged(before: Swap, after: Swap): Promise<Swap> {

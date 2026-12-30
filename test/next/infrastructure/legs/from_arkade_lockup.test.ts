@@ -1,6 +1,8 @@
+import { Reference } from '@arkade-os/solver-next/domain/swap/leg.js'
+import { Transfer, TransferKind } from '@arkade-os/solver-next/ports/leg.js'
 import { describe, expect, it } from 'vitest'
 import { Reason, ReasonCode } from '@arkade-os/solver-next/domain/shared/reason.js'
-import { NothingSent, RuleViolated, SettleBlocked } from '@arkade-os/solver-next/domain/shared/error.js'
+import { RuleViolated } from '@arkade-os/solver-next/domain/shared/error.js'
 import { Observation } from '@arkade-os/solver-next/domain/swap/leg.js'
 import { Quote } from '@arkade-os/solver-next/domain/swap/quote.js'
 import type { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
@@ -142,13 +144,13 @@ describe('a client lockup once the payment is out: what it shows', () => {
 describe('claiming a client lockup', () => {
   it('spends what was adopted, and sends a payment that came later back to the client', async () => {
     const { leg, calls } = legOn({ at: [A, B, out('later', 500)] })
-    expect(await leg.settle(paid())).toEqual({ reference: 'claim-tx', isFinal: true })
+    expect(await leg.settle(paid())).toEqual(Transfer.final(Reference.of('claim-tx')))
     expect(calls).toEqual(['claim a+b', 'refund later'])
   })
 
   it('keeps the claim when sending the later payment back fails', async () => {
     const { leg } = legOn({ at: [A, B, out('later', 500)], isRefundFailing: true })
-    expect(await leg.settle(paid())).toEqual({ reference: 'claim-tx', isFinal: true })
+    expect(await leg.settle(paid())).toEqual(Transfer.final(Reference.of('claim-tx')))
   })
 
   it('sends nothing back where the row names no adopted outputs: nothing tells a later payment apart', async () => {
@@ -170,12 +172,12 @@ describe('claiming a client lockup', () => {
 
   it('keeps the transaction of a claim that left an output out, and does not call it final', async () => {
     const { leg } = legOn({ at: [A, B], trimmed: ['b'] })
-    expect(await leg.settle(paid())).toEqual({ reference: 'claim-tx', isFinal: false })
+    expect(await leg.settle(paid())).toEqual(Transfer.partial(Reference.of('claim-tx')))
   })
 
   it('keeps the transaction when what is left cannot be read after the claim', async () => {
     const { leg } = legOn({ at: [A, B], left: new Error('indexer down') })
-    expect(await leg.settle(paid())).toEqual({ reference: 'claim-tx', isFinal: false })
+    expect(await leg.settle(paid())).toEqual(Transfer.partial(Reference.of('claim-tx')))
   })
 
   it('claims nothing from a lockup that reads short, or without the preimage', async () => {
@@ -192,18 +194,13 @@ describe('a claim that leaves an adopted output out', () => {
   const left = { at: [A, B], left: ['b:0'] }
 
   it('stays open with its transaction while the client cannot take the output back', async () => {
-    expect(await legOn(left).leg.settle(paid())).toEqual({ reference: 'claim-tx', isFinal: false })
+    expect(await legOn(left).leg.settle(paid())).toEqual(Transfer.partial(Reference.of('claim-tx')))
   })
 
   it('is left to a person once the client can, and still names its transaction', async () => {
-    const blocked = await legOn({ ...left, isRefundOpen: true })
-      .leg.settle(paid())
-      .catch((error: unknown) => error)
-    expect(blocked).toBeInstanceOf(SettleBlocked)
-    expect(blocked).toMatchObject({
-      reason: Reason.outputsUncollected(['b:0']),
-      claim: 'claim-tx',
-    })
+    expect(await legOn({ ...left, isRefundOpen: true }).leg.settle(paid())).toEqual(
+      Transfer.blockedAfterPartial(Reason.outputsUncollected(['b:0']), Reference.of('claim-tx')),
+    )
   })
 })
 
@@ -213,19 +210,18 @@ describe('claiming a client lockup that reads short', () => {
 
   it('is left to a person once it is spent, or the client can take it back, and no claim of ours is found', async () => {
     for (const world of [{ isSpendProven: true }, { isRefundOpen: true }]) {
-      const blocked = await settle({ at: [], ...world }).catch((error: unknown) => error)
-      expect((blocked as SettleBlocked).reason).toEqual(UNPROVEN)
+      expect(await settle({ at: [], ...world })).toEqual(Transfer.blocked(UNPROVEN))
     }
   })
 
   it('finishes a claim of ours the server took before its answer was lost', async () => {
     const pending = { at: [], isSpendProven: true, pendingClaim: 'late-claim' }
-    expect(await settle({ ...pending, left: [] })).toEqual({ reference: 'late-claim', isFinal: true })
+    expect(await settle({ ...pending, left: [] })).toEqual(Transfer.final(Reference.of('late-claim')))
   })
 
   it('is settled, with no transaction to name, once a spend shows our preimage and nothing adopted is left', async () => {
     for (const world of [{ isSpendProven: true }, { isRefundOpen: true }]) {
-      expect(await settle({ at: [], isClaimedByUs: true, ...world })).toEqual({ reference: null, isFinal: true })
+      expect(await settle({ at: [], isClaimedByUs: true, ...world })).toEqual(Transfer.nothingLeft())
     }
   })
 
@@ -239,7 +235,7 @@ describe('claiming a client lockup that reads short', () => {
 
   it('keeps the transaction of a finished claim that left an adopted output out, or whose rest cannot be read', async () => {
     const pending = { at: [], isSpendProven: true, pendingClaim: 'late-claim' }
-    const open = { reference: 'late-claim', isFinal: false }
+    const open = Transfer.partial(Reference.of('late-claim'))
     expect(await settle({ ...pending, left: ['b:0'] })).toEqual(open)
     expect(await settle({ ...pending, left: new Error('indexer down') })).toEqual(open)
   })
@@ -248,26 +244,23 @@ describe('claiming a client lockup that reads short', () => {
 describe('handing a client lockup back', () => {
   it('sends everything at the address to the client, an output paid later too', async () => {
     const { leg, calls } = legOn({ at: [A, B, out('later', 500)] })
-    expect(await leg.refund(refused())).toEqual({ reference: 'refund-tx', isFinal: true })
+    expect(await leg.refund(refused())).toEqual(Transfer.final(Reference.of('refund-tx')))
     expect(calls).toEqual(['refund a+b+later'])
   })
 
   it('is not final while the wallet left an output out', async () => {
     const { leg } = legOn({ at: [A, B], trimmed: ['b'] })
-    expect(await leg.refund(refused())).toEqual({ reference: 'refund-tx', isFinal: false })
+    expect(await leg.refund(refused())).toEqual(Transfer.partial(Reference.of('refund-tx')))
   })
 
   it('takes an empty address as given back only on proof that it was spent', async () => {
-    await expect(legOn({ at: [] }).leg.refund(refused())).rejects.toBeInstanceOf(NothingSent)
-    expect(await legOn({ at: [], isSpendProven: true }).leg.refund(refused())).toEqual({
-      reference: null,
-      isFinal: true,
-    })
+    expect((await legOn({ at: [] }).leg.refund(refused())).kind).toBe(TransferKind.NotSent)
+    expect(await legOn({ at: [], isSpendProven: true }).leg.refund(refused())).toEqual(Transfer.nothingLeft())
   })
 
   it('sends nothing while the contract lets no refund through', async () => {
     const { leg, calls } = legOn({ at: [A, B], canRefundNow: false })
-    await expect(leg.refund(refused())).rejects.toBeInstanceOf(NothingSent)
+    expect((await leg.refund(refused())).kind).toBe(TransferKind.NotSent)
     expect(calls).toEqual([])
   })
 

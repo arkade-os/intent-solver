@@ -1,3 +1,5 @@
+import type { ValueOf } from '../domain/shared/brand.js'
+import type { Reason } from '../domain/shared/reason.js'
 import type { Timestamp } from '../domain/shared/time.js'
 import type { Observation, Reference } from '../domain/swap/leg.js'
 import type { Swap } from '../domain/swap/swap.js'
@@ -8,14 +10,40 @@ export interface LegReader {
   observe(swap: Swap, now: Timestamp): Promise<Observation>
 }
 
-/** What an act on a leg sent. Not final: part of it is still there, and a later pass says how it ended. */
+export const TransferKind = {
+  Final: 'final',
+  NothingLeft: 'nothing_left',
+  Partial: 'partial',
+  NotSent: 'not_sent',
+  Blocked: 'blocked',
+  BlockedAfterPartial: 'blocked_after_partial',
+} as const
+
+export type TransferKind = ValueOf<typeof TransferKind>
+
+/**
+ * What a settle or a refund came to, where the rail was certain. A throw means nobody knows: observe again.
+ * Partial: part is still there, and a later pass says how it ended. Nothing left: it was already where it belongs.
+ * Blocked: trying again cannot change it, and the swap is left to a person.
+ */
 export type Transfer =
-  | { readonly isFinal: true; readonly reference: Reference | null }
-  | { readonly isFinal: false; readonly reference: Reference }
+  | { readonly kind: typeof TransferKind.Final | typeof TransferKind.Partial; readonly reference: Reference }
+  | { readonly kind: typeof TransferKind.NothingLeft }
+  | { readonly kind: typeof TransferKind.NotSent; readonly cause: string }
+  | { readonly kind: typeof TransferKind.Blocked; readonly reason: Reason }
+  | { readonly kind: typeof TransferKind.BlockedAfterPartial; readonly reason: Reason; readonly reference: Reference }
 
 export const Transfer = {
-  final: (reference: Reference | null = null): Transfer => ({ reference, isFinal: true }),
-  partial: (reference: Reference): Transfer => ({ reference, isFinal: false }),
+  final: (reference: Reference): Transfer => ({ kind: TransferKind.Final, reference }),
+  nothingLeft: (): Transfer => ({ kind: TransferKind.NothingLeft }),
+  partial: (reference: Reference): Transfer => ({ kind: TransferKind.Partial, reference }),
+  notSent: (cause: string): Transfer => ({ kind: TransferKind.NotSent, cause }),
+  blocked: (reason: Reason): Transfer => ({ kind: TransferKind.Blocked, reason }),
+  blockedAfterPartial: (reason: Reason, reference: Reference): Transfer => ({
+    kind: TransferKind.BlockedAfterPartial,
+    reason,
+    reference,
+  }),
 }
 
 export const SettlementKind = { ByClaim: 'by_claim', ByFill: 'by_fill' } as const
@@ -33,7 +61,7 @@ export type DepositReturn =
   | { readonly kind: typeof DepositReturnKind.ByExpiry }
   | { readonly kind: typeof DepositReturnKind.ByClient }
 
-/** The client's side. `NothingSent` is certain that nothing moved. After any other throw: observe again. */
+/** The client's side. */
 export interface FromLeg extends LegReader {
   readonly settlement: Settlement
   readonly depositReturn: DepositReturn
@@ -41,24 +69,42 @@ export interface FromLeg extends LegReader {
   closeDeposit(swap: Swap): Promise<void>
 }
 
+export const FillKind = {
+  Sent: 'sent',
+  Final: 'final',
+  Prepared: 'prepared',
+  Deferred: 'deferred',
+  NotSent: 'not_sent',
+  Blocked: 'blocked',
+} as const
+
+export type FillKind = ValueOf<typeof FillKind>
+
 /**
- * What a fill did. Prepared: on record and not sent. A later pass sends it, once the gates were asked again.
- * Final: the one transaction that paid the client also took the deposit, so nothing is left to settle.
+ * What a fill came to, where the rail was certain. A throw means nobody knows whether it left: observe again.
+ * Final: the one transaction that paid the client also took the deposit. Prepared: on record and not sent.
+ * Deferred: nothing left, and a later pass may send. Not sent: nothing left, and none will.
+ * Blocked: trying again cannot change it, and the swap is left to a person.
  */
 export type Fill =
-  { readonly isSent: true; readonly reference: Reference; readonly isFinal: boolean } | { readonly isSent: false }
+  | { readonly kind: typeof FillKind.Sent | typeof FillKind.Final; readonly reference: Reference }
+  | { readonly kind: typeof FillKind.Prepared }
+  | { readonly kind: typeof FillKind.Deferred | typeof FillKind.NotSent; readonly cause: string }
+  | { readonly kind: typeof FillKind.Blocked; readonly reason: Reason }
 
 export const Fill = {
-  sent: (reference: Reference): Fill => ({ reference, isSent: true, isFinal: false }),
-  final: (reference: Reference): Fill => ({ reference, isSent: true, isFinal: true }),
-  prepared: (): Fill => ({ isSent: false }),
+  sent: (reference: Reference): Fill => ({ kind: FillKind.Sent, reference }),
+  final: (reference: Reference): Fill => ({ kind: FillKind.Final, reference }),
+  prepared: (): Fill => ({ kind: FillKind.Prepared }),
+  deferred: (cause: string): Fill => ({ kind: FillKind.Deferred, cause }),
+  notSent: (cause: string): Fill => ({ kind: FillKind.NotSent, cause }),
+  blocked: (reason: Reason): Fill => ({ kind: FillKind.Blocked, reason }),
 }
 
-/** Our side. `NothingSent` is certain that nothing moved. After any other throw: observe again. */
+/** Our side. */
 export interface ToLeg extends LegReader {
   fill(swap: Swap, now: Timestamp): Promise<Fill>
-  /** Null when nothing is sent on this pass: the rail has nothing to send, or a refund is already out. */
-  refund(swap: Swap, now: Timestamp): Promise<Transfer | null>
+  refund(swap: Swap, now: Timestamp): Promise<Transfer>
   /** True when the rail shows a fill the swap has no record of. The deposit is not handed back over one. */
   hasUnrecordedFill(swap: Swap): Promise<boolean>
 }

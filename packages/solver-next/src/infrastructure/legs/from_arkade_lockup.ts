@@ -1,11 +1,4 @@
-import {
-  ClaimWithoutPreimage,
-  LockupEmptyUnproven,
-  RefundBeforeRefusal,
-  RefundNotOpen,
-  SettleBlocked,
-  ShortLockupUnproven,
-} from '../../domain/shared/error.js'
+import { ClaimWithoutPreimage, RefundBeforeRefusal, ShortLockupUnproven } from '../../domain/shared/error.js'
 import { Reason } from '../../domain/shared/reason.js'
 import type { Timestamp } from '../../domain/shared/time.js'
 import { LegState, Observation, Reference } from '../../domain/swap/leg.js'
@@ -87,9 +80,9 @@ export class FromArkadeLockup implements FromLeg {
       }
       // A claim that landed before its transaction was saved: the swap is settled, and names no transaction.
       if (await this.spends.isClaimedByUs(contract)) {
-        return Transfer.final()
+        return Transfer.nothingLeft()
       }
-      throw new SettleBlocked(Reason.claimUnproven({ heldSats, amountSats: contract.amountSats }))
+      return Transfer.blocked(Reason.claimUnproven({ heldSats, amountSats: contract.amountSats }))
     }
 
     const { txid, spent } = await this.spends.claim(contract, outputs, preimage)
@@ -124,7 +117,7 @@ export class FromArkadeLockup implements FromLeg {
       return Transfer.final(reference)
     }
     if (left !== null && (await this.spends.isRefundOpen(contract))) {
-      throw new SettleBlocked(Reason.outputsUncollected(left), reference)
+      return Transfer.blockedAfterPartial(Reason.outputsUncollected(left), reference)
     }
     return Transfer.partial(reference)
   }
@@ -135,14 +128,14 @@ export class FromArkadeLockup implements FromLeg {
     }
     const contract = await this.contracts.contract(swap.id)
     if (!(await this.spends.canRefundNow(contract))) {
-      throw new RefundNotOpen(swap.id)
+      return Transfer.notSent(`swap ${swap.id}: the lockup cannot be handed back yet`)
     }
     const outputs = await this.arkade.available(contract)
     if (outputs.length === 0) {
       if (await this.spends.isSpendProven(contract)) {
-        return Transfer.final()
+        return Transfer.nothingLeft()
       }
-      throw new LockupEmptyUnproven(swap.id)
+      return Transfer.notSent(`swap ${swap.id}: the lockup is empty and no spend of it is proven`)
     }
     const { txid, spent } = await this.spends.refund(contract, outputs)
     const reference = Reference.of(txid)

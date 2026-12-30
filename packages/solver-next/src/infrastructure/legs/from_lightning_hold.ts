@@ -1,4 +1,4 @@
-import { PreimageDoesNotOpen, SettleBlocked, SettleWithoutPreimage } from '../../domain/shared/error.js'
+import { PreimageDoesNotOpen, SettleWithoutPreimage } from '../../domain/shared/error.js'
 import { Reason, ReasonCode } from '../../domain/shared/reason.js'
 import { Timestamp } from '../../domain/shared/time.js'
 import { Preimage } from '../../domain/swap/hashlock.js'
@@ -104,15 +104,15 @@ export class FromLightningHold implements FromLeg {
       // A node can settle and still fail to say so: what it holds now is the answer.
       const held = await this.read(swap).catch(() => null)
       if (held?.status === HoldStatus.Settled) {
-        return Transfer.final()
+        return Transfer.nothingLeft()
       }
       // With no expiry on record nothing can say when to stop trying.
       if (swap.from.refundOpensAt === null) {
-        throw new SettleBlocked(Reason.of(ReasonCode.HoldExpiryUnknown))
+        return Transfer.blocked(Reason.of(ReasonCode.HoldExpiryUnknown))
       }
       throw error
     }
-    return Transfer.final()
+    return Transfer.nothingLeft()
   }
 
   async closeDeposit(swap: Swap): Promise<void> {

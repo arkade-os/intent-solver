@@ -167,8 +167,8 @@ export interface SwapContractDeposits {
 export interface SwapContractFills {
   /**
    * Pays the client and takes their deposit in one transaction, and answers its id. `beforeSending` is asked
-   * once the coins are chosen: on false nothing is sent. Throws `FillDeferred` when nothing was sent and a later
-   * try may be, `NothingSent` when the deposit is gone. After any other throw nobody knows whether it left.
+   * once the coins are chosen: on false nothing is sent. Throws `SwapContractFillNotSent` when nothing was sent and a later
+   * try may be, `SwapContractDepositGone` when the deposit is gone. After any other throw nobody knows whether it left.
    */
   fill(contract: SwapContract, beforeSending: () => Promise<boolean>): Promise<string>
 }

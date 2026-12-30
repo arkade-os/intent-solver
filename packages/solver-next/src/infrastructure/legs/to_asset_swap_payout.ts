@@ -1,4 +1,4 @@
-import { FillBlocked, FillDeferred, NothingSent } from '../../domain/shared/error.js'
+import { SwapContractDepositGone, SwapContractFillNotSent } from '../../domain/shared/error.js'
 import { Reason } from '../../domain/shared/reason.js'
 import type { Timestamp } from '../../domain/shared/time.js'
 import { FactKind, type Observation, Reference } from '../../domain/swap/leg.js'
@@ -10,7 +10,7 @@ import {
   type SwapContractFills,
   type SwapContracts,
 } from '../../ports/arkade.js'
-import { Fill, type ToLeg, type Transfer } from '../../ports/leg.js'
+import { Fill, Transfer, type ToLeg } from '../../ports/leg.js'
 import { ToAssetSwapPayoutReader } from './to_asset_swap_payout_reader.js'
 
 /** `ToAssetSwapPayoutReader` as a leg that acts: one transaction pays the client and takes their deposit. */
@@ -50,18 +50,21 @@ export class ToAssetSwapPayout implements ToLeg {
     try {
       txid = await this.fills.fill(contract, beforeSending)
     } catch (error) {
-      if (error instanceof FillDeferred || error instanceof NothingSent) {
-        throw error
+      if (error instanceof SwapContractFillNotSent) {
+        return Fill.deferred(error.message)
+      }
+      if (error instanceof SwapContractDepositGone) {
+        return Fill.notSent(error.message)
       }
       // It may have left: the swap is not filled again, and a person finds out how it ended.
-      throw new FillBlocked(Reason.unexpectedError(error instanceof Error ? error.message : String(error)))
+      return Fill.blocked(Reason.unexpectedError(error instanceof Error ? error.message : String(error)))
     }
     return Fill.final(Reference.of(txid))
   }
 
   /** A payment made is final, so there is never one to take back. */
-  async refund(): Promise<Transfer | null> {
-    return null
+  async refund(): Promise<Transfer> {
+    return Transfer.notSent('a payment made is final')
   }
 
   async hasUnrecordedFill(swap: Swap): Promise<boolean> {

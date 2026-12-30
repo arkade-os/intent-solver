@@ -1,12 +1,6 @@
 import { hex } from '@scure/base'
 import type { ValueOf } from '../../domain/shared/brand.js'
-import {
-  ClaimRevealedWrongPreimage,
-  LockupNotFunded,
-  NoOutpointToRefund,
-  NotAnOutpoint,
-  RefundBlocked,
-} from '../../domain/shared/error.js'
+import { ClaimRevealedWrongPreimage, NoOutpointToRefund, NotAnOutpoint } from '../../domain/shared/error.js'
 import { FillWithoutOutpoint } from '../../domain/swap/error.js'
 import { Reason, ReasonCode } from '../../domain/shared/reason.js'
 import { Duration, Timestamp } from '../../domain/shared/time.js'
@@ -228,13 +222,13 @@ export class ToArkadeLockup implements ToLeg {
   async fill(swap: Swap): Promise<Fill> {
     const txid = await this.arkade.fund(await this.contracts.contract(swap.id))
     if (txid === null) {
-      throw new LockupNotFunded(swap.id)
+      return Fill.deferred(`swap ${swap.id}: the lockup was not funded`)
     }
     return Fill.sent(Reference.of(txid))
   }
 
   // Our output still being spendable is what says no claim took it.
-  async refund(swap: Swap, now: Timestamp): Promise<Transfer | null> {
+  async refund(swap: Swap, now: Timestamp): Promise<Transfer> {
     const ours = this.recordedOutpoint(swap)
     if (ours === null) {
       throw new NoOutpointToRefund(swap.id)
@@ -243,7 +237,7 @@ export class ToArkadeLockup implements ToLeg {
     // A refund of dust alone would return a transaction id that nothing could tell from a refund of the fill.
     const outputs = await this.arkade.spendable(contract)
     if (!outputs.some(same(ours))) {
-      return null
+      return Transfer.notSent('our output is not spendable')
     }
     try {
       return Transfer.final(Reference.of(await this.arkade.refund(contract, outputs)))
@@ -252,7 +246,7 @@ export class ToArkadeLockup implements ToLeg {
         throw error
       }
       const cause = error instanceof Error ? error.message : String(error)
-      throw new RefundBlocked(Reason.refundFailing(cause))
+      return Transfer.blocked(Reason.refundFailing(cause))
     }
   }
 

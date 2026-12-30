@@ -1,11 +1,11 @@
+import { Transfer } from '@arkade-os/solver-next/ports/leg.js'
 import { Binding } from '@arkade-os/solver-next/domain/swap/binding.js'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { RuleViolated, SettleBlocked } from '@arkade-os/solver-next/domain/shared/error.js'
+import { RuleViolated } from '@arkade-os/solver-next/domain/shared/error.js'
 import { Reason, ReasonCode } from '@arkade-os/solver-next/domain/shared/reason.js'
-import { Transfer } from '@arkade-os/solver-next/ports/leg.js'
 import { FromLightningHold } from '@arkade-os/solver-next/infrastructure/legs/from_lightning_hold.js'
 import { Hashlock } from '@arkade-os/solver-next/domain/swap/hashlock.js'
 import { Quote } from '@arkade-os/solver-next/domain/swap/quote.js'
@@ -206,7 +206,7 @@ describe('a hold on the from leg of a swap', () => {
   })
 
   it('counts as settled when the settle fails and the node holds it settled', async () => {
-    expect(await failing('settled').settle(settling())).toEqual(Transfer.final())
+    expect(await failing('settled').settle(settling())).toEqual(Transfer.nothingLeft())
     await expect(failing('armed').settle(settling())).rejects.toThrow('no answer')
   })
 
@@ -216,11 +216,9 @@ describe('a hold on the from leg of a swap', () => {
       .startFill(t(1_002))
       .record('to', { state: 'locked', reference: ref('lockup:0') }, t(1_003))
       .record('to', { state: 'claimed', preimage: SECRET }, t(1_004))
-    const blocked = await failing('armed')
-      .settle(claimedByClient)
-      .catch((error: unknown) => error)
-    expect(blocked).toBeInstanceOf(SettleBlocked)
-    expect((blocked as SettleBlocked).reason).toEqual(Reason.of(ReasonCode.HoldExpiryUnknown))
+    expect(await failing('armed').settle(claimedByClient)).toEqual(
+      Transfer.blocked(Reason.of(ReasonCode.HoldExpiryUnknown)),
+    )
   })
 
   it('is never handed back by us', () => {

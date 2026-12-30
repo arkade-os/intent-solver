@@ -4,14 +4,8 @@ import { describe, expect, it } from 'vitest'
 import { Reason, ReasonCode } from '@arkade-os/solver-next/domain/shared/reason.js'
 import { SwapService } from '@arkade-os/solver-next/application/swap_service.js'
 import {
-  FillBlocked,
   FillDeferred,
-  LockupEmptyUnproven,
-  LockupNotFunded,
-  NothingSent,
-  RefundBlocked,
   RuleViolated,
-  SettleBlocked,
   StaleSwap,
   SwapNotFound,
   UnknownRoute,
@@ -51,7 +45,8 @@ const funded = (swap = send()): Swap => swap.record('from', DEPOSIT, t(1_100)).r
 const filling = (): Swap => funded().startFill(t(1_150))
 const paid = (): Swap => filling().record('to', Observation.claimed({ preimage: SECRET }), t(1_160))
 
-const nothingSent = async (): Promise<never> => Promise.reject(new LockupEmptyUnproven(ID))
+const NOT_SENT = 'nothing was sent'
+const fillNotSent = async (): Promise<Fill> => Fill.notSent(NOT_SENT)
 const fillPrepared = async (): Promise<Fill> => Fill.prepared()
 
 interface Script {
@@ -61,7 +56,7 @@ interface Script {
   fill?: () => Promise<Fill>
   settle?: () => Promise<Transfer>
   returned?: () => Promise<Transfer>
-  payoutRefund?: () => Promise<Transfer | null>
+  payoutRefund?: () => Promise<Transfer>
   gates?: FillGates
 }
 
@@ -206,14 +201,14 @@ describe('a refund of our payout', () => {
   })
 
   it('stays started when the rail has nothing of ours to send back', async () => {
-    const { service, states } = refunding(async () => null)
+    const { service, states } = refunding(async () => Transfer.notSent(NOT_SENT))
     await service.advance(ID, t(5_000))
     expect(states()).toEqual(['refunding locked/refunding'])
   })
 
   it('halts for the reason the leg gives once the leg gives up', async () => {
     const blocked = Reason.refundFailing('server down')
-    const { service } = refunding(() => Promise.reject(new RefundBlocked(blocked)))
+    const { service } = refunding(async () => Transfer.blocked(blocked))
     const pass = await service.advance(ID, t(5_000))
     expect([pass.swap.state, pass.swap.outcomeReason]).toEqual(['stuck', blocked])
   })
@@ -221,21 +216,21 @@ describe('a refund of our payout', () => {
 
 describe('a fill the rail did not take', () => {
   it('is taken back and thrown on when nothing moved and nothing says it never will', async () => {
-    const deferred = () => Promise.reject(new LockupNotFunded(ID))
+    const deferred = async () => Fill.deferred('the lockup was not funded')
     const { service, states } = world(funded(), { from: DEPOSIT, to: PAYOUT, fill: deferred })
     await expect(service.advance(ID, t(1_200))).rejects.toBeInstanceOf(FillDeferred)
     expect(states()).toEqual(['filling locked/locking', 'funded locked/pending'])
   })
 
   it('is refused, and the deposit handed back, when it is certain that nothing was sent', async () => {
-    const { service, states } = world(funded(), { from: DEPOSIT, to: PAYOUT, fill: nothingSent })
+    const { service, states } = world(funded(), { from: DEPOSIT, to: PAYOUT, fill: fillNotSent })
     const pass = await service.advance(ID, t(1_200))
     expect(states()).toEqual(['filling locked/locking', 'refused locked/pending', 'refused refunded/pending'])
     expect(pass.swap.outcomeReason).toEqual(Reason.of(ReasonCode.FillNotSent))
   })
 
   it('is not refused on a resend: that says nothing of the send before it', async () => {
-    const again = { from: DEPOSIT, to: Observation.pendingResendable(PAYOUT), fill: nothingSent }
+    const again = { from: DEPOSIT, to: Observation.pendingResendable(PAYOUT), fill: fillNotSent }
     const { service, swaps, calls } = world(filling(), again)
     const pass = await service.advance(ID, t(1_200))
     expect([pass.swap.state, swaps.saved, calls]).toEqual(['filling', [], ['fill after 0 saves']])
@@ -273,7 +268,7 @@ describe('a fill that never left and is sent again as it stands', () => {
   })
 
   it('is refused and the deposit handed back when the rail says this send did not start either', async () => {
-    const { service, states, calls } = world(filling(), { from: DEPOSIT, to: neverLeft, fill: nothingSent })
+    const { service, states, calls } = world(filling(), { from: DEPOSIT, to: neverLeft, fill: fillNotSent })
     const pass = await service.advance(ID, t(1_300))
     expect(states()).toEqual(['refused locked/pending', 'refused refunded/pending'])
     expect([pass.swap.outcomeReason, calls]).toEqual([
@@ -306,7 +301,7 @@ describe('a fill that never left and is sent again as it stands', () => {
   })
 
   it('halts, and hands nothing back, once the rail will never take it', async () => {
-    const blocked = async () => Promise.reject(new FillBlocked(Reason.orphanedRegistration('left to a person')))
+    const blocked = async () => Fill.blocked(Reason.orphanedRegistration('left to a person'))
     const { service, states, calls } = world(filling(), { from: DEPOSIT, to: neverLeft, fill: blocked })
     const pass = await service.advance(ID, t(2_500))
     await service.advance(ID, t(2_600))
@@ -329,8 +324,8 @@ describe('the deposit of a swap that ended', () => {
 
   it.each([
     ['the refund fails', { returned: async () => Promise.reject(new Error('server down')) }],
-    ['nothing is found to refund', { returned: nothingSent }],
-    ['it is gone with no refund of ours', { returned: async () => Transfer.final() }],
+    ['nothing is found to refund', { returned: async () => Transfer.notSent(NOT_SENT) }],
+    ['it is gone with no refund of ours', { returned: async () => Transfer.nothingLeft() }],
     ['it backs another swap', { gates: { isApproved: async () => true, takeDeposit: async () => false } }],
     ['the rail shows a fill the swap has no record of', { hasUnrecordedFill: true }],
   ])('leaves a dead fill to a person, and tries no more, when %s', async (_why, script: Script) => {
@@ -395,7 +390,7 @@ describe('a settle that fails', () => {
   })
 
   it('halts for the reason the leg gives when the deposit can never be collected, whatever the deadline', async () => {
-    const blocked = async () => Promise.reject(new SettleBlocked(Reason.outputsUncollected(['b:0']), 'claim-tx'))
+    const blocked = async () => Transfer.blockedAfterPartial(Reason.outputsUncollected(['b:0']), ref('claim-tx'))
     const { service, calls } = world(paid(), { from: DEPOSIT, settle: blocked })
     const pass = await service.advance(ID, t(1_200))
     await service.advance(ID, t(1_300))

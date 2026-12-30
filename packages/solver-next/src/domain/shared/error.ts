@@ -8,7 +8,6 @@ export const ErrorKind = {
   NotFound: 'not_found',
   Conflict: 'conflict',
   RuleViolated: 'rule_violated',
-  Blocked: 'blocked',
   NotSent: 'not_sent',
   Deferred: 'deferred',
 } as const
@@ -75,17 +74,10 @@ export const ErrorCode = {
   SwapNotFound: 'swap_not_found',
   UnknownRoute: 'unknown_route',
 
-  RefundNotOpen: 'refund_not_open',
-  LockupEmptyUnproven: 'lockup_empty_unproven',
-  PaymentNeverStarted: 'payment_never_started',
   SwapContractDepositGone: 'swap_contract_deposit_gone',
 
-  LockupNotFunded: 'lockup_not_funded',
   SwapContractFillNotSent: 'swap_contract_fill_not_sent',
-
-  FillBlocked: 'fill_blocked',
-  SettleBlocked: 'settle_blocked',
-  RefundBlocked: 'refund_blocked',
+  FillDeferred: 'fill_deferred',
 } as const
 
 export type ErrorCode = ValueOf<typeof ErrorCode>
@@ -127,13 +119,14 @@ export abstract class StaleSwap extends DomainError {
   readonly kind = ErrorKind.Conflict
 }
 
-export abstract class NothingSent extends DomainError {
-  readonly kind = ErrorKind.NotSent
-}
-
-/** Certain that nothing moved, and nothing says it never will: the fill is taken back and a later pass decides anew. */
-export abstract class FillDeferred extends DomainError {
+/** A pass took its fill back, certain that nothing left. A later pass decides anew. */
+export class FillDeferred extends DomainError {
+  readonly code = ErrorCode.FillDeferred
   readonly kind = ErrorKind.Deferred
+
+  constructor(cause: string) {
+    super(cause)
+  }
 }
 
 export class EmptyValue extends InvalidValue {
@@ -528,34 +521,9 @@ export class UnknownRoute extends DomainError {
   }
 }
 
-export class RefundNotOpen extends NothingSent {
-  readonly code = ErrorCode.RefundNotOpen
-
-  constructor(readonly swapId: SwapId) {
-    super(`swap ${swapId}: the lockup cannot be handed back yet`)
-  }
-}
-
-export class LockupEmptyUnproven extends NothingSent {
-  readonly code = ErrorCode.LockupEmptyUnproven
-
-  constructor(readonly swapId: SwapId) {
-    super(`swap ${swapId}: the lockup is empty and no spend of it is proven`)
-  }
-}
-
-export class PaymentNeverStarted extends NothingSent {
-  readonly code = ErrorCode.PaymentNeverStarted
-
-  constructor(
-    readonly swapId: SwapId,
-    override readonly cause: string,
-  ) {
-    super(`swap ${swapId}: ${cause}`)
-  }
-}
-
-export class SwapContractDepositGone extends NothingSent {
+/** What the rail of a swap contract throws when the deposit it was to take is gone. */
+export class SwapContractDepositGone extends DomainError {
+  readonly kind = ErrorKind.NotSent
   readonly code = ErrorCode.SwapContractDepositGone
 
   constructor(override readonly cause: string) {
@@ -563,52 +531,12 @@ export class SwapContractDepositGone extends NothingSent {
   }
 }
 
-export class LockupNotFunded extends FillDeferred {
-  readonly code = ErrorCode.LockupNotFunded
-
-  constructor(readonly swapId: SwapId) {
-    super(`swap ${swapId}: the lockup was not funded`)
-  }
-}
-
-export class SwapContractFillNotSent extends FillDeferred {
+/** What the rail of a swap contract throws when it sent nothing and a later try may. */
+export class SwapContractFillNotSent extends DomainError {
+  readonly kind = ErrorKind.Deferred
   readonly code = ErrorCode.SwapContractFillNotSent
 
   constructor(override readonly cause: string) {
     super(cause)
-  }
-}
-
-/** The rail will not take the fill and trying again cannot change that. The swap is left to a person. */
-export class FillBlocked extends DomainError {
-  readonly code = ErrorCode.FillBlocked
-  readonly kind = ErrorKind.Blocked
-
-  constructor(readonly reason: Reason) {
-    super(`fill blocked: ${reason.code}`)
-  }
-}
-
-/** Our payout does not come back and trying again has not changed that. The swap is left to a person. */
-export class RefundBlocked extends DomainError {
-  readonly code = ErrorCode.RefundBlocked
-  readonly kind = ErrorKind.Blocked
-
-  constructor(readonly reason: Reason) {
-    super(`refund blocked: ${reason.code}`)
-  }
-}
-
-/** The deposit cannot be collected and trying again cannot change that. The swap is left to a person. */
-export class SettleBlocked extends DomainError {
-  readonly code = ErrorCode.SettleBlocked
-  readonly kind = ErrorKind.Blocked
-
-  /** `claim` names a claim that did go out and must stay on record. */
-  constructor(
-    readonly reason: Reason,
-    readonly claim: string | null = null,
-  ) {
-    super(`settle blocked: ${reason.code}`)
   }
 }

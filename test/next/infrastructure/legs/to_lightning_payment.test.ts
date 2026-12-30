@@ -1,3 +1,4 @@
+import { Fill, FillKind, TransferKind } from '@arkade-os/solver-next/ports/leg.js'
 import { Binding } from '@arkade-os/solver-next/domain/swap/binding.js'
 import { Reason, ReasonCode } from '@arkade-os/solver-next/domain/shared/reason.js'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -9,13 +10,11 @@ import {
   AnsweringNodeUnread,
   DepositEndsTooSoon,
   FailureOnUnreadNode,
-  FillBlocked,
-  NothingSent,
   PreimageMismatch,
 } from '@arkade-os/solver-next/domain/shared/error.js'
 import { Hashlock } from '@arkade-os/solver-next/domain/swap/hashlock.js'
 import { Observation } from '@arkade-os/solver-next/domain/swap/leg.js'
-import type { Reference } from '@arkade-os/solver-next/domain/swap/leg.js'
+import { Reference } from '@arkade-os/solver-next/domain/swap/leg.js'
 import type { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
 import {
   PaymentHashRegistered,
@@ -94,7 +93,7 @@ const neverLeftAt = (now: number) => ({
 
 const sentBy = async (leg: ToLightningPayment, swap: Swap): Promise<Reference> => {
   const fill = await leg.fill(swap, t(1_002))
-  if (!fill.isSent) {
+  if (fill.kind !== FillKind.Sent) {
     throw new Error('the fill was not sent')
   }
   return fill.reference
@@ -136,7 +135,7 @@ describe('a payment from our Lightning node', () => {
 describe('paying', () => {
   it('sends the invoice with the key production uses, capped to end two hours before the deposit does', async () => {
     const { leg, orders } = nodeSaying({})
-    expect(await leg.fill(filling(), t(1_002))).toEqual({ isSent: true, isFinal: false, reference: 'pay-1' })
+    expect(await leg.fill(filling(), t(1_002))).toEqual(Fill.sent(Reference.of('pay-1')))
     expect(orders).toEqual([
       { invoice: 'lnbcrt1invoice', maxFeeSats: 30, maxCltvBlocks: 152, idempotencyKey: `swap-${HASH}` },
     ])
@@ -166,7 +165,7 @@ describe('paying', () => {
 
   it('says nothing was sent when the node is certain that the call sent nothing', async () => {
     const { leg } = nodeSaying({ payment: new PaymentNotStarted('insufficient balance') })
-    await expect(leg.fill(filling(), t(1_002))).rejects.toBeInstanceOf(NothingSent)
+    expect((await leg.fill(filling(), t(1_002))).kind).toBe(FillKind.NotSent)
   })
 
   describe('a hash the node refuses while it holds nothing for it', () => {
@@ -176,11 +175,9 @@ describe('paying', () => {
 
     it('is tried again for an hour from the start of the fill, then left to a person in the words of today', async () => {
       await expect(blocked(null).fill(filling(), t(1_002 + HOUR - 1))).rejects.toBe(registered)
-      const halted = await blocked(null)
-        .fill(filling(), t(1_002 + HOUR))
-        .catch((error: unknown) => error)
-      expect(halted).toBeInstanceOf(FillBlocked)
-      expect((halted as FillBlocked).reason).toEqual(Reason.orphanedRegistration('hash already registered'))
+      expect(await blocked(null).fill(filling(), t(1_002 + HOUR))).toEqual(
+        Fill.blocked(Reason.orphanedRegistration('hash already registered')),
+      )
     })
 
     it('is tried again for good on a node that cannot be asked by the hash: it has contradicted nothing', async () => {
@@ -189,7 +186,7 @@ describe('paying', () => {
   })
 
   it('has nothing to take back: a payment that fails returns by itself', async () => {
-    expect(await nodeSaying({}).leg.refund()).toBeNull()
+    expect((await nodeSaying({}).leg.refund()).kind).toBe(TransferKind.NotSent)
   })
 })
 
