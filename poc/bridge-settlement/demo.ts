@@ -87,6 +87,7 @@ await poll(async () => (Number((await user.wallet.getBalance()).available ?? 0) 
   whenExhausted: 'user wallet not funded',
 })
 
+// Anvil account 0 and a repeated-byte identity secret. Local PoC only.
 const mock = new MockTyphoonBridge({
   ctx: bridgeWallet,
   wrappedAssetId: assetId,
@@ -101,7 +102,12 @@ const mock = new MockTyphoonBridge({
 await mock.start()
 const token = mock.tokenAddress
 const recipient = `0x${hex.encode(addressFromPrivateKey(hex.decode('7c852118294e51e653712a81e05800f419141751be58f605c371e15141b007a6')))}`
-const identity = { bridgeId: 'mock-typhoon', url: mock.url, pubkey: mock.identityPubkey }
+const identity = {
+  bridgeId: 'mock-typhoon',
+  url: mock.url,
+  pubkey: mock.identityPubkey,
+  evmAddress: mock.evmAddress,
+}
 const adapter = new TyphoonBridgeAdapter(
   identity,
   new EquivalenceMap([
@@ -181,6 +187,7 @@ await acceptAndFund({
     adapter,
     expectedRecipient: recipient,
     expectedAssetId: assetId,
+    expectedTicker: 'USDC-CX',
     expectedToken: token,
     expectedChain: 'base',
     makerPublicKey,
@@ -197,6 +204,7 @@ const settled = await poll(
         adapter,
         evmRpcUrl: process.env.EVM_E2E_RPC_URL ?? 'http://localhost:8545',
         token,
+        bridgeEvmAddress: identity.evmAddress,
         minConfirmations: 1,
         nisFilled: async (rfqId) => {
           const row = await store.findByRfqId(rfqId)

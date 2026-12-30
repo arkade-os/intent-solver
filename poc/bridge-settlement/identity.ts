@@ -6,6 +6,7 @@ export interface BridgeIdentity {
   bridgeId: string
   url: string
   pubkey: string
+  evmAddress: string
 }
 
 const BINDING_KEYS = [

@@ -134,5 +134,14 @@ export class BridgeRouteSolver {
   }
 }
 
-export const bridgeHopOf = (quote: ComposedQuote): BridgeHop => quote.hops[1]
-export const nisHopOf = (quote: ComposedQuote): NisHop => quote.hops[0]
+export const bridgeHopOf = (quote: ComposedQuote): BridgeHop => {
+  const hop = quote.hops?.[1]
+  if (!hop || hop.kind !== 'bridge') throw new Error('composed quote is missing the bridge hop')
+  return hop
+}
+
+export const nisHopOf = (quote: ComposedQuote): NisHop => {
+  const hop = quote.hops?.[0]
+  if (!hop || hop.kind !== 'nis') throw new Error('composed quote is missing the NIS hop')
+  return hop
+}

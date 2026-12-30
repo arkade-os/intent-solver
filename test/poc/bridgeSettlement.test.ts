@@ -3,6 +3,9 @@ import { depositForNet, payoutOf, serviceFeeOf } from '../../poc/bridge-settleme
 import { EquivalenceMap } from '../../poc/bridge-settlement/mapping.js'
 import { bindingMessage, pubkeyOf, signBinding, verifyBinding } from '../../poc/bridge-settlement/identity.js'
 import { RouteStore } from '../../poc/bridge-settlement/persist.js'
+import { observeExternalReceipt } from '../../poc/bridge-settlement/evm.js'
+import { bridgeHopOf, nisHopOf } from '../../poc/bridge-settlement/solver.js'
+import type { ComposedQuote } from '../../poc/bridge-settlement/types.js'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -123,6 +126,7 @@ describe('bridge settlement binding', () => {
             wrapped_asset_id: 'aa'.repeat(34),
             wrapped_amount: '1',
             deposit_target: 'tark1',
+            ticker: 'USDC-CX',
             chain: 'base',
             token: '0xabc',
             recipient: '0x' + '11'.repeat(20),
@@ -141,5 +145,48 @@ describe('bridge settlement binding', () => {
     expect(store.get(routeId)?.fundingTxid).toBeUndefined()
     expect(store.get(routeId)?.quote.hops[1].deposit_target).toBe('tark1')
     expect(() => store.get('__proto__')).toThrow(/route id/)
+  })
+
+  it('rejects a composed quote whose hops are missing or reversed', () => {
+    const quote = { hops: [] } as unknown as ComposedQuote
+    expect(() => nisHopOf(quote)).toThrow(/NIS hop/)
+    expect(() => bridgeHopOf(quote)).toThrow(/bridge hop/)
+  })
+
+  it('rejects a payout whose Transfer sender is not the pinned bridge account', async () => {
+    const token = '0x' + '11'.repeat(20)
+    const from = '0x' + '22'.repeat(20)
+    const recipient = '0x' + '33'.repeat(20)
+    const topic = (address: string) => `0x${'0'.repeat(24)}${address.slice(2)}`
+    const rpc = async (method: string) => {
+      if (method === 'eth_getTransactionReceipt') {
+        return {
+          status: '0x1',
+          blockNumber: '0x1',
+          to: token,
+          logs: [
+            {
+              address: token,
+              topics: [
+                '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef',
+                topic('0x' + '44'.repeat(20)),
+                topic(recipient),
+              ],
+              data: '0x3e8',
+            },
+          ],
+        }
+      }
+      if (method === 'eth_blockNumber') return '0x1'
+      throw new Error(method)
+    }
+    const observation = await observeExternalReceipt(rpc, '0xabc', {
+      token,
+      from,
+      recipient,
+      amount: 1000n,
+      minConfirmations: 1,
+    })
+    expect(observation.kind).toBe('mismatch')
   })
 })

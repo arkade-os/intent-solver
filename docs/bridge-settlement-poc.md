@@ -31,7 +31,7 @@ sequenceDiagram
     Client->>Solver: fund NIS with BTC
     Solver->>Bridge: fill NIS, pay wrapped asset to treasury
     Bridge->>Anvil: ERC-20 transfer of net USDC
-    Client->>Anvil: verify receipt, token, recipient, amount, confirmations
+    Client->>Anvil: verify receipt, token, sender, recipient, amount, confirmations
     Client-->>User: settled
 ```
 
@@ -74,6 +74,7 @@ appears only on the NIS hop.
       "bridge_id": "mock-typhoon",
       "quote_id": "3f4c…",
       "deposit_target": "tark1…treasury",
+      "ticker": "USDC-CX",
       "wrapped_amount": "1018",
       "recipient": "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
       "service_fee_bps": 30,
@@ -108,6 +109,7 @@ await acceptAndFund({
     adapter,
     expectedRecipient: recipient,
     expectedAssetId,
+    expectedTicker: 'USDC-CX',
     expectedToken: token,
     expectedChain: 'base',
     makerPublicKey,
@@ -173,6 +175,10 @@ Integer fee math matches the documented Typhoon payout:
 - Solver: per-bridge adapters, quote lifetime vs NIS fill window,
   persistence of both quote ids.
 - Confirmation policy per external rail.
+- Pin the ERC-20 Transfer sender to the bridge payout account, not only the recipient.
+- Sum every live deposit at the treasury before deciding the unwrap amount.
+- Persist route reservations with an atomic store if more than one process can fund.
+- Replace the local Anvil keys and the repeated-byte mock identity before any non-regtest deployment.
 
 ## Run
 

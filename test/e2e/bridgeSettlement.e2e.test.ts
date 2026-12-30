@@ -207,7 +207,7 @@ interface Harness {
   store: AssetRfqSwapStore
   routes: RouteStore
   adapter: TyphoonBridgeAdapter
-  identity: { bridgeId: string; url: string; pubkey: string }
+  identity: { bridgeId: string; url: string; pubkey: string; evmAddress: string }
   tickAll: () => Promise<void>
 }
 
@@ -242,7 +242,12 @@ const harness = async (over: { ttlMs?: number } = {}): Promise<Harness> => {
     fetchPrice: createPriceFeed(),
     settle: quotedOfferSettleFor({ ctx: arkade.ctx, emulatorUrl: arkade.emulator.url, derivation: derivation() }),
   })
-  const identity = { bridgeId: 'mock-typhoon', url: mock.url, pubkey: mock.identityPubkey }
+  const identity = {
+    bridgeId: 'mock-typhoon',
+    url: mock.url,
+    pubkey: mock.identityPubkey,
+    evmAddress: mock.evmAddress,
+  }
   const mapping = new EquivalenceMap([
     {
       bridgeId: 'mock-typhoon',
@@ -291,6 +296,7 @@ const verifyInput = async (h: Harness, quote: ComposedQuote, recipientAddr = rec
   adapter: h.adapter,
   expectedRecipient: recipientAddr,
   expectedAssetId: assetId,
+  expectedTicker: 'USDC-CX',
   expectedToken: token,
   expectedChain: 'base',
   makerPublicKey: await userKey(),
@@ -322,6 +328,7 @@ const trackUntil = (h: Harness, routeId: string, state: string) =>
           adapter: h.adapter,
           evmRpcUrl: evmRpcUrl(),
           token,
+          bridgeEvmAddress: h.identity.evmAddress,
           minConfirmations: 1,
           nisFilled: async (rfqId) => {
             const row = await h.store.findByRfqId(rfqId)
@@ -528,9 +535,10 @@ describe('e2e composable bridge settlement — Arkade BTC to external USDC', () 
   )
 
   it(
-    'quotes exact-in BTC to a net external amount after NIS and bridge fees',
+    'settles an exact-in swap and delivers the quoted net USDC',
     async () => {
       const h = await harness()
+      const before = await erc20Balance(evmRpc(), token, recipient)
       const quote = await h.solver.quote({
         amount: 8_000n,
         amountSide: 'from',
@@ -542,6 +550,16 @@ describe('e2e composable bridge settlement — Arkade BTC to external USDC', () 
       expect(BigInt(quote.from_amount)).toBe(8_000n)
       expect(BigInt(quote.to_amount)).toBeGreaterThan(0n)
       expect(BigInt(quote.to_amount)).toBeLessThan(BigInt(nisHopOf(quote).to_amount))
+      await acceptAndFund({
+        wallet: user.wallet,
+        store: h.routes,
+        emulatorPubkey: arkade.emulator.pubkey,
+        verify: await verifyInput(h, quote),
+      })
+      await driveNis(h, nisHopOf(quote).rfq_id, 'filled')
+      const settled = await trackUntil(h, quote.route_id, 'settled')
+      expect(settled.payoutTxHash).toMatch(/^0x[0-9a-fA-F]{64}$/)
+      expect((await erc20Balance(evmRpc(), token, recipient)) - before).toBe(BigInt(quote.to_amount))
       await h.store.close()
     },
     SWAP_TIMEOUT_MS,

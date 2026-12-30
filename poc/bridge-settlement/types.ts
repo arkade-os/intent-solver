@@ -56,6 +56,7 @@ export interface BridgeHop {
   wrapped_asset_id: string
   wrapped_amount: string
   deposit_target: string
+  ticker: string
   chain: string
   token: string
   recipient: string

@@ -200,7 +200,7 @@ export const erc20Balance = async (rpc: EvmRpc, token: string, who: string): Pro
 export const observeExternalReceipt = async (
   rpc: EvmRpc,
   txHash: string,
-  expected: { token: string; recipient: string; amount: bigint; minConfirmations: number },
+  expected: { token: string; from: string; recipient: string; amount: bigint; minConfirmations: number },
 ): Promise<SettlementObservation> => {
   const receipt = (await rpc('eth_getTransactionReceipt', [txHash])) as {
     status: string
@@ -217,6 +217,7 @@ export const observeExternalReceipt = async (
   }
   const token = expected.token.toLowerCase()
   const recipient = expected.recipient.toLowerCase()
+  const from = expected.from.toLowerCase()
   const log = receipt.logs.find((entry) => {
     if (entry.address.toLowerCase() !== token) return false
     if ((entry.topics[0] ?? '').replace(/^0x/, '') !== TRANSFER_TOPIC) return false
@@ -224,6 +225,10 @@ export const observeExternalReceipt = async (
     return to === recipient
   })
   if (!log) return { kind: 'mismatch', reason: `payout ${txHash} has no Transfer to ${expected.recipient}` }
+  const sender = `0x${(log.topics[1] ?? '').slice(-40)}`.toLowerCase()
+  if (sender !== from) {
+    return { kind: 'mismatch', reason: `payout ${txHash} was sent by ${sender}, not ${expected.from}` }
+  }
   const amount = BigInt(log.data)
   if (amount !== expected.amount) {
     return { kind: 'mismatch', reason: `payout amount ${amount} != ${expected.amount}` }

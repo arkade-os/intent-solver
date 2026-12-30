@@ -2,6 +2,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { randomBytes } from 'node:crypto'
 import { ArkAddress, isVtxoSpent } from '@arkade-os/sdk'
 import { hex } from '@scure/base'
+import { addressFromPrivateKey } from '@arkade-os/solver-rails-evm/evm/transaction.js'
 import type { HdWalletHandle } from './wallet.js'
 import { depositForNet, payoutOf, serviceFeeOf } from './fees.js'
 import { pubkeyOf, signBinding } from './identity.js'
@@ -52,6 +53,7 @@ const errorBody = (status: number, message: string) => ({
  */
 export class MockTyphoonBridge {
   readonly identityPubkey: string
+  readonly evmAddress: string
   tokenAddress = ''
   private readonly quotes = new Map<string, LiveQuote>()
   private readonly rpc: EvmRpc
@@ -63,6 +65,7 @@ export class MockTyphoonBridge {
 
   constructor(private readonly options: MockBridgeOptions) {
     this.identityPubkey = pubkeyOf(options.identitySecret)
+    this.evmAddress = `0x${hex.encode(addressFromPrivateKey(options.evmPrivateKey))}`
     this.rpc = evmRpc(options.evmRpcUrl)
   }
 
@@ -175,16 +178,24 @@ export class MockTyphoonBridge {
   private async depositAt(script: string): Promise<{ txid: string; assetId: string; amount: bigint } | null> {
     const { vtxos } = await this.options.ctx.wallet.indexerProvider.getVtxos({ scripts: [script] })
     const live = (vtxos ?? []).filter((vtxo) => !isVtxoSpent(vtxo) && vtxo.isSwept !== true)
+    let amount = 0n
+    let txid = ''
+    let other: { txid: string; assetId: string; amount: bigint } | null = null
     for (const vtxo of live) {
       const assets = ((vtxo as { assets?: { assetId: string; amount: bigint }[] }).assets ?? []).map((entry) => ({
         assetId: entry.assetId,
         amount: BigInt(entry.amount),
       }))
       const held = assets.find((entry) => entry.assetId === this.options.wrappedAssetId)
-      if (held && held.amount > 0n) return { txid: vtxo.txid, assetId: held.assetId, amount: held.amount }
-      if (assets[0]) return { txid: vtxo.txid, assetId: assets[0].assetId, amount: assets[0].amount }
+      if (held && held.amount > 0n) {
+        amount += held.amount
+        if (!txid) txid = vtxo.txid
+        continue
+      }
+      if (!other && assets[0]) other = { txid: vtxo.txid, assetId: assets[0].assetId, amount: assets[0].amount }
     }
-    return null
+    if (amount > 0n) return { txid, assetId: this.options.wrappedAssetId, amount }
+    return other
   }
 
   private snapshot(quote: LiveQuote): BridgeQuote {
@@ -202,7 +213,11 @@ export class MockTyphoonBridge {
       const url = new URL(request.url ?? '/', 'http://127.0.0.1')
       if (request.method === 'GET' && url.pathname === '/health') return send(response, 200, { ok: true })
       if (request.method === 'GET' && url.pathname === '/identity') {
-        return send(response, 200, { bridge_id: 'mock-typhoon', identity_pubkey: this.identityPubkey })
+        return send(response, 200, {
+          bridge_id: 'mock-typhoon',
+          identity_pubkey: this.identityPubkey,
+          evm_address: this.evmAddress,
+        })
       }
       if (request.method === 'POST' && url.pathname === '/unwrap') {
         const body = (await readBody(request)) as {
@@ -282,6 +297,7 @@ export class MockTyphoonBridge {
   observePayout(txHash: string, recipient: string, amount: bigint) {
     return observeExternalReceipt(this.rpc, txHash, {
       token: this.tokenAddress,
+      from: this.evmAddress,
       recipient,
       amount,
       minConfirmations: 1,

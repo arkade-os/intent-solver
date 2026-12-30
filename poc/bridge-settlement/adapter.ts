@@ -67,6 +67,7 @@ export class TyphoonBridgeAdapter implements BridgeAdapter {
         wrapped_asset_id: mapped.arkadeAssetId,
         wrapped_amount: wrappedAmount.toString(),
         deposit_target: quote.treasury,
+        ticker: quote.ticker,
         chain: mapped.chain,
         token: mapped.token,
         recipient: input.recipient,

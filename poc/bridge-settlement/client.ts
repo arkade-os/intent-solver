@@ -16,6 +16,7 @@ export interface ClientVerifyInput {
   adapter: BridgeAdapter
   expectedRecipient: string
   expectedAssetId: string
+  expectedTicker: string
   expectedToken: string
   expectedChain: string
   makerPublicKey: string
@@ -40,6 +41,7 @@ export const verifyComposedQuote = async (input: ClientVerifyInput): Promise<voi
   if (hop.token.toLowerCase() !== input.expectedToken.toLowerCase()) {
     throw new Error('external token does not match the approved mapping')
   }
+  if (hop.ticker !== input.expectedTicker) throw new Error('wrapped ticker does not match the approved mapping')
   if (hop.chain !== input.expectedChain) throw new Error('external chain does not match the approved mapping')
   if (hop.bridge_id !== input.identity.bridgeId) throw new Error('bridge_id does not match the pinned bridge')
   if (nis.receive_address !== hop.deposit_target) {
@@ -72,7 +74,7 @@ export const verifyComposedQuote = async (input: ClientVerifyInput): Promise<voi
       id: hop.quote_id,
       type: 'unwrap',
       chain: hop.chain,
-      ticker: live.ticker,
+      ticker: hop.ticker,
       receiver: hop.recipient,
       treasury: hop.deposit_target,
       min_amount: hop.min_amount,
@@ -91,6 +93,7 @@ export const verifyComposedQuote = async (input: ClientVerifyInput): Promise<voi
   if (live.receiver.toLowerCase() !== hop.recipient.toLowerCase()) throw new Error('bridge recipient was substituted')
   if (live.wrapped_asset_id !== hop.wrapped_asset_id) throw new Error('bridge wrapped asset was substituted')
   if (live.chain !== hop.chain) throw new Error('bridge chain was substituted')
+  if (live.ticker !== hop.ticker) throw new Error('bridge ticker was substituted')
   if (live.refunds_short_deposit !== hop.refunds_short_deposit) {
     throw new Error('bridge short-deposit refund policy was substituted')
   }
@@ -216,6 +219,7 @@ export interface TrackDeps {
   adapter: BridgeAdapter
   evmRpcUrl: string
   token: string
+  bridgeEvmAddress: string
   minConfirmations: number
   nisFilled: (rfqId: string) => Promise<{ filled: boolean; fillTxid?: string }>
 }
@@ -254,6 +258,7 @@ export const trackRoute = async (deps: TrackDeps, routeId: string): Promise<Rout
       record.payoutTxHash = bridge.payout_tx_hash
       const observation = await observeExternalReceipt(evmRpc(deps.evmRpcUrl), bridge.payout_tx_hash, {
         token: deps.token,
+        from: deps.bridgeEvmAddress,
         recipient: hop.recipient,
         amount: BigInt(record.quote.to_amount),
         minConfirmations: deps.minConfirmations,
