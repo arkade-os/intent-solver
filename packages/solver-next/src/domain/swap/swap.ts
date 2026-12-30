@@ -351,6 +351,22 @@ export class Swap {
     return isPayoutBack && this.from.state === LegState.Locked && this.from.canMoveTo(LegState.Refunding)
   }
 
+  /** The payout we refunded reads claimed after all. The preimage is kept, and the deposit is a person's to claim. */
+  haltOnClaimAfterRefund(preimage: Preimage): Swap {
+    const { binding } = this
+    if (!this.hasDepositLeftAfterRefund || binding.kind !== BindingKind.Hashlock) {
+      return this
+    }
+    if (!Preimage.opens(preimage, binding.hash)) {
+      return this
+    }
+    return this.with({
+      binding: Binding.hashlock(binding.hash, preimage),
+      outcome: SwapOutcome.Stuck,
+      outcomeReason: Reason.of(ReasonCode.ClaimedAfterRefund),
+    })
+  }
+
   get canRearm(): boolean {
     return this.outcome === SwapOutcome.Stuck && this.isResolved && this.legsState !== null
   }

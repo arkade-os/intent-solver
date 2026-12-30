@@ -6,10 +6,11 @@ import { betterSqliteDriver, type SqlDriver } from '@arkade-os/solver-corridors/
 import { OnchainSendSwapStore, type OnchainSendSwapRow } from '@arkade-os/solver-corridors/db/onchainSwaps.js'
 import { BoardingExitDelay } from '@arkade-os/solver-next/domain/contract/onchain_boarding_delay.js'
 import { SwapService, type Pass } from '@arkade-os/solver-next/application/swap_service.js'
-import { RefundedPayoutClaimed, RuleViolated, StaleSwap } from '@arkade-os/solver-next/domain/shared/error.js'
+import { RuleViolated, StaleSwap } from '@arkade-os/solver-next/domain/shared/error.js'
 import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
 import { Hashlock } from '@arkade-os/solver-next/domain/swap/hashlock.js'
 import { OnchainSendRepository } from '@arkade-os/solver-next/infrastructure/db/onchain_send_repository.js'
+import { OnchainSendFailure } from '@arkade-os/solver-next/infrastructure/db/onchain_send_reasons.js'
 import { FromArkadeLockup } from '@arkade-os/solver-next/infrastructure/legs/from_arkade_lockup.js'
 import { Cover } from '@arkade-os/solver-next/infrastructure/legs/from_arkade_lockup_reader.js'
 import { ToOnchainHtlc } from '@arkade-os/solver-next/infrastructure/legs/to_onchain_htlc.js'
@@ -403,12 +404,21 @@ describe('the lockup of an onchain send whose HTLC we refunded', () => {
     expect(await lockup()).toEqual([[], 2, null])
   })
 
-  it('is kept, and the pass fails naming the preimage, when the HTLC reads as claimed after all', async () => {
+  it('is kept, and the swap left to a person with the preimage, when the HTLC reads as claimed after all', async () => {
     htlcSpend = CLAIM
     now = releaseAt
-    await expect(advanceOver()).rejects.toThrow(RefundedPayoutClaimed)
-    await expect(advanceOver()).rejects.toThrow(SECRET)
-    expect(await lockup()).toEqual([[], 2, null])
+    await advanceOver()
+    const halted = await row()
+    expect(halted).toMatchObject({
+      state: 'stuck',
+      preimage: SECRET,
+      failureReason: OnchainSendFailure.ClaimedAfterRefund,
+    })
+    expect(halted.failureReason).not.toContain(SECRET)
+
+    htlcSpend = OUR_REFUND
+    await advanceOver()
+    expect([await lockup(), sent('claim'), (await row()).updatedAt]).toEqual([[[], 2, null], [], halted.updatedAt])
   })
 
   it('is kept while another swap holds it', async () => {

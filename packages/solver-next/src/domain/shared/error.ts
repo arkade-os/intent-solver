@@ -80,7 +80,6 @@ export const ErrorCode = {
 
   SwapContractFillNotSent: 'swap_contract_fill_not_sent',
   FillDeferred: 'fill_deferred',
-  RefundedPayoutClaimed: 'refunded_payout_claimed',
 } as const
 
 export type ErrorCode = ValueOf<typeof ErrorCode>
@@ -461,21 +460,6 @@ export class PreimageMismatch extends RuleViolated {
 
   constructor(readonly swapId: SwapId) {
     super(`swap ${swapId}: the node reported a preimage that does not open the hashlock`)
-  }
-}
-
-/** Our payout is on record as refunded and the rail now shows the client claimed it: the deposit is ours to claim. */
-export class RefundedPayoutClaimed extends RuleViolated {
-  readonly code = ErrorCode.RefundedPayoutClaimed
-
-  constructor(
-    readonly swapId: SwapId,
-    readonly preimage: string,
-  ) {
-    super(
-      `swap ${swapId}: deposit not handed back: the payout on record as refunded now reads as claimed, ` +
-        `preimage ${preimage}; claim the deposit with it`,
-    )
   }
 }
 

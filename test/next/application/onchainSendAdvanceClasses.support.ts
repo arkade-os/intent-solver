@@ -7,6 +7,7 @@ import {
   type DifferenceClass,
   type Parting,
 } from './advanceDifference.support.js'
+import type { OnchainTick } from './onchainSendAdvance.support.js'
 
 /** The model's word for a reason, and how production words the same one. */
 const WORDS: readonly [model: string, today: RegExp][] = [
@@ -76,7 +77,13 @@ const BOARDING_DELAY_NOT_MET = 'refused to fund: Bitcoin HTLC does not meet the 
 const LOCKUP_TAKEN = 'lockup already assigned to another swap'
 const wasRefundedByAnyone = ({ events, index }: Parting): boolean =>
   events.some((event) => event.startsWith('refundByAnyone@') && Number(event.split('@')[1]) <= index)
-const REFUND_NOW_CLAIMED = /the payout on record as refunded now reads as claimed/
+const CLAIMED_AFTER_REFUND =
+  'the onchain HTLC this row refunded now reads as claimed: the lockup is kept, to be claimed with the preimage on the row'
+const REFUNDED = 'refunded'
+const LOCKUP_RETURN = ['refundArkTxid', 'refundOutcome']
+// What the row and the calls of a tick do not show: read by the harness when the tick began.
+const factsOf = (tick: Parting['today']): OnchainTick => tick as OnchainTick
+const namesRefund = (row: Row): boolean => row.onchainRefundTxid !== null || row.onchainRefundPriorTxids !== ''
 const SHORT_UNPROVEN = /^lockup holds \d+ < amount \d+ while claiming; no claim txid recorded; needs review$/
 const UNROLLED = /^lockup output\(s\) .* unrolled to Bitcoin; /
 const isInjected = (threw: string | null): boolean => threw !== null && INJECTED.test(threw)
@@ -475,36 +482,94 @@ export const KNOWN: readonly DifferenceClass[] = [
       parting.model.row.fundStartedAt === parting.model.loaded.fundStartedAt,
   },
   {
-    name: 'a refund on record whose HTLC now shows the preimage: thrown on each pass, where production tells its error hook',
+    name: 'a refund on record whose HTLC now shows the preimage: left to a person once, where production fails each sweep',
     leans: Leans.Same,
-    isInRegister: false,
+    isInRegister: true,
     explains: (parting) =>
-      parting.today.loaded.state === 'refunded' &&
-      differing(parting).length === 0 &&
-      callsAlike(parting) &&
-      parting.today.threw === null &&
-      REFUND_NOW_CLAIMED.test(parting.model.threw ?? ''),
+      parting.today.loaded.state === REFUNDED &&
+      isUntouched(parting.today) &&
+      parting.model.calls.length === 0 &&
+      parting.model.row.state === STUCK &&
+      parting.model.row.preimage !== null &&
+      reasonOf(parting.model.row) === CLAIMED_AFTER_REFUND &&
+      differsOnlyIn(parting, 'state', 'preimage', 'failureReason'),
   },
   {
     name: 'a refunded row production set aside for an hour after a lockup it could not read: read again on each pass',
     leans: Leans.Same,
     isInRegister: false,
     explains: (parting) =>
-      parting.today.loaded.state === 'refunded' &&
+      parting.today.loaded.state === REFUNDED &&
+      factsOf(parting.today).isSetAside &&
       isUntouched(parting.today) &&
-      parting.model.row.state === 'refunded' &&
-      differsOnlyIn(parting, 'refundArkTxid', 'refundOutcome') &&
-      verbs(parting.model.calls) === 'ark.refund',
+      parting.model.row.state === REFUNDED &&
+      parting.model.threw === null &&
+      differsOnlyIn(parting, ...LOCKUP_RETURN) &&
+      ['ark.refund', ''].includes(verbs(parting.model.calls)),
   },
   {
     name: 'the lockup goes back after our refund only while a confirmed refund spends the HTLC',
     leans: Leans.Safer,
     isInRegister: true,
     explains: (parting) =>
-      parting.today.loaded.state === 'refunded' &&
-      parting.today.row.refundOutcome !== null &&
-      differsOnlyIn(parting, 'refundArkTxid', 'refundOutcome') &&
-      isUntouched(parting.model) &&
-      !String(parting.today.world).split('|')[0]!.split(',').slice(1).includes('confirmed'),
+      parting.today.loaded.state === REFUNDED &&
+      namesRefund(parting.today.loaded) &&
+      !factsOf(parting.today).isRefundConfirmedToNode &&
+      differsOnlyIn(parting, ...LOCKUP_RETURN) &&
+      isUntouched(parting.model),
+  },
+  {
+    name: 'a refunded row a hand took the refund off: the lockup is kept',
+    leans: Leans.Safer,
+    isInRegister: true,
+    explains: (parting) =>
+      parting.today.loaded.state === REFUNDED &&
+      !namesRefund(parting.today.loaded) &&
+      !factsOf(parting.today).isRefundConfirmedToNode &&
+      differsOnlyIn(parting, ...LOCKUP_RETURN) &&
+      isUntouched(parting.model),
+  },
+  {
+    name: 'a lockup handed back in part twice under one transaction id, as no wallet answers: not a write to the model, which tries again within the hour',
+    leans: Leans.Same,
+    isInRegister: false,
+    explains: (parting) =>
+      parting.today.loaded.state === REFUNDED &&
+      parting.today.loaded.refundArkTxid !== null &&
+      parting.today.loaded.refundOutcome === null &&
+      factsOf(parting.today).isFreshlyWritten &&
+      !factsOf(parting.model).isFreshlyWritten &&
+      isUntouched(parting.today) &&
+      verbs(parting.model.calls) === 'ark.refund' &&
+      parting.model.threw === null &&
+      parting.model.row.refundArkTxid === parting.model.loaded.refundArkTxid &&
+      differing(parting).every((column) => column === 'refundOutcome'),
+  },
+  {
+    name: 'a refunded row set back by hand to funding, its refund shown confirmed while another spend holds the HTLC, as no chain shows: read by the spend',
+    leans: Leans.Same,
+    isInRegister: false,
+    explains: (parting) =>
+      parting.today.loaded.state === FUNDING &&
+      namesRefund(parting.today.loaded) &&
+      factsOf(parting.today).isSpentByUnnamed &&
+      parting.today.row.state === REFUNDED &&
+      parting.model.row.state === 'awaiting_claim' &&
+      parting.today.calls.length + parting.model.calls.length === 0 &&
+      differsOnlyIn(parting, 'state', 'fundingConfirmedAt'),
+  },
+  {
+    name: 'a refunded row the model wrote over an hour ago and production within the hour: the lockup goes back, where production waits out its own hour',
+    leans: Leans.Same,
+    isInRegister: false,
+    explains: (parting) =>
+      parting.today.loaded.state === REFUNDED &&
+      parting.today.loaded.refundArkTxid === null &&
+      factsOf(parting.today).isFreshlyWritten &&
+      !factsOf(parting.model).isFreshlyWritten &&
+      isUntouched(parting.today) &&
+      parting.model.threw === null &&
+      differsOnlyIn(parting, ...LOCKUP_RETURN) &&
+      ['ark.refund', ''].includes(verbs(parting.model.calls)),
   },
 ]

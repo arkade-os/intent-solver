@@ -4,7 +4,6 @@ import type { Timestamp } from '../domain/shared/time.js'
 import {
   causeOf,
   DepositSettledByFill,
-  RefundedPayoutClaimed,
   RouteRegisteredTwice,
   UnknownRoute,
   FillDeferred,
@@ -256,7 +255,7 @@ export class SwapService {
 
   /**
    * The deposit of a swap whose payout came back to us goes back too, once the payout leg reads that refund as
-   * final. A payout that reads claimed instead keeps the deposit: handing it back would pay the client twice.
+   * final. A payout that reads claimed instead keeps the deposit and leaves the swap to a person.
    */
   private async releaseDeposit(route: ActingRoute, swap: Swap, now: Timestamp): Promise<Swap> {
     if (route.legs.from.depositReturn.kind !== DepositReturnKind.ByUs) {
@@ -264,9 +263,10 @@ export class SwapService {
     }
     const payout = await route.legs.to.observe(swap, now)
     if (payout.state === ObservedState.Claimed) {
-      throw payout.preimage === undefined
-        ? new UnrecordedFill(swap.id)
-        : new RefundedPayoutClaimed(swap.id, payout.preimage)
+      if (payout.preimage === undefined) {
+        throw new UnrecordedFill(swap.id)
+      }
+      return this.saveIfChanged(swap, swap.haltOnClaimAfterRefund(payout.preimage))
     }
     if (payout.state !== ObservedState.Refunded || !(await route.gates.takeDeposit(swap))) {
       return swap

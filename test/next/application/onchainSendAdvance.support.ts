@@ -7,7 +7,10 @@ import { SigHash, Transaction } from '@scure/btc-signer'
 import { CovenantSwapScript } from '@arkade-os/solver-arkade/arkade/covenant.js'
 import { MAX_LOCKUP_SPEND_INPUTS, boundedSpendInputs } from '@arkade-os/solver-arkade/arkade/wallet.js'
 import { AdmissionControl } from '@arkade-os/solver-core/core/admission.js'
-import { DEFAULT_ONCHAIN_LOCKUP_TIMEOUT } from '@arkade-os/solver-core/core/onchainSend.js'
+import {
+  CLIENT_LOCKUP_RELEASE_DELAY_SECONDS,
+  DEFAULT_ONCHAIN_LOCKUP_TIMEOUT,
+} from '@arkade-os/solver-core/core/onchainSend.js'
 import { paymentHashFromPreimage } from '@arkade-os/solver-core/core/preimage.js'
 import { RFQ_UNIFIED_HTLC_V1 } from '@arkade-os/solver-core/core/rfqContract.js'
 import { rawDelaySeconds } from '@arkade-os/solver-core/core/timelocks.js'
@@ -49,6 +52,14 @@ import {
 export interface OnchainTick extends Tick {
   /** A funding of ours was out when the tick began, and no refund of ours had confirmed. */
   readonly isFundingOut: boolean
+  /** Production's sweep is passing this row over, for an hour after a lockup it could not read. */
+  readonly isSetAside: boolean
+  /** The row was written within the hour: production's sweep leaves a refunded row alone that long. */
+  readonly isFreshlyWritten: boolean
+  /** The node, as it was made to answer, calls a refund of the HTLC confirmed: one the row names, or one to us. */
+  readonly isRefundConfirmedToNode: boolean
+  /** A transaction the row does not name spends the HTLC. */
+  readonly isSpentByUnnamed: boolean
 }
 
 export interface OnchainTrace extends Trace {
@@ -768,6 +779,26 @@ export const runScenario = async (seed: number, drive: Drive): Promise<OnchainTr
     const outcomes = await Promise.all([...w.fundings.values()].map((txid) => realOnchain.transactionOutcome(txid)))
     return outcomes.filter((outcome) => outcome !== 'unknown').length
   }
+  const htlcSpend = async () => {
+    const row = await fresh()
+    if (row.fundingTxid === null || row.fundingVout === null) {
+      return null
+    }
+    const outpoint = { txid: row.fundingTxid, vout: row.fundingVout, outputScript: hex.decode(row.onchainPkScript) }
+    return realOnchain.findSpend(outpoint)
+  }
+  type OutcomeOf = (txid: string) => Promise<string>
+  const onChain: OutcomeOf = (txid) => realOnchain.transactionOutcome(txid)
+  const toNode: OutcomeOf = async (txid) => (w.outcome === 'real' ? onChain(txid) : w.outcome)
+  // Read from the chain, not the row: a hand can wipe the refund a row names, and the HTLC stays refunded.
+  const isRefundedByAnyone = async (outcomeOf: OutcomeOf): Promise<boolean> => {
+    const spend = await htlcSpend()
+    if (spend === null) {
+      return false
+    }
+    const isConfirmed = async (txid: string) => (await outcomeOf(txid)) === 'confirmed'
+    return (await htlcSpendOf(await fresh(), network, spend, isConfirmed)).refundToUs?.confirmed === true
+  }
   let maxFundingsOut = 0
   try {
     for (let step = 0; step < STEPS; step++) {
@@ -788,9 +819,17 @@ export const runScenario = async (seed: number, drive: Drive): Promise<OnchainTr
       // A node made to call every transaction confirmed shows a refund neither side can tell from a real one.
       const isRefundShown =
         (await outcomeOfAny(realOnchain, refunds)).outcome === 'confirmed' ||
-        (refunds.length > 0 && w.outcome === 'confirmed')
+        (refunds.length > 0 && w.outcome === 'confirmed') ||
+        (await isRefundedByAnyone(onChain))
       const isFundingOut = (await fundingsOut()) > 0 && !isRefundShown
+      const parked = (service as unknown as { unknownLockups: Map<string, { until: number }> }).unknownLockups.get(id)
+      const isSetAside = parked !== undefined && parked.until > now
       const started = await fresh()
+      const shownToNode = await Promise.all(refunds.map(toNode))
+      const isRefundConfirmedToNode = shownToNode.includes('confirmed') || (await isRefundedByAnyone(toNode))
+      const spentBy = (await htlcSpend())?.txid
+      const isSpentByUnnamed = spentBy !== undefined && !refunds.includes(spentBy)
+      const isFreshlyWritten = now - started.updatedAt < CLIENT_LOCKUP_RELEASE_DELAY_SECONDS
       const named = [started.fundingTxid, ...trackedRefunds(started)].filter((txid) => txid !== null)
       const chain = (await Promise.all(named.map((txid) => realOnchain.transactionOutcome(txid)))).join(',')
       const at = (outputs: readonly { txid: string; vout: number }[]) =>
@@ -809,6 +848,10 @@ export const runScenario = async (seed: number, drive: Drive): Promise<OnchainTr
         loaded,
         row: cleaned(viewOf(await fresh())),
         isFundingOut,
+        isSetAside,
+        isFreshlyWritten,
+        isRefundConfirmedToNode,
+        isSpentByUnnamed,
         world,
       })
     }

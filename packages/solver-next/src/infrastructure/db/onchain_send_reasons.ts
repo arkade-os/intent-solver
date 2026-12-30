@@ -9,6 +9,8 @@ export const OnchainSendFailure = {
   LockupEndsTooSoon: 'refused to fund: the lockup ends too soon after the HTLC refund opens',
   ClaimingNoPreimage: 'claiming state with no preimage',
   BoardingExitDelayNotMet: 'refused to fund: Bitcoin HTLC does not meet the current boarding exit delay',
+  ClaimedAfterRefund:
+    'the onchain HTLC this row refunded now reads as claimed: the lockup is kept, to be claimed with the preimage on the row',
 } as const
 
 /** What a reason alone does not say: the planner words some reasons by the row they are about. */
@@ -29,6 +31,7 @@ export const ONCHAIN_SEND_STEP_WORDS = {
   [ReasonCode.DepositTakenElsewhere]: OnchainSendFailure.LockupTaken,
   [ReasonCode.ClaimedWithoutPreimage]: OnchainSendFailure.ClaimingNoPreimage,
   [ReasonCode.BoardingExitDelayNotMet]: OnchainSendFailure.BoardingExitDelayNotMet,
+  [ReasonCode.ClaimedAfterRefund]: OnchainSendFailure.ClaimedAfterRefund,
   [ReasonCode.LockupArrivedLate]: (_, { amountUnits }) => `lockup timeout with partial ${amountUnits} sats`,
   [ReasonCode.NoFundingOutpoint]: (_, { rowState }) => `${rowState} state with no funding txid/vout`,
   [ReasonCode.DepositNotLocked]: ({ data }) =>

@@ -98,7 +98,13 @@ The model says in one place what today takes two.
 | the client refund opens under 4h after ours: the order of the timelocks is checked at funding too | safer | open   |
 | the batch of the lockup expires too soon: weighed at funding too, not only at adoption            | safer | open   |
 | the lockup is no longer the outputs adopted: nothing is funded against it                         | safer | open   |
-| the lockup goes back after our refund only while a confirmed refund spends the HTLC               | safer | open   |
+
+### After our refund of the HTLC
+
+| Difference                                                                                                     | Leans | Status |
+| -------------------------------------------------------------------------------------------------------------- | ----- | ------ |
+| the lockup goes back after our refund only while a confirmed refund spends the HTLC                            | safer | open   |
+| a refund on record whose HTLC now shows the preimage: left to a person once, where production fails each sweep | same  | open   |
 
 ### Rows only a hand edit produces
 
@@ -108,6 +114,7 @@ The model says in one place what today takes two.
 | a late claim found while refunding is warned too                                                 | same  | open   |
 | a refused row with a payout at its HTLC address and no funding on record: nothing is handed back | safer | open   |
 | a payout already at the HTLC address of a row not yet funding: taken as the funding              | safer | open   |
+| a refunded row a hand took the refund off: the lockup is kept                                    | safer | open   |
 
 ### A refused row that names a funding
 

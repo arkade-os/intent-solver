@@ -96,6 +96,7 @@ export const MODEL_WORDS = {
   [ReasonCode.RefundFailing]: ({ data }) => `refund failing past the refund deadline: ${data.detail}`,
   [ReasonCode.HoldExpiryUnknown]: 'claimed state with no htlcExpiresAt recorded',
   [ReasonCode.BoardingExitDelayNotMet]: 'boarding_exit_delay_not_met',
+  [ReasonCode.ClaimedAfterRefund]: 'claimed_after_refund',
 
   [ReasonCode.InsufficientInventory]: () => INSUFFICIENT_INVENTORY,
   [ReasonCode.DepositShort]: 'deposit_short',
