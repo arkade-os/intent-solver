@@ -17,6 +17,7 @@ const made = (tick: Tick, ...calls: string[]): boolean => tick.calls.join() === 
 const quiet = ({ today, model }: Parting): boolean => today.threw === null && model.threw === null
 
 /** Every way the model parts from production on a Lightning receive. The first that explains a tick names it. */
+const REFUSED_HOLDING_PREIMAGE = 'refused, and the preimage of the payment is known; needs review'
 export const KNOWN: readonly DifferenceClass[] = [
   {
     name: 'an invoice that expired unpaid: cancelled only while the node calls it pending',
@@ -102,6 +103,16 @@ export const KNOWN: readonly DifferenceClass[] = [
     leans: Leans.Same,
     isInRegister: false,
     explains: ({ today, model }) => today.threw !== model.threw && (isInjected(today.threw) || isInjected(model.threw)),
+  },
+  {
+    name: 'a row with the preimage put back before its funding by hand: refused as today, then left to a person',
+    leans: Leans.Safer,
+    isInRegister: true,
+    explains: ({ today, model }) =>
+      today.loaded.preimage !== null &&
+      today.row.state === 'refused' &&
+      model.row.state === 'stuck' &&
+      model.row.failureReason === REFUSED_HOLDING_PREIMAGE,
   },
   {
     name: 'a row put back before its funding by hand that still names its lockup: the one on record stays the funding',
