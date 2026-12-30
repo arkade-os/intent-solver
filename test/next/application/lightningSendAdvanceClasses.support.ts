@@ -24,6 +24,10 @@ const FAILED = 'lightning payment failed terminally'
 const LEFT_AT_DEADLINE = /^lockup output\(s\) .* uncollected at the refund deadline$/
 const SHORT_UNPROVEN = /^lockup holds \d+ < amount \d+ while claiming; no claim txid recorded; needs review$/
 const UNRECORDED_FILL = 'deposit not handed back: the rail shows a fill the swap has no record of'
+const PROBE_ANSWERED = [
+  `${FAILED}; client refunded`,
+  'self-payment failed terminally; our own node says it was never paid',
+]
 const OWN_INVOICE = 'refused to pay: own_invoice'
 const UNROLLED = /^lockup output\(s\) .* unrolled to Bitcoin; /
 const INJECTED = /^(ark|ln|coupled)\.\w+ failed$|^approval failed$/
@@ -71,6 +75,29 @@ export const KNOWN: readonly DifferenceClass[] = [
         model.row.state === 'stuck' &&
         reasonOf(model.row) === `${FAILED}; ${NOT_LANDED}` &&
         !refunds(model.calls)),
+  },
+  {
+    // The model asks before it pays, so a probe that fails once fails there, and answers when the payment has failed.
+    name: 'a probe of our own invoices that fails once: the model met the failure before paying, production after',
+    leans: Leans.Same,
+    isInRegister: false,
+    explains: ({ today, model, events }) =>
+      reasonOf(today.row) === REFUNDED_PROBE_NOT_ASKED &&
+      events.some((event) => event.startsWith('throwOnce@')) &&
+      PROBE_ANSWERED.includes(reasonOf(model.row).replace(`; ${NOT_LANDED}`, '')) &&
+      (model.row.state === 'refused' ? verbs(today.calls) === verbs(model.calls) : !refunds(model.calls)),
+  },
+  {
+    name: 'a row handed back, then set to quoted by hand: each side refuses on the lockup its own hand-back left',
+    leans: Leans.Same,
+    isInRegister: false,
+    explains: (parting) =>
+      parting.today.loaded.refundOutcome !== null &&
+      parting.today.loaded.state === 'quoted' &&
+      parting.today.row.state === 'refused' &&
+      parting.model.row.state === 'refused' &&
+      parting.today.calls.length + parting.model.calls.length === 0 &&
+      differsOnlyIn(parting, 'failureReason', 'lockupValue'),
   },
   {
     name: 'a row that denies the preimage it holds is claimed, not paid or refused again',

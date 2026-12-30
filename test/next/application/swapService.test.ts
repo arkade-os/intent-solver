@@ -370,6 +370,21 @@ describe('the deposit of a swap that ended', () => {
     expect([states(), calls]).toEqual([[], []])
   })
 
+  it('is left to a person, and not handed back, once a refused swap holds the preimage', async () => {
+    const refusedAfterPaying = funded()
+      .refuse(Reason.of(ReasonCode.QuoteExpired))
+      .record('to', Observation.claimed({ preimage: SECRET }), t(1_200))
+    const { service, calls } = world(refusedAfterPaying, {})
+    const pass = await service.advance(ID, t(1_300))
+    const again = await service.advance(ID, t(1_400))
+    expect([pass.swap.state, pass.swap.outcomeReason, calls]).toEqual([
+      'stuck',
+      Reason.of(ReasonCode.RefusedHoldingPreimage),
+      [],
+    ])
+    expect(again.hasMoved).toBe(false)
+  })
+
   it('is never handed back by a swap that halted', async () => {
     const { service, calls } = world(filling(), {
       to: Observation.unusable(Reason.of(ReasonCode.OwnInvoiceMayCollect)),

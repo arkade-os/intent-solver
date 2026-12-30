@@ -166,6 +166,9 @@ const intended = (s: Situation, old: { do: string }, step: LightningReceiveStep)
   if (s.state === 'funded' && old.do === 'start_refund' && step.kind === 'record_claim' && claimReadable) {
     return 'refund open and our output still there: today starts the refund and reads the claim a tick later'
   }
+  if (s.state === 'refused' && s.handEdited === 'preimage' && step.kind === 'stuck') {
+    return 'a refused row that holds the preimage: the client took our lockup, so a person looks at it'
+  }
   const ourOutput = s.history.find(isRecorded)
   const neitherSpentNorSpendable = ourOutput?.spent === false && !spendableOf(s).some(isRecorded)
   if (s.state === 'refunding' && old.do === 'record_refund' && neitherSpentNorSpendable) {
@@ -255,7 +258,7 @@ describe('the Lightning receive decision', () => {
         throw new Error(`differs on ${JSON.stringify(s)}: today ${JSON.stringify(old)}, ours ${JSON.stringify(ours)}`)
       }
     }
-    expect(onPurpose.size).toBe(2)
+    expect(onPurpose.size).toBe(3)
     expect(Object.keys(counts).sort()).toEqual(
       ['adopt', 'arm', 'fail', 'fund', 'record_claim', 'record_refund', 'refund', 'settle', 'stuck', 'wait'].sort(),
     )

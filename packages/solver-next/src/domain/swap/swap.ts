@@ -449,11 +449,8 @@ export class Swap {
   /** The one decision, for every pair of rails. Record what the rails show first. */
   nextStep(observed: Observations, now: Timestamp, windows: FillWindows): Step {
     const { from, to } = this
-    if (this.isRefusedAfterPaying) {
-      return Step.halt(Reason.of(ReasonCode.RefusedHoldingPreimage))
-    }
     if (SwapState.isTerminal(this.state)) {
-      return Step.wait()
+      return this.stepOnceOver()
     }
     // Order matters: claiming the deposit comes before refunding our payout.
     if (this.canClaimDeposit) {
@@ -476,6 +473,11 @@ export class Swap {
       return Step.refuse(Reason.of(ReasonCode.QuoteExpired))
     }
     return waitingOn(observed)
+  }
+
+  /** Asked without reading a rail: a swap that is over has nothing to wait for, but may still need a person. */
+  stepOnceOver(): Step {
+    return this.isRefusedAfterPaying ? Step.halt(Reason.of(ReasonCode.RefusedHoldingPreimage)) : Step.wait()
   }
 
   /** The client was paid, so the swap is not over, whatever refused it. Nothing says where the deposit is. */

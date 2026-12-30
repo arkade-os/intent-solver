@@ -28,7 +28,7 @@ export class RouteLegs<From extends LegReader = LegReader, To extends LegReader 
    */
   async decide(swap: Swap, now: Timestamp): Promise<Decision> {
     if (SwapState.isTerminal(swap.state)) {
-      return { swap, step: Step.wait(), observed: UNOBSERVED }
+      return { swap, step: swap.stepOnceOver(), observed: UNOBSERVED }
     }
 
     const observed = await this.observe(swap, now)
