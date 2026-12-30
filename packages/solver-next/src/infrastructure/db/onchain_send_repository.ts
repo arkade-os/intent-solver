@@ -1,3 +1,4 @@
+import { numberOrNull, textOrNull, type Column } from './column.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { CSV_MARGIN } from '../../domain/contract/onchain_htlc.js'
 import { SwapChangedDuringSave, SwapChangedSinceLoad, SwapNotFound, SwapStore } from '../../domain/shared/error.js'
@@ -15,8 +16,6 @@ import { wordsOf } from './reason_words.js'
 import { RefundOutcome } from './refund_outcome.js'
 import type { SqlConnection } from './sql_connection.js'
 import { oneOf } from '../../domain/shared/brand.js'
-
-type Column = string | number | null
 
 /** Every column a save to `send_onchain_swap` can change, as the table names them. */
 interface Written {
@@ -71,11 +70,6 @@ const failureReasonOf = (swap: Swap, held: Written): string | null => {
   }
   return wordsOf(ONCHAIN_SEND_ROW_WORDS, outcomeReason, { amountUnits: swap.from.amount.units, rowState: held.state })
 }
-
-const numberOrNull = (value: Column | undefined): number | null =>
-  value === null || value === undefined ? null : Number(value)
-const textOrNull = (value: Column | undefined): string | null =>
-  value === null || value === undefined ? null : String(value)
 
 const refundDelayOf = (row: Stored): number | null => {
   const unifiedHtlc = textOrNull(row.unified_htlc)

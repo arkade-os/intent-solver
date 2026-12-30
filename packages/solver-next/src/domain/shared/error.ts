@@ -92,6 +92,8 @@ export const SwapStore = {
 
 export type SwapStore = ValueOf<typeof SwapStore>
 
+export const causeOf = (error: unknown): string => (error instanceof Error ? error.message : String(error))
+
 export abstract class DomainError extends Error {
   abstract readonly code: ErrorCode
   abstract readonly kind: ErrorKind

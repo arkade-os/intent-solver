@@ -1,4 +1,4 @@
-import { SwapContractDepositGone, SwapContractFillNotSent } from '../../domain/shared/error.js'
+import { causeOf, SwapContractDepositGone, SwapContractFillNotSent } from '../../domain/shared/error.js'
 import { Reason } from '../../domain/shared/reason.js'
 import type { Timestamp } from '../../domain/shared/time.js'
 import { FactKind, type Observation, Reference } from '../../domain/swap/leg.js'
@@ -57,7 +57,7 @@ export class ToAssetSwapPayout implements ToLeg {
         return Fill.notSent(error.message)
       }
       // It may have left: the swap is not filled again, and a person finds out how it ended.
-      return Fill.blocked(Reason.unexpectedError(error instanceof Error ? error.message : String(error)))
+      return Fill.blocked(Reason.unexpectedError(causeOf(error)))
     }
     return Fill.final(Reference.of(txid))
   }

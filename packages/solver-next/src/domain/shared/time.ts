@@ -76,6 +76,10 @@ export class Timestamp {
     return new Timestamp(value)
   }
 
+  static ofUnixSecondsOrNull(value: number | null): Timestamp | null {
+    return value === null ? null : Timestamp.ofUnixSeconds(value)
+  }
+
   static earliest(...moments: Timestamp[]): Timestamp {
     return new Timestamp(Math.min(...moments.map((moment) => moment.value)))
   }

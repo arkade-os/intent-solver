@@ -102,8 +102,6 @@ const lockupOf = (row: LightningReceiveRecord): Reference[] => {
   return [Reference.of(vout === null ? row.arkadeLockupTxid : `${row.arkadeLockupTxid}:${vout}`)]
 }
 
-const time = (seconds: number | null): Timestamp | null => (seconds === null ? null : Timestamp.ofUnixSeconds(seconds))
-
 /** The row has no revision column. Every write moves `updated_at` forward. */
 const revisionOf = (row: { readonly updatedAt: number }): number => row.updatedAt
 
@@ -112,7 +110,7 @@ export const swapFromLightningReceiveRow = (row: LightningReceiveRecord): Swap =
   const [from, to] = legsAt(row, isFailed(row.state) ? lastProvenState(row) : row.state)
   // The row keeps one timestamp for both legs; only the fund lease has its own.
   const updatedAt = Timestamp.ofUnixSeconds(row.updatedAt)
-  const fillStarted = to === LegState.Locking ? time(row.fundStartedAt) : null
+  const fillStarted = to === LegState.Locking ? Timestamp.ofUnixSecondsOrNull(row.fundStartedAt) : null
   const amount = Amount.of(BTC, BigInt(row.amountSats))
   const payout = Amount.of(BTC, BigInt(row.payoutSats))
   const fee = Amount.of(BTC, BigInt(Math.max(0, row.amountSats - row.payoutSats)))
@@ -136,7 +134,7 @@ export const swapFromLightningReceiveRow = (row: LightningReceiveRecord): Swap =
         { funding: [], claim: [], refund: [] },
         updatedAt,
         // A hold nobody paid into has no expiry, whatever an earlier life of the row left in the column.
-        from === LegState.Pending ? null : time(row.htlcExpiresAt),
+        from === LegState.Pending ? null : Timestamp.ofUnixSecondsOrNull(row.htlcExpiresAt),
       ),
       to: Leg.restore(
         Side.To,

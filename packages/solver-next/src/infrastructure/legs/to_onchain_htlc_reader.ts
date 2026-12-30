@@ -27,17 +27,14 @@ export const HtlcWarning = {
 const fundingReference = (funding: NonNullable<PayoutHtlc['funding']>): Reference =>
   Reference.of(funding.vout === null ? funding.txid : `${funding.txid}:${funding.vout}`)
 
-const timeOrNull = (seconds: number | null): Timestamp | null =>
-  seconds === null ? null : Timestamp.ofUnixSeconds(seconds)
-
 const timesOf = (htlc: PayoutHtlc) => ({
   contract: OnchainHtlc.of(
     Timestamp.ofUnixSeconds(htlc.refundLocktime),
     htlc.refundCsvDelay ? Duration.seconds(htlc.refundCsvDelay) : null,
   ),
-  fundingConfirmedAt: timeOrNull(htlc.fundingConfirmedAt),
+  fundingConfirmedAt: Timestamp.ofUnixSecondsOrNull(htlc.fundingConfirmedAt),
   depositRefundOpensAt: Timestamp.ofUnixSeconds(htlc.depositRefundOpensAt),
-  depositBatchExpiresAt: timeOrNull(htlc.depositBatchExpiresAt),
+  depositBatchExpiresAt: Timestamp.ofUnixSecondsOrNull(htlc.depositBatchExpiresAt),
 })
 type HtlcTimes = ReturnType<typeof timesOf>
 
@@ -106,7 +103,7 @@ export class ToOnchainHtlcReader implements LegReader {
       }
     }
     // Another pass may be signing right now: nothing is weighed or sent until it saved a funding or its lease ran out.
-    const leasedAt = htlc.isFundingSigned ? null : timeOrNull(htlc.fundingStartedAt)
+    const leasedAt = htlc.isFundingSigned ? null : Timestamp.ofUnixSecondsOrNull(htlc.fundingStartedAt)
     if (leasedAt !== null && now.isBefore(leasedAt.plus(FUND_LEASE_TIME))) {
       return Observation.pending()
     }

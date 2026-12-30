@@ -47,8 +47,9 @@ export interface ClientLockupSettings {
   readonly neededUntil: ((swap: Swap) => Promise<Timestamp>) | null
 }
 
-const total = (outputs: readonly { value: number }[]): number => outputs.reduce((sum, output) => sum + output.value, 0)
-const key = (output: Outpoint): string => `${output.txid}:${output.vout}`
+export const total = (outputs: readonly { value: number }[]): number =>
+  outputs.reduce((sum, output) => sum + output.value, 0)
+export const key = (output: Outpoint): string => `${output.txid}:${output.vout}`
 
 const referenceOf = ({ all }: ClientLockup): Reference | null =>
   all.length === 0 ? null : Reference.of(AdoptedOutputs.of(all).packed)

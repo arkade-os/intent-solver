@@ -1,3 +1,4 @@
+import { numberOrNull, textOrNull, type Column } from './column.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { SwapChangedDuringSave, SwapChangedSinceLoad, SwapNotFound, SwapStore } from '../../domain/shared/error.js'
 import { NoRowState } from '../../domain/swap/error.js'
@@ -12,8 +13,6 @@ import { assetRfqReasonOf, assetRfqWords } from './asset_rfq_reasons.js'
 import { AssetRfqRowState, swapFromAssetRfqRow, type AssetRfqSwapRecord } from './asset_rfq_row.js'
 import type { SqlConnection } from './sql_connection.js'
 import { oneOf } from '../../domain/shared/brand.js'
-
-type Column = string | number | null
 
 /** Every column a save to `asset_rfq_swap` can change, as the table names them. */
 interface Written {
@@ -41,10 +40,6 @@ const SWAP_COLUMNS = ['state', 'deposit_txid', 'deposit_vout', 'fill_txid', 'fai
 
 type Stored = Written & Readonly<Record<string, Column>>
 
-const numberOrNull = (value: Column | undefined): number | null =>
-  value === null || value === undefined ? null : Number(value)
-const textOrNull = (value: Column | undefined): string | null =>
-  value === null || value === undefined ? null : String(value)
 const unitsOrNull = (value: Column | undefined): bigint | null =>
   value === null || value === undefined ? null : BigInt(String(value))
 

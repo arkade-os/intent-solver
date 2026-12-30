@@ -96,8 +96,6 @@ const isFailed = (state: Lived | Failed): state is Failed =>
 const references = (...values: (string | null)[]): Reference[] =>
   values.filter((value): value is string => value !== null).map(Reference.of)
 
-const time = (seconds: number | null): Timestamp | null => (seconds === null ? null : Timestamp.ofUnixSeconds(seconds))
-
 // A row can hold any text: an admin may have typed it.
 const validPreimage = (hashlock: Hashlock, text: string | null): Preimage | null => {
   const hex = text?.toLowerCase() ?? ''
@@ -132,7 +130,7 @@ export const swapFromLightningSendRow = (row: LightningSendRecord): Swap => {
   const to = isPaid ? LegState.Claimed : written
   // The row keeps one timestamp for both legs; only the payment attempt has its own.
   const updatedAt = Timestamp.ofUnixSeconds(row.updatedAt)
-  const sentAt = to === LegState.Locking ? time(row.payAttemptedAt) : null
+  const sentAt = to === LegState.Locking ? Timestamp.ofUnixSecondsOrNull(row.payAttemptedAt) : null
   const lockup =
     row.lockupTxid === null || row.lockupVout === null ? row.lockupTxid : `${row.lockupTxid}:${row.lockupVout}`
   return Swap.restore(
@@ -155,7 +153,7 @@ export const swapFromLightningSendRow = (row: LightningSendRecord): Swap => {
         from,
         { funding: references(lockup), claim: references(row.claimArkTxid), refund: references(row.refundArkTxid) },
         updatedAt,
-        time(row.quotedRefundDeadline),
+        Timestamp.ofUnixSecondsOrNull(row.quotedRefundDeadline),
       ),
       to: Leg.restore(
         Side.To,

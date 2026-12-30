@@ -1,6 +1,6 @@
 import { hex } from '@scure/base'
 import type { ValueOf } from '../../domain/shared/brand.js'
-import { ClaimRevealedWrongPreimage, NoOutpointToRefund, NotAnOutpoint } from '../../domain/shared/error.js'
+import { causeOf, ClaimRevealedWrongPreimage, NoOutpointToRefund, NotAnOutpoint } from '../../domain/shared/error.js'
 import { FillWithoutOutpoint } from '../../domain/swap/error.js'
 import { Reason, ReasonCode } from '../../domain/shared/reason.js'
 import { Duration, Timestamp } from '../../domain/shared/time.js'
@@ -245,8 +245,7 @@ export class ToArkadeLockup implements ToLeg {
       if (now.isBefore(swap.to.since.plus(MAX_REFUND_FAILING))) {
         throw error
       }
-      const cause = error instanceof Error ? error.message : String(error)
-      return Transfer.blocked(Reason.refundFailing(cause))
+      return Transfer.blocked(Reason.refundFailing(causeOf(error)))
     }
   }
 

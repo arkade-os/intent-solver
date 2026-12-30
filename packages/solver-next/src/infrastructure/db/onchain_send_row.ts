@@ -148,8 +148,6 @@ const outpoint = (txid: string | null, vout: number | null): string | null =>
 /** The row has no revision column. Every write moves `updated_at` forward. */
 const revisionOf = (row: { readonly updatedAt: number }): number => row.updatedAt
 
-const time = (seconds: number | null): Timestamp | null => (seconds === null ? null : Timestamp.ofUnixSeconds(seconds))
-
 // A row can hold any text: an admin may have typed it.
 const validPreimage = (hashlock: Hashlock, text: string | null): Preimage | null => {
   const hex = text?.toLowerCase() ?? ''
@@ -169,7 +167,7 @@ export const swapFromOnchainSendRow = (row: OnchainSendSwapRecord): Swap => {
   const wasClaimed = hasFailed && preimage !== null && row.fundingTxid !== null
   const [from, to] = wasClaimed ? ([LegState.Locked, LegState.Claimed] as const) : legsOf(row)
   const updatedAt = Timestamp.ofUnixSeconds(row.updatedAt)
-  const startedAt = to === LegState.Locking ? time(row.fundStartedAt) : null
+  const startedAt = to === LegState.Locking ? Timestamp.ofUnixSecondsOrNull(row.fundStartedAt) : null
   const isFunded = to === LegState.Locked || to === LegState.Refunding
   const refundOpens = isFunded
     ? OnchainHtlc.of(

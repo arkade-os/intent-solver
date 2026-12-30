@@ -1,11 +1,10 @@
+import { type Column } from './column.js'
 import { SwapNotFound, SwapStore } from '../../domain/shared/error.js'
 import type { SwapId } from '../../domain/shared/ids.js'
 import type { Timestamp } from '../../domain/shared/time.js'
 import { FillPhase, type FillLatch, type SwapContract, type SwapContracts } from '../../ports/arkade.js'
 import type { SqlConnection } from './sql_connection.js'
 import { oneOf } from '../../domain/shared/brand.js'
-
-type Column = string | number | null
 
 const SELECT = 'SELECT * FROM asset_rfq_swap WHERE id = ?'
 const SET_PHASE = `UPDATE asset_rfq_swap SET fill_phase = ?, updated_at = ?

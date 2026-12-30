@@ -25,9 +25,6 @@ import { ToOnchainHtlcReader } from './to_onchain_htlc_reader.js'
 
 const fundingReference = ({ txid, vout }: SignedFunding): Reference => Reference.of(`${txid}:${vout}`)
 
-const timeOrNull = (seconds: number | null): Timestamp | null =>
-  seconds === null ? null : Timestamp.ofUnixSeconds(seconds)
-
 /** The words such a refund is already left to a person with. */
 export const unaffordableRefund = (payoutSats: number, vsize: number): string =>
   RefundUnaffordable.words(payoutSats, vsize, DUST_SATS)
@@ -162,7 +159,7 @@ export class ToOnchainHtlc implements ToLeg {
       vsize,
       valueSats: htlc.payoutSats,
       depositRefundOpensAt: Timestamp.ofUnixSeconds(htlc.depositRefundOpensAt),
-      depositBatchExpiresAt: timeOrNull(htlc.depositBatchExpiresAt),
+      depositBatchExpiresAt: Timestamp.ofUnixSecondsOrNull(htlc.depositBatchExpiresAt),
     })
   }
 }

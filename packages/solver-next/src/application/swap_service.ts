@@ -2,6 +2,7 @@ import type { SwapId } from '../domain/shared/ids.js'
 import { Reason, ReasonCode } from '../domain/shared/reason.js'
 import type { Timestamp } from '../domain/shared/time.js'
 import {
+  causeOf,
   DepositSettledByFill,
   RouteRegisteredTwice,
   UnknownRoute,
@@ -22,8 +23,6 @@ import { assertUnreachable } from '../domain/shared/unreachable.js'
 export interface Pass extends Decision {
   readonly hasMoved: boolean
 }
-
-const causeOf = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
 export class SwapService {
   constructor(

@@ -19,10 +19,7 @@ import {
   type FromLeg,
   type Settlement,
 } from '../../ports/leg.js'
-import { FromArkadeLockupReader, type ClientLockupSettings } from './from_arkade_lockup_reader.js'
-
-const key = (output: Outpoint): string => `${output.txid}:${output.vout}`
-const total = (outputs: readonly { value: number }[]): number => outputs.reduce((sum, output) => sum + output.value, 0)
+import { FromArkadeLockupReader, key, total, type ClientLockupSettings } from './from_arkade_lockup_reader.js'
 
 /** `FromArkadeLockupReader` as a leg that acts: it claims the lockup with the preimage, or hands it back to the client. */
 export class FromArkadeLockup implements FromLeg {
