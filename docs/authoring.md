@@ -204,15 +204,7 @@ refuses the RFQ without releasing that fill's pin: only the sweep acknowledges
 the refused attempt, so quote expiry is no substitute for it.
 Only the one long-running process passes `directFills: 'active'` or runs this
 sweep. A one-shot command that does would abandon the daemon's fill between
-journal and submission (`services.ts:507-508`).
-
-`buildWorker` (`worker.ts:88`) is exported and is the other scheduler, but it is
-not a way round this. It is Workers-shaped (`fetch`/`scheduled`/`queue`),
-`WorkerDeps` (line 68) carries no `corridors` field, and its `scheduled` handler
-names `deps.service` and `deps.onchainService` directly (lines 110-113) rather
-than iterating the set — so an injected corridor is quotable through its `fetch`
-and never driven by its cron. It also has no VTXO-lifecycle pass, which its own
-module comment states as a decision rather than an omission.
+journal and submission.
 
 Two smaller things sit in the same private file. `HONO_SERVE_OPTIONS`
 (`cli.ts:563`) is `{ overrideGlobalObjects: false }`, and its comment records a

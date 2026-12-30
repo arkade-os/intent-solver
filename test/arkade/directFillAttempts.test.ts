@@ -1165,6 +1165,39 @@ describe('durable direct-fill attempts', () => {
     }
   })
 
+  const unspentIndexer = {
+    getVtxos: async ({ outpoints }: { outpoints: { txid: string; vout: number }[] }) => ({
+      vtxos: outpoints.map((point) => ({ ...point, expiresAt: new Date(Date.now() + 3_600_000) })),
+    }),
+    getVirtualTxs: async () => ({ txs: [] }),
+  }
+
+  it('keeps the pin without building a cancellation from an unresolved withdrawal', async () => {
+    const pins = createReservationLedger()
+    const store = await DirectFillAttempts.open(sqlite(), pins, 'wallet', script, () => 1_000)
+    const ark = arkHolding(await pendingDirected(store))
+    const wallet = {
+      arkProvider: ark,
+      indexerProvider: unspentIndexer,
+      getSpendableVtxos: async () => fundingCoins,
+      arkServerPublicKey: serverKey,
+      serverUnrollScript: unroll,
+    }
+    const onError = vi.fn()
+    const recovery = await directFillRecoveryFor(
+      { directFills: store, identity: solver, wallet, pendingWithdrawalInputs: async () => fundingPin } as never,
+      () => null,
+      onError,
+    )
+    await recovery.sweep()
+    expect(ark.submitTx).not.toHaveBeenCalled()
+    expect(pins.reserved()).toEqual(fundingPin)
+    expect(onError).toHaveBeenCalledWith(
+      'offer:row',
+      expect.objectContaining({ message: expect.stringMatching(/pinned input unavailable/) }),
+    )
+  })
+
   it('checks and cancels a fill under the signer arkd rotated to after recovery was built', async () => {
     const db = sqlite()
     const store = await DirectFillAttempts.open(db, createReservationLedger(), 'wallet', script, () => 1_000)
@@ -1174,12 +1207,7 @@ describe('durable direct-fill attempts', () => {
     let operator = { key: retired, unroll: retiredUnroll }
     const wallet = {
       arkProvider: ark,
-      indexerProvider: {
-        getVtxos: async ({ outpoints }: { outpoints: { txid: string; vout: number }[] }) => ({
-          vtxos: outpoints.map((point) => ({ ...point, expiresAt: new Date(Date.now() + 3_600_000) })),
-        }),
-        getVirtualTxs: async () => ({ txs: [] }),
-      },
+      indexerProvider: unspentIndexer,
       getSpendableVtxos: async () => fundingCoins,
       get arkServerPublicKey() {
         return operator.key

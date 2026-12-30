@@ -172,8 +172,6 @@ export interface Config {
   arkade: ArkadeWalletConfig
   /** Durable swap state. Separate file from the wallet's own database. */
   swapDbPath: string
-  /** Boot anyway when undrained onchain-receive rows (a corridor #292 removed) remain; see services.ts. */
-  allowUndrainedOnchainReceive: boolean
   /**
    * Per-corridor amount range: `limits`, with each bound the corridor sets in its place.
    *
@@ -573,7 +571,7 @@ export const resolveOnchainEsploraUrl = (config: Pick<Config, 'lnd' | 'network'>
 /**
  * One directory for every database this service opens.
  *
- * Six files — the swap store, its three corridor siblings, the admin store suffixed
+ * Five files — the swap store, its two corridor siblings, the admin store suffixed
  * off the same stem, and the Arkade wallet. Point `DB_DIR` at the volume and every
  * file lands there.
  *
@@ -1114,7 +1112,6 @@ export const configFromKnobs = (env: Knobs): Config => {
     assetQuoteValiditySeconds: intFromEnv(env, 'ASSET_QUOTE_VALIDITY_SECONDS', 30, 5, 900),
     assetCarrierFundingWindowSeconds: intFromEnv(env, 'ASSET_CARRIER_FUNDING_WINDOW_SECONDS', 60, 10, 840),
     swapDbPath: swapDbPath(env),
-    allowUndrainedOnchainReceive: env.ALLOW_UNDRAINED_ONCHAIN_RECEIVE?.trim() === 'true',
     poolAutoMint: poolAutoMintFromEnv(env),
     lnReceiveAcceptUnilateralGap: lnReceiveAcceptUnilateralGapFromEnv(env, raw),
     maxExposedSats,

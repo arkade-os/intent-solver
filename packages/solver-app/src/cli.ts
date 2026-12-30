@@ -1130,10 +1130,6 @@ const commands: Record<string, (args: string[]) => Promise<void>> = {
 
   /**
    * HTTP host + the same watch loop, one process.
-   *
-   * The app itself is runtime-agnostic (Hono); this command is merely its Node
-   * binding. On Cloudflare Workers the same `buildApp(...)` is the default
-   * export and the watch loop moves to a scheduled/queue worker instead.
    */
   async serve() {
     const config = loadConfig()

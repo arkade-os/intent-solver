@@ -40,6 +40,7 @@ import type {
   PaymentResult,
   PaymentStatus,
   SendFeeEstimate,
+  SendHtlcState,
 } from '@arkade-os/solver-core/ports/lightning.js'
 
 // The reads, bounded. Every call site below is left as it was; `getPayment` is
@@ -239,6 +240,16 @@ export const toPaymentResult = (id: string, result: PaymentOutcome): PaymentResu
 export const toGetPaymentRejection = (id: string, error: unknown): PaymentResult => {
   if (rejectionReason(error) === 'SentPaymentNotFound') return { id, status: 'failed', evidence: 'no_record' }
   throw error
+}
+
+/**
+ * A payment looked up by its hash, in the words of the hash probe. LND files a payment under its hash before
+ * the first HTLC leaves, so `no_record` is its word that nothing is committed.
+ */
+export const toSendHtlcState = (payment: PaymentResult): SendHtlcState | null => {
+  if (payment.status === 'succeeded') return { status: 'settled', preimage: payment.preimage }
+  if (payment.status === 'pending') return { status: 'committed' }
+  return payment.evidence === 'no_record' ? null : { status: 'returned' }
 }
 
 /**
@@ -495,6 +506,11 @@ export class LndLightningBackendAdapter implements LightningBackend {
     } catch (error) {
       return toGetPaymentRejection(id, error)
     }
+  }
+
+  /** LND's payment id is the payment hash, so the lookup that polls a payment also answers for the hash alone. */
+  async getSendHtlcState(paymentHash: string): Promise<SendHtlcState | null> {
+    return toSendHtlcState(await this.getPayment(paymentHash))
   }
 
   async createHoldInvoice(params: CreateHoldInvoiceParams): Promise<HoldInvoice> {

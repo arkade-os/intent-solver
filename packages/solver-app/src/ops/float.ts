@@ -66,13 +66,10 @@ export const settleReservedRenewal = async (arkade: ArkadeContext, params: Settl
   const repository = arkade.wallet.intentRepository
   if (!repository) throw new Error('renewal requires a durable batch registration repository')
   const locked = new Set((await repository.getLockedVtxoOutpoints()).map((coin) => `${coin.txid}:${coin.vout}`))
-  const reserved = arkade.reservations.reserved()
-  if (
-    params.inputs.some((coin) => reserved.has(`${coin.txid}:${coin.vout}`) || locked.has(`${coin.txid}:${coin.vout}`))
-  ) {
-    throw new Error('renewal input is reserved by another operation')
-  }
-  const release = arkade.reservations.reserve(params.inputs)
+  const release = params.inputs.some((coin) => locked.has(`${coin.txid}:${coin.vout}`))
+    ? null
+    : await pinInputs(arkade, params.inputs)
+  if (!release) throw new Error('renewal input is reserved by another operation')
   try {
     return await arkade.wallet.settle(params)
   } finally {
@@ -326,7 +323,7 @@ const floatLifecycle = async (services: Services): Promise<VtxoLifecycleReport> 
         .flatMap(({ vtxos }) =>
           vtxos.filter((vtxo) => !vtxo.isSwept && !(vtxo.isSpent || vtxo.spentBy || vtxo.settledBy)),
         )
-      release = pinInputs(services, candidates)
+      release = await pinInputs(services.arkade, candidates)
       if (release === null) throw new Error('a funding holds one of its coins')
       const outcome = summariseSignerMigration(await vtxoManager.migrateDeprecatedSignerVtxos())
       migration.migrated = outcome.migrated
@@ -371,8 +368,12 @@ const floatLifecycle = async (services: Services): Promise<VtxoLifecycleReport> 
         },
         expiringVtxos: async () => {
           const expiring = await vtxoManager.getExpiringVtxos(RENEWAL_THRESHOLD_MS)
+          const pending = await services.arkade.pendingWithdrawalInputs?.()
           const reserved = services.arkade.reservations.reserved()
-          return expiring.filter((vtxo) => !reserved.has(`${vtxo.txid}:${vtxo.vout}`))
+          return expiring.filter(({ txid, vout }) => {
+            const key = `${txid}:${vout}`
+            return !pending?.has(key) && !reserved.has(key)
+          })
         },
         destination: () => wallet.getAddress(),
         // PINNED for the whole settle, and the CHECK is the point: the filter above
@@ -407,7 +408,7 @@ const floatLifecycle = async (services: Services): Promise<VtxoLifecycleReport> 
           canRecoverOnchain(vtxo, now) ||
           (canSpendOffchain(vtxo, now) && vtxo.isPreconfirmed && isSubdust(vtxo, services.arkade.dustSats)),
       )
-      const release = pinInputs(services, sweeps)
+      const release = await pinInputs(services.arkade, sweeps)
       if (release === null) throw new Error('a funding holds a coin recovery would sweep')
       try {
         return await vtxoManager.recoverVtxos()

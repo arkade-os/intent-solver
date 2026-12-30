@@ -13,6 +13,7 @@ import type { ArkadeContext } from '@arkade-os/solver-arkade/arkade/wallet.js'
 import { ArkError } from '@arkade-os/sdk'
 import type { ClaimPacketStamp } from '@arkade-os/solver-arkade/arkade/arkadeOps.js'
 import { selectLockupFunding } from '@arkade-os/solver-arkade/arkade/lockupFunding.js'
+import { unclaimedSpendableVtxos } from '@arkade-os/solver-arkade/arkade/reservations.js'
 import {
   sendPhaseTimings,
   withProviderTimingScope,
@@ -157,7 +158,7 @@ const selectFundingInputs = async (ctx: ArkadeContext, amountSats: number, scope
   // another live one's escrow, since `vhtlc-v2` is exactly what the gate hides.
   const started = performance.now()
   const spendable = await withProviderTimingScope({ fundRef: scope }, () =>
-    ctx.wallet.getSpendableVtxos(LOCKUP_FUNDING_FILTER),
+    unclaimedSpendableVtxos(ctx, LOCKUP_FUNDING_FILTER),
   )
   const readMs = Math.round(performance.now() - started)
   const selectStarted = performance.now()

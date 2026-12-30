@@ -10,6 +10,7 @@ import {
 } from '@arkade-taxi/client/fills'
 import type { ArkadeContext } from '@arkade-os/solver-arkade/arkade/wallet.js'
 import { boundedFillIndexer } from '@arkade-os/solver-arkade/arkade/indexerPaging.js'
+import { unclaimedSpendableVtxos } from '@arkade-os/solver-arkade/arkade/reservations.js'
 import type { ReceiveCarrierQuotes } from '@arkade-os/solver-corridors/asset/assetRfqOrchestrator.js'
 import { CARRIER_FILL_MARGIN_SECONDS } from '@arkade-os/solver-corridors/asset/assetRfqOrchestrator.js'
 
@@ -19,11 +20,11 @@ interface CarrierContext {
   pins: CarrierPinLedger
 }
 
-const carrierWallet = ({ ctx, store, pins }: CarrierContext) => ({
+export const carrierWallet = ({ ctx, store, pins }: CarrierContext) => ({
   store,
   pins,
   chain: boundedFillIndexer(ctx.wallet.indexerProvider),
-  coins: () => carrierCoins(ctx.wallet),
+  coins: () => carrierCoins({ getSpendableVtxos: (filter) => unclaimedSpendableVtxos(ctx, filter) }),
   ark: () => ctx.wallet.arkProvider,
   serverUnrollScript: () => ctx.wallet.serverUnrollScript,
   identity: ctx.identity,

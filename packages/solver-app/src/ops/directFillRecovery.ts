@@ -3,6 +3,7 @@ import { canSpendOffchain, VtxoScript, type VirtualCoin } from '@arkade-os/sdk'
 import { messageOf } from '@arkade-os/solver-core/util/poll.js'
 import type { ArkadeContext } from '@arkade-os/solver-arkade/arkade/wallet.js'
 import { boundedFillIndexer } from '@arkade-os/solver-arkade/arkade/indexerPaging.js'
+import { unclaimedSpendableVtxos } from '@arkade-os/solver-arkade/arkade/reservations.js'
 import {
   directFillKeyOf,
   type DirectFillAttempt,
@@ -387,7 +388,7 @@ export const directFillRecoveryFor = async (
       solverKeys: [hex.encode(await ctx.identity.xOnlyPublicKey())],
     },
     coins: async () => {
-      const coins = await ctx.wallet.getSpendableVtxos({ withRecoverable: false, genericallySpendableOnly: true })
+      const coins = await unclaimedSpendableVtxos(ctx, { withRecoverable: false, genericallySpendableOnly: true })
       return coins.map((coin) => ({ ...coin, script: hex.encode(VtxoScript.decode(coin.tapTree).pkScript) }))
     },
     get serverUnrollScript() {

@@ -164,6 +164,7 @@ jobs:
     env:
       E2E_FILES: ${{ join(matrix.files, ' ') }}
       E2E_PROFILES: ${{ matrix.profiles }}
+      E2E_BOARDING_FLOOR: ${{ matrix.name == 'onchain' && '7776256' || '' }}
     steps:
       # Through `env`, never `${{ }}` in the script: these strings name
       # containers in backticks, which bash would run as commands.
@@ -250,7 +251,7 @@ jobs:
           grep -q "DATABASE_ENABLED: 'false'" docker/compose.base.yml
           if [ "$SECONDS_TYPED" = "true" ]; then
             export ARKD_VTXO_TREE_EXPIRY=6144 ARKD_UNILATERAL_EXIT_DELAY=512 \
-                   ARKD_PUBLIC_UNILATERAL_EXIT_DELAY=512 ARKD_BOARDING_EXIT_DELAY=2048 \
+                   ARKD_PUBLIC_UNILATERAL_EXIT_DELAY=512 ARKD_BOARDING_EXIT_DELAY="${E2E_BOARDING_FLOOR:-2048}" \
                    ARKD_CHECKPOINT_EXIT_DELAY=1536
           fi
           node regtest.mjs start --profile "$E2E_PROFILES"

@@ -2363,7 +2363,7 @@ input.amount {
 }
 
 .withdraw:not(:empty) {
-  margin-top: 14px;
+  margin: 14px 0 16px;
   padding-top: 12px;
   border-top: 1px solid var(--line);
 }
@@ -2429,6 +2429,34 @@ input.amount {
 
 .wallet-assets table {
   margin-top: 12px;
+  overflow-wrap: anywhere;
+}
+
+.withdraw-fields,
+.asset-withdraw-details {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+
+.asset-withdraw-details {
+  gap: 6px;
+  color: var(--text-dim);
+  font-size: 13px;
+}
+
+.asset-available {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  color: var(--text);
+}
+
+.withdraw-review {
+  margin-bottom: 16px;
+  font-size: 13px;
 }
 
 .wallet-section {

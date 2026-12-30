@@ -55,7 +55,11 @@ import {
   type TaxiCarrierSettleDeps,
 } from '@arkade-taxi/client/fills'
 import { createReservationLedger } from '@arkade-os/solver-arkade/arkade/reservations.js'
-import { taxiReceiveCarrierFor, taxiReceiveCarrierObserverFor } from '@arkade-os/solver-app/ops/assetRfqTaxiAdapter.js'
+import {
+  carrierWallet,
+  taxiReceiveCarrierFor,
+  taxiReceiveCarrierObserverFor,
+} from '@arkade-os/solver-app/ops/assetRfqTaxiAdapter.js'
 
 const seed = (n: number) => new Uint8Array(32).fill(n)
 const SERVER_KEY = schnorr.getPublicKey(seed(0x59))
@@ -329,6 +333,25 @@ describe('the offer a Taxi fill rebuilds from', () => {
 
 describe('the carrier fill settle', () => {
   afterEach(() => yieldToEventLoop())
+
+  it('keeps pending withdrawal inputs out of the Taxi inventory on every read', async () => {
+    const funding = new VtxoScript([MultisigTapscript.encode({ pubkeys: [solverKey, SERVER_KEY] }).script])
+    const coin = { txid: FUNDING_TXID, vout: 0, value: 5_000, tapTree: funding.encode() }
+    const getSpendableVtxos = vi.fn(async () => [coin, { ...coin, vout: 1 }])
+    const pending = new Set([`${FUNDING_TXID}:0`])
+    const pendingWithdrawalInputs = vi.fn(async () => pending)
+    const { coins } = carrierWallet({
+      ctx: { wallet: { getSpendableVtxos, indexerProvider: emptyChain }, pendingWithdrawalInputs } as never,
+      store: {} as never,
+      pins: createCarrierPinLedger(),
+    })
+    expect((await coins()).map((c) => c.vout)).toEqual([1])
+    expect(getSpendableVtxos).toHaveBeenCalledWith({ withRecoverable: false, genericallySpendableOnly: true })
+    pending.clear()
+    expect((await coins()).map((c) => c.vout)).toEqual([0, 1])
+    pendingWithdrawalInputs.mockRejectedValueOnce(new Error('withdrawal read failed'))
+    await expect(coins()).rejects.toThrow('withdrawal read failed')
+  })
 
   const submitted = async (
     post: () => Promise<never> = async () => ({}) as never,

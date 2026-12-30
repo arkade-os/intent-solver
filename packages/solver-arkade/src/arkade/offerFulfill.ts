@@ -48,6 +48,7 @@ import {
 } from '@arkade-os/swap/protocol'
 import { base64, hex } from '@scure/base'
 import { type ArkadeContext } from './wallet.js'
+import { unclaimedSpendableVtxos } from './reservations.js'
 import { outpointKey } from './lockupFunding.js'
 import { offerIsConsistent } from './offerConsistency.js'
 import { depositSpentBy, type DepositSpendProbe } from './depositSpend.js'
@@ -74,14 +75,7 @@ export const DIRECT_FILL_PROBE_TIMEOUT_MS = 30_000
  * second copy here diverges silently the day upstream changes it. */
 export { ASSET_CARRIER_SATS }
 
-/**
- * A fill refusal that provably submitted nothing, so a caller holding the row in
- * `filling` may walk it back. Raised only ABOVE `fillOffer` — the call that
- * builds AND submits — at the taker check, the two coin-selection refusals below, the journal
- * write and at each settle adapter's deposit-liveness guard. The other guards stay plain on
- * purpose: they mean the row disagrees with the chain, which needs a human.
- * @see FundNotSubmittedError, the same boundary on receive.
- */
+/** Only retryable refusals before `fillOffer` qualify. A mismatch with the chain still needs human review. */
 export class OfferNotSubmittedError extends Error {
   constructor(message: string, options?: { cause?: unknown }) {
     super(message, options)
@@ -246,7 +240,12 @@ export const fulfillOffer = async (
   const wantedAssetId = offer.wantAsset?.toString()
   // GATED, as `fundLockup` reads it: `getVtxos` carries the escrowed and locked buckets
   // `offerInventory.ts` keeps out of the float this fill was admitted against.
-  const spendable = (await ctx.wallet.getSpendableVtxos(FILL_FUNDING_FILTER)) as ExtendedVirtualCoin[]
+  let spendable: ExtendedVirtualCoin[]
+  try {
+    spendable = await unclaimedSpendableVtxos(ctx, FILL_FUNDING_FILTER)
+  } catch (cause) {
+    throw new OfferNotSubmittedError('failed to read spendable coins for the offer', { cause })
+  }
   // The gate hides escrow but not the solver's own in-flight spends. Drop what a
   // funding or renewal has pinned, then reserve our pick below in the same turn, so
   // neither side takes the other's coins. @see arkade/reservations.ts
@@ -529,7 +528,7 @@ const settleIfFinal = async (ctx: ArkadeContext, key: string, txid: string): Pro
 
 /** What a fill could select right now, per leg, so admission reads the coins selection will. */
 export const offerInventoryFor = async (ctx: ArkadeContext): Promise<ReadonlyMap<string | null, bigint>> => {
-  const spendable = unreserved(ctx, (await ctx.wallet.getSpendableVtxos(FILL_FUNDING_FILTER)) as ExtendedVirtualCoin[])
+  const spendable = unreserved(ctx, await unclaimedSpendableVtxos(ctx, FILL_FUNDING_FILTER))
   const inventory = new Map<string | null, bigint>([[null, 0n]])
   for (const coin of spendable) {
     inventory.set(null, inventory.get(null)! + BigInt(coin.value))

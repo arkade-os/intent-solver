@@ -56,7 +56,7 @@ packages/solver-corridors/      three BTC corridors, stores, RFQ payloads
 packages/solver-corridors-evm/  arkade <-> ERC-20 corridors
 packages/solver-next/           replacement decision model; runs in shadow only
 packages/solver-transport/      Hono HTTP ingress and outbound relay client
-packages/solver-app/            deployable: config, composition root, admin, CLI, worker
+packages/solver-app/            deployable: config, composition root, admin, CLI
 examples/                       reference clients and the JS trader library
 scripts/                        regtest funding, mock relay, relay client
 test/                           unit suite for every package; e2e lives beside it
@@ -275,7 +275,6 @@ For `recycle_receiver`, the payee names the Taxi and its operator key. The solve
 | `PAYEE_MNEMONIC` | `cli invoice` on a non-`fake` backend |
 | `E2E_ENV_FILE` | e2e and regtest scripts. Default `.env.regtest.lnd` |
 | `MOCK_RELAY_PORT`, `PROBE_WAIT_MS`, `SOLVER_PUBKEY` | `scripts/mock-relay.mjs`, `scripts/probe-relay.mjs` |
-| `ALLOW_UNDRAINED_ONCHAIN_RECEIVE` | Boot past leftover onchain-receive rows. Test/migration only |
 | `TAXI_RECEIVER_ALLOW_PRIVATE` | `1` permits private receiver Taxi endpoints for testing. Refused with Taxi enabled on Bitcoin |
 
 ## Known limits
@@ -288,7 +287,6 @@ For `recycle_receiver`, the payee names the Taxi and its operator key. The solve
 - Lightning and onchain swap contracts carry BTC on both legs.
 - A quote sets terms. After funding, recover from chain evidence.
 - Admin console has no authentication.
-- Workers: HTTP + D1 is test-proven. Settlement runs on the Node process until the Workers money-mover is verified. [`docs/runbook.md`](docs/runbook.md).
 - `docs/environment.md` still contains an old SDK note that `nonInteractiveClaim` is unpublished. The pinned SDK is `0.5.20`. Trust the code and the runbook over that paragraph.
 - `docs/runbook.md` still says `rails.arkade.emulatorUrl` defaults on `bitcoin`. `loadConfig` requires it on every network.
 - Float reshape between renewals is opt-in: `pool --mint`, or `rails.arkade.poolAutoMint: true` while no swap is in flight.

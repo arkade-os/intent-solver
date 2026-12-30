@@ -33,6 +33,7 @@ import { ReceiveSwapStore } from '@arkade-os/solver-corridors/db/receiveSwaps.js
 import { FakeOnchainBackend } from '@arkade-os/solver-rails-fake/onchain/fake/backend.js'
 import { forgeInvoice } from '@arkade-os/solver-rails-fake/ln/fake/bolt11.js'
 import { ROUTE_CLTV_BUDGET_BLOCKS } from '@arkade-os/solver-core/core/send.js'
+import { deriveUnilateralDelays } from '@arkade-os/solver-core/core/timelocks.js'
 import type { RelayConnection, RelayEvent } from '@arkade-os/solver-transport/relay/connection.js'
 import { buildAppFrom, relayIngressFrom } from '../support/transportFrom.js'
 
@@ -159,10 +160,10 @@ beforeEach(async () => {
   onchainService = new OnchainSendSwapService({
     store: onchainStore,
     onchain: new FakeOnchainBackend(),
-    arkade,
-    limits: { minSats: 500, maxSats: 10_000 },
+    arkade: { ...arkade, delays: deriveUnilateralDelays(605_184), boardingExitDelay: 7_776_256 },
+    limits: { minSats: 500, maxSats: 50_000 },
     network: 'bitcoin',
-    maxExposedSats: 5_000,
+    maxExposedSats: 50_000,
     totalCommitted: () => store.committedSats(),
     admission: new AdmissionControl(),
     quoteLimiter,
@@ -256,7 +257,7 @@ describe('POST /v1/swap with rfq_request', () => {
     const request = rfqRequest({
       pair: 'arkade:BTC->onchain:BTC',
       amount_side: 'from',
-      amount: '2100',
+      amount: '20898',
       profile,
     })
     const l1 = { payout_pk_script: `5120${CLIENT_REFUND_PUBKEY}`, max_network_fee: '300' }
@@ -271,7 +272,15 @@ describe('POST /v1/swap with rfq_request', () => {
     expect(served).not.toHaveProperty('reason')
     expect(served).toMatchObject({
       contract_version: RFQ_UNIFIED_HTLC_V1,
-      profile: { amount: '2100', max_network_fee: '300', htlc_refund_pk_script: expect.stringMatching(/^5120/) },
+      refund_locktime: clock + 7_802_056,
+      profile: {
+        amount: '20898',
+        max_network_fee: '300',
+        htlc_refund_pk_script: expect.stringMatching(/^5120/),
+        htlc_refund_delay: 7_776_256,
+        htlc_claim_delay: 7_783_936,
+        refund_without_receiver_delay: 7_802_368,
+      },
     })
     expect(served.profile.htlc_claim_delay).toBeGreaterThan(served.profile.htlc_refund_delay)
     expect(served.profile.htlc_refund_delay % 512).toBe(0)
@@ -288,7 +297,7 @@ describe('POST /v1/swap with rfq_request', () => {
     const quote = await response.json()
     expect(quote).toMatchObject({
       rfq_id: OTHER_RFQ_ID,
-      from_amount: 2100,
+      from_amount: 20_898,
       profile: { htlc_pubkey: expect.any(String), htlc_address: expect.any(String) },
     })
     expect(quote).not.toHaveProperty('contract_version')

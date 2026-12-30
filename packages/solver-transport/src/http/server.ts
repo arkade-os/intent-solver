@@ -1,9 +1,7 @@
 /**
  * HTTP host — scaffold for a message-bus transport, and shaped accordingly.
  *
- * Built on Hono so the SAME app runs on Node today and on Cloudflare Workers
- * unchanged: `app.fetch` is the whole runtime contract. Nothing in this module
- * may import Node builtins.
+ * Built on Hono: `app.fetch` is the whole runtime contract.
  *
  * The request and response BODIES are the future bus payloads, byte for byte:
  * versioned, typed, self-contained. When the transport moves to the arkd tx

@@ -9,7 +9,7 @@ import { ArkError, type ExtendedVirtualCoin } from '@arkade-os/sdk'
 import { MAX_SPLIT_OUTPUTS, planPool, poolTarget, type PoolCoin } from '@arkade-os/solver-arkade/arkade/vtxoPool.js'
 import { outpointKey, usableSatsOf } from '@arkade-os/solver-arkade/arkade/lockupFunding.js'
 import { isRenewalDue } from '@arkade-os/solver-arkade/arkade/vtxoLifecycle.js'
-import type { ReleaseReservation } from '@arkade-os/solver-arkade/arkade/reservations.js'
+import { unclaimedSpendableVtxos, type ReleaseReservation } from '@arkade-os/solver-arkade/arkade/reservations.js'
 import type { ArkadeContext } from '@arkade-os/solver-arkade/arkade/wallet.js'
 import { LOCKUP_FUNDING_FILTER } from '@arkade-os/solver-corridors/receive/fundLockup.js'
 import type { Services } from './services.js'
@@ -71,7 +71,7 @@ export const poolPlan = async (services: Services, maxInputs = 50): Promise<Pool
   const info = await services.arkade.wallet.arkProvider.getInfo()
   const dustSats = Number(info.dust)
   const maxAmount = Number(info.vtxoMaxAmount ?? -1)
-  const vtxos = await services.arkade.wallet.getSpendableVtxos(LOCKUP_FUNDING_FILTER)
+  const vtxos = await unclaimedSpendableVtxos(services.arkade, LOCKUP_FUNDING_FILTER)
   const reserved = services.arkade.reservations.reserved()
   const unreserved = vtxos.filter((vtxo) => !reserved.has(outpointKey(vtxo.txid, vtxo.vout)))
   const usable = unreserved.map((vtxo) => Math.max(0, usableSatsOf(vtxo, dustSats)))
@@ -108,14 +108,18 @@ export const poolPlan = async (services: Services, maxInputs = 50): Promise<Pool
   }
 }
 
-/** Pin `coins` unless a funding pinned one since the plan; synchronous, so nothing lands between. */
-export const pinInputs = (
-  services: Services,
+/** Recheck the journal after planning, then check local pins and reserve in the same turn. */
+export const pinInputs = async (
+  arkade: ArkadeContext,
   coins: readonly { txid: string; vout: number }[],
-): ReleaseReservation | null => {
-  const pinned = services.arkade.reservations.reserved()
-  if (coins.some((coin) => pinned.has(outpointKey(coin.txid, coin.vout)))) return null
-  return services.arkade.reservations.reserve(coins)
+): Promise<ReleaseReservation | null> => {
+  const pending = await arkade.pendingWithdrawalInputs?.()
+  const pinned = arkade.reservations.reserved()
+  for (const coin of coins) {
+    const key = outpointKey(coin.txid, coin.vout)
+    if (pending?.has(key) || pinned.has(key)) return null
+  }
+  return arkade.reservations.reserve(coins)
 }
 
 /**
@@ -153,8 +157,10 @@ export const arkadeFundingOwed = async (readers: CorridorReaderSet): Promise<num
 }
 
 /** What the float can fund, read as funding reads it: one filtered call, not `getBalance()`'s full snapshot. */
-export const arkadeFundableSats = async (ctx: Pick<ArkadeContext, 'wallet' | 'dustSats'>): Promise<number> => {
-  const coins = await ctx.wallet.getSpendableVtxos(LOCKUP_FUNDING_FILTER)
+export const arkadeFundableSats = async (
+  ctx: Pick<ArkadeContext, 'wallet' | 'dustSats' | 'pendingWithdrawalInputs'>,
+): Promise<number> => {
+  const coins = await unclaimedSpendableVtxos(ctx, LOCKUP_FUNDING_FILTER)
   return coins.reduce((sum, coin) => sum + Math.max(0, usableSatsOf(coin, Number(ctx.dustSats))), 0)
 }
 
@@ -212,7 +218,7 @@ export const mintPool = async (
     const address = await services.arkade.wallet.getAddress()
     const [first, ...rest] = plan.outputs.map((amount) => ({ address, amount }))
     if (!first) return { skipped: 'nothing-to-do' }
-    const release = pinInputs(services, inputCoins)
+    const release = await pinInputs(services.arkade, inputCoins)
     if (release === null) return { skipped: 'inputs-pinned' }
     try {
       const txid = await services.arkade.wallet.send({ recipients: [first, ...rest], selectedVtxos: inputCoins })
@@ -267,7 +273,7 @@ export const resplitFloat = async (
   const address = await services.arkade.wallet.getAddress()
   const [first, ...rest] = plan.outputs.map((amount) => ({ address, amount }))
   if (!first) return null
-  const release = pinInputs(services, inputCoins)
+  const release = await pinInputs(services.arkade, inputCoins)
   if (release === null) return { skipped: 'inputs-pinned' }
   try {
     const txid = await services.arkade.wallet.send({ recipients: [first, ...rest], selectedVtxos: inputCoins })

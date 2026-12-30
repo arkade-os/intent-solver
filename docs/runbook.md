@@ -1,24 +1,18 @@
 # Runbook — deploying and operating the swap provider (send leg)
 
 Everything here has exactly one implementation of the money path
-(`SendSwapService`); the pieces below are hosts around it. Two supported
-deployment shapes, one hybrid.
+(`SendSwapService`); the pieces below are hosts around it. One deployment
+shape, a single Node process, in three variants.
 
 ## Pieces
 
 | Piece            | What it does                                         | Where it can run                                                           |
 | ---------------- | ---------------------------------------------------- | -------------------------------------------------------------------------- |
-| API (`buildApp`) | quotes + status, bus-shaped payloads                 | Node (`serve`) or Cloudflare Workers (`fetch`)                             |
+| API (`buildApp`) | quotes + status, bus-shaped payloads                 | Node (`serve`)                                                             |
 | Ingress          | how swap requests REACH the provider                 | HTTP (`serve`, inbound) or relay (`relay`, outbound-only)                  |
-| Money-mover      | drives swaps: fund-watch → pay → claim; refund sweep | Node (`watch`/`serve`/`relay`) or Workers `scheduled`+`queue` (see caveat) |
-| Store            | durable swap state, compare-and-swap transitions     | better-sqlite3 file (Node) or D1 (Workers)                                 |
+| Money-mover      | drives swaps: fund-watch → pay → claim; refund sweep | Node (`watch`/`serve`/`relay`)                                             |
+| Store            | durable swap state, compare-and-swap transitions     | better-sqlite3 file                                                        |
 | CLI              | every operation by hand; the reproducibility surface | Node                                                                       |
-
-**Workers caveat, read before choosing:** `fetch` + D1 is test-proven. The
-`scheduled`/`queue` handlers additionally require the Lightning and Arkade SDKs to
-run inside a Workers isolate, which is NOT yet verified (both hold long-lived
-connections). Until verified, run the money-mover as the Node process and only
-the API on Workers if you want Workers at all.
 
 ## Configuration
 
@@ -213,6 +207,11 @@ run `cli balance-checkpoint`. Read history through the admin endpoint
 `GET /api/balance-checkpoints?limit=100` (maximum 200, newest first). The response
 includes the current deployment's `scope` and only checkpoints matching it;
 records from earlier provider or backend configurations remain stored separately.
+If a manual and scheduled checkpoint overlap, the first complete result sets
+the new baseline. The other writer samples again against that baseline.
+If the baseline changes during all five attempts, the writer reports an
+error and discards its stale readings. Retry a manual checkpoint after the
+other writers finish.
 
 Checkpoints track Arkade's total BTC and asset balances, Lightning outbound
 liquidity, and confirmed plus unconfirmed onchain BTC. Inbound Lightning
@@ -234,12 +233,41 @@ incomplete, never zero, and do not replace the comparison baseline. The baseline
 survives restarts and is separated by network, Arkade server, provider identity,
 and backend (including the LND socket).
 
-Console withdrawals from Arkade are journaled before sending. Checkpoints wait
-while a send or its source debit is uncertain, and send a withdrawal balance
-check notice with the journal ID, destination and transaction reference. A
-withdrawal is labeled accounted for only after settled outgoing wallet history
-matches its transaction and exact debit, followed by an Arkade balance read
-that shows the source debit. The notice does not prove destination receipt.
+The solver journals Arkade withdrawals before sending. The balance check notice
+includes the journal ID, destination and transaction reference when available.
+Each withdrawal requires a matching settled outgoing transaction and exact BTC
+debit. The notice does not prove destination receipt.
+
+The solver records the selected inputs before it calls the wallet. Other
+withdrawals, receive swaps, offer fills, rebalances and float maintenance
+skip those inputs while the send is unresolved. This includes BTC inputs
+used to fund change. The claims survive restarts and changes to Lightning
+or onchain configuration. Reconciliation still lists unresolved withdrawals
+for the same Arkade wallet. Settled totals stay with their original
+balance configuration. Older rows protect only the inputs they recorded.
+Reconcile outstanding sends before upgrading,
+changing backends or switching the network or wallet key. A different network
+or wallet key has its own pending withdrawals.
+
+Checkpoints track one input from each payment, `asset_input` or `btc_input`,
+to identify when it left the wallet. A checkpoint that sees the input change
+during the balance read is incomplete. Only settled history matching the
+transaction, asset ID, exact outgoing units and BTC debit can confirm an asset
+payment.
+
+The notice shows the full BTC debit. The balance comparison uses the net
+decrease when the input was spent, counting BTC withdrawals and fees before
+asset carriers. If an incoming deposit offsets a payment, a later loss still
+raises a warning. A BTC withdrawal without a recorded input still requires
+the full source balance drop. Until it is reconciled it also reserves each
+new BTC decrease, so an asset withdrawal sent meanwhile can raise a false
+warning for its carrier. Only a withdrawal started before the upgrade can
+lack its input. The solver adjusts asset recovery targets once
+for losses that predate the payment. A warning can arrive before
+confirmation. Older journals without input records use the recorded balance
+changes to estimate timing. If several changes could match, verify the
+transaction IDs in Reconciliation before acting on a warning.
+
 If a withdrawal and rebalance have indistinguishable source debits, BTC
 classification stays paused until the rebalance is terminal and each funding
 transaction has a distinct settled outgoing wallet-history match for its
@@ -262,15 +290,23 @@ operator check. The notice repeats every 30 minutes and BTC classification
 remains paused for that scope. Stop the solver and back up the admin SQLite
 database before reconciling. Inspect `operator_withdrawal` by journal ID and
 scope, then compare the destination with the audit/chain record and the wallet's
-outgoing history. If a settled outgoing transaction is verified, set a
-`sending` or `uncertain` row to `sent`, its `reference` to that transaction ID,
-and its `fee_sats` to the verified net debit minus `amount_sats`. A `sent` row
-whose quoted fee differs from the matched history debit also needs its
-`fee_sats` corrected to that verified difference; one mismatch defers all
-concurrent live withdrawals. Restrict either correction to the matching ID,
-scope and expected state. Mark a row `failed` only with positive evidence that
-nothing was sent. Absence from a delayed index is not that evidence. Restart
-and check the next checkpoint; keep a record of the evidence used.
+outgoing history. For an asset, also verify the exact `asset_id` and outgoing
+`asset_amount` in base units on that transaction.
+
+**For a verified asset payment, write `asset_sent` in SQLite.** The API and
+console display `sent` for both kinds of payment. In the database, reserve
+`sent` for BTC-only withdrawals. Writing `sent` for an asset could let an
+older solver clear the withdrawal after checking only the BTC debit.
+
+Once verified, update the `sending` or `uncertain` row with the appropriate
+state, the settled transaction ID in `reference` and the verified net BTC
+debit minus `amount_sats` in `fee_sats`. An already settled row whose quoted
+fee differs from the matched history debit also needs that correction.
+One mismatch defers all concurrent live withdrawals. Restrict either
+correction to the matching ID, scope and expected state. Mark a row `failed`
+only with positive evidence that nothing was sent. Absence from a delayed
+index is not that evidence. Restart and check the next checkpoint. Keep a
+record of the evidence used.
 
 An overlapping rebalance can remain deferred after its journal row becomes
 terminal. A withdrawal journal edit alone does not resolve the rebalance's
@@ -467,66 +503,6 @@ both the packet and the example's wallet.
   latency. Not required for "purely outbound" — polling is already an outbound
   HTTPS call, no port — so it is left as an optimisation, not a dependency.
 
-## Shape 2 — Cloudflare Workers (API today; money-mover when SDK-verified)
-
-Wrangler sketch (the repo ships the code, not the wrangler config — bindings
-are deployment-specific):
-
-```jsonc
-// wrangler.jsonc
-{
-  "name": "swap-provider",
-  "main": "src/entry.ts", // your ~10-line file, see below
-  "compatibility_date": "2026-08-01",
-  "d1_databases": [{ "binding": "SWAPS_DB", "database_name": "swaps" }],
-  "triggers": { "crons": ["* * * * *"] }, // scheduled drive
-  "queues": {
-    "producers": [{ "binding": "DRIVE_QUEUE", "queue": "swap-drive" }],
-    "consumers": [{ "queue": "swap-drive", "max_retries": 10 }],
-  },
-  // secrets via `wrangler secret put`: WALLET_MNEMONIC, ...
-}
-```
-
-```ts
-// src/entry.ts — the deployer owns this file, in their own repo; it is the only
-// wiring. Nothing here is published to npm, so the surface it imports is
-// `packages/solver-app`'s build output, vendored or path-linked.
-import { makeWorkerEntry, SwapStore, d1Driver /*, ...service deps */ } from '@arkade-os/solver-app'
-
-export default makeWorkerEntry(async (env: Env) => {
-  const store = await SwapStore.open(d1Driver(env.SWAPS_DB))
-  // Build SendSwapService exactly as packages/solver-app/src/cli.ts createServices does, from env
-  // secrets. This is the unverified-in-isolate part for the money-mover; for
-  // an API-only worker, a service wired with quote-time deps suffices.
-  return { service, store, network: 'bitcoin', driveQueue: env.DRIVE_QUEUE }
-})
-```
-
-How the handlers divide the work:
-
-- `fetch` — the same Hono app as Node. D1 via `d1Driver` (null→undefined and
-  `meta.changes` normalisation live in the driver; the store is identical).
-- `scheduled` (cron) — replaces the Node loop's "every 3s". Every firing either
-  drives all swaps inline (no queue binding) or enqueues one `tick_swap` job
-  per non-terminal swap plus one `refund_sweep` job.
-- `queue` — one message = one swap tick. Failures `retry()` (redelivery resumes
-  from the row — a dropped tick for an exposed swap is a forgotten claim);
-  successes `ack()`.
-
-Concurrency is safe in every combination (Node watch + cron + queue consumers
-simultaneously): the store's compare-and-swap decides exactly one winner for
-the transition that spends money, and the payment-hash idempotency key makes
-even a double `payInvoice` submission single-pay.
-
-## Hybrid (recommended today)
-
-API on Workers + D1 is fine **only if** the money-mover shares the same store —
-which today means D1 access from Node, which is not wired. So the practical
-hybrid until the SDK-in-isolate question is settled: run Shape 1 whole
-(cheapest, proven), or put a dumb proxy/Worker in front of Shape 1's `serve`
-for edge/TLS/rate-limiting.
-
 ## The admin console
 
 ### Request refusals
@@ -656,7 +632,7 @@ alike — any amount is accepted and you choose at pay time.
 | source            | balance split                                           | deposit options                                     | settle                      | withdraw                                                                |
 | ----------------- | ------------------------------------------------------- | --------------------------------------------------- | --------------------------- | ----------------------------------------------------------------------- |
 | `rail` (BTC rail) | channel out/in, onchain confirmed/unconfirmed, fee rate | invoice (if the backend mints one), onchain address | if the backend has the step | yes                                                                     |
-| `arkade` (float)  | available, boarding, recoverable, total                 | Arkade address, boarding address                    | no — use `float-lifecycle`  | yes — Arkade address (offchain) or bitcoin address (collaborative exit) |
+| `arkade` (float)  | available, boarding, recoverable, total                 | Arkade address, boarding address                    | no — use `float-lifecycle`  | BTC or assets to an Arkade address, BTC only to a bitcoin address |
 
 The rail's invoice comes from `LightningBackend.createInvoice`, itself optional —
 a backend without it keeps its onchain option rather than losing both. The same
@@ -674,7 +650,7 @@ once it has passed; press the button again for a fresh one.
 `rail` is absent entirely on a deployment with no `rails.lightning.backend`, the same way the
 three BTC corridors are. `arkade` declines to settle on purpose: settling boarded
 sats is `float-lifecycle`'s job (it carries the CLTV guard, and a bare
-`settle()` would merge the whole float into one coin). It does withdraw, and the
+`settle()` would merge the whole float into one coin). For BTC withdrawals the
 destination's form picks the rail — an Arkade address is paid offchain at once,
 a bitcoin address by collaborative exit at the server's next batch. Either way
 the withdrawal selects only enough unpinned, asset-free coins to cover the
@@ -722,6 +698,87 @@ Every action is written to an audit log — successes and failures both — in
 `<SWAP_DB_PATH>-admin.sqlite`, alongside settings overrides. Separate from the
 swap databases on purpose: losing that file loses preferences and history,
 losing a swap database loses funds.
+
+#### Withdrawing an Arkade asset
+
+Open **Wallet → Assets**, choose **Withdraw** on the asset, and paste the
+treasury's Arkade address in all lowercase or all uppercase. You can also
+choose the asset under **Arkade float → Withdraw**. Enter the amount in the
+displayed unit or choose **Use max**.
+When decimals are unavailable the form uses whole base units. Review the full
+asset ID, the amount in base units, the BTC included and the destination before
+selecting **Send**. Different assets can have the same ticker.
+
+For automation, read `arkade.balance.availableAssets` from `GET /api/wallet`.
+Use the full 68-character lowercase asset ID, even for an asset with no market.
+`POST /api/actions/fund-sources` returns the Arkade source's `assetCarrierSats`.
+Include that value as a positive integer in `carrierSats` (a JSON number,
+such as `330`) so the solver rejects a change in the BTC you approved.
+Omitting it accepts the solver's current carrier without
+comparing it to your quote. The solver still checks the operator's current
+output minimum before sending. It reads its carrier once at startup, so
+restart it after the operator changes that minimum. This example sends 125.75 units of an
+eight-decimal asset when the carrier is 330 sats.
+
+```http
+POST /api/actions/fund-withdraw
+Content-Type: application/json
+
+{
+  "source": "arkade",
+  "assetId": "<full asset ID>",
+  "assetAmount": "12575000000",
+  "carrierSats": 330,
+  "address": "<treasury Arkade address>",
+  "confirm": "<same treasury Arkade address>"
+}
+```
+
+`assetAmount` must be a positive integer string in base units. Omit `amount`
+entirely. Older solvers interpret `amount` as sats and can ignore extra fields.
+For a BTC withdrawal keep using `amount` alone. Assets cannot be sent to a
+Bitcoin, Liquid or Lightning destination.
+
+The recipient receives the asset and enough sats to meet the operator's dust
+and minimum output requirements. The solver reserves spendable inputs and
+returns surplus units and any other assets to its own wallet. A partial
+withdrawal can need extra BTC to carry change. Both outputs must fit the
+operator's size limits. If the initial choices fail, the solver checks each
+asset coin individually and tries alternative groups of up to 50 inputs.
+This search is bounded. A fragmented wallet can require consolidation or a
+different amount even when the total balance is sufficient. On success
+`result.reference` is the transaction ID, `result.assetId` and `result.amount`
+identify the asset and base units, and `result.detail` separates `carrierSats`
+from `feeSats`. Reconciliation lists the asset separately from the BTC debit.
+
+If the payment settles but the solver cannot confirm its final journal write,
+the response stays successful and includes `result.journalWarning`. **Do not
+resend.** Save `result.reference` and `result.journalWarning.withdrawalId`,
+both shown in the console. The audit entry retains those IDs, the asset ID,
+quantity, carrier and fee. Check the transaction against wallet history and
+the corresponding withdrawal in Reconciliation. Follow the
+[checkpoint recovery procedure](#balance-checkpoints) if the payment remains
+pending. BTC balance checks can stay deferred until the journal records it.
+
+Before rolling back, wait for pending withdrawals to reconcile. The database
+stores a settled asset transfer as `asset_sent`. The current API reports
+`sent`, while a BTC-only checkpoint writer leaves a new asset transfer
+pending. If you roll back with one outstanding, resume checkpointing with
+an asset-aware solver on the same admin database to verify both debits.
+
+Even after reconciliation, a BTC-only solver omits the carrier and fee of
+each `asset_sent` payment from its withdrawal totals. Save the Reconciliation
+report before rolling back. For complete totals later, reopen the same admin
+database with an asset-aware solver and select the original wallet, backend
+and reporting window. Leave `asset_sent` intact.
+
+If several withdrawals were pending during an upgrade, the solver uses
+complete checkpoints from that period to identify when each payment left
+the wallet. An incoming payment can offset part of the balance change.
+Reconciliation can take more than one checkpoint while wallet history
+catches up. If you see a loss warning, match each withdrawal in
+Reconciliation to its transaction ID, asset amount and BTC debit in wallet
+history before taking action. Do not resend a pending withdrawal.
 
 ### Settings changes need a restart
 
@@ -1119,6 +1176,30 @@ one button does it — **refund** or **claim** when the last verdict supports on
 no verdict yet, otherwise **recheck**. Everything else
 is under **More**; an armed action the last verdict does not support is labelled
 _anyway_, and its confirmation names the verdict.
+
+### Unified onchain sends and long boarding delays
+
+For `arkade:BTC->onchain:BTC` with `unified-htlc-v1`, check the operator's
+`GET /v1/info` before enabling the route. The solver reads `boardingExitDelay`
+at startup. Restart it after a policy change. The VTXO exit delay override
+does not change Bitcoin's boarding floor. Existing swaps keep their quoted
+scripts and delays. The solver refuses to sign a fresh fill under an old
+quote if its refund delay falls below the new floor.
+
+With a 7,776,256-second boarding delay and one confirmation, the Bitcoin
+solo refund takes at least that long after confirmation. The client's solo
+claim takes 7,783,936 seconds. The Arkade refund opens 7,802,056 seconds
+after quoting, with a solo delay of 7,802,368 seconds. The SDK's default
+30-day `SwapPolicy.maxRefundWindowSeconds` rejects this quote before funding.
+Check both the absolute refund horizon and solo delay against client policy.
+Changing the destination address cannot shorten either.
+
+Outside regtest the solver refuses to fund Bitcoin if any known Arkade
+lockup expiry precedes `htlc_locktime + htlc_refund_delay + 5 hours`.
+In this example the inputs need at least 7,805,656 seconds remaining from
+quote time. Check their actual expiry before locking funds. A confirmed
+Bitcoin refund can permit earlier cooperative return of the Arkade lockup.
+That path still needs the solver and operator.
 
 ### What the clock actually is
 
@@ -1739,6 +1820,11 @@ Two operational consequences worth knowing before reading logs:
   at `E`. The window is one polling tick. A backend that exposes no cancel at
   all degrades to leaving the invoice to lapse instead. Neither case risks
   solver funds; both are worth recognising in a support conversation.
+
+If the solver cannot read the withdrawal journal before funding a coupled
+payout, it refuses that attempt. Once the send leg verifies the invoice is
+unpaid and no payout could have been submitted, it can refund the client's
+lockup. Restoring journal access does not restart the refused payout.
 
 ## Publishing the registry card
 

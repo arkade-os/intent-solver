@@ -15,6 +15,7 @@ import {
   ASSET_CARRIER_SATS,
   DIRECT_FILL_SEND_TIMEOUT_MS,
   makerScriptHex,
+  offerInventoryFor,
   OfferNotSubmittedError,
   OfferSubmitRejectedError,
 } from '@arkade-os/solver-arkade/arkade/offerFulfill.js'
@@ -136,6 +137,17 @@ describe('fulfillOffer refuses before it spends', () => {
     ).rejects.toThrow(/no spendable coins/)
   })
 
+  it('refuses to fund a fill from an asset coin claimed by an unresolved withdrawal', async () => {
+    const held = { ...coin, assets: [{ assetId: ASSET_ID, amount: 1_000n }] }
+    const spending = ctx({ getSpendableVtxos: async () => [held] })
+    spending.pendingWithdrawalInputs = async () => new Set([`${held.txid}:${held.vout}`])
+    expect(await offerInventoryFor(spending)).toEqual(new Map([[null, 0n]]))
+    const offer = offerWith({ wantAsset: asset.AssetId.fromString(ASSET_ID) })
+    offer.swapPkScript = offerVtxoScript(offer, SERVER).pkScript
+    await expect(fulfillOffer(spending, 'http://emulator.test', offer, deposit)).rejects.toThrow(/no spendable coins/)
+    expect(spending.reservations.reserved().size).toBe(0)
+  })
+
   it('pins the coins it funds the fill with, and releases them afterwards', async () => {
     const release = vi.fn()
     const reserve = vi.fn((_: readonly unknown[]) => release)
@@ -223,6 +235,23 @@ describe('which refusals a caller may retry', () => {
     )
     expect(error).toBeInstanceOf(OfferNotSubmittedError)
     expect(reserve).not.toHaveBeenCalled()
+  })
+
+  it.each(['wallet', 'withdrawal journal'])('allows a retry after a failed %s read', async (source) => {
+    const cause = new Error(`${source} unavailable`)
+    const spending = ctx({ getSpendableVtxos: async () => [coin] })
+    if (source === 'wallet') vi.spyOn(spending.wallet, 'getSpendableVtxos').mockRejectedValue(cause)
+    else spending.pendingWithdrawalInputs = vi.fn().mockRejectedValue(cause)
+    const reserve = vi.spyOn(spending.reservations, 'reserve')
+    const markSubmitting = vi.fn(async () => true)
+
+    const error = await rejectionOf(
+      fulfillOffer(spending, 'http://emulator.test', offerWith({ swapPkScript: honest }), deposit, { markSubmitting }),
+    )
+    expect(reserve).not.toHaveBeenCalled()
+    expect(markSubmitting).not.toHaveBeenCalled()
+    expect(error).toBeInstanceOf(OfferNotSubmittedError)
+    expect(error).toMatchObject({ cause })
   })
 
   it('leaves the § 5.1 abort untyped', async () => {
