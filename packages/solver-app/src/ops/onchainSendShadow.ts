@@ -155,6 +155,7 @@ export const createOnchainSendShadow = (deps: OnchainSendShadowDeps) => {
     const to = new ToOnchain(
       { htlc: async () => htlcOf(row, deps.network) },
       {
+        canCosignRefund: seen.canCosignRefund ?? false,
         outputsAt: async () => seen.payoutOutputs ?? notRead('the payout address'),
         spendOf: async () => {
           if (seen.spend === undefined) return notRead('the spend of the HTLC')
@@ -186,6 +187,7 @@ export const createOnchainSendShadow = (deps: OnchainSendShadowDeps) => {
 
   // Today's planner over the same answers, for a difference that is today's own step one pass later.
   const todayOver = (row: OnchainSendSwapRow, seen: OnchainSendReadsSeen, now: number): OnchainSendReads => ({
+    canCosignRefund: seen.canCosignRefund ?? false,
     now: () => now,
     providerKeyCurrent: () => keyStillOurs(row, seen),
     checksLockupExpiry: () => deps.network !== NO_BATCH_DEADLINES,

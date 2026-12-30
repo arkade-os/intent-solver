@@ -14,7 +14,7 @@
  * HTLC (not automatically, the way a Lightning payment reveals it).
  */
 
-import { hex } from '@scure/base'
+import { base64, hex } from '@scure/base'
 import { Transaction } from '@arkade-os/sdk'
 import type {
   AdmissionRequest,
@@ -29,6 +29,7 @@ import {
   arkadeClaimDeadline,
   evaluateOnchainSendAcceptance,
   onchainRefundConfirmDeadline,
+  unifiedRefundArmsAt,
   type OnchainSendAcceptanceRefusal,
 } from '@arkade-os/solver-core/core/onchainSend.js'
 import type { Limits } from '@arkade-os/solver-core/core/limits.js'
@@ -118,6 +119,7 @@ export interface OnchainSendServiceDeps {
   feeRate?: () => number | null
   /** Signs the solver's own onchain refund spend — matches `ArkadeContext.identity`'s shape exactly. */
   signer: OnchainSigner
+  cosignOnchainTx?: (psbtBase64: string) => Promise<string>
   /** Where the solver's own refunded onchain sats go. A P2TR pkScript the solver controls. */
   refundDestinationScript: Uint8Array
   /**
@@ -927,6 +929,14 @@ export class OnchainSendSwapService {
     if (this.inFlight.has(id)) throw new Error(`swap ${id} is already being ticked; retry once that tick finishes`)
     this.inFlight.add(id)
     try {
+      if (
+        row.htlcRefundDelay &&
+        row.fundingConfirmedAt !== null &&
+        this.now() < unifiedRefundArmsAt(row.fundingConfirmedAt, row.htlcRefundDelay)
+      ) {
+        if (waiting !== null) return waiting
+        throw new Error(`swap ${id}'s unilateral refund delay has not elapsed`)
+      }
       // Replaced, not repeated: today's estimate can price below it. Null: too soon, it stands.
       if (waiting !== null) {
         return (await this.replaceOnchainHtlcRefund(row, row.fundingTxid, row.fundingVout)) ?? waiting
@@ -983,6 +993,7 @@ export class OnchainSendSwapService {
     const { arkade, onchain } = this.deps
     const reads: TickReads = {
       lockupOutputs: null,
+      canCosignRefund: this.deps.cosignOnchainTx !== undefined,
       now: this.now,
       providerKeyCurrent: () => providerKeyCurrent(row.providerPubkey, arkade.providerPubkey),
       checksLockupExpiry: () => this.deps.network !== 'regtest',
@@ -1009,7 +1020,8 @@ export class OnchainSendSwapService {
         if (!spend) return null
         const preimage = preimageFromClaimWitness(spend.witness, row)
         if (preimage || !row.unifiedHtlc) return { preimage }
-        if (paysCovenantRefund(row, spend)) {
+        // The spend index may see our fee-paying refund before the tx status index does.
+        if (trackedRefundTxids(row).includes(spend.txid) || paysCovenantRefund(row, spend)) {
           const confirmed = (await onchain.transactionOutcome(spend.txid)) === 'confirmed'
           return { preimage, covenantRefund: { txid: spend.txid, confirmed } }
         }
@@ -1289,8 +1301,12 @@ export class OnchainSendSwapService {
       next.do === 'replace_covenant_refund' && !trackedRefundTxids(row).includes(next.txid)
         ? { ...row, onchainRefundPriorTxids: [...row.onchainRefundPriorTxids, next.txid] }
         : row
+    const assisted = next.do === 'push_refund' && next.assisted === true
+    const retry = assisted && row.onchainRefundTxid !== null
+    if (retry && !bumpDue(row.onchainRefundBroadcastAt ?? row.updatedAt, this.now())) return false
     const attempt = await this.pushOnchainHtlcRefund(tracking, row.fundingTxid, row.fundingVout, {
-      estimate: await onchain.estimateFeeRate(),
+      assisted,
+      estimate: retry && row.onchainRefundFeeRate !== null ? row.onchainRefundFeeRate : await onchain.estimateFeeRate(),
       previousFeeRate: null,
     })
     if (attempt.broadcast) return false
@@ -1346,7 +1362,7 @@ export class OnchainSendSwapService {
     row: OnchainSendSwapRow,
     fundingTxid: string,
     fundingVout: number,
-    version: { estimate: number; previousFeeRate: number | null },
+    version: { estimate: number; previousFeeRate: number | null; assisted?: boolean },
   ): Promise<OnchainHtlcRefundAttempt> {
     const { onchain, signer, refundDestinationScript, network } = this.deps
 
@@ -1380,10 +1396,14 @@ export class OnchainSendSwapService {
       destinationScript: refundDestinationScript,
       payoutAmountSats: BigInt(row.payoutSats),
     }
-    const vsize = estimateRefundTxVsize(sizingParams)
+    const assisted = version.assisted && 'assistedRefund' in htlc ? htlc : null
+    const vsize = assisted ? assisted.assistedRefundVsize() : estimateRefundTxVsize(sizingParams)
     const capRate = (row.payoutSats - ONCHAIN_DUST_SATS) / vsize
     const deadline = onchainRefundConfirmDeadline(row.refundLocktime, this.lockupExpiresAt(row))
-    const feeRate = urgencyFeeRate(version.estimate, capRate, deadline, this.now())
+    const feeRate =
+      assisted && row.onchainRefundTxid !== null
+        ? version.estimate
+        : urgencyFeeRate(version.estimate, capRate, deadline, this.now())
     const fee = affordableFee(vsize, feeRate, row.payoutSats, ONCHAIN_DUST_SATS)
     if (fee === null) {
       // Capped at what leaves dust, so no later rate relays it; only batching would.
@@ -1393,10 +1413,18 @@ export class OnchainSendSwapService {
         retry: true,
       }
     }
+    const priorSize =
+      'assistedRefund' in htlc &&
+      row.fundingConfirmedAt !== null &&
+      row.htlcRefundDelay &&
+      row.onchainRefundBroadcastAt !== null &&
+      row.onchainRefundBroadcastAt < unifiedRefundArmsAt(row.fundingConfirmedAt, row.htlcRefundDelay)
+        ? htlc.assistedRefundVsize()
+        : vsize
     const previous =
       version.previousFeeRate === null
         ? null
-        : affordableFee(vsize, version.previousFeeRate, row.payoutSats, ONCHAIN_DUST_SATS)
+        : affordableFee(priorSize, version.previousFeeRate, row.payoutSats, ONCHAIN_DUST_SATS)
     // BIP125 rule 4 wants +1 sat/vB over an identical vsize; short of that the standing version already pays enough.
     if (previous !== null && fee - previous < vsize) {
       return {
@@ -1406,8 +1434,15 @@ export class OnchainSendSwapService {
       }
     }
 
-    const unsigned = buildOnchainRefundTx({ ...sizingParams, payoutAmountSats: BigInt(row.payoutSats - fee) })
-    const signed = await signOnchainRefundTx(unsigned, signer)
+    const signed = assisted
+      ? await signer.sign(assisted.assistedRefund({ txid: fundingTxid, vout: fundingVout, feeSats: fee }), [0])
+      : await signOnchainRefundTx(
+          buildOnchainRefundTx({ ...sizingParams, payoutAmountSats: BigInt(row.payoutSats - fee) }),
+          signer,
+        )
+    if (assisted && row.onchainRefundTxid !== null && signed.id !== row.onchainRefundTxid) {
+      throw new Error('refusing to change an assisted refund txid on retry')
+    }
     // PRE-COMMITTED, here so both callers get it. Holding the id of a
     // broadcast that threw is the safe direction: `unknown`, then rebuild.
     await this.deps.store.patch(row.id, {
@@ -1416,7 +1451,14 @@ export class OnchainSendSwapService {
       onchain_refund_fee_rate: feeRate,
       onchain_refund_broadcast_at: this.now(),
     })
-    await onchain.broadcastRaw(hex.encode(signed.extract()))
+    if (assisted) {
+      const { cosignOnchainTx } = this.deps
+      if (!cosignOnchainTx) throw new Error('missing onchain cosigner')
+      const txid = await cosignOnchainTx(base64.encode(signed.toPSBT()))
+      if (txid !== signed.id) throw new Error(`arkd returned an unexpected refund txid, expected ${signed.id}`)
+    } else {
+      await onchain.broadcastRaw(hex.encode(signed.extract()))
+    }
     return { broadcast: true, txid: signed.id }
   }
 }

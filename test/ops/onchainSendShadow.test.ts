@@ -97,7 +97,7 @@ const shadow = (override: Partial<OnchainSendShadowDeps> = {}) =>
   })
 
 /** Today's planner over the fixture, with what it read kept the way the orchestrator keeps it. */
-const planned = async (swap: OnchainSendSwapRow) => {
+const planned = async (swap: OnchainSendSwapRow, overrides: Partial<OnchainSendReads> = {}) => {
   const total = () => outputs.reduce((sum, output) => sum + output.value, 0)
   const lockup = <T>(answer: T): T => (asked.push('lockup'), answer)
   const reads: OnchainSendReads = {
@@ -113,6 +113,7 @@ const planned = async (swap: OnchainSendSwapRow) => {
     fundingOutcome: async () => 'mempool',
     refundOutcome: async () => ({ outcome: 'unknown', txid: null }),
     lockupExpiresAt: () => undefined,
+    ...overrides,
   }
   const recording = recordingOnchainReads(reads)
   const old = await planOnchainSend(swap, recording.reads)
@@ -139,6 +140,38 @@ describe('the onchain send shadow', () => {
     expect(said).toEqual(['adopt_lockup', 'enter_funding', 'record_funded', 'wait'])
     expect(lines).toEqual([])
     expect(it.counts()).toEqual({ compared: 4, same: 4, different: 0, skipped: 0, failed: 0, onPurpose: 0 })
+  })
+
+  it('agrees on early assistance only for an unspent fill and waits to replace until CSV', async () => {
+    const model = shadow()
+    const awaiting = funded({
+      htlcLocktime: NOW - 90 * MINUTE,
+      htlcRefundDelay: 17_408,
+      fundingConfirmedAt: NOW - 2 * HOUR,
+    })
+    const refunding = { ...awaiting, state: 'refunding_onchain' as const }
+    const check = async (swap: OnchainSendSwapRow, reads: Partial<OnchainSendReads> = {}) => {
+      const { old, seen } = await planned(swap, { canCosignRefund: true, ...reads })
+      await model.compare(swap, old, seen)
+      return old
+    }
+    expect(await check(awaiting)).toEqual({ do: 'start_refund' })
+    expect(await check(refunding)).toEqual({ do: 'push_refund', assisted: true })
+    expect(await check(refunding, { canCosignRefund: false })).toEqual({ do: 'wait' })
+    expect(
+      await check(refunding, {
+        spend: async () => ({ preimage: null, covenantRefund: { txid: 'other', confirmed: false } }),
+      }),
+    ).toEqual({ do: 'wait' })
+    expect(
+      await check(
+        { ...refunding, onchainRefundTxid: 'ours' },
+        {
+          refundOutcome: async () => ({ outcome: 'mempool', txid: null }),
+        },
+      ),
+    ).toEqual({ do: 'wait' })
+    expect(model.counts()).toEqual({ compared: 5, same: 5, different: 0, skipped: 0, failed: 0, onPurpose: 0 })
   })
 
   it('agrees on a refusal, with what the client has to take back', async () => {

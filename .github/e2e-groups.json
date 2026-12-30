@@ -96,6 +96,16 @@
     "arkdTimelocks": "seconds"
   },
   {
+    "name": "unified-refund",
+    "why": "Advances Bitcoin median time past the unilateral refund delay. Other corridors must not inherit future-dated blocks or expired batches.",
+    "profiles": "emulator,lightning",
+    "files": ["unifiedRefund.e2e.test.ts"],
+    "mintAsset": false,
+    "lnd": true,
+    "evmChain": false,
+    "arkdTimelocks": "seconds"
+  },
+  {
     "name": "self-payment",
     "why": "Same stack as send-lightning; split for run time and for attribution.",
     "profiles": "emulator,lightning",

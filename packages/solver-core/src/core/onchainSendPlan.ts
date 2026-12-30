@@ -19,6 +19,7 @@ import {
   evaluateOnchainSendFunding,
   expiryBeforeClaimDeadline,
   htlcRefundOpensAt,
+  latestClaimArrival,
   lockupExpiryFloor,
   unifiedFillDeadlines,
   unifiedRefundArmsAt,
@@ -64,6 +65,7 @@ export interface ClientLockup {
 }
 
 export interface OnchainSendReads {
+  canCosignRefund?: boolean
   now(): number
   providerKeyCurrent(): boolean
   /** False on regtest, whose batches expire sooner than any claim deadline. */
@@ -105,7 +107,7 @@ export type OnchainSendAction =
   | { do: 'start_refund' }
   | { do: 'record_refund'; txid: string | null }
   | { do: 'bump_refund' }
-  | { do: 'push_refund' }
+  | { do: 'push_refund'; assisted?: true }
   /** Our refund, priced to replace a covenant refund that would otherwise stay unconfirmed past our deadline. */
   | { do: 'replace_covenant_refund'; txid: string; alert: string }
   /** `lockupValue`, when given, is written first so the refund sweep returns all of it. */
@@ -233,7 +235,14 @@ const fundingLooksStuck = (
 ): row is OnchainSendPlanRow & { fundStartedAt: number } =>
   row.fundStartedAt !== null && now - row.fundStartedAt >= FUNDING_STUCK_ALERT_SECONDS
 
+const canRequestRefund = (row: OnchainSendPlanRow, reads: OnchainSendReads): boolean =>
+  !!reads.canCosignRefund &&
+  !!row.htlcRefundDelay &&
+  row.fundingConfirmedAt != null &&
+  reads.now() >= latestClaimArrival(row.htlcLocktime)
+
 const waitForClaim = async (row: OnchainSendPlanRow, reads: OnchainSendReads): Promise<OnchainSendAction> => {
+  if (canRequestRefund(row, reads)) return { do: 'start_refund' }
   if (row.htlcRefundDelay) return (await unifiedRefundNotDue(row, row.htlcRefundDelay, reads)) ?? { do: 'start_refund' }
   if (reads.now() >= htlcRefundOpensAt(row) + HTLC_REFUND_MTP_MARGIN) return { do: 'start_refund' }
   if (!fundingLooksStuck(row, reads.now())) return WAIT
@@ -289,7 +298,14 @@ const whenRefundingOnchain = async (row: OnchainSendPlanRow, reads: OnchainSendR
     const { outcome, txid } = await reads.refundOutcome()
     if (outcome === 'confirmed') return { do: 'record_refund', txid }
     // Until it confirms the claim leaf stays open.
-    if (outcome === 'mempool') return { do: 'bump_refund' }
+    if (outcome === 'mempool') {
+      // arkd signs once per outpoint. Replacements spend the solo leaf.
+      if (row.htlcRefundDelay) {
+        const waiting = await unifiedRefundNotDue(row, row.htlcRefundDelay, reads)
+        if (waiting) return waiting
+      }
+      return { do: 'bump_refund' }
+    }
   }
 
   // A late claim is still valid. Refunding over it would retry a failing double spend for ever, never
@@ -297,7 +313,11 @@ const whenRefundingOnchain = async (row: OnchainSendPlanRow, reads: OnchainSendR
   const spend = await reads.spend()
   // A row moved here by a covenant refund that was then evicted must still wait out the CSV.
   const notDue = async () => (row.htlcRefundDelay ? unifiedRefundNotDue(row, row.htlcRefundDelay, reads) : null)
-  if (spend === null) return (await notDue()) ?? { do: 'push_refund' }
+  if (spend === null) {
+    const waiting = await notDue()
+    if (!waiting) return { do: 'push_refund' }
+    return canRequestRefund(row, reads) ? { do: 'push_refund', assisted: true } : waiting
+  }
   const preimage = matchingPreimage(row, spend)
   if (preimage !== null) return { do: 'record_claim', preimage }
   const { covenantRefund } = spend

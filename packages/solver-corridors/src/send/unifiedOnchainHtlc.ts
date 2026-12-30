@@ -5,6 +5,7 @@ import {
   type OnchainHtlc,
   type OnchainNetworkProfile,
 } from '@arkade-os/solver-rails/onchain/htlc.js'
+import { assistedRefundFor } from './assistedOnchainRefund.js'
 
 export interface UnifiedOnchainHtlcParams {
   network: OnchainNetworkProfile
@@ -26,11 +27,12 @@ export interface UnifiedOnchainHtlcParams {
 export type UnifiedOnchainHtlc = Pick<
   OnchainHtlc,
   'address' | 'pkScript' | 'refundScript' | 'refundControlBlock' | 'refundLocktime'
-> & {
-  refundSequence: number
-  /** The leaves through which anyone may refund the coin to `senderScript`, on L1 or in a batch registration. */
-  covenantRefundScripts: Uint8Array[]
-}
+> &
+  ReturnType<typeof assistedRefundFor> & {
+    refundSequence: number
+    /** The leaves through which anyone may refund the coin to `senderScript`, on L1 or in a batch registration. */
+    covenantRefundScripts: Uint8Array[]
+  }
 
 const BIP68_SECONDS_FLAG = 1 << 22
 
@@ -41,7 +43,7 @@ const p2trProgram = (pkScript: Uint8Array, field: string): Uint8Array => {
   return pkScript.subarray(2)
 }
 
-/** The § 7.1.3.1 Bitcoin lockup; its refund is the solver's solo CSV leaf, which needs no co-signer. */
+/** The § 7.1.3.1 Bitcoin lockup. */
 export const buildUnifiedOnchainHtlc = (params: UnifiedOnchainHtlcParams): UnifiedOnchainHtlc => {
   const csvUnits = params.refundDelay / 512
   if (!Number.isInteger(csvUnits) || csvUnits <= 0 || csvUnits > 0xffff) {
@@ -78,6 +80,7 @@ export const buildUnifiedOnchainHtlc = (params: UnifiedOnchainHtlcParams): Unifi
     refundControlBlock: encodeControlBlock(refund.tapLeafScript[0]),
     refundLocktime: 0,
     refundSequence: BIP68_SECONDS_FLAG | csvUnits,
+    ...assistedRefundFor(script, leaf('refundWithoutReceiver'), params),
     covenantRefundScripts: ['nonInteractiveRefund', 'nonInteractiveRefundWithoutReceiver'].map(
       (name) => leaf(name).leafScript,
     ),
