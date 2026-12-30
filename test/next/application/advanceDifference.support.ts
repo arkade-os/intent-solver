@@ -225,7 +225,13 @@ export const compareScenario = async <T extends Trace, S extends string>(
       drifted += facts(own) === facts(ours) ? 0 : 1
       continue
     }
-    const inOurPlace = (await scenarios.run(seed, { modelUntil: at })).ticks[at]!
+    const handedOver = await scenarios.run(seed, { modelUntil: at })
+    // Production may meet what makes a scenario one to skip only from the model's row.
+    const skippedHandedOver = scenarios.skipOf(handedOver)
+    if (skippedHandedOver !== null) {
+      return skippedHandedOver
+    }
+    const inOurPlace = handedOver.ticks[at]!
     if (facts(inOurPlace) === facts(ours)) {
       followed += 1
     } else {

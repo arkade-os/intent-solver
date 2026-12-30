@@ -229,6 +229,7 @@ export const runScenario = async (seed: number, drive: Drive): Promise<OnchainTr
     gone: [] as { txid: string; vout: number; value: number }[],
     claimSeen: null as Uint8Array | null,
     pendingClaim: 'none' as 'none' | 'txid' | 'throw',
+    unrolled: [] as { txid: string; vout: number; value: number }[],
   }
   const realOnchain = new FakeOnchainBackend(5, 0)
   const onchain = new Proxy(realOnchain, {
@@ -313,6 +314,7 @@ export const runScenario = async (seed: number, drive: Drive): Promise<OnchainTr
       return [
         ...w.lockups.map((o) => ({ ...o, spent: false, unrolled: false })),
         ...w.gone.map((o) => ({ ...o, spent: true, unrolled: false })),
+        ...w.unrolled.map((o) => ({ ...o, spent: false, unrolled: true })),
       ]
     }
     arkade.findClaimPreimage = async () => (calls.push('ark.findClaimPreimage'), w.claimSeen)
@@ -555,6 +557,7 @@ export const runScenario = async (seed: number, drive: Drive): Promise<OnchainTr
     ],
     [6, 'fundLockup', fundLockup],
     [2, 'lockupGone', () => void ((w.gone = [...w.gone, ...w.lockups]), (w.lockups = []), (w.spent = chance(0.5)))],
+    [1, 'unrollLockup', () => void ((w.unrolled = [...w.unrolled, ...w.lockups]), (w.lockups = []))],
     [2, 'claimSeen', () => void (w.claimSeen = pick([P, P, null, new Uint8Array(32).fill(1)]))],
     [1, 'pendingClaim', () => void (w.pendingClaim = pick(['none', 'txid', 'throw']))],
     [1, 'approve', () => void (w.approve = !w.approve)],
@@ -673,7 +676,10 @@ export const runScenario = async (seed: number, drive: Drive): Promise<OnchainTr
         (await outcomeOfAny(realOnchain, trackedRefunds(await fresh()))).outcome !== 'confirmed'
       const started = await fresh()
       const named = [started.fundingTxid, ...trackedRefunds(started)].filter((txid) => txid !== null)
-      const world = (await Promise.all(named.map((txid) => realOnchain.transactionOutcome(txid)))).join(',')
+      const chain = (await Promise.all(named.map((txid) => realOnchain.transactionOutcome(txid)))).join(',')
+      const at = (outputs: readonly { txid: string; vout: number }[]) =>
+        outputs.map((o) => `${o.txid}:${o.vout}`).join(' ')
+      const world = `${chain}|${at(w.lockups)}|${at(w.gone)}|${at(w.unrolled)}`
       const message = (error: unknown) => clean(String(error instanceof Error ? error.message : error))
       sweepFault = null
       const thrown = await tickOf[sideAt(drive, ticks.length)]().then(() => null, message)

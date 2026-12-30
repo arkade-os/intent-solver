@@ -63,10 +63,15 @@ const wasLockupFundedAgain = ({ events, index }: Parting): boolean =>
 const isRefusedAtFunding = ({ today, model }: Parting): boolean =>
   today.loaded.state === 'funded' &&
   today.loaded.onchainLockupValue !== null &&
-  makes(today.calls, 'chain.broadcastFunding') &&
+  (makes(today.calls, 'chain.signFunding') || makes(today.calls, 'chain.broadcastFunding')) &&
   model.row.state === REFUSED &&
   REFUND_RULES.includes(reasonOf(model.row)) &&
   !makes(model.calls, 'chain.')
+const isReasonAlike = (parting: Parting): boolean =>
+  reasonOf(parting.today.row) === reasonOf(parting.model.row) ||
+  isSameInOtherWords(parting) ||
+  (GATES.includes(reasonOf(parting.model.row)) && !makes(parting.today.calls, 'chain.'))
+const SHORT_UNPROVEN = /^lockup holds \d+ < amount \d+ while claiming; no claim txid recorded; needs review$/
 const isInjected = (threw: string | null): boolean => threw !== null && INJECTED.test(threw)
 
 /** Narrow on purpose: one cause each. A tick none of these explains is counted as unexplained, not guessed at. */
@@ -104,6 +109,26 @@ export const KNOWN: readonly DifferenceClass[] = [
       FUNDED_OR_FUNDING.includes(String(today.loaded.state)) &&
       reasonOf(model.row) === UNADOPTED &&
       !makes(model.calls, 'chain.'),
+  },
+  {
+    name: 'a row whose lockup we handed back, put by hand at or past funded: refused, where production funds against what came after',
+    leans: Leans.Safer,
+    isInRegister: false,
+    explains: ({ today, model }) =>
+      today.loaded.refundOutcome !== null &&
+      FUNDED_OR_FUNDING.includes(String(today.loaded.state)) &&
+      reasonOf(model.row) === UNADOPTED &&
+      !makes(model.calls, 'chain.'),
+  },
+  {
+    name: 'a claim that left less than the amount behind: halts, where production calls it claimed',
+    leans: Leans.Safer,
+    isInRegister: false,
+    explains: (parting) =>
+      parting.today.row.state === 'claimed' &&
+      parting.model.row.state === STUCK &&
+      SHORT_UNPROVEN.test(reasonOf(parting.model.row)) &&
+      callsAlike(parting),
   },
   {
     name: 'a funding found again with a gate closed is left to a person: production renews the lease first, and may name another gate',
@@ -176,8 +201,9 @@ export const KNOWN: readonly DifferenceClass[] = [
     leans: Leans.Same,
     isInRegister: false,
     explains: (parting) =>
-      differsOnlyIn(parting, 'refundOutcome') &&
+      differsOnlyIn(parting, 'refundOutcome', 'failureReason') &&
       actsAlike(parting) &&
+      isReasonAlike(parting) &&
       parting.today.loaded.refundArkTxid !== null &&
       parting.today.row.refundOutcome === 'external' &&
       parting.model.row.refundOutcome === 'pushed',

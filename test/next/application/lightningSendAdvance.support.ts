@@ -132,6 +132,7 @@ export const runScenario = async (seed: number, drive: Drive): Promise<Lightning
     gone: [] as Out[],
     claimSeen: null as Uint8Array | null,
     pendingClaim: 'none' as 'none' | 'txid' | 'throw',
+    unrolled: [] as Out[],
     providerPubkey: key(1),
     approve: true,
     payMode: 'pending' as 'pending' | 'succeeded' | 'badPreimage' | 'failed' | 'throw' | 'notStarted' | 'registered',
@@ -257,6 +258,7 @@ export const runScenario = async (seed: number, drive: Drive): Promise<Lightning
       return [
         ...w.lockups.map((o) => ({ ...o, spent: false, unrolled: false })),
         ...w.gone.map((o) => ({ ...o, spent: true, unrolled: false })),
+        ...w.unrolled.map((o) => ({ ...o, spent: false, unrolled: true })),
       ]
     }
     arkade.findClaimPreimage = async () => (calls.push('ark.findClaimPreimage'), w.claimSeen)
@@ -494,6 +496,7 @@ export const runScenario = async (seed: number, drive: Drive): Promise<Lightning
     ],
     [6, 'fundLockup', fundLockup],
     [2, 'lockupGone', () => void ((w.gone = [...w.gone, ...w.lockups]), (w.lockups = []), (w.spent = chance(0.5)))],
+    [1, 'unrollLockup', () => void ((w.unrolled = [...w.unrolled, ...w.lockups]), (w.lockups = []))],
     [2, 'claimSeen', () => void (w.claimSeen = pick([P, P, null, new Uint8Array(32).fill(1)]))],
     [1, 'pendingClaim', () => void (w.pendingClaim = pick(['none', 'txid', 'throw']))],
     [1, 'approve', () => void (w.approve = !w.approve)],
