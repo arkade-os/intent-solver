@@ -403,6 +403,19 @@ export class OnchainSendSwapService {
    */
   shouldSkipTick?: (id: string) => boolean
 
+  canReissueQuote(row: OnchainSendSwapRow, refundAddress: string): boolean {
+    const { arkade } = this.deps
+    const script = arkadeAddressPkScript(refundAddress, arkade.hrp, arkade.serverPubkey)
+    return (
+      row.state === 'quoted' &&
+      this.now() < (row.unifiedHtlc?.quote?.validUntil ?? 0) &&
+      row.serverPubkey === arkade.serverPubkey &&
+      script !== null &&
+      hex.encode(script) === row.refundPkScript &&
+      this.fundingRefusal(row) === null
+    )
+  }
+
   async quote(request: OnchainQuoteRequest): Promise<QuoteOutcome> {
     const unifiedHtlc = isUnifiedHtlc(request.contractVersion) ? request.unifiedHtlc : undefined
     const unifiedLockup = unifiedHtlc !== undefined
@@ -460,6 +473,7 @@ export class OnchainSendSwapService {
       unifiedHtlc && acceptance.htlcRefundDelay !== undefined && acceptance.htlcClaimDelay !== undefined
         ? {
             ...unifiedHtlc,
+            quote: { amountSide: request.amountSide ?? 'from', validUntil: acceptance.lockupDeadline },
             refundPkScript: solverRefundPkScript,
             refundDelay: acceptance.htlcRefundDelay,
             claimDelay: acceptance.htlcClaimDelay,

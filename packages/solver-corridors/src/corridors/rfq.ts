@@ -400,6 +400,24 @@ export const respondToOnchainRfqRequest = async (
     }
   }
 
+  if (prior && unified) {
+    const quote = prior.unifiedHtlc?.quote
+    if (
+      quote?.amountSide === request.amount_side &&
+      request.amount === (request.amount_side === 'to' ? prior.payoutSats : prior.amountSats) &&
+      prior.clientRefundPubkey === request.profile.client_refund_pubkey &&
+      prior.payoutPubkey === request.profile.payout_pubkey &&
+      service.canReissueQuote(prior, request.profile.refund_address)
+    ) {
+      return onchainSendHtlc.quote(onchainRfqQuotePayload(prior, quote.validUntil, request.rfq_id), options)
+    }
+    return {
+      kind: 'refused',
+      payload: rfqRefusalPayload(request.rfq_id, 'quote_conflict'),
+      detail: 'no matching live Bitcoin quote',
+    }
+  }
+
   const outcome = await service.quote({
     paymentHash: request.profile.payment_hash,
     amountSats: request.amount,

@@ -335,6 +335,41 @@ describe('POST /v1/swap with rfq_request', () => {
     })
   })
 
+  it.each([RFQ_UNIFIED_HTLC_V1, RFQ_UNIFIED_HTLC_V2])(
+    're-emits a live %s Bitcoin quote without extending it or accepting changed terms',
+    async (version) => {
+      const request = bitcoinRequest(
+        version === RFQ_UNIFIED_HTLC_V1 ? '5120' + key(8) : '0014' + 'ab'.repeat(20),
+        version,
+      )
+      const quoted = (await (await post(request)).json()) as { type: string; valid_until: number }
+      expect(quoted.type).toBe('rfq_quote')
+      clock += 30
+      const retry = await post(request)
+      expect(retry.status).toBe(201)
+      expect(await retry.json()).toEqual(quoted)
+      for (const change of [
+        { amount: '2200' },
+        { amount_side: 'from' },
+        { profile: { ...request.profile, payout_pubkey: key(6) } },
+        { profile: { ...request.profile, client_refund_pubkey: key(7) } },
+        { profile: { ...request.profile, refund_address: 'invalid' } },
+      ]) {
+        expect(await (await post({ ...request, ...change })).json()).toMatchObject({ reason: 'quote_conflict' })
+      }
+      clock = quoted.valid_until
+      expect(await (await post(request)).json()).toMatchObject({ reason: 'quote_conflict' })
+    },
+  )
+
+  it('refuses to re-emit a funded Bitcoin quote', async () => {
+    const request = bitcoinRequest('0014' + 'ab'.repeat(20))
+    expect((await post(request)).status).toBe(201)
+    const row = await onchainStore.findByRfqId(RFQ_ID)
+    await onchainStore.transition(row!.id, 'quoted', 'funded', {})
+    expect(await (await post(request)).json()).toMatchObject({ reason: 'quote_conflict' })
+  })
+
   it('refuses a change of recipient, fee or contract version on the same onchain RFQ', async () => {
     const script = '5120' + key(8)
     expect((await post(bitcoinRequest(script))).status).toBe(201)
