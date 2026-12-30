@@ -1,4 +1,11 @@
-import { NothingSent, RuleViolated, SettleBlocked } from '../../domain/shared/error.js'
+import {
+  ClaimWithoutPreimage,
+  LockupEmptyUnproven,
+  RefundBeforeRefusal,
+  RefundNotOpen,
+  SettleBlocked,
+  ShortLockupUnproven,
+} from '../../domain/shared/error.js'
 import { Reason } from '../../domain/shared/reason.js'
 import type { Timestamp } from '../../domain/shared/time.js'
 import { LegState, Observation, Reference } from '../../domain/swap/leg.js'
@@ -52,7 +59,7 @@ export class FromArkade implements FromLeg {
   async settle(swap: Swap): Promise<Transfer> {
     const { preimage } = swap
     if (preimage === null) {
-      throw new RuleViolated(`swap ${swap.id}: no preimage to claim the lockup with`)
+      throw new ClaimWithoutPreimage(swap.id)
     }
     const contract = await this.contracts.contract(swap.id)
     const all = await this.arkade.available(contract)
@@ -61,10 +68,9 @@ export class FromArkade implements FromLeg {
 
     // Our own claim may be the reason the lockup reads short: the server took it and its answer was lost.
     if (heldSats < contract.amountSats) {
-      const short = `lockup holds ${heldSats} < amount ${contract.amountSats}`
       const isSpent = await this.spends.isSpendProven(contract)
       if (!isSpent && !(await this.spends.isRefundOpen(contract))) {
-        throw new RuleViolated(`swap ${contract.id}: ${short} while claiming but no spend is provable`)
+        throw new ShortLockupUnproven(contract.id, heldSats, contract.amountSats)
       }
       const claim = isSpent ? await this.spends.finalizePendingClaim(contract, preimage) : null
       if (claim !== null) {
@@ -116,18 +122,18 @@ export class FromArkade implements FromLeg {
 
   async refund(swap: Swap): Promise<Transfer> {
     if (!swap.hasDepositToReturn) {
-      throw new RuleViolated(`swap ${swap.id}: the lockup is handed back only once the swap is refused`)
+      throw new RefundBeforeRefusal(swap.id)
     }
     const contract = await this.contracts.contract(swap.id)
     if (!(await this.spends.canRefundNow(contract))) {
-      throw new NothingSent(`swap ${swap.id}: the lockup cannot be handed back yet`)
+      throw new RefundNotOpen(swap.id)
     }
     const outputs = await this.arkade.available(contract)
     if (outputs.length === 0) {
       if (await this.spends.isSpendProven(contract)) {
         return Transfer.final()
       }
-      throw new NothingSent(`swap ${swap.id}: the lockup is empty and no spend of it is proven`)
+      throw new LockupEmptyUnproven(swap.id)
     }
     const { txid, spent } = await this.spends.refund(contract, outputs)
     const reference = Reference.of(txid)

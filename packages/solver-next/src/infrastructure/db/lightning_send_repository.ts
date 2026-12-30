@@ -1,5 +1,6 @@
 import { sha256 } from '@noble/hashes/sha2.js'
-import { RuleViolated, StaleSwap, SwapNotFound } from '../../domain/shared/error.js'
+import { SwapChangedDuringSave, SwapChangedSinceLoad, SwapNotFound, SwapStore } from '../../domain/shared/error.js'
+import { NoRowState } from '../../domain/swap/error.js'
 import type { SwapId } from '../../domain/shared/ids.js'
 import type { Timestamp } from '../../domain/shared/time.js'
 import { FactKind, LegState } from '../../domain/swap/leg.js'
@@ -85,7 +86,7 @@ const stateOf = (swap: Swap, held: Written): string => {
   }
   const state = STATE_OF_LEGS[`${swap.from.state}/${swap.to.state}`]
   if (state === undefined) {
-    throw new RuleViolated(`send_swap has no state for swap ${swap.id}: ${swap.state}`)
+    throw new NoRowState('send_swap', swap.id, swap.state)
   }
   if (state !== LightningSendRowState.Paying) {
     return state
@@ -208,7 +209,7 @@ export class LightningSendRepository implements SwapRepository {
   async load(id: SwapId): Promise<Swap> {
     const row = await this.sql.get<Stored>(SELECT, [id])
     if (row === undefined) {
-      throw new SwapNotFound(`no send swap ${id}`)
+      throw new SwapNotFound(SwapStore.LightningSend, id)
     }
     return restamped(swapFromLightningSendRow(this.recordOf(row)), row)
   }
@@ -216,7 +217,7 @@ export class LightningSendRepository implements SwapRepository {
   async save(swap: Swap): Promise<Swap> {
     const held = await this.sql.get<Stored>(SELECT, [swap.id])
     if (held === undefined || revisionOf(held) !== swap.version) {
-      throw new StaleSwap(`send swap ${swap.id} was changed since it was loaded`)
+      throw new SwapChangedSinceLoad(SwapStore.LightningSend, swap.id)
     }
     // A payment is tied to its node in the write that starts it and in the one that names it: a pass that finds
     // another node answering must be able to tell, or it would ask the wrong one whether the payment left.
@@ -230,7 +231,7 @@ export class LightningSendRepository implements SwapRepository {
       // The row read above is what the update is conditional on, so a write in between is still a lost race.
       const { changes } = await this.sql.run(UPDATE, [...valuesOf(next), swap.id, ...valuesOf(held)])
       if (changes !== 1) {
-        throw new StaleSwap(`send swap ${swap.id} was changed while it was saved`)
+        throw new SwapChangedDuringSave(SwapStore.LightningSend, swap.id)
       }
       if (next.lockup_outpoints !== held.lockup_outpoints) {
         await this.noteFundings(swap, held.state, at)

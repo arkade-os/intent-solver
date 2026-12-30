@@ -11,6 +11,7 @@ import { Swap } from '../../domain/swap/swap.js'
 import { SwapOutcome } from '../../domain/swap/swap_state.js'
 import type { FillPhase } from '../../ports/arkade.js'
 import { assetRfqReasonOf } from './asset_rfq_reasons.js'
+import { assertUnreachable } from '../../domain/shared/unreachable.js'
 
 const BTC = Asset.of('BTC')
 
@@ -61,6 +62,8 @@ const legsAt = (row: AssetRfqSwapRecord): readonly [from: LegState, to: LegState
       return [LegState.Claimed, LegState.Claimed]
     case AssetRfqRowState.Refused:
       return [row.depositTxid === null ? LegState.Pending : LegState.Locked, LegState.Pending]
+    default:
+      return assertUnreachable(row.state)
   }
 }
 

@@ -1,6 +1,13 @@
 import { hex } from '@scure/base'
 import type { ValueOf } from '../../domain/shared/brand.js'
-import { FillDeferred, RefundBlocked, RuleViolated } from '../../domain/shared/error.js'
+import {
+  ClaimRevealedWrongPreimage,
+  LockupNotFunded,
+  NoOutpointToRefund,
+  NotAnOutpoint,
+  RefundBlocked,
+} from '../../domain/shared/error.js'
+import { FillWithoutOutpoint } from '../../domain/swap/error.js'
 import { Reason, ReasonCode } from '../../domain/shared/reason.js'
 import { Duration, Timestamp } from '../../domain/shared/time.js'
 import { Preimage } from '../../domain/swap/hashlock.js'
@@ -63,7 +70,7 @@ const outpointOf = (reference: string | null): Outpoint | null => {
   }
   const [, txid, vout] = OUTPOINT.exec(reference) ?? []
   if (txid === undefined) {
-    throw new RuleViolated(`not an outpoint: ${reference}`)
+    throw new NotAnOutpoint(reference)
   }
   return { txid, vout: Number(vout) }
 }
@@ -221,7 +228,7 @@ export class ToArkade implements ToLeg {
   async fill(swap: Swap): Promise<Fill> {
     const txid = await this.arkade.fund(await this.contracts.contract(swap.id))
     if (txid === null) {
-      throw new FillDeferred(`swap ${swap.id}: the lockup was not funded`)
+      throw new LockupNotFunded(swap.id)
     }
     return Fill.sent(Reference.of(txid))
   }
@@ -230,7 +237,7 @@ export class ToArkade implements ToLeg {
   async refund(swap: Swap, now: Timestamp): Promise<Transfer | null> {
     const ours = this.recordedOutpoint(swap)
     if (ours === null) {
-      throw new RuleViolated(`swap ${swap.id}: no funded outpoint recorded to refund`)
+      throw new NoOutpointToRefund(swap.id)
     }
     const contract = await this.contracts.contract(swap.id)
     // A refund of dust alone would return a transaction id that nothing could tell from a refund of the fill.
@@ -256,7 +263,7 @@ export class ToArkade implements ToLeg {
   private recordedOutpoint(swap: Swap): Outpoint | null {
     const recorded = outpointOf(swap.to.fact(FactKind.Funding))
     if (recorded === null && isFillRecordedOn(swap)) {
-      throw new RuleViolated(`swap ${swap.id}: to leg is ${swap.to.state} with no funded outpoint recorded`)
+      throw new FillWithoutOutpoint(swap.id, swap.to.state)
     }
     return recorded
   }
@@ -267,7 +274,7 @@ export class ToArkade implements ToLeg {
     }
     const isOpening = revealed.length === 32 && Preimage.opens(Preimage.of(hex.encode(revealed)), swap.hashlock)
     if (!isOpening) {
-      throw new RuleViolated(`swap ${swap.id}: a claim revealed a preimage that does not open the hashlock`)
+      throw new ClaimRevealedWrongPreimage(swap.id)
     }
     return Preimage.of(hex.encode(revealed))
   }

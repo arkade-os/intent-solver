@@ -1,5 +1,6 @@
 import { sha256 } from '@noble/hashes/sha2.js'
-import { RuleViolated, StaleSwap, SwapNotFound } from '../../domain/shared/error.js'
+import { SwapChangedDuringSave, SwapChangedSinceLoad, SwapNotFound, SwapStore } from '../../domain/shared/error.js'
+import { NoRowState } from '../../domain/swap/error.js'
 import type { SwapId } from '../../domain/shared/ids.js'
 import type { Timestamp } from '../../domain/shared/time.js'
 import { FactKind, LegState } from '../../domain/swap/leg.js'
@@ -84,7 +85,7 @@ export class AssetRfqRepository implements SwapRepository {
   async load(id: SwapId): Promise<Swap> {
     const row = await this.sql.get<Stored>(SELECT, [id])
     if (row === undefined) {
-      throw new SwapNotFound(`no asset swap ${id}`)
+      throw new SwapNotFound(SwapStore.AssetRfq, id)
     }
     const record: AssetRfqSwapRecord = {
       id: String(row.id),
@@ -110,7 +111,7 @@ export class AssetRfqRepository implements SwapRepository {
   async save(swap: Swap): Promise<Swap> {
     const held = await this.sql.get<Stored>(SELECT, [swap.id])
     if (held === undefined || revisionOf(held) !== swap.version) {
-      throw new StaleSwap(`asset swap ${swap.id} was changed since it was loaded`)
+      throw new SwapChangedSinceLoad(SwapStore.AssetRfq, swap.id)
     }
     const next = this.written(swap, held)
     if (next === held) {
@@ -120,7 +121,7 @@ export class AssetRfqRepository implements SwapRepository {
       // The row read above is what the update is conditional on, so a write in between is still a lost race.
       const { changes } = await this.sql.run(UPDATE, [...valuesOf(next), swap.id, ...valuesOf(held)])
       if (changes !== 1) {
-        throw new StaleSwap(`asset swap ${swap.id} was changed while it was saved`)
+        throw new SwapChangedDuringSave(SwapStore.AssetRfq, swap.id)
       }
       if (next.state !== held.state) {
         await this.sql.run(INSERT_EVENT, [swap.id, next.updated_at, held.state, next.state])
@@ -140,7 +141,7 @@ export class AssetRfqRepository implements SwapRepository {
       state = swap.outcome === SwapOutcome.Refused ? AssetRfqRowState.Refused : AssetRfqRowState.Stuck
     }
     if (state === undefined) {
-      throw new RuleViolated(`asset_rfq_swap has no state for swap ${swap.id}: ${swap.state}`)
+      throw new NoRowState('asset_rfq_swap', swap.id, swap.state)
     }
 
     // The latch is the fill's: it is set when a fill starts and cleared when one is taken back, and never else.

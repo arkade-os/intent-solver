@@ -5,7 +5,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { ToLightning } from '@arkade-os/solver-next/infrastructure/legs/to_lightning.js'
-import { FillBlocked, NothingSent, PreimageMismatch, RuleViolated } from '@arkade-os/solver-next/domain/shared/error.js'
+import {
+  AnsweringNodeUnread,
+  DepositEndsTooSoon,
+  FailureOnUnreadNode,
+  FillBlocked,
+  NothingSent,
+  PreimageMismatch,
+} from '@arkade-os/solver-next/domain/shared/error.js'
 import { Hashlock } from '@arkade-os/solver-next/domain/swap/hashlock.js'
 import { Observation } from '@arkade-os/solver-next/domain/swap/leg.js'
 import type { Reference } from '@arkade-os/solver-next/domain/swap/leg.js'
@@ -149,7 +156,7 @@ describe('paying', () => {
     const { leg, orders } = nodeSaying({})
     const soon = t(1_002 + 2 * 3_600 + (40 + 18) * 600 + 599)
     const short = filling().record('from', { state: 'locked', units: 10_000n, refundOpensAt: soon }, t(1_002))
-    await expect(leg.fill(short, t(1_002))).rejects.toThrow(RuleViolated)
+    await expect(leg.fill(short, t(1_002))).rejects.toThrow(DepositEndsTooSoon)
     expect(orders).toEqual([])
   })
 
@@ -367,8 +374,8 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
     })
 
     it('is not judged while the wallet answering cannot be read, unless the payment shows its preimage', async () => {
-      await expect(legOn('node-a', DOWN).observe(filling(), t(1_500))).rejects.toThrow(RuleViolated)
-      await expect(legOn('node-a', undefined).observe(filling(), t(1_500))).rejects.toThrow(RuleViolated)
+      await expect(legOn('node-a', DOWN).observe(filling(), t(1_500))).rejects.toThrow(AnsweringNodeUnread)
+      await expect(legOn('node-a', undefined).observe(filling(), t(1_500))).rejects.toThrow(AnsweringNodeUnread)
       const paid: SendHtlcState = { status: 'settled', preimage: SECRET }
       expect(await legOn('node-a', DOWN, paid).observe(filling(), t(1_500))).toEqual({
         state: 'claimed',
@@ -390,7 +397,7 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
     }
     const observe = (backendName: string, wallet?: string) => failedOn(backendName, wallet).observe(sent(), t(1_500))
     await expect(observe('node-b', 'wallet-a')).rejects.toThrow('not believing that the payment failed')
-    await expect(observe('node-a')).rejects.toThrow(RuleViolated)
+    await expect(observe('node-a')).rejects.toThrow(FailureOnUnreadNode)
     expect(await observe('node-a', 'wallet-a')).toMatchObject({ state: 'unusable', wasNotSent: true })
   })
 

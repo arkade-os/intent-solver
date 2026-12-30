@@ -11,6 +11,7 @@ import { Quote } from '../../domain/swap/quote.js'
 import { Swap } from '../../domain/swap/swap.js'
 import { SwapOutcome } from '../../domain/swap/swap_state.js'
 import { lightningSendReasonOf } from './lightning_send_reasons.js'
+import { assertUnreachable } from '../../domain/shared/unreachable.js'
 
 const BTC = Asset.of('BTC')
 
@@ -73,6 +74,8 @@ const legsAt = (row: LightningSendRecord, state: Lived): readonly [from: LegStat
       return [LegState.Claiming, LegState.Claimed]
     case LightningSendRowState.Claimed:
       return [LegState.Claimed, LegState.Claimed]
+    default:
+      return assertUnreachable(state)
   }
 }
 

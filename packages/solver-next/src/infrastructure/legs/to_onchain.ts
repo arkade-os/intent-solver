@@ -6,7 +6,7 @@ import {
   isBumpDue,
 } from '../../domain/contract/onchain_refund.js'
 import { FUND_LEASE_TIME } from '../../domain/contract/onchain_htlc.js'
-import { RuleViolated, StaleSwap } from '../../domain/shared/error.js'
+import { FundingBeingSigned, FundingSignedFirst, RefundUnaffordable } from '../../domain/shared/error.js'
 import { Reason } from '../../domain/shared/reason.js'
 import { Timestamp } from '../../domain/shared/time.js'
 import { LegState, Observation, ObservedState, Reference } from '../../domain/swap/leg.js'
@@ -30,7 +30,7 @@ const timeOrNull = (seconds: number | null): Timestamp | null =>
 
 /** The words such a refund is already left to a person with. */
 export const unaffordableRefund = (payoutSats: number, vsize: number): string =>
-  `a ${payoutSats} sat HTLC cannot pay for its own ${vsize} vB refund and still clear the ${DUST_SATS} sat dust limit`
+  RefundUnaffordable.words(payoutSats, vsize, DUST_SATS)
 
 /** `ToOnchainReader` as a leg that acts: it funds the HTLC from our wallet, and refunds it once the refund has opened. */
 export class ToOnchain implements ToLeg {
@@ -93,7 +93,7 @@ export class ToOnchain implements ToLeg {
 
     // Saving lets one of two fundings be sent; the lease lets one of two passes sign at all.
     if (!(await this.sends.takeFundLease(swap.id, now, now.minus(FUND_LEASE_TIME)))) {
-      throw new StaleSwap(`swap ${swap.id}: another pass is signing its funding`)
+      throw new FundingBeingSigned(swap.id)
     }
     let signed: SignedFunding
     try {
@@ -104,7 +104,7 @@ export class ToOnchain implements ToLeg {
       throw error
     }
     if (!(await this.sends.saveSignedFunding(swap.id, signed))) {
-      throw new StaleSwap(`swap ${swap.id}: another funding was signed first, so this one is not sent`)
+      throw new FundingSignedFirst(swap.id)
     }
     // Signing takes time a window can close in, so the pass that signs sends nothing.
     return Fill.prepared()
@@ -145,7 +145,7 @@ export class ToOnchain implements ToLeg {
     const vsize = await this.wallet.refundVsize(htlc)
     const fee = this.refundOf(htlc, vsize).fee(estimate, lastFeeRate, now)
     if (fee.kind === RefundFeeKind.Unaffordable && waiting === null) {
-      throw new RuleViolated(`swap ${swap.id}: ${unaffordableRefund(htlc.payoutSats, vsize)}`)
+      throw new RefundUnaffordable(swap.id, htlc.payoutSats, vsize, DUST_SATS)
     }
     if (fee.kind !== RefundFeeKind.Pay) {
       return null

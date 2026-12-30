@@ -1,8 +1,19 @@
-import { type DomainError, IllegalTransition, InvalidValue, RuleViolated } from '../shared/error.js'
+import {
+  ClaimBeforePreimage,
+  DepositAlreadyMoved,
+  DepositBindingMismatch,
+  FillMayStillLand,
+  NoHashlock,
+  PayoutMayBeOut,
+  QuoteBindingMismatch,
+  QuoteExpiredAtCreation,
+  RearmUnresolved,
+} from '../shared/error.js'
 import type { RfqId, SwapId } from '../shared/ids.js'
 import { Reason, ReasonCode } from '../shared/reason.js'
 import type { Duration, Timestamp } from '../shared/time.js'
 import { Binding, BindingKind } from './binding.js'
+import { AlreadyEnded, FillNotStarted, LegCannotMove, LegsMakeNoSense, MoveBreaksLegs, NotStuck } from './error.js'
 import { Preimage, type Hashlock } from './hashlock.js'
 import {
   ContractKind,
@@ -82,10 +93,10 @@ export class Swap {
   static quote(args: NewSwap): Swap {
     const hasAnOfferLeg = args.from.contract === ContractKind.Offer || args.to.contract === ContractKind.Offer
     if (hasAnOfferLeg !== (args.binding.kind === BindingKind.Atomic)) {
-      throw new InvalidValue(`swap ${args.id}: an offer is atomic, and nothing else is`)
+      throw new QuoteBindingMismatch(args.id)
     }
     if (args.quote.expiredAt(args.at)) {
-      throw new RuleViolated(`swap ${args.id}: quote expired at creation`)
+      throw new QuoteExpiredAtCreation(args.id)
     }
     const from = Leg.open(Side.From, args.from, args.at)
     const to = Leg.open(Side.To, args.to, args.at)
@@ -115,7 +126,7 @@ export class Swap {
     if (this.binding.kind === BindingKind.Hashlock) {
       return this.binding.hash
     }
-    throw new RuleViolated(`swap ${this.id} is atomic: it has no hashlock`)
+    throw new NoHashlock(this.id)
   }
 
   get outcomeReason(): Reason | null {
@@ -163,11 +174,11 @@ export class Swap {
   /** The payer deposits elsewhere than quoted: the one our hold invoice names turned out to be our own client. */
   replaceDeposit(terms: LegTerms, at: Timestamp): Swap {
     if (!this.isUntouched) {
-      throw this.illegal('the deposit can only change before anything has moved')
+      throw new DepositAlreadyMoved(this.id)
     }
     const isOfferDeposit = terms.contract === ContractKind.Offer
     if (isOfferDeposit !== (this.binding.kind === BindingKind.Atomic)) {
-      throw this.againstRule('an offer is atomic, and nothing else is')
+      throw new DepositBindingMismatch(this.id)
     }
     return this.with({ from: Leg.open(Side.From, terms, at) })
   }
@@ -186,10 +197,10 @@ export class Swap {
 
   abortFill(at: Timestamp): Swap {
     if (!this.isFilling) {
-      throw this.illegal(`to leg is ${this.to.state}, not locking`)
+      throw new FillNotStarted(this.id, this.to.state)
     }
     if (!this.canAbortFill) {
-      throw this.againstRule('to leg has a transaction that may still land')
+      throw new FillMayStillLand(this.id)
     }
     return this.move(Side.To, LegState.Pending, at)
   }
@@ -309,7 +320,7 @@ export class Swap {
     const refused = this.fail(SwapOutcome.Refused, reason)
     const hasNothingOut = this.to.state === LegState.Pending || this.to.state === LegState.Refunded
     if (refused !== this && !hasNothingOut) {
-      throw this.againstRule('our payout may be out, so it cannot be refused')
+      throw new PayoutMayBeOut(this.id)
     }
     return refused
   }
@@ -336,13 +347,13 @@ export class Swap {
   /** A stuck swap goes back to being driven: it can be collected, or nothing is out any more. */
   rearm(): Swap {
     if (this.outcome !== SwapOutcome.Stuck) {
-      throw this.illegal(`only a stuck swap is rearmed, this one is ${this.state}`)
+      throw new NotStuck(this.id, this.state)
     }
     if (!this.isResolved) {
-      throw this.againstRule('no preimage is known and our payout is not back')
+      throw new RearmUnresolved(this.id)
     }
     if (this.legsState === null) {
-      throw this.againstRule(`legs ${this.from.state}/${this.to.state} make no sense`)
+      throw new LegsMakeNoSense(this.id, this.from.state, this.to.state)
     }
     return this.with({ outcome: null, outcomeReason: null })
   }
@@ -514,11 +525,11 @@ export class Swap {
     }
     const isFinal = current !== null && current !== SwapOutcome.Stuck
     if (isFinal) {
-      throw this.illegal(`already ${current}`)
+      throw new AlreadyEnded(this.id, current)
     }
     const legs = this.legsState
     if (current === null && legs !== null && SwapState.isTerminal(legs)) {
-      throw this.illegal(`already ${legs}`)
+      throw new AlreadyEnded(this.id, legs)
     }
     return this.with({ outcome, outcomeReason: reason })
   }
@@ -551,30 +562,22 @@ export class Swap {
   private assertCanMove(side: Side, state: LegState): void {
     const leg = this[side]
     if (!leg.canMoveTo(state)) {
-      throw this.illegal(`${side} leg cannot go ${leg.state} -> ${state}`)
+      throw new LegCannotMove(side, leg.state, state, this.id)
     }
     const isClaim = side === Side.From && (state === LegState.Claiming || state === LegState.Claimed)
     if (isClaim && this.isAwaitingPreimage) {
-      throw this.againstRule('the from leg cannot be collected before the preimage is known')
+      throw new ClaimBeforePreimage(this.id)
     }
     const [from, to] = side === Side.From ? [state, this.to.state] : [this.from.state, state]
     const isLive = this.outcome === null
     const isIncoherent = isLive && SwapState.derive(from, to) === null
     if (isIncoherent) {
-      throw this.againstRule(`legs ${from}/${to} make no sense; fail the swap`)
+      throw new MoveBreaksLegs(this.id, from, to)
     }
   }
 
   private with(changes: Partial<SwapProps>): Swap {
     return Swap.restore({ ...this.snapshot, ...changes }, this.version)
-  }
-
-  private illegal(why: string): DomainError {
-    return new IllegalTransition(`swap ${this.id}: ${why}`)
-  }
-
-  private againstRule(why: string): DomainError {
-    return new RuleViolated(`swap ${this.id}: ${why}`)
   }
 
   private get legsState(): DerivedSwapState | null {

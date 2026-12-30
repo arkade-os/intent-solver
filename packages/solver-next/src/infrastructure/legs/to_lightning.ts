@@ -1,6 +1,15 @@
 import type { ValueOf } from '../../domain/shared/brand.js'
 import { Reason, ReasonCode } from '../../domain/shared/reason.js'
-import { FillBlocked, NothingSent, PreimageMismatch, RuleViolated } from '../../domain/shared/error.js'
+import {
+  AnsweringNodeUnread,
+  DepositEndsTooSoon,
+  DepositWithoutDeadline,
+  FailureOnOtherNode,
+  FailureOnUnreadNode,
+  FillBlocked,
+  PaymentNeverStarted,
+  PreimageMismatch,
+} from '../../domain/shared/error.js'
 import type { Timestamp } from '../../domain/shared/time.js'
 import { Preimage } from '../../domain/swap/hashlock.js'
 import { FactKind, LegState, Reference, ObservedState, Observation, type FillTerms } from '../../domain/swap/leg.js'
@@ -82,9 +91,6 @@ interface OtherNode {
   readonly answeringOn: string
 }
 
-const invisibleHere = ({ startedOn, answeringOn }: OtherNode): string =>
-  `payment attempted on ${startedOn}, now on ${answeringOn}; a payment there is invisible here`
-
 /** The `to` leg of a Lightning send: our node pays the client's invoice and learns the preimage. */
 export class ToLightning implements ToLeg {
   constructor(
@@ -134,7 +140,7 @@ export class ToLightning implements ToLeg {
       return Observation.claimed({ preimage })
     }
     if (node?.isUnconfirmed) {
-      throw new RuleViolated(`swap ${swap.id}: not re-submitting: cannot read which Lightning node is answering`)
+      throw new AnsweringNodeUnread(swap.id)
     }
 
     const isWithinGrace = isWithinLookupGrace(swap.to.since, now)
@@ -166,9 +172,11 @@ export class ToLightning implements ToLeg {
 
     // Thrown, not halted: a node that was the wrong one for a minute must not strand a payment in flight.
     const { other, isUnconfirmed } = await this.answeringNode(swap)
-    if (other !== null || isUnconfirmed) {
-      const why = other === null ? 'cannot read which Lightning node is answering' : invisibleHere(other)
-      throw new RuleViolated(`swap ${swap.id}: not believing that the payment failed: ${why}`)
+    if (other !== null) {
+      throw new FailureOnOtherNode(swap.id, other.startedOn, other.answeringOn)
+    }
+    if (isUnconfirmed) {
+      throw new FailureOnUnreadNode(swap.id)
     }
     return this.observeFailed(swap)
   }
@@ -255,7 +263,7 @@ export class ToLightning implements ToLeg {
   async fill(swap: Swap, now: Timestamp): Promise<Fill> {
     const deadline = swap.from.refundOpensAt
     if (deadline === null) {
-      throw new RuleViolated(`swap ${swap.id}: the deposit has no deadline to pay within`)
+      throw new DepositWithoutDeadline(swap.id)
     }
     const { invoice, blocks, quotedRoutingFeeSats } = await this.invoices.of(swap)
     const payment = LightningPayment.of(blocks)
@@ -264,7 +272,7 @@ export class ToLightning implements ToLeg {
     // `nextStep` refuses such a fill in the same pass. Checked again here, so no caller can send an order no route fits.
     const hasNoRoute = maxCltvBlocks <= minRoute
     if (hasNoRoute) {
-      throw new RuleViolated(`swap ${swap.id}: the deposit ends too soon for the payment's HTLC`)
+      throw new DepositEndsTooSoon(swap.id)
     }
     const order = {
       invoice,
@@ -276,7 +284,7 @@ export class ToLightning implements ToLeg {
       return Fill.sent(Reference.of((await this.node.payInvoice(order)).id))
     } catch (error) {
       if (error instanceof PaymentNotStarted) {
-        throw new NothingSent(`swap ${swap.id}: ${error.message}`)
+        throw new PaymentNeverStarted(swap.id, error.message)
       }
       // Counted from the start of the fill, which is on record, so a restart does not start the count again.
       const isRefusingTheHash = error instanceof PaymentHashRegistered && this.node.getSendHtlcState !== undefined
@@ -298,7 +306,7 @@ export class ToLightning implements ToLeg {
     }
     const preimage = parsePreimage(revealed)
     if (preimage === null || !Preimage.opens(preimage, swap.hashlock)) {
-      throw new PreimageMismatch(`swap ${swap.id}: the node reported a preimage that does not open the hashlock`)
+      throw new PreimageMismatch(swap.id)
     }
     return preimage
   }

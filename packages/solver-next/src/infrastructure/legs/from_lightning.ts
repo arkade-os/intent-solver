@@ -1,4 +1,9 @@
-import { RuleViolated, SettleBlocked } from '../../domain/shared/error.js'
+import {
+  HeldPaymentNotRefunded,
+  PreimageDoesNotOpen,
+  SettleBlocked,
+  SettleWithoutPreimage,
+} from '../../domain/shared/error.js'
 import { Reason, ReasonCode } from '../../domain/shared/reason.js'
 import { Timestamp } from '../../domain/shared/time.js'
 import { Preimage } from '../../domain/swap/hashlock.js'
@@ -82,10 +87,10 @@ export class FromLightning implements FromLeg {
   async settle(swap: Swap): Promise<Transfer> {
     const { hashlock, preimage } = swap
     if (preimage === null) {
-      throw new RuleViolated(`swap ${swap.id}: no preimage to settle the hold with`)
+      throw new SettleWithoutPreimage(swap.id)
     }
     if (!Preimage.opens(preimage, hashlock)) {
-      throw new RuleViolated(`swap ${swap.id}: the preimage does not open the hashlock`)
+      throw new PreimageDoesNotOpen(swap.id)
     }
     try {
       await this.node.settleHold(preimage)
@@ -106,7 +111,7 @@ export class FromLightning implements FromLeg {
 
   /** A node cannot promise to hand a held payment back: it fails back to its payer when its HTLC expires. */
   async refund(swap: Swap): Promise<Transfer> {
-    throw new RuleViolated(`swap ${swap.id}: a held payment is not handed back, it expires`)
+    throw new HeldPaymentNotRefunded(swap.id)
   }
 
   async closeDeposit(swap: Swap): Promise<void> {

@@ -1,11 +1,13 @@
 import { Binding } from '@arkade-os/solver-next/domain/swap/binding.js'
 import { describe, expect, it } from 'vitest'
 import {
+  DepositAlreadyMoved,
+  DepositBindingMismatch,
   DomainError,
-  IllegalTransition,
-  InvalidValue,
-  RuleViolated,
+  QuoteBindingMismatch,
+  QuoteExpiredAtCreation,
 } from '@arkade-os/solver-next/domain/shared/error.js'
+import { FillNotStarted, LegCannotMove, NotStuck } from '@arkade-os/solver-next/domain/swap/error.js'
 import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
 import { Reason } from '@arkade-os/solver-next/domain/shared/reason.js'
 import { Hashlock, Preimage } from '@arkade-os/solver-next/domain/swap/hashlock.js'
@@ -80,13 +82,13 @@ describe('Swap.quote', () => {
   })
 
   it('needs a hashlock exactly when the swap is not an offer', () => {
-    expect(() => quoted({ binding: Binding.atomic() })).toThrow(InvalidValue)
-    expect(() => quoted({ from: leg('offer'), to: leg('payment') })).toThrow(InvalidValue)
+    expect(() => quoted({ binding: Binding.atomic() })).toThrow(QuoteBindingMismatch)
+    expect(() => quoted({ from: leg('offer'), to: leg('payment') })).toThrow(QuoteBindingMismatch)
     expect(offer().binding.kind).toBe('atomic')
   })
 
   it('refuses a quote that is already expired', () => {
-    expect(() => quoted({ at: t(100) })).toThrow(RuleViolated)
+    expect(() => quoted({ at: t(100) })).toThrow(QuoteExpiredAtCreation)
   })
 })
 
@@ -119,7 +121,7 @@ describe('a swap', () => {
   })
 
   it('refuses an act the leg does not allow, and a pair of legs that makes no sense', () => {
-    expect(() => quoted().startRefund(t(2))).toThrow(IllegalTransition)
+    expect(() => quoted().startRefund(t(2))).toThrow(LegCannotMove)
     expect(() => quoted().startFill(t(2))).toThrow('legs pending/locking make no sense')
   })
 
@@ -149,7 +151,7 @@ describe('abortFill', () => {
     const sent = onchain.startFill(t(3), ref('txid'))
     expect([unsent.canAbortFill, sent.canAbortFill, onchain.canAbortFill]).toEqual([true, false, false])
     expect(() => sent.abortFill(t(9))).toThrow('may still land')
-    expect(() => quoted().abortFill(t(9))).toThrow(IllegalTransition)
+    expect(() => quoted().abortFill(t(9))).toThrow(FillNotStarted)
   })
 })
 
@@ -201,7 +203,7 @@ describe('a failed swap', () => {
     const waiting = run(quoted(), funded, filling, stuck)
     expect([waiting.canRearm, filled(waiting).canRearm]).toEqual([false, true])
     expect(() => waiting.rearm()).toThrow('no preimage is known')
-    expect(() => run(quoted(), funded, filling).rearm()).toThrow(IllegalTransition)
+    expect(() => run(quoted(), funded, filling).rearm()).toThrow(NotStuck)
     const collectable = filled(waiting).rearm()
     expect([collectable.state, collectable.outcome, collectable.snapshot.outcomeReason]).toEqual(['filled', null, null])
     const back = run(onArkade(), funded, toLocked, stuck, refunded).rearm()
@@ -402,10 +404,10 @@ describe('a payer who is our own client', () => {
     ['our fill has started', (s: Swap) => run(s, funded, filling)],
     ['the swap has ended', seen('from', Observation.unusable(why('why')), 2)],
   ])('cannot change the deposit once %s', (_, step) => {
-    expect(() => step(overLightning()).replaceDeposit(onArkade, t(9))).toThrow(IllegalTransition)
+    expect(() => step(overLightning()).replaceDeposit(onArkade, t(9))).toThrow(DepositAlreadyMoved)
   })
 
   it('cannot turn a hashlocked swap into an offer', () => {
-    expect(() => overLightning().replaceDeposit(leg('offer'), t(2))).toThrow(RuleViolated)
+    expect(() => overLightning().replaceDeposit(leg('offer'), t(2))).toThrow(DepositBindingMismatch)
   })
 })

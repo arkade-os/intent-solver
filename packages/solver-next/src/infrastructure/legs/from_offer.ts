@@ -1,4 +1,4 @@
-import { RuleViolated } from '../../domain/shared/error.js'
+import { OfferDepositNotRefunded, OfferDepositNotSettled } from '../../domain/shared/error.js'
 import type { Timestamp } from '../../domain/shared/time.js'
 import type { Observation } from '../../domain/swap/leg.js'
 import type { Swap } from '../../domain/swap/swap.js'
@@ -22,11 +22,11 @@ export class FromOffer implements FromLeg {
   }
 
   async settle(swap: Swap): Promise<Transfer> {
-    throw new RuleViolated(`swap ${swap.id}: a deposit at an offer is taken by the fill, never settled apart`)
+    throw new OfferDepositNotSettled(swap.id)
   }
 
   async refund(swap: Swap): Promise<Transfer> {
-    throw new RuleViolated(`swap ${swap.id}: a deposit at an offer is the client's alone to take back`)
+    throw new OfferDepositNotRefunded(swap.id)
   }
 
   /** An offer's address cannot be closed: a deposit that comes late is the client's to take back. */

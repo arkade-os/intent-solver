@@ -1,4 +1,4 @@
-import { InvalidValue, UnknownRoute } from '../domain/shared/error.js'
+import { RouteRegisteredTwice, UnknownRoute } from '../domain/shared/error.js'
 import type { Swap } from '../domain/swap/swap.js'
 import type { FromLeg, ToLeg } from '../ports/leg.js'
 import type { Route, RouteEnds } from './route.js'
@@ -15,7 +15,7 @@ export class RouteRegistry {
     const names = routes.map((route) => nameOf(route.ends))
     const twice = names.find((name, at) => names.indexOf(name) !== at)
     if (twice !== undefined) {
-      throw new InvalidValue(`route ${twice} is registered twice`)
+      throw new RouteRegisteredTwice(twice)
     }
     return new RouteRegistry(routes)
   }
@@ -24,7 +24,7 @@ export class RouteRegistry {
   for(swap: Swap): ActingRoute {
     const route = this.routes.find((candidate) => candidate.serves(swap))
     if (route === undefined) {
-      throw new UnknownRoute(`swap ${swap.id}: no route is registered for ${nameOf(swap)}`)
+      throw new UnknownRoute(swap.id, nameOf(swap))
     }
     return route
   }

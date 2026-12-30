@@ -12,6 +12,7 @@ import { Quote } from '../../domain/swap/quote.js'
 import { Swap } from '../../domain/swap/swap.js'
 import { SwapOutcome } from '../../domain/swap/swap_state.js'
 import { onchainSendReasonOf } from './onchain_send_reasons.js'
+import { assertUnreachable } from '../../domain/shared/unreachable.js'
 
 const BTC = Asset.of('BTC')
 
@@ -88,6 +89,8 @@ const legsAt = (row: OnchainSendSwapRecord, state: Lived): readonly [from: LegSt
       const isLockupRefunded = row.refundArkTxid !== null
       return [isLockupRefunded ? LegState.Refunded : LegState.Locked, LegState.Refunded]
     }
+    default:
+      return assertUnreachable(state)
   }
 }
 

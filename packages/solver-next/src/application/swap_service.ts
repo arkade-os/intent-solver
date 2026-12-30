@@ -6,8 +6,8 @@ import {
   FillDeferred,
   NothingSent,
   RefundBlocked,
-  RuleViolated,
   SettleBlocked,
+  UnrecordedFill,
 } from '../domain/shared/error.js'
 import { FactKind, LegState, Observation, ObservedState, Reference, Side } from '../domain/swap/leg.js'
 import { StepKind } from '../domain/swap/next_step.js'
@@ -17,6 +17,7 @@ import type { Fill, Transfer } from '../ports/leg.js'
 import type { SwapRepository } from '../ports/swap_repository.js'
 import type { Decision } from './route.js'
 import { RouteRegistry, type ActingRoute } from './route_registry.js'
+import { assertUnreachable } from '../domain/shared/unreachable.js'
 
 /** What one `advance` left: the swap as saved, the step it took, and whether another pass may have more to do. */
 export interface Pass extends Decision {
@@ -78,6 +79,8 @@ export class SwapService {
         return moved(await this.settle(route, recorded, now))
       case StepKind.Refund:
         return moved(await this.refund(route, swap, now))
+      default:
+        return assertUnreachable(step)
     }
   }
 
@@ -202,9 +205,7 @@ export class SwapService {
       return swap
     }
     if (await route.legs.to.hasUnrecordedFill(swap)) {
-      throw new RuleViolated(
-        `swap ${swap.id}: deposit not handed back: the rail shows a fill the swap has no record of`,
-      )
+      throw new UnrecordedFill(swap.id)
     }
     let transfer: Transfer
     try {

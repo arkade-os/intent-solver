@@ -1,6 +1,7 @@
 import { sha256 } from '@noble/hashes/sha2.js'
 import { CSV_MARGIN } from '../../domain/contract/onchain_htlc.js'
-import { RuleViolated, StaleSwap, SwapNotFound } from '../../domain/shared/error.js'
+import { SwapChangedDuringSave, SwapChangedSinceLoad, SwapNotFound, SwapStore } from '../../domain/shared/error.js'
+import { NoRowState } from '../../domain/swap/error.js'
 import type { SwapId } from '../../domain/shared/ids.js'
 import { Duration, type Timestamp } from '../../domain/shared/time.js'
 import { FactKind, LegState } from '../../domain/swap/leg.js'
@@ -137,7 +138,7 @@ const stateOf = (swap: Swap): string => {
   }
   const state = STATE_OF_LEGS[`${swap.from.state}/${swap.to.state}`]
   if (state === undefined) {
-    throw new RuleViolated(`send_onchain_swap has no state for swap ${swap.id}: ${swap.state}`)
+    throw new NoRowState('send_onchain_swap', swap.id, swap.state)
   }
   return state
 }
@@ -239,7 +240,7 @@ export class OnchainSendRepository implements SwapRepository {
   async load(id: SwapId): Promise<Swap> {
     const row = await this.sql.get<Stored>(SELECT, [id])
     if (row === undefined) {
-      throw new SwapNotFound(`no onchain send swap ${id}`)
+      throw new SwapNotFound(SwapStore.OnchainSend, id)
     }
     return restamped(swapFromOnchainSendRow(recordOf(row)), row)
   }
@@ -247,7 +248,7 @@ export class OnchainSendRepository implements SwapRepository {
   async save(swap: Swap): Promise<Swap> {
     const held = await this.sql.get<Stored>(SELECT, [swap.id])
     if (held === undefined || revisionOf(held) !== swap.version) {
-      throw new StaleSwap(`onchain send swap ${swap.id} was changed since it was loaded`)
+      throw new SwapChangedSinceLoad(SwapStore.OnchainSend, swap.id)
     }
     const next = written(swap, held, this.now().toUnixSeconds())
     if (next === held) {
@@ -258,7 +259,7 @@ export class OnchainSendRepository implements SwapRepository {
       const values = [...WRITTEN.map((column) => next[column]), swap.id, ...HELD.map((column) => held[column])]
       const { changes } = await this.sql.run(UPDATE, values)
       if (changes !== 1) {
-        throw new StaleSwap(`onchain send swap ${swap.id} was changed while it was saved`)
+        throw new SwapChangedDuringSave(SwapStore.OnchainSend, swap.id)
       }
       if (next.state !== held.state) {
         await this.sql.run(INSERT_EVENT, [swap.id, next.updated_at, held.state, next.state])

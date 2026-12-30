@@ -9,7 +9,7 @@ import {
 import { AssetRfqSwapStore, type AssetRfqSwapRow } from '@arkade-os/solver-corridors/db/assetRfqSwaps.js'
 import { AssetRfqRoute } from '@arkade-os/solver-next/application/asset_rfq_route.js'
 import { SwapService } from '@arkade-os/solver-next/application/swap_service.js'
-import { FillDeferred, NothingSent } from '@arkade-os/solver-next/domain/shared/error.js'
+import { OfferDepositGone, OfferFillNotSent } from '@arkade-os/solver-next/domain/shared/error.js'
 import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
 import { Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
 import { AssetRfqOffers } from '@arkade-os/solver-next/infrastructure/db/asset_rfq_offers.js'
@@ -176,10 +176,10 @@ export const runScenario = async (seed: number, drive: Drive): Promise<AssetRfqT
         return await deps.settle(await store.get(offer.id), { markSubmitting: beforeSending })
       } catch (error) {
         if (error instanceof OfferSubmitRejectedError && error.depositSpent) {
-          throw new NothingSent(error.message)
+          throw new OfferDepositGone(error.message)
         }
         if (error instanceof OfferNotSubmittedError || error instanceof OfferSubmitRejectedError) {
-          throw new FillDeferred(error.message)
+          throw new OfferFillNotSent(error.message)
         }
         throw error
       }

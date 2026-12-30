@@ -1,4 +1,4 @@
-import { RuleViolated } from '../../domain/shared/error.js'
+import { QuoteWithoutExpiry } from '../../domain/shared/error.js'
 import { Reason, ReasonCode } from '../../domain/shared/reason.js'
 import { Duration, Timestamp } from '../../domain/shared/time.js'
 import type { ValueOf } from '../../domain/shared/brand.js'
@@ -112,7 +112,7 @@ export class FromArkadeReader implements LegReader {
   private async observeFunding(swap: Swap, contract: ClientLockupContract, now: Timestamp): Promise<Observation> {
     const { validUntil } = swap.quote
     if (validUntil === null && this.settings.isExpiryRequired) {
-      throw new RuleViolated(`swap ${swap.id}: a quote paid from a lockup must expire`)
+      throw new QuoteWithoutExpiry(swap.id)
     }
     const lockup = await this.read(swap)
     const quoted = ArkadeLockup.of({

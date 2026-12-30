@@ -1,5 +1,6 @@
 import { Duration, Timestamp } from '../shared/time.js'
 import { blocksToDuration } from './timing.js'
+import { assertUnreachable } from '../shared/unreachable.js'
 
 // Shared with the client SDK by name and value.
 export const CLIENT_CLAIM_TIME = Duration.minutes(90)
@@ -51,6 +52,8 @@ export class OnchainHtlc {
         return terms.refundLocktime
       case RefundKind.Delayed:
         return terms.refundLocktime.plus(terms.refundCsvDelay)
+      default:
+        return assertUnreachable(terms)
     }
   }
 
@@ -64,6 +67,8 @@ export class OnchainHtlc {
           return null
         }
         return fundingConfirmedAt.plus(terms.refundCsvDelay).plus(CSV_MARGIN)
+      default:
+        return assertUnreachable(terms)
     }
   }
 

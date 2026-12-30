@@ -1,9 +1,9 @@
 import type { Amount } from '../shared/amount.js'
 import { nonEmpty, type Brand, type ValueOf } from '../shared/brand.js'
 import type { Rail } from '../shared/endpoint.js'
-import { IllegalTransition, InvalidValue } from '../shared/error.js'
 import type { Reason } from '../shared/reason.js'
 import type { Duration, Timestamp } from '../shared/time.js'
+import { LegAmountNotPositive, LegCannotMove } from './error.js'
 import type { Preimage } from './hashlock.js'
 
 export const Side = {
@@ -237,7 +237,7 @@ export class Leg {
 
   static open(side: Side, terms: LegTerms, at: Timestamp): Leg {
     if (terms.amount.isZero) {
-      throw new InvalidValue(`${side} leg amount must be positive`)
+      throw new LegAmountNotPositive(side)
     }
     return new Leg(side, terms, Pending, NO_FACTS, at, null)
   }
@@ -284,7 +284,7 @@ export class Leg {
 
   moveTo(state: LegState, at: Timestamp, facts: LegFacts = {}, refundOpensAt: Timestamp | null = null): Leg {
     if (!this.canMoveTo(state)) {
-      throw new IllegalTransition(`${this.side} leg cannot go ${this.state} -> ${state}`)
+      throw new LegCannotMove(this.side, this.state, state)
     }
     const opensAt = refundOpensAt ?? this.refundOpensAt
     return new Leg(this.side, this.terms, state, withFacts(this.facts, facts), at, opensAt)

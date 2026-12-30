@@ -11,6 +11,7 @@ import { Quote } from '../../domain/swap/quote.js'
 import { Swap } from '../../domain/swap/swap.js'
 import { SwapOutcome } from '../../domain/swap/swap_state.js'
 import { lightningReceiveReasonOf } from './lightning_receive_reasons.js'
+import { assertUnreachable } from '../../domain/shared/unreachable.js'
 
 const BTC = Asset.of('BTC')
 
@@ -71,6 +72,8 @@ const legsAt = (row: LightningReceiveRecord, state: Lived): readonly [from: LegS
     case LightningReceiveRowState.Refunded:
       // The hold is left to expire and that is never recorded, so the row only proves it was armed.
       return [LegState.Locked, LegState.Refunded]
+    default:
+      return assertUnreachable(state)
   }
 }
 

@@ -4,10 +4,12 @@ import type { Reason } from '../../domain/shared/reason.js'
 import type { Timestamp } from '../../domain/shared/time.js'
 import { FactKind, LegState, ObservedState, type Warning } from '../../domain/swap/leg.js'
 import { StepKind, warningOf } from '../../domain/swap/next_step.js'
+import { NoWordForLegState } from '../../domain/swap/error.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import { ONCHAIN_SEND_STEP_WORDS } from './onchain_send_reasons.js'
 import { OnchainSendRowState } from './onchain_send_row.js'
 import { wordsOf } from './reason_words.js'
+import { assertUnreachable } from '../../domain/shared/unreachable.js'
 
 export { OnchainSendFailure } from './onchain_send_reasons.js'
 
@@ -134,7 +136,7 @@ const recordedStep = (before: Swap, { swap, observed }: Decision, now: Timestamp
         txid: (observed.to.state === ObservedState.Refunded && observed.to.reference) || null,
       }
     default:
-      throw new Error(`no word for a to leg recorded as ${to.state}`)
+      throw new NoWordForLegState(to.state)
   }
 }
 
@@ -159,6 +161,8 @@ export const onchainSendStep = (before: Swap, decision: Decision, now: Timestamp
     case StepKind.Refuse:
     case StepKind.Halt:
       return { kind: OnchainSendStepKind.Fail, reason: wordsFor(before, step.reason) }
+    default:
+      return assertUnreachable(step)
   }
 }
 

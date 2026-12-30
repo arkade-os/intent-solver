@@ -1,4 +1,4 @@
-import { StaleSwap, SwapNotFound } from '@arkade-os/solver-next/domain/shared/error.js'
+import { SwapChangedSinceLoad, SwapNotFound, SwapStore } from '@arkade-os/solver-next/domain/shared/error.js'
 import type { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
 import { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
 import type { OnchainQuoteRecord } from '@arkade-os/solver-corridors/db/onchainSwaps.js'
@@ -53,6 +53,8 @@ export const onchainSendQuote = (id: string, paymentHash: string, quotedAt: numb
   onchainPkScript: 'aa'.repeat(34),
 })
 
+const STORE = SwapStore.LightningSend
+
 /** Swaps kept in memory under a version counter, with every save on record. */
 export class MemorySwaps implements SwapRepository {
   private readonly held = new Map<string, Swap>()
@@ -69,7 +71,7 @@ export class MemorySwaps implements SwapRepository {
   async load(id: SwapId): Promise<Swap> {
     const swap = this.held.get(id)
     if (swap === undefined) {
-      throw new SwapNotFound(`no swap ${id}`)
+      throw new SwapNotFound(STORE, id)
     }
     return swap
   }
@@ -79,7 +81,7 @@ export class MemorySwaps implements SwapRepository {
     this.beforeSave = null
     await interfere?.()
     if (this.held.get(swap.id)?.version !== swap.version) {
-      throw new StaleSwap(`swap ${swap.id} was changed since it was loaded`)
+      throw new SwapChangedSinceLoad(STORE, swap.id)
     }
     const next = Swap.restore(swap.snapshot, swap.version + 1)
     this.held.set(swap.id, next)

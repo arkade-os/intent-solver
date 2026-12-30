@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { FillBlocked, FillDeferred, NothingSent } from '@arkade-os/solver-next/domain/shared/error.js'
+import {
+  FillBlocked,
+  FillDeferred,
+  OfferDepositGone,
+  OfferFillNotSent,
+} from '@arkade-os/solver-next/domain/shared/error.js'
 import { Reason } from '@arkade-os/solver-next/domain/shared/reason.js'
 import { swapFromAssetRfqRow } from '@arkade-os/solver-next/infrastructure/db/asset_rfq_row.js'
 import { ToPayment } from '@arkade-os/solver-next/infrastructure/legs/to_payment.js'
@@ -62,7 +67,7 @@ const legIn = (world: World = {}) => {
           throw world.fail
         }
         if (!(await beforeSending())) {
-          throw new FillDeferred('stopped before sending')
+          throw new OfferFillNotSent('stopped before sending')
         }
         said.push(`sent for ${offer.id}`)
         return 'fill-tx'
@@ -109,7 +114,7 @@ describe('paying the client inside the transaction that takes their deposit', ()
   })
 
   it('passes on that nothing was sent, as the rail said it', async () => {
-    const gone = new NothingSent('the deposit is spent')
+    const gone = new OfferDepositGone('the deposit is spent')
     await expect(legIn({ fail: gone }).leg.fill(filling())).rejects.toBe(gone)
   })
 

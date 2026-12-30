@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { IllegalTransition } from '@arkade-os/solver-next/domain/shared/error.js'
+import { LegCannotMove } from '@arkade-os/solver-next/domain/swap/error.js'
 import { ContractKind, LEG_MOVES, Leg, Side, type LegState } from '@arkade-os/solver-next/domain/swap/leg.js'
 import { btc, ref, t } from '../support.js'
 
@@ -89,7 +89,7 @@ describe('Leg', () => {
       'txid',
       t(900),
     ])
-    expect(() => leg.moveTo('refunded', t(2))).toThrow(IllegalTransition)
+    expect(() => leg.moveTo('refunded', t(2))).toThrow(LegCannotMove)
     expect(() => leg.moveTo('refunded', t(2))).toThrow('from leg cannot go pending -> refunded')
   })
 

@@ -1,4 +1,5 @@
-import { SwapNotFound } from '../../domain/shared/error.js'
+import { SwapNotFound, SwapStore } from '../../domain/shared/error.js'
+import type { SwapId } from '../../domain/shared/ids.js'
 import type { Timestamp } from '../../domain/shared/time.js'
 import { FillPhase, type FillLatch, type Offer, type Offers } from '../../ports/arkade.js'
 import type { SqlConnection } from './sql_connection.js'
@@ -19,7 +20,7 @@ export class AssetRfqOffers implements Offers, FillLatch {
   async offer(swapId: string): Promise<Offer> {
     const row = await this.sql.get<Readonly<Record<string, Column>>>(SELECT, [swapId])
     if (row === undefined) {
-      throw new SwapNotFound(`no asset swap ${swapId}`)
+      throw new SwapNotFound(SwapStore.AssetRfq, swapId as SwapId)
     }
     const { deposit_txid: txid, deposit_vout: vout } = row
     return {

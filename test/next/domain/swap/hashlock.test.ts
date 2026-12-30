@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { InvalidValue } from '@arkade-os/solver-next/domain/shared/error.js'
+import { NotHex32 } from '@arkade-os/solver-next/domain/shared/error.js'
 import { Hashlock, Preimage } from '@arkade-os/solver-next/domain/swap/hashlock.js'
 
 const SECRET = Preimage.of('11'.repeat(32))
@@ -21,8 +21,8 @@ describe('Hashlock and Preimage', () => {
       'AA'.repeat(32),
       `0x${'11'.repeat(31)}`,
     ]) {
-      expect(() => Hashlock.of(bad)).toThrow(InvalidValue)
-      expect(() => Preimage.of(bad)).toThrow(InvalidValue)
+      expect(() => Hashlock.of(bad)).toThrow(NotHex32)
+      expect(() => Preimage.of(bad)).toThrow(NotHex32)
     }
   })
 })

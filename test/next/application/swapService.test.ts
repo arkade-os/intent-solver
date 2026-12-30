@@ -7,6 +7,8 @@ import { SwapService } from '@arkade-os/solver-next/application/swap_service.js'
 import {
   FillBlocked,
   FillDeferred,
+  LockupEmptyUnproven,
+  LockupNotFunded,
   NothingSent,
   RefundBlocked,
   RuleViolated,
@@ -43,7 +45,7 @@ const funded = (swap = send()): Swap => swap.record('from', DEPOSIT, t(1_100)).r
 const filling = (): Swap => funded().startFill(t(1_150))
 const paid = (): Swap => filling().record('to', Observation.claimed({ preimage: SECRET }), t(1_160))
 
-const nothingSent = async (): Promise<never> => Promise.reject(new NothingSent('nothing left'))
+const nothingSent = async (): Promise<never> => Promise.reject(new LockupEmptyUnproven(ID))
 const fillPrepared = async (): Promise<Fill> => Fill.prepared()
 
 interface Script {
@@ -207,7 +209,7 @@ describe('a refund of our payout', () => {
 
 describe('a fill the rail did not take', () => {
   it('is taken back and thrown on when nothing moved and nothing says it never will', async () => {
-    const deferred = () => Promise.reject(new FillDeferred('the wallet holds too little'))
+    const deferred = () => Promise.reject(new LockupNotFunded(ID))
     const { service, states } = world(funded(), { from: DEPOSIT, to: PAYOUT, fill: deferred })
     await expect(service.advance(ID, t(1_200))).rejects.toBeInstanceOf(FillDeferred)
     expect(states()).toEqual(['filling locked/locking', 'funded locked/pending'])

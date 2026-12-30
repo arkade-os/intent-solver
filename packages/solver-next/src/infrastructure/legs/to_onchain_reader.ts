@@ -15,6 +15,7 @@ import {
   lateFundingDeadlines,
   minClaimTime,
 } from '../../domain/contract/onchain_htlc.js'
+import { assertUnreachable } from '../../domain/shared/unreachable.js'
 
 export const HtlcWarning = {
   FundingUnconfirmed: 'funding_unconfirmed',
@@ -208,6 +209,8 @@ const stuckFundingWarning = (htlc: PayoutHtlc, times: HtlcTimes, now: Timestamp)
         ? { code: HtlcWarning.FundingConfirmsTooLate, figures: { ...common, noReturn } }
         : { code: HtlcWarning.FundingMustConfirmSoon, figures: { ...common, confirmBy, noReturn } }
     }
+    default:
+      return assertUnreachable(terms)
   }
 }
 

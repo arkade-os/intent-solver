@@ -2,6 +2,7 @@ import type { Decision } from '../../application/route.js'
 import { ReasonCode } from '../../domain/shared/reason.js'
 import { StepKind } from '../../domain/swap/next_step.js'
 import { LegState } from '../../domain/swap/leg.js'
+import { NoWordForLegState } from '../../domain/swap/error.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import { modelWords } from './reason_words.js'
 
@@ -60,7 +61,7 @@ export const lightningReceiveStep = (before: Swap, { swap, step }: Decision): Li
   if (swap.to.state !== before.to.state) {
     const recorded = RECORDED_AS[swap.to.state]
     if (recorded === undefined) {
-      throw new Error(`no word for a to leg recorded as ${swap.to.state}`)
+      throw new NoWordForLegState(swap.to.state)
     }
     return { kind: recorded }
   }
