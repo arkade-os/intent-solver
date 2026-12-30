@@ -16,7 +16,7 @@ import {
 import { RfqId, SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
 import { Duration, Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
 
-const BTC = Asset.of('BTC')
+const BTC = Asset.BTC
 const USDT = Asset.of('usdt')
 const sats = (units: bigint) => Amount.of(BTC, units)
 

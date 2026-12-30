@@ -14,8 +14,6 @@ import { SwapOutcome } from '../../domain/swap/swap_state.js'
 import { lightningReceiveReasonOf } from './lightning_receive_reasons.js'
 import { assertUnreachable } from '../../domain/shared/unreachable.js'
 
-const BTC = Asset.of('BTC')
-
 /** The states of the legacy table, as its rows spell them. */
 export const LightningReceiveRowState = {
   Quoted: 'quoted',
@@ -112,9 +110,9 @@ export const swapFromLightningReceiveRow = (row: LightningReceiveRecord): Swap =
   // The row keeps one timestamp for both legs; only the fund lease has its own.
   const updatedAt = Timestamp.ofUnixSeconds(row.updatedAt)
   const fillStarted = to === LegState.Locking ? Timestamp.ofUnixSecondsOrNull(row.fundStartedAt) : null
-  const amount = Amount.of(BTC, BigInt(row.amountSats))
-  const payout = Amount.of(BTC, BigInt(row.payoutSats))
-  const fee = Amount.of(BTC, BigInt(feeSats(row.amountSats, row.payoutSats)))
+  const amount = Amount.of(Asset.BTC, BigInt(row.amountSats))
+  const payout = Amount.of(Asset.BTC, BigInt(row.payoutSats))
+  const fee = Amount.of(Asset.BTC, BigInt(feeSats(row.amountSats, row.payoutSats)))
   const refund = row.refundArkTxid === null ? [] : [Reference.of(row.refundArkTxid)]
   const version = row.contractVersion ? ContractVersion.of(row.contractVersion) : null
   return Swap.restore(

@@ -13,8 +13,6 @@ import type { FillPhase } from '../../ports/arkade.js'
 import { assetRfqReasonOf } from './asset_rfq_reasons.js'
 import { assertUnreachable } from '../../domain/shared/unreachable.js'
 
-const BTC = Asset.of('BTC')
-
 export const AssetRfqRowState = {
   Quoted: 'quoted',
   Funded: 'funded',
@@ -76,7 +74,7 @@ const references = (...values: (string | null)[]): Reference[] =>
   values.filter((value): value is string => value !== null).map(Reference.of)
 
 const amount = (assetId: string | null, units: bigint): Amount =>
-  Amount.of(assetId === null ? BTC : Asset.of(assetId), units)
+  Amount.of(assetId === null ? Asset.BTC : Asset.of(assetId), units)
 
 /** Today's quote is still filled at `validUntil` itself; the model's no longer is. */
 const quoteExpiry = (validUntil: number): number => validUntil + 1

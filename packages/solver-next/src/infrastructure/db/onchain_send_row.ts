@@ -15,8 +15,6 @@ import { SwapOutcome } from '../../domain/swap/swap_state.js'
 import { onchainSendReasonOf } from './onchain_send_reasons.js'
 import { assertUnreachable } from '../../domain/shared/unreachable.js'
 
-const BTC = Asset.of('BTC')
-
 /** The states of the legacy table, as its rows spell them. */
 export const OnchainSendRowState = {
   Quoted: 'quoted',
@@ -183,7 +181,7 @@ export const swapFromOnchainSendRow = (row: OnchainSendSwapRecord): Swap => {
       rfqId: row.rfqId === null ? null : RfqId.of(row.rfqId),
       // No quote expiry: the deposit leg limits how long the lockup may take to arrive.
       quote: Quote.of(null, {
-        fee: Amount.of(BTC, BigInt(feeSats(row.amountSats, row.payoutSats))),
+        fee: Amount.of(Asset.BTC, BigInt(feeSats(row.amountSats, row.payoutSats))),
         spreadBps: 0,
       }),
       binding: Binding.hashlock(hashlock, to === LegState.Claimed ? preimage : null),
@@ -191,7 +189,7 @@ export const swapFromOnchainSendRow = (row: OnchainSendSwapRecord): Swap => {
         Side.From,
         {
           rail: Rail.Arkade,
-          amount: Amount.of(BTC, BigInt(row.amountSats)),
+          amount: Amount.of(Asset.BTC, BigInt(row.amountSats)),
           contract: ContractKind.Vhtlc,
           version: row.contractVersion ? ContractVersion.of(row.contractVersion) : null,
         },
@@ -208,7 +206,7 @@ export const swapFromOnchainSendRow = (row: OnchainSendSwapRecord): Swap => {
         Side.To,
         {
           rail: Rail.Onchain,
-          amount: Amount.of(BTC, BigInt(row.payoutSats)),
+          amount: Amount.of(Asset.BTC, BigInt(row.payoutSats)),
           contract: ContractKind.OnchainHtlc,
           version: null,
         },

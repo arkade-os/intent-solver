@@ -14,8 +14,6 @@ import { SwapOutcome } from '../../domain/swap/swap_state.js'
 import { lightningSendReasonOf } from './lightning_send_reasons.js'
 import { assertUnreachable } from '../../domain/shared/unreachable.js'
 
-const BTC = Asset.of('BTC')
-
 /** The states of the legacy table, as its rows spell them. */
 export const LightningSendRowState = {
   Quoted: 'quoted',
@@ -139,7 +137,7 @@ export const swapFromLightningSendRow = (row: LightningSendRecord): Swap => {
       id: SwapId.of(row.id),
       rfqId: row.rfqId === null ? null : RfqId.of(row.rfqId),
       quote: Quote.of(Timestamp.ofUnixSeconds(row.invoiceExpiresAt), {
-        fee: Amount.of(BTC, BigInt(feeSats(row.amountSats, row.invoiceSats))),
+        fee: Amount.of(Asset.BTC, BigInt(feeSats(row.amountSats, row.invoiceSats))),
         spreadBps: 0,
       }),
       binding: Binding.hashlock(hashlock, to === LegState.Claimed ? preimage : null),
@@ -147,7 +145,7 @@ export const swapFromLightningSendRow = (row: LightningSendRecord): Swap => {
         Side.From,
         {
           rail: Rail.Arkade,
-          amount: Amount.of(BTC, BigInt(row.amountSats)),
+          amount: Amount.of(Asset.BTC, BigInt(row.amountSats)),
           contract: ContractKind.Vhtlc,
           version: versionOf(row),
         },
@@ -160,7 +158,7 @@ export const swapFromLightningSendRow = (row: LightningSendRecord): Swap => {
         Side.To,
         {
           rail: Rail.Lightning,
-          amount: Amount.of(BTC, BigInt(row.invoiceSats)),
+          amount: Amount.of(Asset.BTC, BigInt(row.invoiceSats)),
           contract: ContractKind.Lightning,
           version: null,
         },
