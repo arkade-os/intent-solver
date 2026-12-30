@@ -92,6 +92,7 @@ export class PaymentHashRegistered extends Error {
 
 export interface PayingNode {
   payInvoice(params: PayInvoiceParams): Promise<PaymentResult>
+  /** Failed only for a cause the node names as final. Any other error is a payment still on its way. */
   getPayment(id: string): Promise<PaymentResult>
   // A node that cannot answer one of these throws. It never answers null for "cannot say".
   /** Null when nothing is committed against the hash. */

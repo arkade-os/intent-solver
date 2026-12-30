@@ -39,11 +39,15 @@ export interface LockupOutpoint extends FundedOutput {
   readonly unrolled: boolean
 }
 
+/** A read the indexer cut short throws: part of a lockup is never answered as the whole. */
 export interface ArkadeLockups {
   readonly canRefundUnrolled: boolean
   spendable(contract: LockupContract): Promise<FundedOutput[]>
   history(contract: LockupContract): Promise<LockupOutpoint[]>
-  /** The preimage a claim of one of these outpoints revealed, within Arkade or on Bitcoin. Null while none is readable. */
+  /**
+   * The preimage a claim of one of these outpoints revealed, within Arkade or on Bitcoin. Null while none is
+   * readable. Throws when an unrolled outpoint cannot be read on Bitcoin: null there would hide a claim.
+   */
   claimPreimage(
     contract: LockupContract,
     outpoints: readonly (Outpoint & { unrolled?: boolean })[],
@@ -90,7 +94,7 @@ export interface ClientLockupContract {
 }
 
 export interface ClientLockups {
-  /** Every output a claim could still reach. */
+  /** Every output a claim could still reach. A read cut short throws. */
   available(contract: ClientLockupContract): Promise<ClientLockupOutput[]>
   isClaimKeyCurrent(contract: ClientLockupContract): boolean
   /** Whether a claim still works after the outputs' batch expired. Where it does not, the expiry is a deadline. */
@@ -122,6 +126,7 @@ export interface ClientLockupSpends {
   isRefundOpen(contract: ClientLockupContract): Promise<boolean>
   /** True only when it is certain the lockup was spent. A read that shows nothing there proves nothing. */
   isSpendProven(contract: ClientLockupContract): Promise<boolean>
+  /** Tried again with the same outputs, it makes the same transaction. Every asset on an output is carried along. */
   claim(contract: ClientLockupContract, outputs: readonly ClientLockupOutput[], preimage: string): Promise<LockupSpend>
   /** Adopted outputs nothing shows claimed by us, `spentNow` counted as claimed. None where no record tells. */
   uncollected(contract: ClientLockupContract, spentNow: readonly Outpoint[]): Promise<readonly string[]>
