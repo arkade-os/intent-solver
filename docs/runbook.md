@@ -1,24 +1,18 @@
 # Runbook — deploying and operating the swap provider (send leg)
 
 Everything here has exactly one implementation of the money path
-(`SendSwapService`); the pieces below are hosts around it. Two supported
-deployment shapes, one hybrid.
+(`SendSwapService`); the pieces below are hosts around it. One deployment
+shape, a single Node process, in three variants.
 
 ## Pieces
 
 | Piece            | What it does                                         | Where it can run                                                           |
 | ---------------- | ---------------------------------------------------- | -------------------------------------------------------------------------- |
-| API (`buildApp`) | quotes + status, bus-shaped payloads                 | Node (`serve`) or Cloudflare Workers (`fetch`)                             |
+| API (`buildApp`) | quotes + status, bus-shaped payloads                 | Node (`serve`)                                                             |
 | Ingress          | how swap requests REACH the provider                 | HTTP (`serve`, inbound) or relay (`relay`, outbound-only)                  |
-| Money-mover      | drives swaps: fund-watch → pay → claim; refund sweep | Node (`watch`/`serve`/`relay`) or Workers `scheduled`+`queue` (see caveat) |
-| Store            | durable swap state, compare-and-swap transitions     | better-sqlite3 file (Node) or D1 (Workers)                                 |
+| Money-mover      | drives swaps: fund-watch → pay → claim; refund sweep | Node (`watch`/`serve`/`relay`)                                             |
+| Store            | durable swap state, compare-and-swap transitions     | better-sqlite3 file                                                        |
 | CLI              | every operation by hand; the reproducibility surface | Node                                                                       |
-
-**Workers caveat, read before choosing:** `fetch` + D1 is test-proven. The
-`scheduled`/`queue` handlers additionally require the Lightning and Arkade SDKs to
-run inside a Workers isolate, which is NOT yet verified (both hold long-lived
-connections). Until verified, run the money-mover as the Node process and only
-the API on Workers if you want Workers at all.
 
 ## Configuration
 
@@ -422,66 +416,6 @@ both the packet and the example's wallet.
   outbound push channel that can later replace fund-watch polling for lower
   latency. Not required for "purely outbound" — polling is already an outbound
   HTTPS call, no port — so it is left as an optimisation, not a dependency.
-
-## Shape 2 — Cloudflare Workers (API today; money-mover when SDK-verified)
-
-Wrangler sketch (the repo ships the code, not the wrangler config — bindings
-are deployment-specific):
-
-```jsonc
-// wrangler.jsonc
-{
-  "name": "swap-provider",
-  "main": "src/entry.ts", // your ~10-line file, see below
-  "compatibility_date": "2026-08-01",
-  "d1_databases": [{ "binding": "SWAPS_DB", "database_name": "swaps" }],
-  "triggers": { "crons": ["* * * * *"] }, // scheduled drive
-  "queues": {
-    "producers": [{ "binding": "DRIVE_QUEUE", "queue": "swap-drive" }],
-    "consumers": [{ "queue": "swap-drive", "max_retries": 10 }],
-  },
-  // secrets via `wrangler secret put`: WALLET_MNEMONIC, ...
-}
-```
-
-```ts
-// src/entry.ts — the deployer owns this file, in their own repo; it is the only
-// wiring. Nothing here is published to npm, so the surface it imports is
-// `packages/solver-app`'s build output, vendored or path-linked.
-import { makeWorkerEntry, SwapStore, d1Driver /*, ...service deps */ } from '@arkade-os/solver-app'
-
-export default makeWorkerEntry(async (env: Env) => {
-  const store = await SwapStore.open(d1Driver(env.SWAPS_DB))
-  // Build SendSwapService exactly as packages/solver-app/src/cli.ts createServices does, from env
-  // secrets. This is the unverified-in-isolate part for the money-mover; for
-  // an API-only worker, a service wired with quote-time deps suffices.
-  return { service, store, network: 'bitcoin', driveQueue: env.DRIVE_QUEUE }
-})
-```
-
-How the handlers divide the work:
-
-- `fetch` — the same Hono app as Node. D1 via `d1Driver` (null→undefined and
-  `meta.changes` normalisation live in the driver; the store is identical).
-- `scheduled` (cron) — replaces the Node loop's "every 3s". Every firing either
-  drives all swaps inline (no queue binding) or enqueues one `tick_swap` job
-  per non-terminal swap plus one `refund_sweep` job.
-- `queue` — one message = one swap tick. Failures `retry()` (redelivery resumes
-  from the row — a dropped tick for an exposed swap is a forgotten claim);
-  successes `ack()`.
-
-Concurrency is safe in every combination (Node watch + cron + queue consumers
-simultaneously): the store's compare-and-swap decides exactly one winner for
-the transition that spends money, and the payment-hash idempotency key makes
-even a double `payInvoice` submission single-pay.
-
-## Hybrid (recommended today)
-
-API on Workers + D1 is fine **only if** the money-mover shares the same store —
-which today means D1 access from Node, which is not wired. So the practical
-hybrid until the SDK-in-isolate question is settled: run Shape 1 whole
-(cheapest, proven), or put a dumb proxy/Worker in front of Shape 1's `serve`
-for edge/TLS/rate-limiting.
 
 ## The admin console
 

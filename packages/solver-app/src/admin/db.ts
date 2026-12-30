@@ -223,7 +223,7 @@ const dropLegacyApprovals = async (driver: SqlDriver): Promise<void> => {
     columns = await driver.all<{ name: string }>(sql.approvalColumns)
   } catch {
     // A driver that cannot answer the pragma leaves the table alone rather than
-    // failing the boot: `d1Driver` is a SqlDriver too, and this runs at startup.
+    // failing the boot: this runs at startup.
     return
   }
   if (columns.some((column) => column.name === 'amount_sats')) {

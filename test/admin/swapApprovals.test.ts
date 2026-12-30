@@ -119,7 +119,7 @@ describe('an approval table left over from the pre-release shape', () => {
     await reopened.close()
   })
 
-  // `d1Driver` is a SqlDriver too, and this runs at boot.
+  // This runs at boot.
   it('opens anyway when the driver cannot answer the pragma', async () => {
     const inner = betterSqliteDriver(':memory:')
     const blind: typeof inner = {

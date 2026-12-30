@@ -1,27 +1,12 @@
-import { describe, it, expect, afterEach, beforeEach } from 'vitest'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, it, expect, afterAll, afterEach, beforeEach } from 'vitest'
 import Database from 'better-sqlite3'
-import { betterSqliteDriver, d1Driver, type D1Like } from '@arkade-os/solver-corridors/db/driver.js'
+import { betterSqliteDriver, type SqlDriver } from '@arkade-os/solver-corridors/db/driver.js'
 import { UniqueConstraintError } from '@arkade-os/solver-core/core/driver.js'
 import { SwapStore, type QuoteRecord } from '@arkade-os/solver-corridors/db/swaps.js'
 import { AssetRfqSwapStore } from '@arkade-os/solver-corridors/db/assetRfqSwaps.js'
-
-/**
- * A minimal in-process D1: the same prepare/bind/run/first/all surface with the
- * same conventions — first() says "no row" with null (never undefined), all()
- * wraps rows in {results}, run() reports {meta:{changes}} — over better-sqlite3.
- * Running the store's behaviour through it proves the d1Driver code path
- * without a Cloudflare runtime in the loop.
- */
-const fakeD1 = (db: Database.Database): D1Like => ({
-  exec: async (sql: string) => db.exec(sql),
-  prepare: (sql: string) => ({
-    bind: (...params: unknown[]) => ({
-      run: async () => ({ meta: { changes: db.prepare(sql).run(...(params as never[])).changes } }),
-      first: async <T>() => (db.prepare(sql).get(...(params as never[])) as T | undefined) ?? null,
-      all: async <T>() => ({ results: db.prepare(sql).all(...(params as never[])) as T[] }),
-    }),
-  }),
-})
 
 let clock: number
 let db: Database.Database
@@ -37,15 +22,26 @@ let store: SwapStore
  * timing-dependent, so it fails a run that has nothing to do with the change
  * under test.
  */
+const dir = mkdtempSync(join(tmpdir(), 'solver-driver-'))
+let files = 0
 const openDbs: Database.Database[] = []
+const openDrivers: SqlDriver[] = []
 const openDb = (): Database.Database => {
-  const db = new Database(':memory:')
+  const db = new Database(join(dir, `${files++}.sqlite`))
   openDbs.push(db)
   return db
 }
-afterEach(() => {
+// A second connection to the file a test prepared by hand: the driver only opens paths.
+const driverOver = (db: Database.Database): SqlDriver => {
+  const driver = betterSqliteDriver(db.name)
+  openDrivers.push(driver)
+  return driver
+}
+afterEach(async () => {
+  while (openDrivers.length) await openDrivers.pop()!.close()
   while (openDbs.length) openDbs.pop()!.close()
 })
+afterAll(() => rmSync(dir, { recursive: true, force: true }))
 
 const quote = (over: Partial<QuoteRecord> = {}): QuoteRecord => ({
   id: 'swap-1',
@@ -72,19 +68,12 @@ const quote = (over: Partial<QuoteRecord> = {}): QuoteRecord => ({
 beforeEach(async () => {
   clock = 1_800_000_000
   db = openDb()
-  // open() runs the multi-statement SCHEMA through the driver's exec, which is
-  // exactly the split-and-run-one-at-a-time path a real D1 needs.
-  store = await SwapStore.open(d1Driver(fakeD1(db)), () => clock)
+  store = await SwapStore.open(driverOver(db), () => clock)
 })
 
 describe('SqlDriver.run normalises a refused UNIQUE write', () => {
-  const drivers = [
-    ['betterSqliteDriver', () => betterSqliteDriver(':memory:')],
-    ['d1Driver', () => d1Driver(fakeD1(openDb()))],
-  ] as const
-
-  it.each(drivers)('%s', async (_name, make) => {
-    const driver = make()
+  it('betterSqliteDriver', async () => {
+    const driver = betterSqliteDriver(':memory:')
     await driver.exec(`CREATE TABLE t (id TEXT PRIMARY KEY, h TEXT UNIQUE, note TEXT NOT NULL)`)
     const insert = (id: string, h: string, note: string | null) =>
       driver.run(`INSERT INTO t (id, h, note) VALUES (?, ?, ?)`, [id, h, note])
@@ -99,16 +88,14 @@ describe('SqlDriver.run normalises a refused UNIQUE write', () => {
   })
 })
 
-describe('the same store behaviour through the D1 driver', () => {
-  it('inserts and reads a row back; a missing row is null, not undefined', async () => {
+describe('the store through the driver, on a file', () => {
+  it('inserts and reads a row back; a missing row is null', async () => {
     const row = await store.insertQuote(quote())
     expect(row.state).toBe('quoted')
     expect(row.refundLocktime).toBe(clock + 7200)
-    // Nullable columns survive D1's null convention untranslated.
     expect(row.lockupTxid).toBeNull()
 
     expect((await store.findByPaymentHash('a'.repeat(64)))?.id).toBe('swap-1')
-    // first() -> null must come out of the store as null, same as on Node.
     expect(await store.findByPaymentHash('f'.repeat(64))).toBeNull()
   })
 
@@ -118,8 +105,6 @@ describe('the same store behaviour through the D1 driver', () => {
   })
 
   it('lets exactly one caller win a compare-and-swap transition', async () => {
-    // The winner is decided by meta.changes — the D1 shape of SQLite's
-    // changes() count, which is what the Node driver reports too.
     await store.insertQuote(quote())
     await store.transition('swap-1', 'quoted', 'funded')
     expect(await store.transition('swap-1', 'funded', 'paying')).toBe(true)
@@ -131,7 +116,7 @@ describe('the same store behaviour through the D1 driver', () => {
   it('sums committed capacity over every non-terminal state', async () => {
     await store.insertQuote(quote())
     await store.insertQuote(quote({ id: 'swap-2', paymentHash: 'b'.repeat(64), amountSats: 700 }))
-    // Both quoted -> both counted (D1 driver path).
+    // Both quoted -> both counted.
     expect(await store.committedSats()).toBe(500 + 700)
 
     await store.transition('swap-1', 'quoted', 'funded')
@@ -169,9 +154,7 @@ describe('the same store behaviour through the D1 driver', () => {
 
   it('adds missing columns to a pre-covenant database on open', async () => {
     // A database created before the covenant columns existed: CREATE TABLE IF
-    // NOT EXISTS will not touch it, so open() must ALTER — with the column
-    // check going through PRAGMA table_info via prepare().all(), the one form
-    // D1 serves.
+    // NOT EXISTS will not touch it, so open() must ALTER.
     const legacy = openDb()
     legacy.exec(`CREATE TABLE send_swap (
       id TEXT PRIMARY KEY, state TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
@@ -183,7 +166,7 @@ describe('the same store behaviour through the D1 driver', () => {
       idempotency_key TEXT, pay_attempted_at INTEGER, payment_id TEXT, preimage TEXT, claim_ark_txid TEXT,
       failure_reason TEXT
     )`)
-    const migrated = await SwapStore.open(d1Driver(fakeD1(legacy)), () => clock)
+    const migrated = await SwapStore.open(driverOver(legacy), () => clock)
     const row = await migrated.insertQuote(quote())
     expect(row.refundPkScript).toBe('5120' + 'cd'.repeat(32))
     expect(row.refundArkTxid).toBeNull()
@@ -207,7 +190,7 @@ describe('the same store behaviour through the D1 driver', () => {
       idempotency_key TEXT, pay_attempted_at INTEGER, payment_id TEXT, preimage TEXT, claim_ark_txid TEXT,
       failure_reason TEXT
     )`)
-    const migrated = await SwapStore.open(d1Driver(fakeD1(legacy)), () => clock)
+    const migrated = await SwapStore.open(driverOver(legacy), () => clock)
     const row = await migrated.insertQuote(quote())
 
     // Reading proves nothing — the row mapper turns an absent column into null.
@@ -236,7 +219,7 @@ describe('the same store behaviour through the D1 driver', () => {
       idempotency_key TEXT, pay_attempted_at INTEGER, payment_id TEXT, preimage TEXT, claim_ark_txid TEXT,
       failure_reason TEXT
     )`)
-    const migrated = await SwapStore.open(d1Driver(fakeD1(legacy)), () => clock)
+    const migrated = await SwapStore.open(driverOver(legacy), () => clock)
 
     // Old data survives the rebuild, and the event FK still records history.
     const first = await migrated.insertQuote(quote())
@@ -252,7 +235,7 @@ describe('the same store behaviour through the D1 driver', () => {
 
   it('opens a legacy database that already has a funded refusal beside a live row on the same hash', async () => {
     const legacy = openDb()
-    const seeded = await SwapStore.open(d1Driver(fakeD1(legacy)), () => clock)
+    const seeded = await SwapStore.open(driverOver(legacy), () => clock)
     await seeded.insertQuote(quote())
     await seeded.transition('swap-1', 'quoted', 'funded', { lockup_txid: 'funding-tx', lockup_value: 500 })
     await seeded.transition('swap-1', 'funded', 'refused')
@@ -267,7 +250,7 @@ describe('the same store behaviour through the D1 driver', () => {
       `INSERT INTO send_swap (${columns.join(', ')}) SELECT ${selected.join(', ')} FROM send_swap WHERE id = 'swap-1'`,
     )
 
-    await expect(SwapStore.open(d1Driver(fakeD1(legacy)), () => clock)).resolves.toBeInstanceOf(SwapStore)
+    await expect(SwapStore.open(driverOver(legacy), () => clock)).resolves.toBeInstanceOf(SwapStore)
   })
 })
 
@@ -294,7 +277,7 @@ describe('AssetRfqSwapStore.migrate', () => {
     const legacy = openDb()
     legacy.exec(LEGACY)
 
-    await AssetRfqSwapStore.open(d1Driver(fakeD1(legacy)))
+    await AssetRfqSwapStore.open(driverOver(legacy))
 
     const columns = legacy
       .prepare(`PRAGMA table_info(asset_rfq_swap)`)
@@ -318,7 +301,7 @@ describe('AssetRfqSwapStore.migrate', () => {
   it('can quote against the migrated table, which is what a missing ALTER breaks', async () => {
     const legacy = openDb()
     legacy.exec(LEGACY)
-    const store = await AssetRfqSwapStore.open(d1Driver(fakeD1(legacy)), () => 1_000)
+    const store = await AssetRfqSwapStore.open(driverOver(legacy), () => 1_000)
 
     const row = await store.insertQuote({
       id: 'swap-1',
@@ -344,8 +327,8 @@ describe('AssetRfqSwapStore.migrate', () => {
   it('is idempotent, so a second open does not fail on a duplicate column', async () => {
     const legacy = openDb()
     legacy.exec(LEGACY)
-    await AssetRfqSwapStore.open(d1Driver(fakeD1(legacy)))
-    await expect(AssetRfqSwapStore.open(d1Driver(fakeD1(legacy)))).resolves.toBeInstanceOf(AssetRfqSwapStore)
+    await AssetRfqSwapStore.open(driverOver(legacy))
+    await expect(AssetRfqSwapStore.open(driverOver(legacy))).resolves.toBeInstanceOf(AssetRfqSwapStore)
   })
 })
 
