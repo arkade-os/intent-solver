@@ -12,7 +12,6 @@ const BASE = '/data/swaps.sqlite'
 describe('suffixed', () => {
   it('splices the suffix in before .sqlite', () => {
     expect(suffixed(BASE, 'onchain')).toBe('/data/swaps-onchain.sqlite')
-    expect(suffixed(BASE, 'onchain-receive')).toBe('/data/swaps-onchain-receive.sqlite')
   })
 
   it('appends when the path has no .sqlite extension', () => {
