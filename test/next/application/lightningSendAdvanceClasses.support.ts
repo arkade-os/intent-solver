@@ -62,6 +62,20 @@ const outputsOf = (refund: string): string[] => refund.replace(/^ark\.refund\(|\
 const deniesItsPreimage = ({ today }: Parting): boolean =>
   today.loaded.preimage !== null && DENIES_ITS_PREIMAGE.includes(String(today.loaded.state))
 
+const CLAIMED_OR_HALTED = ['claiming', 'claimed', 'stuck']
+const HANDED_BACK = ['refundArkTxid', 'refundOutcome']
+// Read by its preimage, a row is claimed or left to a person: nothing is paid, and the deposit is not handed back.
+const claimsOrHalts = (model: Parting['model']): boolean => {
+  const isStoppedByAFault =
+    INJECTED.test(model.threw ?? '') && JSON.stringify(model.row) === JSON.stringify(model.loaded)
+  return (
+    model.calls.every((call) => call.startsWith('ark.claim')) &&
+    (CLAIMED_OR_HALTED.includes(String(model.row.state)) || isStoppedByAFault) &&
+    model.row.preimage === model.loaded.preimage &&
+    HANDED_BACK.every((column) => model.row[column] === model.loaded[column])
+  )
+}
+
 /** Narrow on purpose: one cause each. A tick none of these explains is counted as unexplained, not guessed at. */
 export const KNOWN: readonly DifferenceClass[] = [
   {
@@ -200,7 +214,8 @@ export const KNOWN: readonly DifferenceClass[] = [
     name: 'a row that denies the preimage it holds is claimed, not paid or refused again',
     leans: Leans.Bolder,
     isInRegister: true,
-    explains: (parting) => deniesItsPreimage(parting) && parting.today.loaded.claimArkTxid === null,
+    explains: (parting) =>
+      deniesItsPreimage(parting) && parting.today.loaded.claimArkTxid === null && claimsOrHalts(parting.model),
   },
   {
     name: 'a row set back by hand after its claim is read as claimed, or halts on what is left',
@@ -235,8 +250,14 @@ export const KNOWN: readonly DifferenceClass[] = [
     name: 'a payment the node returned, found by its hash, ends as refused',
     leans: Leans.Bolder,
     isInRegister: true,
-    explains: ({ today, model }) =>
-      reasonOf(today.row) === RETURNED && today.row.state === 'stuck' && model.row.state === 'refused',
+    explains: (parting) =>
+      reasonOf(parting.today.row) === RETURNED &&
+      parting.today.row.state === 'stuck' &&
+      parting.model.row.state === 'refused' &&
+      reasonOf(parting.model.row) === `${FAILED}; client refunded` &&
+      differsOnlyIn(parting, 'state', 'failureReason') &&
+      parting.today.calls.join() === parting.model.calls.join() &&
+      parting.today.threw === parting.model.threw,
   },
   {
     name: 'a failed payment whose invoice may be our own: no refund until the node can be asked',
