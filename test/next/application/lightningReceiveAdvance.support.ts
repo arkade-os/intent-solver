@@ -36,7 +36,12 @@ const START = 1_800_000_000
 const MINUTE = 60
 const HOUR = 60 * MINUTE
 
-const keyBytes = (fill: number): Uint8Array => schnorr.getPublicKey(new Uint8Array(32).fill(fill))
+const KEYS = new Map<number, Uint8Array>()
+const keyBytes = (fill: number): Uint8Array => {
+  const known = KEYS.get(fill) ?? schnorr.getPublicKey(new Uint8Array(32).fill(fill))
+  KEYS.set(fill, known)
+  return known
+}
 const key = (fill: number): string => hex.encode(keyBytes(fill))
 const p2tr = (program: Uint8Array): Uint8Array => Uint8Array.from([0x51, 0x20, ...program])
 const P = new Uint8Array(32).fill(21)

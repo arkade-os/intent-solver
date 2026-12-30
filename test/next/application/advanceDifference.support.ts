@@ -1,8 +1,20 @@
+import Database from 'better-sqlite3'
 import { writeFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 
 export const Side = { Today: 'today', Model: 'model' } as const
 export type Side = (typeof Side)[keyof typeof Side]
+
+// Production prepares a statement on every call, and a scenario asks the same few over and over.
+const prepare = Database.prototype.prepare
+const PREPARED = new WeakMap<object, Map<string, ReturnType<typeof prepare>>>()
+Database.prototype.prepare = function (this: InstanceType<typeof Database>, sql: string) {
+  const ofThis = PREPARED.get(this) ?? new Map<string, ReturnType<typeof prepare>>()
+  PREPARED.set(this, ofThis)
+  const known = ofThis.get(sql) ?? prepare.call(this, sql)
+  ofThis.set(sql, known)
+  return known
+} as typeof prepare
 
 /** One side throughout, or the model up to a tick and production from there: production put in the model's place. */
 export type Drive = Side | { readonly modelUntil: number }

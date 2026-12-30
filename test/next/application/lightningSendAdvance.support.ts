@@ -44,7 +44,12 @@ const MOVES_MONEY = /^(ln\.payInvoice|ark\.claim|ark\.refund)\b/
 const MAX_PASSES_A_TICK = 12
 const STEPS = 45
 
-const keyBytes = (fill: number): Uint8Array => schnorr.getPublicKey(new Uint8Array(32).fill(fill))
+const KEYS = new Map<number, Uint8Array>()
+const keyBytes = (fill: number): Uint8Array => {
+  const known = KEYS.get(fill) ?? schnorr.getPublicKey(new Uint8Array(32).fill(fill))
+  KEYS.set(fill, known)
+  return known
+}
 const key = (fill: number): string => hex.encode(keyBytes(fill))
 const P = new Uint8Array(32).fill(21)
 const HASH = sha256(P)
