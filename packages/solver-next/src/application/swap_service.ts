@@ -54,7 +54,7 @@ export class SwapService {
       return moved(await this.returnDeposit(route, loaded, now))
     }
 
-    const isFillDead = loaded.to.state === LegState.Locking && decision.swap.outcome === SwapOutcome.Refused
+    const isFillDead = loaded.isFilling && decision.swap.outcome === SwapOutcome.Refused
     if (isFillDead && loaded.outcome === null) {
       return moved(await this.closeDeadFill(route, loaded, decision.swap, now))
     }
@@ -66,7 +66,7 @@ export class SwapService {
       case StepKind.Wait:
         return moved(swap)
       case StepKind.Refuse:
-        if (swap.from.state === LegState.Pending) {
+        if (swap.isDepositPending) {
           await route.legs.from.closeDeposit(swap)
         }
         return moved(await this.swaps.save(this.refused(swap, step.reason, now)))
@@ -112,11 +112,11 @@ export class SwapService {
 
   // A refusal while the fill is started comes only where the rail is certain that it never left.
   private refused(swap: Swap, reason: Reason, now: Timestamp): Swap {
-    return swap.to.state === LegState.Locking ? swap.abortFill(now).refuse(reason) : swap.refuse(reason)
+    return swap.isFilling ? swap.abortFill(now).refuse(reason) : swap.refuse(reason)
   }
 
   private async fill(route: ActingRoute, { swap, observed }: Decision, now: Timestamp): Promise<Swap> {
-    const isResend = swap.to.state === LegState.Locking
+    const isResend = swap.isFilling
     const started = isResend ? swap : await this.swaps.save(swap.startFill(now))
     let fill: Fill
     try {
@@ -153,7 +153,7 @@ export class SwapService {
   }
 
   private async settle(route: ActingRoute, { swap, observed }: Decision, now: Timestamp): Promise<Swap> {
-    const started = swap.from.state === LegState.Claiming ? swap : await this.swaps.save(swap.startSettle(now))
+    const started = swap.isSettling ? swap : await this.swaps.save(swap.startSettle(now))
     let transfer: Transfer
     try {
       transfer = await route.legs.from.settle(started)
@@ -177,7 +177,7 @@ export class SwapService {
   }
 
   private async refund(route: ActingRoute, swap: Swap, now: Timestamp): Promise<Swap> {
-    const started = swap.to.state === LegState.Refunding ? swap : await this.swaps.save(swap.startRefund(now))
+    const started = swap.isRefunding ? swap : await this.swaps.save(swap.startRefund(now))
     let transfer: Transfer | null
     try {
       transfer = await route.legs.to.refund(started, now)

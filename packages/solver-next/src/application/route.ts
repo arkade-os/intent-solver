@@ -82,7 +82,7 @@ export class Route<From extends LegReader = LegReader, To extends LegReader = Le
       return step
     }
     // A fill already started may be out: it is not sent again, and only a person can say how it ended.
-    if (swap.to.state !== LegState.Pending) {
+    if (swap.hasFillStarted) {
       return Step.halt(Reason.of(ReasonCode.DepositTakenElsewhere))
     }
     return Step.refuse(Reason.of(ReasonCode.DepositTakenElsewhere))

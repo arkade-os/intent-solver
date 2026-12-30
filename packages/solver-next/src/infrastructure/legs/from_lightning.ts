@@ -25,7 +25,7 @@ export class FromLightning implements FromLeg {
   constructor(private readonly node: HoldInvoiceNode) {}
 
   async observe(swap: Swap, now: Timestamp): Promise<Observation> {
-    if (swap.to.state === LegState.Pending) {
+    if (!swap.hasFillStarted) {
       return this.observeBeforeFill(swap)
     }
     // While our payout waits for the client the hold can only end by our own settle.
@@ -33,7 +33,7 @@ export class FromLightning implements FromLeg {
       return Observation.unknown()
     }
     // A settle whose answer was lost is read off the node before it is sent again.
-    const isSettleStarted = swap.from.state === LegState.Claiming
+    const isSettleStarted = swap.isSettling
     if (isSettleStarted && (await this.read(swap)).status === HoldStatus.Settled) {
       return Observation.claimed()
     }
@@ -53,7 +53,7 @@ export class FromLightning implements FromLeg {
   /** Only `armed` may be filled against. */
   async read(swap: Swap): Promise<Hold> {
     const hash = swap.hashlock
-    const isFillStarted = swap.to.state !== LegState.Pending
+    const isFillStarted = swap.hasFillStarted
     let seen
     try {
       seen = await this.node.getHoldState(hash)
@@ -111,7 +111,7 @@ export class FromLightning implements FromLeg {
 
   async closeDeposit(swap: Swap): Promise<void> {
     const hash = swap.hashlock
-    const isUntouched = swap.from.state === LegState.Pending && swap.to.state === LegState.Pending
+    const isUntouched = swap.isDepositPending && !swap.hasFillStarted
     if (!isUntouched || !this.node.cancelHold) {
       return
     }

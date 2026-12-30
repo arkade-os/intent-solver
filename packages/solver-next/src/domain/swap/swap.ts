@@ -139,6 +139,27 @@ export class Swap {
     return this.outcome === null && isLegUntouched(this.from) && isLegUntouched(this.to)
   }
 
+  get isDepositPending(): boolean {
+    return this.from.state === LegState.Pending
+  }
+
+  get hasFillStarted(): boolean {
+    return this.to.state !== LegState.Pending
+  }
+
+  /** Sent or about to be: only the rail can say which. */
+  get isFilling(): boolean {
+    return this.to.state === LegState.Locking
+  }
+
+  get isSettling(): boolean {
+    return this.from.state === LegState.Claiming
+  }
+
+  get isRefunding(): boolean {
+    return this.to.state === LegState.Refunding
+  }
+
   /** The payer deposits elsewhere than quoted: the one our hold invoice names turned out to be our own client. */
   replaceDeposit(terms: LegTerms, at: Timestamp): Swap {
     if (!this.isUntouched) {
@@ -160,11 +181,11 @@ export class Swap {
     const { to } = this
     const canFailForGood = to.contract === ContractKind.Lightning
     const hasNoFundingTx = to.fact(FactKind.Funding) === null
-    return to.state === LegState.Locking && (canFailForGood || hasNoFundingTx)
+    return this.isFilling && (canFailForGood || hasNoFundingTx)
   }
 
   abortFill(at: Timestamp): Swap {
-    if (this.to.state !== LegState.Locking) {
+    if (!this.isFilling) {
       throw this.illegal(`to leg is ${this.to.state}, not locking`)
     }
     if (!this.canAbortFill) {

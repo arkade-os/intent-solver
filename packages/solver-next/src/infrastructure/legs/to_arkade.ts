@@ -88,7 +88,7 @@ export class ToArkade implements ToLeg {
   async observe(swap: Swap, now: Timestamp): Promise<Observation> {
     const isFillRecorded = isFillRecordedOn(swap)
     if (isFillRecorded && !this.hasRecordedOutpoint(swap)) {
-      const isRefunding = swap.to.state === LegState.Refunding
+      const isRefunding = swap.isRefunding
       return Observation.unusable(Reason.noFundedOutpoint({ isRefunding }))
     }
     const lockup = await this.read(swap)
@@ -112,7 +112,7 @@ export class ToArkade implements ToLeg {
   }
 
   private async observeUnclaimed(swap: Swap, lockup: Lockup, now: Timestamp): Promise<Observation> {
-    const isRefunding = swap.to.state === LegState.Refunding
+    const isRefunding = swap.isRefunding
     const canRefund = lockup.status === LockupStatus.Funded || lockup.status === LockupStatus.Unrolled
     if (!isRefunding || canRefund) {
       const { isRefundOpen, refundOpensAt } = await this.refundTimes(swap)
@@ -202,8 +202,7 @@ export class ToArkade implements ToLeg {
 
     // A refund id on record is no proof: a refund made by hand may have swept only dust while the client's claim
     // took ours. Only the wallet can prove a refund, by rebuilding the spend through the refund leaf.
-    const provenRefund =
-      swap.to.state === LegState.Refunding ? ((await arkade.finalizePendingRefund?.(contract)) ?? null) : null
+    const provenRefund = swap.isRefunding ? ((await arkade.finalizePendingRefund?.(contract)) ?? null) : null
     return provenRefund === null
       ? lockupAt(LockupStatus.Gone, ours)
       : lockupAt(LockupStatus.Refunded, ours, { refundTx: Reference.of(provenRefund) })

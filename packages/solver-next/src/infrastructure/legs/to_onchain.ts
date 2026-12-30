@@ -49,20 +49,20 @@ export class ToOnchain implements ToLeg {
     const htlc = await this.htlcs.htlc(swap.id)
 
     // The funding went out and the pass died before its outpoint was saved: the wallet knows the transaction.
-    if (swap.to.state === LegState.Locking && htlc.funding === null && htlc.isFundingSigned) {
+    if (swap.isFilling && htlc.funding === null && htlc.isFundingSigned) {
       const signed = await this.sends.signedFunding(htlc.id)
       if (signed !== null && (await this.wallet.outcome(signed.txid)) !== TxOutcome.Unknown) {
         return Observation.locked({ reference: fundingReference(signed) })
       }
     }
 
-    const unrecorded = swap.to.state === LegState.Pending ? await this.unrecordedFunding(htlc) : null
+    const unrecorded = !swap.hasFillStarted ? await this.unrecordedFunding(htlc) : null
     if (unrecorded !== null) {
       return Observation.locked({ reference: unrecorded })
     }
 
     const seen = await this.reader.observe(swap, now)
-    const isRefundDue = swap.to.state === LegState.Refunding && seen.state === ObservedState.Refundable
+    const isRefundDue = swap.isRefunding && seen.state === ObservedState.Refundable
     // Until the client can take the deposit back a later pass may still find a claim, so the swap is kept alive.
     if (!isRefundDue || now.isBefore(Timestamp.ofUnixSeconds(htlc.depositRefundOpensAt))) {
       return seen
@@ -111,7 +111,7 @@ export class ToOnchain implements ToLeg {
   }
 
   async hasUnrecordedFill(swap: Swap): Promise<boolean> {
-    if (swap.to.state !== LegState.Pending) {
+    if (swap.hasFillStarted) {
       return false
     }
     return (await this.unrecordedFunding(await this.htlcs.htlc(swap.id))) !== null

@@ -32,7 +32,7 @@ export class FromArkade implements FromLeg {
 
   // A lockup that reads short is not a lockup claimed: a swept or lagging output reads the same. `settle` finds out.
   async observe(swap: Swap, now: Timestamp): Promise<Observation> {
-    const isPaid = swap.to.state !== LegState.Pending && swap.to.state !== LegState.Locking
+    const isPaid = swap.hasFillStarted && !swap.isFilling
     if (!isPaid) {
       return this.reader.observe(swap, now)
     }

@@ -82,11 +82,11 @@ export class FromArkadeReader implements LegReader {
 
   /** Once the payment is claimed this leg is not read here yet. */
   async observe(swap: Swap, now: Timestamp): Promise<Observation> {
-    if (swap.to.state !== LegState.Pending && swap.to.state !== LegState.Locking) {
+    if (swap.hasFillStarted && !swap.isFilling) {
       return Observation.unknown()
     }
     const contract = await this.contracts.contract(swap.id)
-    if (swap.from.state === LegState.Pending) {
+    if (swap.isDepositPending) {
       return this.observeFunding(swap, contract, now)
     }
 

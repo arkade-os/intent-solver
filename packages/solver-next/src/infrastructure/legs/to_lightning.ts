@@ -94,10 +94,10 @@ export class ToLightning implements ToLeg {
   ) {}
 
   async observe(swap: Swap, now: Timestamp): Promise<Observation> {
-    if (swap.to.state === LegState.Locking) {
+    if (swap.isFilling) {
       return this.observeSent(swap, now).catch(unusableOnMismatch)
     }
-    if (swap.to.state !== LegState.Pending) {
+    if (swap.hasFillStarted) {
       return Observation.unknown()
     }
     return this.observeUnsent(swap, now)

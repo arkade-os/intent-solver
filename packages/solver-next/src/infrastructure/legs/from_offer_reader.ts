@@ -21,7 +21,7 @@ export class FromOfferReader implements LegReader {
   ) {}
 
   async observe(swap: Swap, now: Timestamp): Promise<Observation> {
-    const hasNoDeposit = swap.from.state === LegState.Pending
+    const hasNoDeposit = swap.isDepositPending
     if (!hasNoDeposit && swap.from.state !== LegState.Locked) {
       return Observation.unknown()
     }
