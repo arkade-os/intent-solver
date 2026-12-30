@@ -46,6 +46,7 @@ export interface HtlcSpend {
 }
 
 export interface PayoutChain {
+  readonly canCosignRefund?: boolean
   outputsAt(htlc: PayoutHtlc): Promise<readonly (Outpoint & { readonly valueSats: number })[]>
   /** Null while the funded output is unspent. */
   spendOf(htlc: PayoutHtlc): Promise<HtlcSpend | null>

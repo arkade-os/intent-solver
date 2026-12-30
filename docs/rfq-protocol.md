@@ -1399,9 +1399,20 @@ It treats its solo refund as open at
 `htlc_locktime + htlc_refund_delay`, the latest it can open for a fill that
 confirmed by `htlc_locktime`, and derives `refund_locktime` and the lockup's
 solo refund from that time instead of from `htlc_locktime`. It refuses to
-fund inside the claim window before `htlc_locktime`, and sends its solo refund
-`htlc_refund_delay` after it sees the fill confirm, however late that is. A
-fill that is broadcast in time and still unconfirmed is reported to the
+fund inside the claim window before `htlc_locktime`.
+
+For a confirmed, unspent fill the solver first tries `refundWithoutReceiver`
+at `htlc_locktime` plus the 90-minute median-time-past margin. It signs a
+refund to the quoted `htlc_refund_pk_script` less the miner fee and records
+the txid before asking arkd to co-sign and broadcast. An unknown result can
+be retried with the same txid after 20 minutes. The solver continues to
+check for a client claim. Only a confirmed refund settles the Bitcoin leg.
+
+If assistance fails, the solver can spend `unilateralRefundWithoutReceiver`
+alone once `htlc_refund_delay` plus the 20-minute timing margin has elapsed
+since it first saw the fill confirm. This path also permits fee bumps of an
+unconfirmed assisted refund. The quote still reserves the full solo window.
+A fill that is broadcast in time and still unconfirmed is reported to the
 operator, as on the two-leaf HTLC, with two times: the last confirmation that
 leaves the solo refund room to confirm before `refund_locktime` less the claim
 window, and the last after which the solo refund cannot open before

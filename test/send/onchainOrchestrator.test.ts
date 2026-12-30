@@ -3,8 +3,9 @@ import { AdmissionControl } from '@arkade-os/solver-core/core/admission.js'
 import { COLLATERAL_ALREADY_ASSIGNED, type ClaimCollateral } from '@arkade-os/solver-core/core/sendCollateral.js'
 import { schnorr } from '@noble/curves/secp256k1.js'
 import { sha256 } from '@noble/hashes/sha2.js'
-import { hex } from '@scure/base'
+import { base64, hex } from '@scure/base'
 import { SigHash, Transaction } from '@scure/btc-signer'
+import { Transaction as ArkadeTransaction } from '@arkade-os/sdk'
 import { RFQ_UNIFIED_HTLC_V1 } from '@arkade-os/solver-core/core/rfqContract.js'
 import {
   OnchainSendSwapService,
@@ -68,7 +69,8 @@ const clientRefundPubkey = hex.encode(keyBytes(10))
 // other Arkade-only keys, an arbitrary curve point is not enough here.
 const solverRefundPriv = new Uint8Array(32).fill(7)
 const providerPubkey = hex.encode(schnorr.getPublicKey(solverRefundPriv))
-const serverPubkey = hex.encode(keyBytes(5))
+const serverPriv = new Uint8Array(32).fill(5)
+const serverPubkey = hex.encode(schnorr.getPublicKey(serverPriv))
 const emulatorPubkey = hex.encode(keyBytes(6))
 
 /** Mirrors the SDK's own `SeedIdentity.signTxWithKey` — see test/onchain/refund.test.ts. */
@@ -155,10 +157,8 @@ describe('OnchainSendSwapService', () => {
   let deps: Awaited<ReturnType<typeof buildDeps>>
   let service: OnchainSendSwapService
 
-  beforeEach(async () => {
-    now = 1_800_000_000
-    deps = await buildDeps()
-    service = new OnchainSendSwapService({
+  const buildService = (cosignOnchainTx?: (psbt: string) => Promise<string>) =>
+    new OnchainSendSwapService({
       store: deps.store,
       onchain: deps.onchain,
       arkade: deps.arkade,
@@ -168,9 +168,15 @@ describe('OnchainSendSwapService', () => {
       admission: new AdmissionControl(),
       network: 'regtest',
       signer,
+      cosignOnchainTx,
       refundDestinationScript,
       now: clock,
     })
+
+  beforeEach(async () => {
+    now = 1_800_000_000
+    deps = await buildDeps()
+    service = buildService()
   })
 
   it('meters new requester quotes while preserving duplicate and other-client outcomes', async () => {
@@ -2206,6 +2212,105 @@ describe('OnchainSendSwapService', () => {
     expect(row.state).toBe('awaiting_claim')
     return row
   }
+
+  it('records the assisted refund before cosigning and retries the same txid after restart and repricing', async () => {
+    const row = await unifiedAwaitingClaim()
+    const submitted: string[] = []
+    const cosign = async (psbt: string) => {
+      const { id } = ArkadeTransaction.fromPSBT(base64.decode(psbt))
+      expect((await deps.store.get(row.id)).onchainRefundTxid).toBe(id)
+      submitted.push(id)
+      return submitted.length === 1 ? 'ab'.repeat(32) : id
+    }
+    service = buildService(cosign)
+    deps.onchain.mineBlocks(1)
+    now = row.htlcLocktime + HTLC_REFUND_MTP_MARGIN - 1
+    expect((await service.tick(row.id)).state).toBe('awaiting_claim')
+    expect(submitted).toHaveLength(0)
+    now++
+    await expect(service.tick(row.id)).rejects.toThrow(/txid/i)
+    const pending = await deps.store.get(row.id)
+    expect(pending.state).toBe('refunding_onchain')
+    expect(submitted).toEqual([pending.onchainRefundTxid])
+    service = buildService(cosign)
+    deps.onchain.setFeeRate(30)
+    now += FEE_BUMP_INTERVAL_SECONDS - 1
+    await service.tick(row.id)
+    expect(submitted).toHaveLength(1)
+    now++
+    expect((await service.tick(row.id)).onchainRefundPriorTxids).toEqual([])
+    expect(submitted).toEqual([pending.onchainRefundTxid, pending.onchainRefundTxid])
+  })
+
+  const broadcastCosigned = async (psbt: string) => {
+    const tx = ArkadeTransaction.fromPSBT(base64.decode(psbt))
+    tx.signIdx(serverPriv, 0)
+    tx.finalize()
+    const { txid } = await deps.onchain.broadcastRaw(hex.encode(tx.extract()))
+    const output = tx.getOutput(0)
+    vi.spyOn(deps.onchain, 'findSpend').mockResolvedValue({
+      txid,
+      witness: tx.getInput(0).finalScriptWitness!,
+      outputs: [{ pkScript: output.script!, valueSats: Number(output.amount) }],
+    })
+    return txid
+  }
+
+  it('follows a cosigned refund after a lost response without bumping it through an immature solo leaf', async () => {
+    const row = await unifiedAwaitingClaim()
+    const cosign = vi.fn(async (psbt: string) => {
+      await broadcastCosigned(psbt)
+      throw new Error('lost cosign response')
+    })
+    service = buildService(cosign)
+    now = row.htlcLocktime + HTLC_REFUND_MTP_MARGIN
+    expect((await service.tick(row.id)).fundingConfirmedAt).toBeNull()
+    expect(cosign).not.toHaveBeenCalled()
+    deps.onchain.mineBlocks(1)
+    await expect(service.tick(row.id)).rejects.toThrow('lost cosign response')
+    const pending = await deps.store.get(row.id)
+    expect(await deps.onchain.transactionOutcome(pending.onchainRefundTxid!)).toBe('mempool')
+    const solo = vi.spyOn(deps.onchain, 'broadcastRaw')
+    deps.onchain.setFeeRate(30)
+    now += FEE_BUMP_INTERVAL_SECONDS
+    expect((await service.tick(row.id)).state).toBe('refunding_onchain')
+    expect(solo).not.toHaveBeenCalled()
+    expect(cosign).toHaveBeenCalledOnce()
+    deps.onchain.mineBlocks(1)
+    expect(await service.tick(row.id)).toMatchObject({
+      state: 'refunded',
+      onchainRefundTxid: pending.onchainRefundTxid,
+    })
+  })
+
+  it('waits when the outspend shows the exact assisted refund before its status is available', async () => {
+    const row = await unifiedAwaitingClaim()
+    const cosign = vi.fn(broadcastCosigned)
+    service = buildService(cosign)
+    deps.onchain.mineBlocks(1)
+    now = row.htlcLocktime + HTLC_REFUND_MTP_MARGIN
+    expect((await service.tick(row.id)).state).toBe('refunding_onchain')
+    const status = vi.spyOn(deps.onchain, 'transactionOutcome').mockResolvedValue('unknown')
+    now += FEE_BUMP_INTERVAL_SECONDS
+    expect((await service.tick(row.id)).state).toBe('refunding_onchain')
+    expect(cosign).toHaveBeenCalledOnce()
+    status.mockRestore()
+    deps.onchain.mineBlocks(1)
+    expect((await service.tick(row.id)).state).toBe('refunded')
+  })
+
+  it('takes a late preimage instead of retrying an unavailable cosigner', async () => {
+    const row = await unifiedAwaitingClaim()
+    const cosign = vi.fn().mockRejectedValue(new Error('offline'))
+    service = buildService(cosign)
+    deps.onchain.mineBlocks(1)
+    now = row.htlcLocktime + HTLC_REFUND_MTP_MARGIN
+    await expect(service.tick(row.id)).rejects.toThrow('offline')
+    deps.onchain.spendClaim(row.fundingTxid!, row.fundingVout!, [new Uint8Array(64), P, new Uint8Array(65)])
+    now += FEE_BUMP_INTERVAL_SECONDS
+    expect(await service.tick(row.id)).toMatchObject({ state: 'claimed', preimage: hex.encode(P) })
+    expect(cosign).toHaveBeenCalledOnce()
+  })
 
   it('refunds a unified HTLC through its solo CSV leaf, signed by the solver alone', async () => {
     deps.arkade.boardingExitDelay = 7_776_256

@@ -50,6 +50,7 @@ const row = (state: string, over: Partial<OnchainSendPlanRow> = {}): OnchainSend
 
 /** What the outside world answers. A read the test gave no answer for fails the test. */
 interface World {
+  canCosignRefund?: boolean
   now?: number
   providerKeyCurrent?: boolean
   checksLockupExpiry?: boolean
@@ -78,6 +79,7 @@ const run = async (subject: OnchainSendPlanRow, world: World, start: World = {})
     return all[name] ?? null
   }
   const next = await planOnchainSend(subject, {
+    canCosignRefund: all.canCosignRefund ?? false,
     now: () => all.now ?? NOW,
     providerKeyCurrent: () => all.providerKeyCurrent ?? true,
     checksLockupExpiry: () => all.checksLockupExpiry ?? true,
@@ -285,6 +287,28 @@ describe('planOnchainSend: awaiting_claim', () => {
       expect(await run(unified, { spend: null }, { now: armsAt - 1 })).toEqual({ reads: ['spend'], next: WAIT })
       expect((await run(unified, { spend: null }, { now: armsAt })).next).toEqual({ do: 'start_refund' })
     }
+  })
+
+  it('allows assistance after CLTV on a confirmed fill and keeps CSV for replacements', async () => {
+    const terms = { htlcLocktime: NOW, htlcRefundDelay: DELAY, fundingConfirmedAt: NOW }
+    const ready = { now: NOW + HTLC_REFUND_MTP_MARGIN, canCosignRefund: true }
+    const awaiting = row('awaiting_claim', terms)
+    const refunding = row('refunding_onchain', terms)
+    const empty = { spend: null }
+    expect((await run(awaiting, empty, { ...ready, now: ready.now - 1 })).next).toEqual(WAIT)
+    expect((await run(awaiting, { spend: null }, ready)).next).toEqual({ do: 'start_refund' })
+    expect((await run(refunding, empty, ready)).next).toEqual({ do: 'push_refund', assisted: true })
+    expect(
+      (await run({ ...refunding, fundingConfirmedAt: null }, { ...empty, fundingOutcome: 'mempool' }, ready)).next.do,
+    ).toBe('wait')
+    const pending = { ...refunding, onchainRefundTxid: 'assisted' }
+    const mempool = { refundOutcome: { outcome: 'mempool' as const, txid: null } }
+    expect((await run(pending, mempool, ready)).next).toEqual(WAIT)
+    const solo = { ...ready, now: NOW + DELAY + BIP68_ARM_MARGIN_SECONDS }
+    expect((await run(pending, mempool, solo)).next).toEqual({ do: 'bump_refund' })
+    expect((await run(refunding, empty, solo)).next).toEqual({ do: 'push_refund' })
+    const competing = { spend: { preimage: null, covenantRefund: { txid: 'c', confirmed: false } } }
+    expect((await run(refunding, competing, ready)).next).toEqual(WAIT)
   })
 
   it('tells a human about a funding still unconfirmed after the alert time', async () => {

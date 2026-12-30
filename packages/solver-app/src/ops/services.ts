@@ -146,6 +146,7 @@ import { marketServingDivergence } from './marketDivergence.js'
 import { offerInventoryFrom } from '@arkade-os/solver-arkade/arkade/offerInventory.js'
 import { offerExitDelay, offerScriptFrom, xOnlyPubkey } from '@arkade-os/solver-arkade/arkade/offerTerms.js'
 import { quoteCosignerKey } from '@arkade-os/solver-arkade/arkade/cosignerKey.js'
+import { cosignOnchainTx } from '@arkade-os/solver-arkade/arkade/unrolledSpend.js'
 import { largestOfferOutpoint, liveOfferOutpoints } from '@arkade-os/solver-arkade/arkade/offerOutpoints.js'
 import { quotedOfferSettleFor } from '@arkade-os/solver-arkade/arkade/quotedOfferSettle.js'
 
@@ -1216,6 +1217,7 @@ export const createServices = async (
       totalCommitted,
       admission,
       signer: { sign: (tx, inputIndexes) => arkade.identity.sign(tx, inputIndexes) },
+      cosignOnchainTx: (psbt) => cosignOnchainTx(arkade.operatorUrl, psbt),
       refundDestinationScript: onchainRefundDestinationScript,
       approvalGate: gateFor('arkade:BTC->onchain:BTC'),
       onPlanned: config.onchainSendShadow

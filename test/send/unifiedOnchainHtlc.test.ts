@@ -2,6 +2,14 @@ import { describe, it, expect } from 'vitest'
 import { schnorr } from '@noble/curves/secp256k1.js'
 import { hex } from '@scure/base'
 import { SigHash } from '@scure/btc-signer'
+import {
+  CLTVMultisigTapscript,
+  getArkPsbtFields,
+  OperatorKeyTweak,
+  Transaction,
+  VtxoScript,
+  VtxoTaprootTree,
+} from '@arkade-os/sdk'
 import { ONCHAIN_NETWORKS } from '@arkade-os/solver-rails/onchain/htlc.js'
 import {
   buildOnchainRefundTx,
@@ -65,6 +73,51 @@ describe('unified-htlc-v1 Bitcoin lockup', () => {
     const witness = signed.getInput(0).finalScriptWitness
     expect(witness?.map((item) => item.length)).toEqual([64, htlc.refundScript.length, htlc.refundControlBlock.length])
     expect(signed.vsize).toBeLessThanOrEqual(estimateRefundTxVsize(params))
+  })
+
+  it('refunds after CLTV with just the solver and operator, revealing the funded tree and both tweaks', () => {
+    const tx = htlc.assistedRefund({ txid: 'ab'.repeat(32), vout: 2, feeSats: 500 })
+    expect(tx.lockTime).toBe(terms.refundLocktime)
+    expect(tx.getInput(0)).toMatchObject({
+      txid: hex.decode('ab'.repeat(32)),
+      index: 2,
+      sequence: 0xfffffffd,
+      witnessUtxo: { amount: 50_000n, script: htlc.pkScript },
+    })
+    expect(tx.getOutput(0)).toEqual({ script: terms.refundPkScript, amount: 49_500n })
+    const leaves = tx.getInput(0).tapLeafScript
+    expect(leaves).toHaveLength(1)
+    expect(CLTVMultisigTapscript.decode(leaves![0]![1].subarray(0, -1)).params).toMatchObject({
+      absoluteTimelock: BigInt(terms.refundLocktime),
+      pubkeys: [terms.refundPubkey, terms.operatorPubkey],
+    })
+    tx.signIdx(secret(3), 0)
+    const partial = Transaction.fromPSBT(tx.toPSBT())
+    expect(partial.getInput(0).finalScriptWitness).toBeUndefined()
+    expect(partial.getInput(0).tapScriptSig).toHaveLength(1)
+    const [tree] = getArkPsbtFields(partial, 0, VtxoTaprootTree)
+    expect(VtxoScript.decode(tree!).pkScript).toEqual(htlc.pkScript)
+    expect(getArkPsbtFields(partial, 0, OperatorKeyTweak).flat()).toHaveLength(2)
+    partial.signIdx(secret(4), 0)
+    partial.finalize()
+    expect(partial.getInput(0).finalScriptWitness).toHaveLength(4)
+    expect(partial.vsize).toBe(htlc.assistedRefundVsize())
+    expect(partial.id).toBe(tx.id)
+  })
+
+  it('pins the refund output and timelock when deriving the lockup', () => {
+    const input = { ...terms, refundPkScript: p2tr(6) }
+    const lockup = buildUnifiedOnchainHtlc(input)
+    input.refundPkScript.set(p2tr(7))
+    input.amountSats++
+    input.refundLocktime++
+    const refund = lockup.assistedRefund({ txid: 'aa'.repeat(32), vout: 0, feeSats: 500 })
+    expect(refund.getOutput(0)).toEqual({ script: terms.refundPkScript, amount: 49_500n })
+    expect(refund.lockTime).toBe(terms.refundLocktime)
+  })
+
+  it.each([-1, 0, 0.5, 49_671])('rejects invalid assisted refund fee %s', (feeSats) => {
+    expect(() => htlc.assistedRefund({ txid: 'ab'.repeat(32), vout: 0, feeSats })).toThrow(/fee/)
   })
 
   it('refuses a refund delay BIP68 cannot encode', () => {

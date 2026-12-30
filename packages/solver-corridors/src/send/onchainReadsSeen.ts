@@ -14,6 +14,7 @@ type Recorded =
 
 /** What the planner read while deciding one tick, under the name of each read. A read it did not make is absent. */
 export type OnchainSendReadsSeen = { [K in Recorded]?: Awaited<ReturnType<OnchainSendReads[K]>> } & {
+  canCosignRefund?: boolean
   /** Every output at the lockup address, when a read fetched them. */
   available?: readonly FundedOutput[]
   /** With a decision to fund: whether the lockup was taken for this swap, or already belongs to another. */
@@ -29,6 +30,9 @@ export const recordingOnchainReads = (
     seen,
     reads: {
       ...reads,
+      get canCosignRefund() {
+        return (seen.canCosignRefund = reads.canCosignRefund ?? false)
+      },
       now: () => (seen.now = reads.now()),
       providerKeyCurrent: () => (seen.providerKeyCurrent = reads.providerKeyCurrent()),
       lockups: async () => (seen.lockups = await reads.lockups()),

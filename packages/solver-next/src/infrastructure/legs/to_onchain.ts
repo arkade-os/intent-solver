@@ -7,6 +7,7 @@ import { TxOutcome, type HtlcSpend, type PayoutChain, type PayoutHtlc, type Payo
 import type { LegReader } from '../../ports/leg.js'
 import {
   MAX_UNCONFIRMED_FUNDING_TIME,
+  MEDIAN_TIME_PAST_LAG,
   RefundKind,
   DEPOSIT_CLAIM_TIME,
   OnchainHtlc,
@@ -117,15 +118,17 @@ export class ToOnchain implements LegReader {
     if (htlc.funding === null || htlc.funding.vout === null) {
       return unusable(HtlcUnusable.NoFundingOutpoint)
     }
-    const ourRefund = await this.observeOurRefund(swap, htlc)
+    const ourRefund = await this.observeOurRefund(swap, htlc, now)
     if (ourRefund !== null) {
       return ourRefund
     }
     const spend = await this.chain.spendOf(htlc)
-    return spend === null ? this.observeUnclaimed(swap, htlc, now) : this.observeSpent(swap, htlc, spend, now)
+    return spend === null
+      ? this.observeUnclaimed(htlc, now, this.chain.canCosignRefund)
+      : this.observeSpent(swap, htlc, spend, now)
   }
 
-  private async observeOurRefund(swap: Swap, htlc: PayoutHtlc): Promise<Observation | null> {
+  private async observeOurRefund(swap: Swap, htlc: PayoutHtlc, now: Timestamp): Promise<Observation | null> {
     if (swap.to.state !== LegState.Refunding || !htlc.isRefundSent) {
       return null
     }
@@ -133,8 +136,10 @@ export class ToOnchain implements LegReader {
     if (outcome === TxOutcome.Confirmed) {
       return Observation.refunded(txid === null ? undefined : Reference.of(txid))
     }
-    // Until the refund confirms the client can still claim, so it is not refunded yet. In the mempool it counts as refundable.
-    return outcome === TxOutcome.Mempool ? Observation.refundable() : null
+    if (outcome !== TxOutcome.Mempool) {
+      return null
+    }
+    return htlc.refundCsvDelay ? this.observeUnclaimed(htlc, now) : Observation.refundable()
   }
 
   private async observeSpent(swap: Swap, htlc: PayoutHtlc, spend: HtlcSpend, now: Timestamp): Promise<Observation> {
@@ -148,19 +153,25 @@ export class ToOnchain implements LegReader {
     }
     // Unconfirmed, a refund anyone may send can still be replaced by a claim: nothing is settled by it.
     if (refundToUs) {
-      return this.observeUnclaimed(swap, htlc, now)
+      return this.observeUnclaimed(htlc, now)
     }
     return refundedOffchain
       ? unusable(HtlcUnusable.RefundedOffchain, { pkScript: refundedOffchain.pkScript })
       : unusable(HtlcUnusable.SpentByAnother)
   }
 
-  private async observeUnclaimed(swap: Swap, htlc: PayoutHtlc, now: Timestamp): Promise<Observation> {
+  private async observeUnclaimed(htlc: PayoutHtlc, now: Timestamp, canCosignRefund = false): Promise<Observation> {
     const times = timesOf(htlc)
     const { contract } = times
     const knownOpensAt = contract.refundOpensAt(times.fundingConfirmedAt)
     if (knownOpensAt !== null && now.isAtOrAfter(knownOpensAt)) {
       return Observation.refundable({ refundOpensAt: knownOpensAt })
+    }
+    if (canCosignRefund && knownOpensAt !== null && contract.terms.kind === RefundKind.Delayed) {
+      const assistedAt = contract.terms.refundLocktime.plus(MEDIAN_TIME_PAST_LAG)
+      if (now.isAtOrAfter(assistedAt)) {
+        return Observation.refundable({ refundOpensAt: assistedAt })
+      }
     }
     const stuckWarning = stuckFundingWarning(htlc, times, now)
     if (knownOpensAt !== null && (contract.terms.kind === RefundKind.Delayed || stuckWarning === null)) {
