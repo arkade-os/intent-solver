@@ -61,11 +61,13 @@ const isHeld = ({ events, index }: Parting): boolean =>
 const hasBatchExpiry = (row: Row): boolean => String(row.lockupOutpoints ?? '').includes('"expiresAt"')
 const wasLockupFundedAgain = ({ events, index }: Parting): boolean =>
   events.some((event) => event.startsWith('fundLockup@') && Number(event.split('@')[1]) <= index)
-// Production funds from a row the model refuses over the lockup, sending nothing.
+// Production funds from a row the model refuses over the lockup, sending nothing. A fault may stop it as it starts.
 const isRefusedAtFunding = ({ today, model }: Parting): boolean =>
   today.loaded.state === 'funded' &&
   today.loaded.onchainLockupValue !== null &&
-  (makes(today.calls, 'chain.signFunding') || makes(today.calls, 'chain.broadcastFunding')) &&
+  (makes(today.calls, 'chain.signFunding') ||
+    makes(today.calls, 'chain.broadcastFunding') ||
+    (today.row.state === FUNDING && INJECTED.test(today.threw ?? ''))) &&
   model.row.state === REFUSED &&
   REFUND_RULES.includes(reasonOf(model.row)) &&
   !makes(model.calls, 'chain.')
@@ -103,6 +105,63 @@ const namesRefund = (row: Row): boolean => row.onchainRefundTxid !== null || row
 const SHORT_UNPROVEN = /^lockup holds \d+ < amount \d+ while claiming; no claim txid recorded; needs review$/
 const UNROLLED = /^lockup output\(s\) .* unrolled to Bitcoin; /
 const isInjected = (threw: string | null): boolean => threw !== null && INJECTED.test(threw)
+const onlyMakes = (calls: readonly string[], verb: string): boolean => calls.every((call) => call.startsWith(verb))
+const keeps = (tick: Parting['today'], ...columns: string[]): boolean =>
+  columns.every((column) => tick.row[column] === tick.loaded[column])
+const isUnchanged = (tick: Parting['today']): boolean => JSON.stringify(tick.row) === JSON.stringify(tick.loaded)
+const verbOf = (call: string | undefined): string => (call ?? '').replace(/\(.*/, '')
+const WAYS = [
+  ['quoted', 'funded', FUNDING, AWAITING_CLAIM, REFUNDING, REFUNDED],
+  ['quoted', 'funded', REFUSED],
+]
+const isOnTheWay = (stopped: Row, loaded: Row, other: Row): boolean =>
+  WAYS.some((way) => {
+    const [from, at, to] = [loaded, stopped, other].map((row) => way.indexOf(String(row.state)))
+    return from! >= 0 && from! <= at! && at! <= to!
+  })
+// The side a fault stopped made the first of the other side's calls and wrote nothing the other did not.
+const stoppedShort = (parting: Parting, stopped: Parting['today'], other: Parting['today']): boolean =>
+  isInjected(stopped.threw) &&
+  stopped.calls.every((call, at) => verbOf(call) === verbOf(other.calls[at])) &&
+  Object.keys(stopped.row).every(
+    (column) =>
+      [stopped.loaded[column], other.row[column]].includes(stopped.row[column]!) ||
+      (column === 'state' && isOnTheWay(stopped.row, stopped.loaded, other.row)) ||
+      (column === 'failureReason' && isSameInOtherWords(parting)),
+  )
+const NOT_OF_A_FUNDED_ROW = ['chain.signFunding', 'chain.broadcastFunding', 'ark.refund']
+const FUNDING_AND_LOCKUP_RETURN = ['fundingTx', 'fundStartedAt', ...LOCKUP_RETURN]
+// To production a refused row is over: its sweep hands the lockup back, or does nothing.
+const isOverToday = ({ today }: Parting): boolean =>
+  today.loaded.state === REFUSED && today.row.state === REFUSED && onlyMakes(today.calls, 'ark.refund')
+const HALTS_OF_A_FUNDED_ROW = [
+  'onchain HTLC spent by something other than a matching claim',
+  'refused state with no funding txid/vout',
+  'refunded_offchain',
+]
+// What a running swap does about its HTLC, and nothing else: no funding signed or sent, no lockup handed back.
+const isReadAsRunning = (model: Parting['model']): boolean => {
+  const state = String(model.row.state)
+  const sendsAtMostOurRefund =
+    model.calls.length === 0 || (state === REFUNDING && onlyMakes(model.calls, 'chain.broadcastRefund'))
+  const waits = state === REFUSED && isUnchanged(model)
+  const takesTheFundingAsOut = state === AWAITING_CLAIM && model.row.fundingTxid !== null
+  const refunds = state === REFUNDING || (state === REFUNDED && factsOf(model).isRefundConfirmedToNode)
+  const answersTheClaim = state === 'claiming' && model.row.preimage !== null
+  const halts = state === STUCK && HALTS_OF_A_FUNDED_ROW.includes(reasonOf(model.row))
+  return (
+    sendsAtMostOurRefund &&
+    keeps(model, ...FUNDING_AND_LOCKUP_RETURN) &&
+    (waits || takesTheFundingAsOut || refunds || answersTheClaim || halts)
+  )
+}
+const KEY_ROTATED = 'provider key rotated since quote; refusing to fund an unclaimable lockup'
+const RESEND_GATES = [...GATES, ...REFUND_RULES, KEY_ROTATED]
+const isSentAgainOrHalted = ({ today, model }: Parting): boolean => {
+  const isSentAgain = model.calls.join() === `chain.broadcastFunding(${today.loaded.fundingTx})`
+  const isHalted = model.row.state === STUCK && model.calls.length === 0 && RESEND_GATES.includes(reasonOf(model.row))
+  return keeps(model, 'fundingTx', ...LOCKUP_RETURN) && (isSentAgain || isHalted)
+}
 
 /** Narrow on purpose: one cause each. A tick none of these explains is counted as unexplained, not guessed at. */
 export const KNOWN: readonly DifferenceClass[] = [
@@ -116,25 +175,35 @@ export const KNOWN: readonly DifferenceClass[] = [
     name: 'a refused row that names a funding is still running: its HTLC is refunded, or its claim answered',
     leans: Leans.Bolder,
     isInRegister: true,
-    explains: ({ today }) => today.loaded.state === REFUSED && today.loaded.fundingTxid !== null,
+    explains: (parting) => isOverToday(parting) && namesFunding(parting.today.loaded) && isReadAsRunning(parting.model),
   },
   {
     name: 'a refused row with a signed funding no node has: sent again while every gate holds, else left to a person',
     leans: Leans.Bolder,
     isInRegister: true,
-    explains: ({ today }) => today.loaded.state === REFUSED && namesFunding(today.loaded),
+    explains: (parting) =>
+      isOverToday(parting) &&
+      parting.today.loaded.fundingTxid === null &&
+      parting.today.loaded.fundingTx !== null &&
+      isSentAgainOrHalted(parting),
   },
   {
     name: 'a read failed on one side only: that side keeps what it wrote before the read',
     leans: Leans.Same,
     isInRegister: false,
-    explains: ({ today, model }) => today.threw !== model.threw && (isInjected(today.threw) || isInjected(model.threw)),
+    explains: (parting) =>
+      parting.today.threw !== parting.model.threw &&
+      (stoppedShort(parting, parting.today, parting.model) || stoppedShort(parting, parting.model, parting.today)),
   },
   {
     name: "the same end in other words: the row keeps the model's word for the reason",
     leans: Leans.Same,
     isInRegister: false,
-    explains: (parting) => differsOnlyIn(parting, 'failureReason') && actsAlike(parting) && isSameInOtherWords(parting),
+    explains: (parting) =>
+      differsOnlyIn(parting, 'failureReason') &&
+      parting.today.calls.join() === parting.model.calls.join() &&
+      parting.today.threw === parting.model.threw &&
+      isSameInOtherWords(parting),
   },
   {
     name: 'a row put by hand at or past funded with no lockup adopted: refused or left to a person, where production goes on',
@@ -350,16 +419,23 @@ export const KNOWN: readonly DifferenceClass[] = [
     name: 'a row set back by hand to before its funding with the funding on it: read by that funding, where production starts over',
     leans: Leans.Safer,
     isInRegister: false,
-    explains: ({ today }) => BEFORE_FUNDING.includes(String(today.loaded.state)) && namesFunding(today.loaded),
+    explains: ({ today, model }) =>
+      BEFORE_FUNDING.includes(String(today.loaded.state)) &&
+      namesFunding(today.loaded) &&
+      NOT_OF_A_FUNDED_ROW.every((verb) => !makes(model.calls, verb)),
   },
   {
     name: 'a refused row production set aside for an hour after a lockup it could not read: read again on each pass',
     leans: Leans.Same,
     isInRegister: false,
     explains: (parting) =>
+      factsOf(parting.today).isSetAside &&
+      !factsOf(parting.today).isFundingOut &&
+      !namesFunding(parting.today.loaded) &&
       parting.today.row.state === REFUSED &&
       parting.today.row.refundOutcome === null &&
       !makes(parting.today.calls, 'ark.refund') &&
+      parting.today.threw === parting.model.threw &&
       (differsOnlyIn(parting, 'refundArkTxid', 'refundOutcome') ||
         (differing(parting).length === 0 && makes(parting.model.calls, 'ark.refund'))) &&
       verbs(parting.model.calls.filter((call) => !call.startsWith('ark.refund'))) === verbs(parting.today.calls),
