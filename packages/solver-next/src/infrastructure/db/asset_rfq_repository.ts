@@ -1,6 +1,13 @@
 import { isOneOf, stateAndReason, wordOrCareful, numberOrNull, textOrNull, type Column } from './column.js'
 import { sha256 } from '@noble/hashes/sha2.js'
-import { SwapChangedDuringSave, SwapChangedSinceLoad, SwapNotFound, SwapStore } from '../../domain/shared/error.js'
+import {
+  causeOf,
+  RowUnreadable,
+  SwapChangedDuringSave,
+  SwapChangedSinceLoad,
+  SwapNotFound,
+  SwapStore,
+} from '../../domain/shared/error.js'
 import { NoRowState, RowStateUnknown } from '../../domain/swap/error.js'
 import type { SwapId } from '../../domain/shared/ids.js'
 import type { Timestamp } from '../../domain/shared/time.js'
@@ -82,7 +89,15 @@ export class AssetRfqRepository implements SwapRepository {
     if (row === undefined) {
       throw new SwapNotFound(SwapStore.AssetRfq, id)
     }
-    const record: AssetRfqSwapRecord = {
+    try {
+      return restamped(swapFromAssetRfqRow(this.recordOf(row)), row)
+    } catch (error) {
+      throw new RowUnreadable(SwapStore.AssetRfq, id, causeOf(error))
+    }
+  }
+
+  private recordOf(row: Stored): AssetRfqSwapRecord {
+    return {
       id: String(row.id),
       ...stateAndReason(AssetRfqRowState, AssetRfqRowState.Stuck, row),
       fillPhase: wordOrCareful(FillPhase, FillPhase.Submitting, row.fill_phase),
@@ -99,7 +114,6 @@ export class AssetRfqRepository implements SwapRepository {
       fillTxid: textOrNull(row.fill_txid),
       contractVersion: textOrNull(row.contract_version),
     }
-    return restamped(swapFromAssetRfqRow(record), row)
   }
 
   async save(swap: Swap): Promise<Swap> {

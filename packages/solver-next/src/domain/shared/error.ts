@@ -73,6 +73,7 @@ export const ErrorCode = {
   FundingSignedFirst: 'funding_signed_first',
 
   SwapNotFound: 'swap_not_found',
+  RowUnreadable: 'row_unreadable',
   UnknownRoute: 'unknown_route',
 
   SwapContractDepositGone: 'swap_contract_deposit_gone',
@@ -497,6 +498,20 @@ export class FundingSignedFirst extends StaleSwap {
 
   constructor(readonly swapId: SwapId) {
     super(`swap ${swapId}: another funding was signed first, so this one is not sent`)
+  }
+}
+
+/** A row holds a value no swap can be made of. Whatever walks the table goes on to the next row. */
+export class RowUnreadable extends DomainError {
+  readonly code = ErrorCode.RowUnreadable
+  readonly kind = ErrorKind.Invalid
+
+  constructor(
+    readonly store: SwapStore,
+    readonly swapId: SwapId,
+    cause: string,
+  ) {
+    super(`the ${store} swap ${swapId} cannot be read from its row: ${cause}`)
   }
 }
 

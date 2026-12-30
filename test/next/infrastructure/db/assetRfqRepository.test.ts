@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { AssetRfqSwapStore } from '@arkade-os/solver-corridors/db/assetRfqSwaps.js'
 import { betterSqliteDriver, type SqlDriver } from '@arkade-os/solver-corridors/db/driver.js'
-import { StaleSwap, SwapNotFound } from '@arkade-os/solver-next/domain/shared/error.js'
+import { StaleSwap, SwapNotFound, RowUnreadable } from '@arkade-os/solver-next/domain/shared/error.js'
 import { RowStateUnknown } from '@arkade-os/solver-next/domain/swap/error.js'
 import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
 import { Reason, ReasonCode } from '@arkade-os/solver-next/domain/shared/reason.js'
@@ -64,6 +64,11 @@ describe('swaps kept in the asset_rfq_swap table', () => {
     const moved = (await broken.load(ID)).record('from', DEPOSITED, t(now))
     await expect(broken.save(moved)).rejects.toThrow(HISTORY_FAILED)
     expect(await row()).toEqual(before)
+  })
+
+  it('names the row when a value in it makes no swap, so a walk over the table can go on', async () => {
+    await driver.exec(`UPDATE asset_rfq_swap SET from_amount = 'not-a-value'`)
+    await expect(swaps.load(ID)).rejects.toBeInstanceOf(RowUnreadable)
   })
 
   it('throws SwapNotFound for an id the table does not hold', async () => {

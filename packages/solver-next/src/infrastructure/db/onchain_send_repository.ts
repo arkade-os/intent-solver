@@ -1,7 +1,14 @@
 import { isOneOf, stateAndReason, numberOrNull, textOrNull, type Column } from './column.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { CSV_MARGIN } from '../../domain/contract/onchain_htlc.js'
-import { SwapChangedDuringSave, SwapChangedSinceLoad, SwapNotFound, SwapStore } from '../../domain/shared/error.js'
+import {
+  causeOf,
+  RowUnreadable,
+  SwapChangedDuringSave,
+  SwapChangedSinceLoad,
+  SwapNotFound,
+  SwapStore,
+} from '../../domain/shared/error.js'
 import { NoRowState, RowStateUnknown } from '../../domain/swap/error.js'
 import type { SwapId } from '../../domain/shared/ids.js'
 import { Duration, type Timestamp } from '../../domain/shared/time.js'
@@ -236,7 +243,11 @@ export class OnchainSendRepository implements SwapRepository {
     if (row === undefined) {
       throw new SwapNotFound(SwapStore.OnchainSend, id)
     }
-    return restamped(swapFromOnchainSendRow(recordOf(row)), row)
+    try {
+      return restamped(swapFromOnchainSendRow(recordOf(row)), row)
+    } catch (error) {
+      throw new RowUnreadable(SwapStore.OnchainSend, id, causeOf(error))
+    }
   }
 
   async save(swap: Swap): Promise<Swap> {

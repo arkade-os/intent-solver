@@ -1,6 +1,13 @@
 import { isOneOf, stateAndReason, numberOrNull, textOrNull, type Column } from './column.js'
 import { sha256 } from '@noble/hashes/sha2.js'
-import { SwapChangedDuringSave, SwapChangedSinceLoad, SwapNotFound, SwapStore } from '../../domain/shared/error.js'
+import {
+  causeOf,
+  RowUnreadable,
+  SwapChangedDuringSave,
+  SwapChangedSinceLoad,
+  SwapNotFound,
+  SwapStore,
+} from '../../domain/shared/error.js'
 import { NoRowState, RowStateUnknown } from '../../domain/swap/error.js'
 import type { SwapId } from '../../domain/shared/ids.js'
 import type { Timestamp } from '../../domain/shared/time.js'
@@ -206,7 +213,11 @@ export class LightningSendRepository implements SwapRepository {
     if (row === undefined) {
       throw new SwapNotFound(SwapStore.LightningSend, id)
     }
-    return restamped(swapFromLightningSendRow(this.recordOf(row)), row)
+    try {
+      return restamped(swapFromLightningSendRow(this.recordOf(row)), row)
+    } catch (error) {
+      throw new RowUnreadable(SwapStore.LightningSend, id, causeOf(error))
+    }
   }
 
   async save(swap: Swap): Promise<Swap> {

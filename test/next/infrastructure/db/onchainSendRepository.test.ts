@@ -2,7 +2,7 @@ import { RowStateUnknown } from '@arkade-os/solver-next/domain/swap/error.js'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { betterSqliteDriver, type SqlDriver } from '@arkade-os/solver-corridors/db/driver.js'
 import { OnchainSendSwapStore } from '@arkade-os/solver-corridors/db/onchainSwaps.js'
-import { StaleSwap, SwapNotFound } from '@arkade-os/solver-next/domain/shared/error.js'
+import { StaleSwap, SwapNotFound, RowUnreadable } from '@arkade-os/solver-next/domain/shared/error.js'
 import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
 import { Hashlock } from '@arkade-os/solver-next/domain/swap/hashlock.js'
 import { Observation } from '@arkade-os/solver-next/domain/swap/leg.js'
@@ -61,6 +61,11 @@ describe('swaps kept in the send_onchain_swap table', () => {
     const swap = await swaps.load(ID)
     expect([swap.state, swap.outcomeReason]).toEqual(['stuck', Reason.legacyUnmapped('unknown row state: archived')])
     await expect(swaps.save(swap.halt(Reason.unexpectedError('touched')))).rejects.toBeInstanceOf(RowStateUnknown)
+  })
+
+  it('names the row when a value in it makes no swap, so a walk over the table can go on', async () => {
+    await driver.exec(`UPDATE send_onchain_swap SET payment_hash = 'not-a-value'`)
+    await expect(swaps.load(ID)).rejects.toBeInstanceOf(RowUnreadable)
   })
 
   it('throws SwapNotFound for an id the table does not hold', async () => {
