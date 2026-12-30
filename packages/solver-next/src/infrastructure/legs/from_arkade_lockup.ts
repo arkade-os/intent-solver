@@ -140,6 +140,11 @@ export class FromArkadeLockup implements FromLeg {
       if (await this.spends.isSpendProven(contract)) {
         return Transfer.nothingLeft()
       }
+      // Only a claim from the operator reaches a swept output, which this leg does not make: a person does.
+      const { swept } = await this.spends.displaced(contract)
+      if (swept.length > 0) {
+        return Transfer.blocked(Reason.lockupSwept(swept))
+      }
       return Transfer.notSent(`swap ${swap.id}: the lockup is empty and no spend of it is proven`)
     }
     const { txid, spent } = await this.spends.refund(contract, outputs)

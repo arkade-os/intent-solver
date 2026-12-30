@@ -385,6 +385,15 @@ describe('the deposit of a swap that ended', () => {
     expect(again.hasMoved).toBe(false)
   })
 
+  it('is left to a person when the leg says it cannot be handed back', async () => {
+    const swept = Reason.lockupSwept(['a:0'])
+    const { service } = world(funded().refuse(Reason.of(ReasonCode.QuoteExpired)), {
+      returned: async () => Transfer.blocked(swept),
+    })
+    const pass = await service.advance(ID, t(1_300))
+    expect([pass.swap.state, pass.swap.outcomeReason]).toEqual(['stuck', swept])
+  })
+
   it('is never handed back by a swap that halted', async () => {
     const { service, calls } = world(filling(), {
       to: Observation.unusable(Reason.of(ReasonCode.OwnInvoiceMayCollect)),

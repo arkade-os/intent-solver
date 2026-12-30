@@ -548,7 +548,8 @@ export class Swap {
     if (current === outcome) {
       return this
     }
-    const isLeftToAPerson = outcome === SwapOutcome.Stuck && this.isRefusedAfterPaying
+    // A refused swap is over, but for two: the client was paid after all, or the deposit cannot be handed back.
+    const isLeftToAPerson = outcome === SwapOutcome.Stuck && (this.isRefusedAfterPaying || this.hasDepositToReturn)
     const isFinal = current !== null && current !== SwapOutcome.Stuck && !isLeftToAPerson
     if (isFinal) {
       throw new AlreadyEnded(this.id, current)

@@ -152,6 +152,10 @@ export class ToLightningPayment implements ToLeg {
     if (node?.isUnconfirmed) {
       throw new AnsweringNodeUnread(swap.id)
     }
+    // By its id a paid payment may lack the preimage for a while. By the hash alone it never comes: the money is gone.
+    if (hasNoPaymentId && status === PaymentStatus.Paid) {
+      return Observation.unusable(Reason.of(ReasonCode.SettledWithoutPreimage))
+    }
 
     const isWithinGrace = isWithinLookupGrace(swap.to.since, now)
     if (status === PaymentStatus.NotSent && isWithinGrace) {

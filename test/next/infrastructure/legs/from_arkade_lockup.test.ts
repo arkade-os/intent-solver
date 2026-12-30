@@ -268,6 +268,9 @@ describe('handing a client lockup back', () => {
   it('takes an empty address as given back only on proof that it was spent', async () => {
     expect((await legOn({ at: [] }).leg.refund(refused())).kind).toBe(TransferKind.NotSent)
     expect(await legOn({ at: [], isSpendProven: true }).leg.refund(refused())).toEqual(Transfer.nothingLeft())
+    expect(await legOn({ at: [], displaced: { swept: ['a:0'] } }).leg.refund(refused())).toEqual(
+      Transfer.blocked(Reason.lockupSwept(['a:0'])),
+    )
   })
 
   it('sends nothing while the contract lets no refund through', async () => {

@@ -245,6 +245,14 @@ describe('the state of a payment with no id on record', () => {
     expect(asked).toEqual([`htlc ${HASH}`])
   })
 
+  it('is left to a person when the node settled it by the hash and shows no preimage', async () => {
+    const { leg } = nodeSaying({ htlc: { status: 'settled' } })
+    expect(await leg.observe(filling(), t(1_300))).toMatchObject({
+      state: 'unusable',
+      reason: Reason.of(ReasonCode.SettledWithoutPreimage),
+    })
+  })
+
   it('does not take a node that cannot answer for a node that holds nothing', async () => {
     await expect(nodeSaying({ htlc: DOWN }).leg.read(filling())).rejects.toThrow('node unreachable')
   })

@@ -189,9 +189,14 @@ describe('a failed swap', () => {
     const lost = run(quoted(), funded, filling, stuck).markLost(why('y'))
     expect(lost.state).toBe('lost')
     expect(() => lost.halt(why('z'))).toThrow('already lost')
-    expect(() => funded(quoted()).refuse(why('x')).halt(why('z'))).toThrow('already refused')
+    const returned = clientRefunded(funded(quoted()).refuse(why('x')).startClientRefund(t(5)))
+    expect(() => returned.halt(why('z'))).toThrow('already refused')
     const done = settled(run(quoted(), funded, filling, filled).startSettle(t(5)))
     expect(() => done.halt(why('z'))).toThrow('already settled')
+  })
+
+  it('is left to a person from refused while its deposit is still locked and cannot go back', () => {
+    expect(funded(quoted()).refuse(why('x')).halt(why('z')).state).toBe('stuck')
   })
 
   it('still records what the rails do, so the client lock of a refused swap can go back', () => {
@@ -361,11 +366,11 @@ describe('any sequence of steps', () => {
         if (swap.from.state === 'claimed' && swap.outcome === null) {
           expect(swap.to.state).toBe('claimed')
         }
-        const isRefusedAfterPaying = before.outcome === 'refused' && before.preimage !== null
-        if ((before.outcome === 'refused' && !isRefusedAfterPaying) || before.outcome === 'lost') {
+        const needsAPerson = before.outcome === 'refused' && (before.preimage !== null || before.hasDepositToReturn)
+        if ((before.outcome === 'refused' && !needsAPerson) || before.outcome === 'lost') {
           expect(swap.outcome).toBe(before.outcome)
         }
-        if (isRefusedAfterPaying) {
+        if (needsAPerson) {
           expect(['refused', 'stuck']).toContain(swap.outcome)
         }
         if (move.name === 'refuse' && after !== before) {
