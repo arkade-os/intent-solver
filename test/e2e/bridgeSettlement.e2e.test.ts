@@ -6,6 +6,8 @@
  * external claim. Needs arkd, the emulator, a minted asset, and anvil.
  *
  *   pnpm test:e2e bridgeSettlement.e2e.test.ts
+ *
+ * The EVM keys and mock identity secret below are local Anvil fixtures.
  */
 
 import { createServer, type Server } from 'node:http'

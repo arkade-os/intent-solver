@@ -110,7 +110,20 @@ export interface AcceptDeps {
   verify: ClientVerifyInput
 }
 
+const fundingLocks = new Set<string>()
+
 export const acceptAndFund = async (deps: AcceptDeps): Promise<RouteRecord> => {
+  const routeId = deps.verify.quote.route_id
+  if (fundingLocks.has(routeId)) throw new Error('route already funded')
+  fundingLocks.add(routeId)
+  try {
+    return await fundReservedRoute(deps)
+  } finally {
+    fundingLocks.delete(routeId)
+  }
+}
+
+const fundReservedRoute = async (deps: AcceptDeps): Promise<RouteRecord> => {
   const routeId = deps.verify.quote.route_id
   const existing = deps.store.get(routeId)
   if (existing?.fundingTxid || existing?.failureReason === 'funding' || existing?.state === 'funded') {
@@ -175,8 +188,11 @@ export const acceptAndFund = async (deps: AcceptDeps): Promise<RouteRecord> => {
     if (!submitted) {
       const current = deps.store.get(routeId)
       if (current && !current.fundingTxid) {
-        current.failureReason = undefined
-        deps.store.put(current)
+        deps.store.put({
+          routeId,
+          quote: current.quote,
+          state: 'quoted',
+        })
       }
     }
     throw error
@@ -202,6 +218,9 @@ export const cancelUnfilled = async (wallet: IWallet, store: RouteStore, routeId
     throw new Error('a filled NIS cannot be rolled back')
   }
   if (!record.offerHex || !record.offerAddress) {
+    throw new Error('route was never funded')
+  }
+  if (!record.fundingTxid && record.failureReason !== 'funding') {
     throw new Error('route was never funded')
   }
   await cancelOffer(wallet, record.offerHex, {
