@@ -34,7 +34,7 @@ const WRITTEN = [
   'failure_reason',
 ] as const satisfies readonly (keyof Written)[]
 
-// The latch of a fill is closed by the leg while the swap is out of the store: it is no change to the swap.
+// The phase of a fill is moved by the leg while the swap is out of the store: it is no change to the swap.
 const SWAP_COLUMNS = ['state', 'deposit_txid', 'deposit_vout', 'fill_txid', 'failure_reason'] as const
 
 type Stored = Written & Readonly<Record<string, Column>>
@@ -141,7 +141,7 @@ export class AssetRfqRepository implements SwapRepository {
       throw new NoRowState('asset_rfq_swap', swap.id, swap.state)
     }
 
-    // The latch is the fill's: it is set when a fill starts and cleared when one is taken back, and never else.
+    // The phase is the fill's: it is set when a fill starts and cleared when one is taken back, and never else.
     let fillPhase = held.fill_phase
     const wasFilling = held.state === AssetRfqRowState.Filling
     if (state === AssetRfqRowState.Filling && !wasFilling) {

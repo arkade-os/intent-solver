@@ -99,7 +99,7 @@ describe('swaps kept in the asset_rfq_swap table', () => {
     const started = await swaps.save(deposited.startFill(t(now)))
     expect(await row()).toMatchObject({ state: 'filling', fillPhase: 'selecting', fillTxid: null, updatedAt: now })
 
-    expect(await offers.close(ID)).toBe(true)
+    expect(await offers.startSubmitting(ID)).toBe(true)
     const sent = started.recordFact('to', 'funding', ref('fill-tx'))
     await swaps.save(sent.record('to', TAKEN, t(now)).record('from', TAKEN, t(now)))
     expect(await row()).toMatchObject({ state: 'filled', fillTxid: 'fill-tx', fillPhase: 'submitting' })
@@ -120,17 +120,17 @@ describe('swaps kept in the asset_rfq_swap table', () => {
     }
   })
 
-  it('opens the latch again when a fill is taken back', async () => {
+  it('goes back to selecting when a fill is taken back', async () => {
     const started = await filling()
-    await offers.close(ID)
+    await offers.startSubmitting(ID)
     await swaps.save(started.abortFill(t(now)))
     expect(await row()).toMatchObject({ state: 'funded', fillPhase: null })
     expect((await history()).at(-1)).toBe('filling -> funded')
   })
 
-  it('keeps the latch as it stood on a fill left to a person', async () => {
+  it('keeps the phase as it stood on a fill left to a person', async () => {
     const started = await filling()
-    await offers.close(ID)
+    await offers.startSubmitting(ID)
     await swaps.save(started.halt(Reason.unexpectedError('arkd timed out')))
     expect(await row()).toMatchObject({ state: 'stuck', fillPhase: 'submitting', failureReason: 'arkd timed out' })
   })
@@ -148,10 +148,10 @@ describe('swaps kept in the asset_rfq_swap table', () => {
     await expect(swaps.save(mine.record('from', DEPOSITED, t(now)))).rejects.toBeInstanceOf(StaleSwap)
   })
 
-  it('does not take the latch of its own fill for a change to the swap', async () => {
+  it('does not take the phase of its own fill for a change to the swap', async () => {
     const started = await filling()
     now += 3
-    await offers.close(ID)
+    await offers.startSubmitting(ID)
     await expect(swaps.save(started.halt(Reason.of(ReasonCode.FillNeverSeen)))).resolves.toBeDefined()
   })
 
@@ -202,7 +202,7 @@ describe('swaps kept in the asset_rfq_swap table', () => {
 })
 
 describe('the offers of the asset route', () => {
-  it('reads an offer with the deposit and the latch on record', async () => {
+  it('reads an offer with the deposit and the phase on record', async () => {
     await filling()
     expect(await offers.of(ID)).toEqual({
       id: ID,
@@ -217,12 +217,12 @@ describe('the offers of the asset route', () => {
     await expect(offers.of('nobody')).rejects.toBeInstanceOf(SwapNotFound)
   })
 
-  it('closes the latch of a fill once, and only while the fill is started', async () => {
-    expect(await offers.close(ID)).toBe(false)
+  it('moves a fill to submitting once, and only while the fill is started', async () => {
+    expect(await offers.startSubmitting(ID)).toBe(false)
     await filling()
-    expect([await offers.close(ID), await offers.close(ID)]).toEqual([true, false])
+    expect([await offers.startSubmitting(ID), await offers.startSubmitting(ID)]).toEqual([true, false])
 
-    await offers.reopen(ID)
+    await offers.backToSelecting(ID)
     expect((await row()).fillPhase).toBe('selecting')
   })
 })

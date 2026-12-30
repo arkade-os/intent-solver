@@ -81,7 +81,7 @@ export const runScenario = async (seed: number, drive: Drive): Promise<AssetRfqT
     available: new Map<string | null, bigint>([[pair.to, chance(0.95) ? 10n ** 18n : 0n]]),
     isApproved: true,
     settle: 'ok' as 'ok' | 'notSubmitted' | 'rejected' | 'depositSpent' | 'throwBefore' | 'throwAfter' | 'sentButThrew',
-    /** Seconds the choosing of coins takes, before the fill is latched. */
+    /** Seconds the choosing of coins takes, before the fill is submitting. */
     settleTakes: 0,
     fillsSent: 0,
     lateFills: 0,
@@ -125,7 +125,7 @@ export const runScenario = async (seed: number, drive: Drive): Promise<AssetRfqT
       }
       now += w.settleTakes
       if (options?.markSubmitting && !(await options.markSubmitting())) {
-        throw new OfferNotSubmittedError('the fill was not latched')
+        throw new OfferNotSubmittedError('the fill was not submitting')
       }
       const isDeposit = (output: Output) => output.txid === row.depositTxid && output.vout === row.depositVout
       // The fill spends the deposit, so the server takes none whose deposit is gone.

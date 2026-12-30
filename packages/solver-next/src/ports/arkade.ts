@@ -181,11 +181,11 @@ export interface SwapContractFills {
   fill(contract: SwapContract, beforeSending: () => Promise<boolean>): Promise<string>
 }
 
-/** Once closed, only the rail can say whether the fill was sent: a pass that finds it closed must not send again. */
-export interface FillLatch {
-  /** False when another pass holds the fill or the swap moved on: nothing may be sent. */
-  close(swapId: string): Promise<boolean>
-  reopen(swapId: string): Promise<void>
+/** Once a fill is submitting, only the rail can say whether it was sent: a pass that finds it so must not send again. */
+export interface FillPhases {
+  /** False when another pass is submitting or the swap moved on: nothing may be sent. */
+  startSubmitting(swapId: string): Promise<boolean>
+  backToSelecting(swapId: string): Promise<void>
 }
 
 export interface Inventory {

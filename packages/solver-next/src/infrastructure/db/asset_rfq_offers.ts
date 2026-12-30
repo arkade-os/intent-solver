@@ -2,15 +2,15 @@ import { wordOrCareful, type Column } from './column.js'
 import { SwapNotFound, SwapStore } from '../../domain/shared/error.js'
 import type { SwapId } from '../../domain/shared/ids.js'
 import type { Timestamp } from '../../domain/shared/time.js'
-import { FillPhase, type FillLatch, type SwapContract, type SwapContracts } from '../../ports/arkade.js'
+import { FillPhase, type FillPhases, type SwapContract, type SwapContracts } from '../../ports/arkade.js'
 import type { SqlConnection } from './sql_connection.js'
 
 const SELECT = 'SELECT * FROM asset_rfq_swap WHERE id = ?'
 const SET_PHASE = `UPDATE asset_rfq_swap SET fill_phase = ?, updated_at = ?
   WHERE id = ? AND state = 'filling' AND fill_phase = ?`
 
-/** The offers of the asset route and the latch of their fills, kept in the `asset_rfq_swap` table. */
-export class AssetRfqOffers implements SwapContracts, FillLatch {
+/** The offers of the asset route and the phase of their fills, kept in the `asset_rfq_swap` table. */
+export class AssetRfqOffers implements SwapContracts, FillPhases {
   constructor(
     private readonly sql: SqlConnection,
     private readonly now: () => Timestamp,
@@ -34,11 +34,11 @@ export class AssetRfqOffers implements SwapContracts, FillLatch {
     }
   }
 
-  async close(swapId: string): Promise<boolean> {
+  async startSubmitting(swapId: string): Promise<boolean> {
     return this.move(swapId, FillPhase.Selecting, FillPhase.Submitting)
   }
 
-  async reopen(swapId: string): Promise<void> {
+  async backToSelecting(swapId: string): Promise<void> {
     await this.move(swapId, FillPhase.Submitting, FillPhase.Selecting)
   }
 

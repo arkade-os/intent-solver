@@ -5,7 +5,7 @@ import { FactKind, type Observation, Reference } from '../../domain/swap/leg.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import {
   FillPhase,
-  type FillLatch,
+  type FillPhases,
   type Inventory,
   type SwapContractFills,
   type SwapContracts,
@@ -21,7 +21,7 @@ export class ToAssetSwapPayout implements ToLeg {
     private readonly contracts: SwapContracts,
     inventory: Inventory,
     private readonly fills: SwapContractFills,
-    private readonly latch: FillLatch,
+    private readonly phases: FillPhases,
     private readonly clock: () => Timestamp,
   ) {
     this.reader = new ToAssetSwapPayoutReader(contracts, inventory)
@@ -34,15 +34,15 @@ export class ToAssetSwapPayout implements ToLeg {
   async fill(swap: Swap): Promise<Fill> {
     const contract = await this.contracts.of(swap.id)
     const isQuoteOver = (): boolean => swap.quote.expiredAt(this.clock())
-    // Choosing the coins takes time, so the quote is asked on both sides of the latch.
+    // Choosing the coins takes time, so the quote is asked on both sides of the move to submitting.
     const beforeSending = async (): Promise<boolean> => {
-      if (isQuoteOver() || !(await this.latch.close(swap.id))) {
+      if (isQuoteOver() || !(await this.phases.startSubmitting(swap.id))) {
         return false
       }
       if (!isQuoteOver()) {
         return true
       }
-      await this.latch.reopen(swap.id)
+      await this.phases.backToSelecting(swap.id)
       return false
     }
 

@@ -45,7 +45,7 @@ const filling = (fillPhase: FillPhase | null = 'selecting', fillTxid: string | n
 interface World {
   /** The clock at each reading, in order; the last one stays. */
   readonly clock?: readonly number[]
-  readonly isLatchHeld?: boolean
+  readonly isSubmitting?: boolean
   readonly fail?: Error
   readonly fillPhase?: FillPhase | null
 }
@@ -69,8 +69,8 @@ const legIn = (world: World = {}) => {
       },
     },
     {
-      close: async () => (said.push('latch closed'), !world.isLatchHeld),
-      reopen: async () => void said.push('latch reopened'),
+      startSubmitting: async () => (said.push('submitting'), !world.isSubmitting),
+      backToSelecting: async () => void said.push('selecting again'),
     },
     () => t(times.length > 1 ? times.shift()! : times[0]!),
   )
@@ -78,13 +78,13 @@ const legIn = (world: World = {}) => {
 }
 
 describe('paying the client inside the transaction that takes their deposit', () => {
-  it('closes the latch before it sends, and calls the fill final', async () => {
+  it('moves to submitting before it sends, and calls the fill final', async () => {
     const { leg, said } = legIn()
     expect(await leg.fill(filling())).toEqual(Fill.final(ref('fill-tx')))
-    expect(said).toEqual(['latch closed', 'sent for swap-1'])
+    expect(said).toEqual(['submitting', 'sent for swap-1'])
   })
 
-  it('sends nothing once the quote has run out, and does not touch the latch', async () => {
+  it('sends nothing once the quote has run out, and does not touch the phase', async () => {
     const { leg, said } = legIn({ clock: [VALID_UNTIL + 1] })
     expect((await leg.fill(filling())).kind).toBe(FillKind.Deferred)
     expect(said).toEqual([])
@@ -96,16 +96,16 @@ describe('paying the client inside the transaction that takes their deposit', ()
     expect(said.at(-1)).toBe('sent for swap-1')
   })
 
-  it('reopens the latch and sends nothing when the quote ran out while the latch was being closed', async () => {
+  it('goes back to selecting and sends nothing when the quote ran out on the way to submitting', async () => {
     const { leg, said } = legIn({ clock: [VALID_UNTIL, VALID_UNTIL + 1] })
     expect((await leg.fill(filling())).kind).toBe(FillKind.Deferred)
-    expect(said).toEqual(['latch closed', 'latch reopened'])
+    expect(said).toEqual(['submitting', 'selecting again'])
   })
 
-  it('sends nothing while another pass holds the latch', async () => {
-    const { leg, said } = legIn({ isLatchHeld: true })
+  it('sends nothing while another pass is submitting', async () => {
+    const { leg, said } = legIn({ isSubmitting: true })
     expect((await leg.fill(filling())).kind).toBe(FillKind.Deferred)
-    expect(said).toEqual(['latch closed'])
+    expect(said).toEqual(['submitting'])
   })
 
   it('passes on that nothing was sent, as the rail said it', async () => {
