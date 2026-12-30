@@ -2,7 +2,7 @@ import { QuoteWithoutExpiry } from '../../domain/shared/error.js'
 import { Reason, ReasonCode } from '../../domain/shared/reason.js'
 import { Duration, Timestamp } from '../../domain/shared/time.js'
 import type { ValueOf } from '../../domain/shared/brand.js'
-import { LegState, Observation, Reference } from '../../domain/swap/leg.js'
+import { Observation, Reference } from '../../domain/swap/leg.js'
 import {
   LockupStepKind,
   canClientRefundUnilaterally,

@@ -1,7 +1,6 @@
 import type { Asset } from './asset.js'
 import type { ValueOf } from './brand.js'
 import type { SwapId } from './ids.js'
-import type { Reason } from './reason.js'
 
 export const ErrorKind = {
   Invalid: 'invalid',

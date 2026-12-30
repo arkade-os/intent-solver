@@ -9,7 +9,7 @@ import { FUND_LEASE_TIME } from '../../domain/contract/onchain_htlc.js'
 import { FundingBeingSigned, FundingSignedFirst, RefundUnaffordable } from '../../domain/shared/error.js'
 import { Reason } from '../../domain/shared/reason.js'
 import { Timestamp } from '../../domain/shared/time.js'
-import { LegState, Observation, ObservedState, Reference } from '../../domain/swap/leg.js'
+import { Observation, ObservedState, Reference } from '../../domain/swap/leg.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import { Fill, Transfer, type ToLeg } from '../../ports/leg.js'
 import {

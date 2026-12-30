@@ -22,7 +22,6 @@ import { ONCHAIN_SEND_ROW_WORDS } from './onchain_send_reasons.js'
 import { wordsOf } from './reason_words.js'
 import { RefundOutcome } from './refund_outcome.js'
 import type { SqlConnection } from './sql_connection.js'
-import { oneOf } from '../../domain/shared/brand.js'
 
 /** Every column a save to `send_onchain_swap` can change, as the table names them. */
 interface Written {

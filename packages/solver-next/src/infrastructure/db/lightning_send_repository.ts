@@ -21,7 +21,6 @@ import { RefundOutcome } from './refund_outcome.js'
 import { LightningSendRowState, swapFromLightningSendRow, type LightningSendRecord } from './lightning_send_row.js'
 import { lightningSendReasonOf, lightningSendWords } from './lightning_send_reasons.js'
 import type { SqlConnection } from './sql_connection.js'
-import { oneOf } from '../../domain/shared/brand.js'
 
 /** Every column a write to `send_swap` can change and a swap is read from, as the table names them. */
 interface Written {

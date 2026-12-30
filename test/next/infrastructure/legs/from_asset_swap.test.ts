@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest'
-import { RuleViolated } from '@arkade-os/solver-next/domain/shared/error.js'
 import { Leg, LegState } from '@arkade-os/solver-next/domain/swap/leg.js'
 import { swapFromAssetRfqRow } from '@arkade-os/solver-next/infrastructure/db/asset_rfq_row.js'
 import { FromAssetSwap } from '@arkade-os/solver-next/infrastructure/legs/from_asset_swap.js'

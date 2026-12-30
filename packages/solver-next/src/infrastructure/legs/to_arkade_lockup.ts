@@ -7,14 +7,7 @@ import { Duration, Timestamp } from '../../domain/shared/time.js'
 import { Preimage } from '../../domain/swap/hashlock.js'
 import { FactKind, LegState, Reference, Observation } from '../../domain/swap/leg.js'
 import type { Swap } from '../../domain/swap/swap.js'
-import type {
-  ArkadeLockups,
-  LockupContract,
-  LockupContracts,
-  LockupOutpoint,
-  FundedOutput,
-  Outpoint,
-} from '../../ports/arkade.js'
+import type { ArkadeLockups, LockupContracts, LockupOutpoint, FundedOutput, Outpoint } from '../../ports/arkade.js'
 import { Fill, Transfer, type ToLeg } from '../../ports/leg.js'
 
 /** How long a lockup may read as gone before that is believed: its claim is readable a little after the spend. */

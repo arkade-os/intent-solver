@@ -22,7 +22,6 @@ import {
   type LightningReceiveRecord,
 } from './lightning_receive_row.js'
 import type { SqlConnection } from './sql_connection.js'
-import { oneOf } from '../../domain/shared/brand.js'
 
 /** Every column a save to `receive_swap` can change, as the table names them. */
 interface Written {

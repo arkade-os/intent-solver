@@ -1,7 +1,7 @@
 import { ClaimWithoutPreimage, RefundBeforeRefusal, ShortLockupUnproven } from '../../domain/shared/error.js'
 import { Reason } from '../../domain/shared/reason.js'
 import type { Timestamp } from '../../domain/shared/time.js'
-import { LegState, Observation, Reference } from '../../domain/swap/leg.js'
+import { Observation, Reference } from '../../domain/swap/leg.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import type {
   ClientLockupContract,

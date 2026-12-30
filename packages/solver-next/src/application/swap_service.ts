@@ -9,7 +9,7 @@ import {
   FillDeferred,
   UnrecordedFill,
 } from '../domain/shared/error.js'
-import { FactKind, LegState, Observation, ObservedState, Reference, Sent, Side } from '../domain/swap/leg.js'
+import { FactKind, Observation, ObservedState, Sent, Side } from '../domain/swap/leg.js'
 import { StepKind } from '../domain/swap/next_step.js'
 import type { Swap } from '../domain/swap/swap.js'
 import { SwapOutcome } from '../domain/swap/swap_state.js'

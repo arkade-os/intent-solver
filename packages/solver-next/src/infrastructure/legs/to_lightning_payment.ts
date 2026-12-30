@@ -10,7 +10,7 @@ import {
 } from '../../domain/shared/error.js'
 import type { Timestamp } from '../../domain/shared/time.js'
 import { Preimage } from '../../domain/swap/hashlock.js'
-import { FactKind, LegState, Reference, ObservedState, Observation, type FillTerms } from '../../domain/swap/leg.js'
+import { FactKind, Reference, Observation, type FillTerms } from '../../domain/swap/leg.js'
 import { MAX_ORPHANED_REGISTRATION, MIN_INVOICE_LIFE, blocksToDuration } from '../../domain/contract/timing.js'
 import { LightningPayment, feeLimitSats, isWithinLookupGrace } from '../../domain/contract/lightning_payment.js'
 import type { Swap } from '../../domain/swap/swap.js'
