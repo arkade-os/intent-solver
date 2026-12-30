@@ -1,5 +1,3 @@
-import { readFileSync } from 'node:fs'
-import { expect, it } from 'vitest'
 import { describeDifferential } from './advanceDifference.support.js'
 import { KNOWN } from './assetRfqAdvanceClasses.support.js'
 import { Skipped, compareAssetRfq } from './assetRfqAdvanceDifference.support.js'
@@ -15,10 +13,4 @@ describeDifferential({
   from: Number(process.env.ASSET_ADVANCE_FROM ?? 0),
   report: process.env.ASSET_ADVANCE_REPORT,
   mustSkip: Skipped.NotQuoted,
-})
-
-it('lists every difference it makes on purpose in the register', () => {
-  const register = readFileSync(new URL('../../../packages/solver-next/DIFFERENCES.md', import.meta.url), 'utf8')
-  const missing = KNOWN.filter(({ isInRegister, name }) => isInRegister && !register.includes(name))
-  expect(missing.map(({ name }) => name)).toEqual([])
 })

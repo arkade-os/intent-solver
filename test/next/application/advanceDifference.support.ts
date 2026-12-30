@@ -1,5 +1,5 @@
 import Database from 'better-sqlite3'
-import { writeFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 
 export const Side = { Today: 'today', Model: 'model' } as const
@@ -309,6 +309,12 @@ export const describeDifferential = <S extends string>(differential: Differentia
     actedWhileHalted: [] as number[],
   }
   const leansOf = (name: string): string => known.find((candidate) => candidate.name === name)?.leans ?? '?'
+
+  it('lists every difference it makes on purpose in the register', () => {
+    const register = readFileSync(new URL('../../../packages/solver-next/DIFFERENCES.md', import.meta.url), 'utf8')
+    const missing = known.filter(({ isInRegister, name }) => isInRegister && !register.includes(name))
+    expect(missing.map(({ name }) => name)).toEqual([])
+  })
 
   const noteClasses = (compared: Compared): void => {
     for (const name of compared.classes) {
