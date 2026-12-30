@@ -477,10 +477,14 @@ export const runScenario = async (seed: number, drive: Drive): Promise<Lightning
       () => [out('lock', give - 200), out('asset', 200, asset)],
     ])()
   }
-  let editedByHand: string | null = null
+  let detail: string | null = null
   const byHand = (statement: string) => {
-    editedByHand = statement.replace('UPDATE send_swap SET ', '')
+    detail = statement.replace('UPDATE send_swap SET ', '')
     return (store as any).driver.exec(statement)
+  }
+  const failOnce = (read: string): void => {
+    detail = read
+    w.throwOnce.add(read)
   }
   const held = { status: 'pending', expiresAt: null }
 
@@ -565,7 +569,7 @@ export const runScenario = async (seed: number, drive: Drive): Promise<Lightning
       2,
       'throwOnce',
       () =>
-        void w.throwOnce.add(
+        failOnce(
           pick([
             'ark.findLockups',
             'coupled.findLive',
@@ -617,19 +621,20 @@ export const runScenario = async (seed: number, drive: Drive): Promise<Lightning
   for (let step = 0; step < STEPS; step++) {
     const [, name, apply] = choose()
     if (name !== 'tick') {
-      editedByHand = null
+      detail = null
       await Promise.resolve(apply()).catch(() => undefined)
-      events.push(`${editedByHand === null ? name : `${name}(${editedByHand})`}@${ticks.length}`)
+      events.push(`${detail === null ? name : `${name}(${detail})`}@${ticks.length}`)
       continue
     }
     calls = []
     const loaded = viewOf(await store.get(id))
+    const world = [w.lockups, w.gone, w.unrolled].map(outpoints).join('|')
     const threw = await tickOf[sideAt(drive, ticks.length)]().then(
       () => null,
       (error: unknown) => String(error instanceof Error ? error.message : error).replaceAll(id, 'ID'),
     )
     const moving = calls.filter((call) => MOVES_MONEY.test(call))
-    ticks.push({ at: now - START, calls: moving, threw, loaded, row: viewOf(await store.get(id)) })
+    ticks.push({ at: now - START, calls: moving, threw, loaded, row: viewOf(await store.get(id)), world })
   }
   return closed({ quoted: true, coupled: w.metAReceiveOfOurOwn })
 }

@@ -31,6 +31,11 @@ const PROBE_ANSWERED = [
 const OWN_INVOICE = 'refused to pay: own_invoice'
 const UNROLLED = /^lockup output\(s\) .* unrolled to Bitcoin; /
 const INJECTED = /^(ark|ln|coupled)\.\w+ failed$|^approval failed$/
+const MAY_COLLECT = `${FAILED}; refund withheld — our own node may still collect against this hash`
+const UNREAD_NODE = 'not believing that the payment failed: cannot read which Lightning node is answering'
+const PAY = 'ln.payInvoice'
+const OWN_INVOICE_PROBE = 'ln.getOwnInvoiceState'
+const WALLET_READ = 'ln.walletFingerprint'
 const DENIES_ITS_PREIMAGE = ['quoted', 'funded', 'paying']
 
 type Row = Parting['today']['row']
@@ -47,6 +52,13 @@ const reasonOf = (row: Row): string => String(row.failureReason ?? '')
 const refunds = (calls: readonly string[]): boolean => calls.some((call) => call.startsWith('ark.refund'))
 const withoutRefund = (calls: readonly string[]): string =>
   verbs(calls.filter((call) => !call.startsWith('ark.refund')))
+const isBy = ({ index }: Parting, event: string, name: string): boolean =>
+  event.startsWith(`${name}@`) && Number(event.split('@')[1]) <= index
+const hadFailOnce = (parting: Parting, read: string): boolean =>
+  parting.events.some((event) => isBy(parting, event, `throwOnce(${read})`))
+const isHeld = (parting: Parting): boolean =>
+  parting.events.filter((event) => isBy(parting, event, 'approve')).length % 2 === 1
+const outputsOf = (refund: string): string[] => refund.replace(/^ark\.refund\(|\)$/g, '').split(',')
 const deniesItsPreimage = ({ today }: Parting): boolean =>
   today.loaded.preimage !== null && DENIES_ITS_PREIMAGE.includes(String(today.loaded.state))
 
@@ -77,15 +89,100 @@ export const KNOWN: readonly DifferenceClass[] = [
         !refunds(model.calls)),
   },
   {
+    name: 'a payment that failed as it was sent, on a node whose wallet cannot be read: not believed',
+    leans: Leans.Safer,
+    isInRegister: true,
+    explains: ({ today, model }) =>
+      (model.threw ?? '').endsWith(UNREAD_NODE) &&
+      today.threw === null &&
+      today.calls[0] === PAY &&
+      withoutRefund(today.calls) === verbs(model.calls) &&
+      reasonOf(today.row).startsWith(`${FAILED}; `) &&
+      model.row.state === 'paid',
+  },
+  {
     // The model asks before it pays, so a probe that fails once fails there, and answers when the payment has failed.
     name: 'a probe of our own invoices that fails once: the model met the failure before paying, production after',
     leans: Leans.Same,
     isInRegister: false,
-    explains: ({ today, model, events }) =>
-      reasonOf(today.row) === REFUNDED_PROBE_NOT_ASKED &&
-      events.some((event) => event.startsWith('throwOnce@')) &&
-      PROBE_ANSWERED.includes(reasonOf(model.row).replace(`; ${NOT_LANDED}`, '')) &&
-      (model.row.state === 'refused' ? verbs(today.calls) === verbs(model.calls) : !refunds(model.calls)),
+    explains: (parting) => {
+      const { today, model } = parting
+      return (
+        reasonOf(today.row) === REFUNDED_PROBE_NOT_ASKED &&
+        hadFailOnce(parting, OWN_INVOICE_PROBE) &&
+        PROBE_ANSWERED.includes(reasonOf(model.row).replace(`; ${NOT_LANDED}`, '')) &&
+        (model.row.state === 'refused' ? verbs(today.calls) === verbs(model.calls) : !refunds(model.calls))
+      )
+    },
+  },
+  {
+    name: 'a probe of our own invoices that fails once, on a lockup of more outputs than one refund takes: the model, refused, hands back the rest in the same tick',
+    leans: Leans.Same,
+    isInRegister: false,
+    explains: (parting) => {
+      const { today, model } = parting
+      const [first, rest] = model.calls
+      return (
+        hadFailOnce(parting, OWN_INVOICE_PROBE) &&
+        reasonOf(today.row) === REFUNDED_PROBE_NOT_ASKED &&
+        today.row.refundOutcome === null &&
+        today.calls.length === 1 &&
+        refunds(today.calls) &&
+        model.row.state === 'refused' &&
+        PROBE_ANSWERED.includes(reasonOf(model.row)) &&
+        model.calls.length === 2 &&
+        first === today.calls[0] &&
+        refunds([rest!]) &&
+        outputsOf(rest!).every((output) => outputsOf(first!).includes(output))
+      )
+    },
+  },
+  {
+    name: 'a probe of our own invoices that fails once, on a hash our node holds an unrecorded payment for: production refunds unasked, the model had its answer and hands nothing back',
+    leans: Leans.Safer,
+    isInRegister: false,
+    explains: (parting) => {
+      const { today, model, events } = parting
+      return (
+        hadFailOnce(parting, OWN_INVOICE_PROBE) &&
+        events.some((event) => isBy(parting, event, 'htlc')) &&
+        reasonOf(today.row) === REFUNDED_PROBE_NOT_ASKED &&
+        refunds(today.calls) &&
+        model.row.state === 'stuck' &&
+        reasonOf(model.row) === `${FAILED}; ${NOT_LANDED}` &&
+        !refunds(model.calls) &&
+        withoutRefund(today.calls) === verbs(model.calls)
+      )
+    },
+  },
+  {
+    name: 'a probe of our own invoices that fails once, where no refund can go out: production halts on the refund, the model on the invoice its probe found',
+    leans: Leans.Same,
+    isInRegister: false,
+    explains: (parting) =>
+      hadFailOnce(parting, OWN_INVOICE_PROBE) &&
+      differsOnlyIn(parting, 'failureReason') &&
+      parting.today.row.state === 'stuck' &&
+      reasonOf(parting.today.row) === `${FAILED}; ${NOT_LANDED}${SEE_ATTEMPT}` &&
+      reasonOf(parting.model.row) === MAY_COLLECT &&
+      parting.today.calls.length + parting.model.calls.length === 0,
+  },
+  {
+    name: 'a wallet read that fails once as a payment already named is sent again: production reads it again with the id, the model only for a new id',
+    leans: Leans.Same,
+    isInRegister: false,
+    explains: (parting) => {
+      const { today, model } = parting
+      return (
+        hadFailOnce(parting, WALLET_READ) &&
+        differsOnlyIn(parting, 'paymentWallet') &&
+        actsAlike(parting) &&
+        today.calls.includes(PAY) &&
+        today.loaded.paymentId !== null &&
+        today.row.paymentId === today.loaded.paymentId &&
+        model.row.paymentWallet === model.loaded.paymentWallet
+      )
+    },
   },
   {
     name: 'a row handed back, then set to quoted by hand: each side refuses on the lockup its own hand-back left',
@@ -189,6 +286,19 @@ export const KNOWN: readonly DifferenceClass[] = [
       today.row.state === 'paying' &&
       model.row.state === 'stuck' &&
       today.calls.length + model.calls.length === 0,
+  },
+  {
+    name: 'a payment about to be sent again, held at the approval gate, whose deposit backs another swap: waits on the approval, where production throws each pass',
+    leans: Leans.Same,
+    isInRegister: false,
+    explains: (parting) =>
+      parting.today.threw === DEPOSIT_TAKEN &&
+      parting.model.threw === null &&
+      parting.today.loaded.state === 'paying' &&
+      parting.today.loaded.paymentId === null &&
+      differing(parting).length === 0 &&
+      parting.today.calls.length + parting.model.calls.length === 0 &&
+      isHeld(parting),
   },
   {
     name: 'a payment that never left, past its window, whose deposit backs another swap: refused and not handed back, where production throws each pass',
