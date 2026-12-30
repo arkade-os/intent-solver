@@ -54,9 +54,8 @@ export interface BalanceCheckpoint {
     comparisonTotalSats: string
     seenIds: string[]
     observedSourceDropSats: string
-    // Legacy snapshots only. One drop could mark several IDs, so replay ignores this list.
-    observedAssetDropIds?: string[]
-    assetDebitVersion?: 1 | 2 | 3
+    // Absent on a checkpoint a BTC-only solver wrote, as happens after a rollback.
+    assetDebitVersion?: 3
     rebalanceReservedSats: string
     rebalanceIds: string[]
     rebalanceAllowanceBasis?: { id: string; debitSats: string }[]
@@ -609,11 +608,10 @@ const historyDebit = (
   )
   if (!matched.length || matched.some((row) => !row.settled)) return null
   try {
-    if (asset) {
-      const sent = matched.flatMap((row) => row.assets ?? []).filter(({ amount }) => amount !== 0n)
-      if (sent.length !== 1 || sent[0]!.assetId !== asset.assetId || sent[0]!.amount !== -BigInt(asset.amount))
-        return null
-    }
+    const sent = matched.flatMap((row) => row.assets ?? []).filter(({ amount }) => amount !== 0n)
+    if (!asset && sent.length) return null
+    if (asset && (sent.length !== 1 || sent[0]!.assetId !== asset.assetId || sent[0]!.amount !== -BigInt(asset.amount)))
+      return null
     return matched.reduce((sum, row) => sum + BigInt(sats(row.amount)), 0n)
   } catch {
     return null
@@ -715,7 +713,7 @@ const restoreWithdrawalDebits = async (
   )
   if (!targets.size) return previous
 
-  // Even a numbered observation from version 1 lacks the net carrier. Replay preserves applied debits.
+  // A BTC-only writer recorded no net carrier. Replay preserves applied debits.
   const seen = new Set<string>()
   const observations = new Map<string, number>()
   const decreases = new Map<string, string>()
@@ -737,7 +735,7 @@ const restoreWithdrawalDebits = async (
     const drop = nextSource - source - positive(nextReserved - reserved)
     const btc = allocateBtcDebits(active, drop, btcSpent)
     const observed =
-      state.assetDebitVersion === 2 || state.assetDebitVersion === 3
+      state.assetDebitVersion === 3
         ? new Map(
             active.flatMap((row) =>
               row.observedCarrierSats === undefined || row.assetDebit
@@ -746,14 +744,6 @@ const restoreWithdrawalDebits = async (
             ),
           )
         : observedAssetDebits(active, btc.available, (id) => BigInt(drops.get(`arkade:${id}`) ?? '0'))
-    if (state.assetDebitVersion === 2) {
-      // Older observations could include the concurrent BTC payment. Cap them at that sample, never a later one.
-      let available = btc.available
-      for (const [id, amount] of observed) {
-        if (amount > available) observed.set(id, available)
-        available = positive(available - amount)
-      }
-    }
     source = nextSource
     reserved = nextReserved
     for (const row of active) {
@@ -1107,7 +1097,7 @@ const sampleBalanceCheckpoint = async (services: CheckpointServices): Promise<Ba
   const seen = new Set(baseline?.operatorWithdrawals?.seenIds)
   const tracking = relevantWithdrawals.flatMap(({ id, state, assetInput, btcInput }) => {
     const input = assetInput ?? btcInput
-    return input && (state === 'sending' || state === 'uncertain' || (btcInput && state === 'sent' && !seen.has(id)))
+    return input && (state === 'sending' || state === 'uncertain' || (state === 'sent' && !seen.has(id)))
       ? [{ id, input, assetInput }]
       : []
   })
@@ -1364,7 +1354,12 @@ const sampleBalanceCheckpoint = async (services: CheckpointServices): Promise<Ba
           }
         }
         return [
-          { ...row, before: String(before), ...(pendingDecrease && { pendingDecrease }), at: row.at ?? startedAt },
+          {
+            ...row,
+            before: String(positive(before)),
+            ...(pendingDecrease && { pendingDecrease }),
+            at: row.at ?? startedAt,
+          },
         ]
       })
     : []

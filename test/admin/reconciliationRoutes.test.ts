@@ -238,6 +238,14 @@ describe('GET /api/reconciliation', () => {
     await adminStore.close()
   })
 
+  it('keeps an unsettled withdrawal visible in a window that ends before it was created', async () => {
+    const path = `/api/reconciliation?since=${NOW - 9_000}&until=${NOW - 6_000}`
+    const { response, body, adminStore } = await build(path, { staleUncertain: true })
+    expect(response.status).toBe(200)
+    expect(body.withdrawals.records).toEqual([expect.objectContaining({ id: 'stale-uncertain', state: 'uncertain' })])
+    await adminStore.close()
+  })
+
   it('shows an unresolved send after a backend change without importing the old BTC debit', async () => {
     const { response, body, adminStore } = await build(undefined, { staleUncertain: true, changeBackend: true })
     expect(response.status).toBe(200)

@@ -771,6 +771,17 @@ describe('withdrawing from the arkade float — both rails out, routed by the de
     expect(wallet.send).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['part of the asset', [assetCoin(1, 60n, 400), assetCoin(2, 40n, 400), coin(3, 2000)], 0],
+    ['the BTC for change', [assetCoin(1, 100n, 330), coin(2, 2000)], 1],
+  ])('points to Reconciliation when an unresolved withdrawal holds %s', async (_, coins, held) => {
+    const { services, wallet } = assetServices(coins)
+    vi.mocked(services.adminStore.pendingWithdrawalInputs).mockResolvedValue(new Set([`${coins[held]!.txid}:0`]))
+    const response = await post('fund-withdraw', { ...assetRequest, assetAmount: held ? '50' : '100' }, services)
+    expect(await response.json()).toMatchObject({ message: expect.stringMatching(/unresolved withdrawal/) })
+    expect(wallet.send).not.toHaveBeenCalled()
+  })
+
   it('skips an uncertain withdrawal input until its journal is resolved', async () => {
     const first = assetCoin(1, BigInt(assetRequest.assetAmount), 400)
     const second = assetCoin(2, BigInt(assetRequest.assetAmount), 400)
@@ -799,7 +810,7 @@ describe('withdrawing from the arkade float — both rails out, routed by the de
       amount: assetRequest.assetAmount,
       assetId,
       reference: 'ee'.repeat(32),
-      detail: { route: 'ark-asset', carrierSats: '400', feeSats: '0' },
+      detail: { route: 'arkade', carrierSats: '400', feeSats: '0' },
     })
     expect(wallet.send).toHaveBeenCalledWith({
       recipients: [{ address: assetRequest.address, amount: 400, assets: [{ assetId, amount: 9007199254740993n }] }],
@@ -1068,7 +1079,7 @@ describe('withdrawing from the arkade float — both rails out, routed by the de
     const { services, wallet } = assetServices([assetCoin(1, 10n, 400)])
     services.arkade.vtxoMinSats = 330n
     const response = await post('fund-withdraw', { ...assetRequest, assetAmount: '10' }, services)
-    expect(await response.json()).toMatchObject({ message: expect.stringContaining('output minimum changed') })
+    expect(await response.json()).toMatchObject({ message: expect.stringMatching(/output minimum changed. Restart/) })
     expect(wallet.send).not.toHaveBeenCalled()
     expect(services.adminStore.transitionOperatorWithdrawal).toHaveBeenLastCalledWith(
       expect.anything(),
@@ -1889,15 +1900,16 @@ describe('the wallet page’s funding panel', () => {
       running: null,
       detail: null,
       dialog: { name: 'fund-withdraw', error: null as string | null },
-      data: { withdrawDrafts: { arkade: { address: REGTEST_ADDRESS, amount: '1000' } } },
+      data: { withdrawDrafts: { arkade: { address: REGTEST_ADDRESS, amount: '1000' } }, funds: {} as unknown },
       withdrawing: 'arkade',
-      banner: null,
+      banner: null as string | null,
       result: null as { result: string; warning?: boolean } | null,
       view: 'wallet',
     }
     const render = vi.fn()
     const fail = vi.fn()
     const scrollIntoView = vi.fn()
+    const load = vi.fn(() => void (state.banner = null))
     const runAction = new Function(
       'state',
       'api',
@@ -1907,14 +1919,14 @@ describe('the wallet page’s funding panel', () => {
       'fail',
       'document',
       `${source}; return runAction`,
-    )(state, api, render, vi.fn(), vi.fn(), fail, { querySelector: () => ({ scrollIntoView }) }) as (
+    )(state, api, render, load, vi.fn(), fail, { querySelector: () => ({ scrollIntoView }) }) as (
       name: string,
       body: Record<string, string>,
     ) => Promise<void>
 
     await runAction('fund-withdraw', { source: 'arkade', address: REGTEST_ADDRESS, amount: '1000' })
 
-    return { state, api, render, fail, scrollIntoView }
+    return { state, api, render, fail, scrollIntoView, load }
   }
 
   const runWithdrawalWithError = (error: unknown) => runWithdrawal(vi.fn().mockRejectedValue(error))
@@ -1947,12 +1959,14 @@ describe('the wallet page’s funding panel', () => {
       body: { error: 'withdrawal_uncertain', withdrawalId: 'record-123' },
       status: 409,
     })
-    const { state, api, render, fail } = await runWithdrawalWithError(error)
+    const { state, api, render, fail, load } = await runWithdrawalWithError(error)
 
     expect(api).toHaveBeenCalledTimes(1)
     expect(state.dialog).toBeNull()
     expect(state.data.withdrawDrafts.arkade).toBeUndefined()
     expect(state.withdrawing).toBeNull()
+    expect(state.data.funds).toBeUndefined()
+    expect(load).toHaveBeenCalledWith('wallet')
     expect(state.banner).toContain('Check before retrying')
     expect(state.running).toBeNull()
     expect(fail).not.toHaveBeenCalled()

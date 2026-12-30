@@ -490,7 +490,10 @@ export const registerPnlRoutes = (app: Hono, deps: AdminDeps): void => {
     ])
     const withdrawals = withdrawalResult.status === 'fulfilled' ? withdrawalResult.value : []
     const rebalances = rebalanceResult.status === 'fulfilled' ? rebalanceResult.value : []
-    const withdrawalRows = withdrawals.filter((withdrawal) => withdrawal.createdAt < window.until).map(withdrawalRow)
+    // An unresolved send stays listed whatever the window: the operator has to settle it.
+    const withdrawalRows = withdrawals
+      .filter(({ createdAt, state }) => createdAt < window.until || state === 'sending' || state === 'uncertain')
+      .map(withdrawalRow)
     const rebalanceRows = rebalances
       .filter((transfer) => (transfer.chargedAt ?? transfer.createdAt) < window.until)
       .map((transfer) => ({

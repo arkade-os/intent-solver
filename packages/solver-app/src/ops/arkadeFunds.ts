@@ -40,7 +40,6 @@
 import {
   ArkAddress,
   PaymentRouter,
-  arkAssetRail,
   arkRail,
   assertRecipientArkadeAddress,
   isBtcAddress,
@@ -307,49 +306,46 @@ const assetWithdrawal = (services: Services): NonNullable<FundSource['assetWithd
         carrierSats <= 0 ||
         carrierSats !== Math.max(Number(info.dust), minimum)
       )
-        throw new Error('Arkade output minimum changed. Refresh the solver before withdrawing assets.')
+        throw new Error('Arkade output minimum changed. Restart the solver before withdrawing assets.')
 
       const coins = await wallet.getSpendableVtxos({ withRecoverable: false, requireSynced: true, maxSyncAgeMs: 0 })
       const pending = await services.adminStore.pendingWithdrawalInputs(balanceCheckpointScope(services))
       // Keep selection and reservation synchronous so a concurrent withdrawal sees the pins.
-      const free = coins.filter(availableInput(reservations.reserved(), pending))
-      const carriesAsset = (coin: NormalizedExtendedVirtualCoin) => coin.assets?.some((a) => a.assetId === assetId)
-      if (
-        pending.size &&
-        !free.some(carriesAsset) &&
-        coins.some((coin) => pending.has(inputKey(coin)) && carriesAsset(coin))
-      )
-        throw heldByWithdrawal()
-      const selected = selectAssetInputs(free, assetId, target, carrierSats, minimum, info.vtxoMaxAmount ?? -1n)
+      const selectSkipping = (held: ReadonlySet<string>) =>
+        selectAssetInputs(
+          coins.filter(availableInput(reservations.reserved(), held)),
+          assetId,
+          target,
+          carrierSats,
+          minimum,
+          info.vtxoMaxAmount ?? -1n,
+        )
+      let selected: NormalizedExtendedVirtualCoin[]
+      try {
+        selected = selectSkipping(pending)
+      } catch (shortfall) {
+        let isHeldCoinsShortfall = false
+        try {
+          isHeldCoinsShortfall = pending.size > 0 && selectSkipping(new Set()).length > 0
+        } catch {
+          // Short even with every held coin back: the first refusal names the real reason.
+        }
+        throw isHeldCoinsShortfall ? heldByWithdrawal() : shortfall
+      }
       const release = reservations.reserve(selected)
       try {
-        const router = new PaymentRouter({ wallet, prefs: {} }).use(arkAssetRail())
-        const quote = await router.route({
-          raw: address,
-          amount: carrierSats,
-          assets: [{ assetId, amount: target }],
+        await onSending(0, selected.map(inputKey))
+        const txid = await wallet.send({
+          recipients: [{ address, amount: carrierSats, assets: [{ assetId, amount: target }] }],
           selectedVtxos: selected,
         })
-        if (
-          quote.railId !== 'ark-asset' ||
-          quote.amount !== carrierSats ||
-          quote.total !== carrierSats ||
-          quote.fee !== 0 ||
-          quote.assets?.delivered.assetId !== assetId ||
-          quote.assets.delivered.amount !== target ||
-          quote.assets.spent.assetId !== assetId ||
-          quote.assets.spent.amount !== target
-        )
-          throw new Error('the withdrawal quote does not match the requested asset payment')
-        await onSending(quote.fee, selected.map(inputKey))
-        const { txid } = await (await quote.send()).settled()
         if (!txid) throw new Error('asset withdrawal returned no transaction ID')
         return {
           reference: txid,
           address,
           assetId,
           amount,
-          detail: { route: quote.railId, carrierSats: String(carrierSats), feeSats: String(quote.fee) },
+          detail: { route: 'arkade', carrierSats: String(carrierSats), feeSats: '0' },
         }
       } finally {
         release()

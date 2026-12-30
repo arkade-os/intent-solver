@@ -533,7 +533,7 @@ describe('operator withdrawal balance accounting', () => {
     vi.mocked(f.services.arkade.wallet.getTransactionHistory).mockResolvedValueOnce([])
     const legacy = await f.sample()
     const state = legacy.operatorWithdrawals!
-    state.assetDebitVersion = 1
+    delete state.assetDebitVersion
     state.pending[0]!.assetDebit = 'applied'
     delete state.pending[0]!.observedCarrierSats
     legacy.decreases = []
@@ -562,7 +562,7 @@ describe('operator withdrawal balance accounting', () => {
     const loss = await f.sample()
     legacy.mockRestore()
     const state = loss.operatorWithdrawals!
-    state.assetDebitVersion = 1
+    delete state.assetDebitVersion
     delete state.pending[0]!.observedCarrierSats
     vi.spyOn(store, 'latestCompleteBalanceCheckpoint').mockResolvedValueOnce(loss)
     await f.settle('asset', 0)
@@ -580,7 +580,6 @@ describe('operator withdrawal balance accounting', () => {
     ['current', false],
     ['current', true],
     ['BTC-only', false],
-    ['asset input only', false],
   ] as const)('reserves the drop for an unresolved BTC payment (%s, loss before proof = %s)', async (writer, early) => {
     const f = await withdrawalFixture()
     const held = f.arkade.assets[0]!
@@ -598,16 +597,11 @@ describe('operator withdrawal balance accounting', () => {
     if (writer !== 'current') {
       const state = pending.operatorWithdrawals!
       const row = state.pending.find((item) => item.id === 'asset')!
-      if (writer === 'BTC-only') {
-        delete state.assetDebitVersion
-        delete row.asset
-        delete row.assetDebit
-        delete row.inputSpent
-        delete row.observedCarrierSats
-      } else {
-        state.assetDebitVersion = 2
-        row.observedCarrierSats = '330'
-      }
+      delete state.assetDebitVersion
+      delete row.asset
+      delete row.assetDebit
+      delete row.inputSpent
+      delete row.observedCarrierSats
       vi.spyOn(f.services.adminStore, 'latestCompleteBalanceCheckpoint').mockResolvedValueOnce(pending)
     }
     if (early) {
@@ -688,6 +682,58 @@ describe('operator withdrawal balance accounting', () => {
     const proof = await f.sample()
     expect(proof.operatorWithdrawals?.explained?.[0]?.debitSats).toBe('330')
     expect(proof.decreases).toEqual([expect.objectContaining({ asset: 'BTC', decrease: '330' })])
+  })
+
+  it('keeps a loss visible when the sent asset input is still in the wallet', async () => {
+    const f = await withdrawalFixture()
+    const held = f.arkade.assets[0]!
+    const asset = { assetId: held.assetId, amount: '5' }
+    await f.sample()
+    const input = { txid: 'ef'.repeat(32), vout: 0 }
+    f.inputs.push(input)
+    await f.create('asset', 330, asset)
+    await f.services.adminStore.transitionOperatorWithdrawal('asset', 'preparing', 'sending', {
+      feeSats: 0,
+      assetInput: `${input.txid}:0`,
+    })
+    await f.settle('asset', 0)
+    f.history[0]!.assets = [{ assetId: held.assetId, amount: -5n }]
+    f.arkade.total -= 330
+    held.amount -= 5n
+    const pending = await f.sample()
+    expect(pending.operatorWithdrawals?.explained).toBeUndefined()
+    expect(pending.operatorWithdrawals?.deferred).toBeDefined()
+    f.inputs.pop()
+    expect((await f.sample()).operatorWithdrawals?.explained?.[0]).toMatchObject({ asset, debitSats: '330' })
+  })
+
+  it('does not take an asset transfer as proof of a BTC withdrawal', async () => {
+    const f = await withdrawalFixture()
+    await f.sample()
+    await f.create()
+    await f.sent()
+    f.history[0]!.assets = [{ assetId: f.arkade.assets[0]!.assetId, amount: -5n }]
+    f.arkade.total -= 510
+    const pending = await f.sample()
+    expect(pending.operatorWithdrawals?.explained).toBeUndefined()
+    expect(pending.operatorWithdrawals?.deferred).toBeDefined()
+  })
+
+  it('never reports a negative balance before a drop that a later withdrawal outgrew', async () => {
+    const f = await withdrawalFixture()
+    const held = f.arkade.assets[0]!
+    held.amount = 40n
+    await f.sample()
+    held.amount = 30n
+    await f.sample()
+    await f.create('asset', 330, { assetId: held.assetId, amount: '60' })
+    await f.sent('asset', 0)
+    f.history[0]!.assets = [{ assetId: held.assetId, amount: -60n }]
+    f.arkade.total -= 330
+    held.amount = 20n
+    const settled = await f.sample()
+    const balances = [...(settled.recovered ?? []), ...(settled.unrecovered ?? [])].map(({ before }) => before)
+    expect(balances).toEqual(['0'])
   })
 
   it.each(['sending', 'sent'])('restores a %s BTC payment from a checkpoint without a net debit', async (state) => {
@@ -858,8 +904,6 @@ describe('operator withdrawal balance accounting', () => {
     ['current', 660],
     ['BTC-only', 660],
     ['BTC-only', 330],
-    ['shared observation', 660],
-    ['shared observation', 330],
     ['carried fields', 660],
     ['carried fields', 330],
   ] as const)(
@@ -882,7 +926,6 @@ describe('operator withdrawal balance accounting', () => {
           delete row.assetDebit
           if (writer === 'BTC-only') delete row.asset
         }
-        if (writer === 'shared observation') state.observedAssetDropIds = state.pending.map((row) => row.id)
         vi.spyOn(f.services.adminStore, 'latestCompleteBalanceCheckpoint').mockResolvedValueOnce(first)
       }
       for (const [id, units] of payments) {
