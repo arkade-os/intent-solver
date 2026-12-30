@@ -200,6 +200,7 @@ export interface ArkadeContext {
    * agree on nothing. @see reservations.ts
    */
   reservations: ReservationLedger
+  pendingWithdrawalInputs?: () => Promise<ReadonlySet<string>>
   batchRegistrations?: Pick<SQLiteBatchRegistrationRepository, 'getBatchRegistrationsPage'>
   observeOffboardSubmission?<T>(send: () => Promise<T>): Promise<T>
   /** Drain wallet resources before checkpointing and releasing SQLite. */

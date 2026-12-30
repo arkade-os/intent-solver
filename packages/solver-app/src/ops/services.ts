@@ -1776,6 +1776,7 @@ export const createServices = async (
       }
     },
   }
+  arkade.pendingWithdrawalInputs = () => adminStore.pendingWithdrawalInputs(balanceCheckpointScope(services))
   if (rail?.probe) {
     railWatch = watchRail({ probe: rail.probe, intervalMs: RAIL_PROBE_MS, log, onReachable: completeOnchainLegs })
   }

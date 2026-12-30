@@ -225,6 +225,162 @@ describe('the action audit log', () => {
 describe('operator withdrawals', () => {
   const input = { id: 'withdraw-1', scope: 'scope-a', source: 'arkade', address: 'bc1-test', amountSats: 2_000_000 }
 
+  it('keeps asset base units separate from the BTC that goes with them', async () => {
+    const asset = { assetId: 'ab'.repeat(34), amount: '9007199254740993' }
+    await store.createOperatorWithdrawal({ ...input, amountSats: 330, asset })
+    const assetInput = `${'cd'.repeat(32)}:1`
+    await store.transitionOperatorWithdrawal(input.id, 'preparing', 'sending', { feeSats: 0, assetInput })
+    await store.transitionOperatorWithdrawal(input.id, 'sending', 'uncertain')
+    expect(await store.pendingWithdrawalInputs(input.scope)).toEqual(new Set([assetInput]))
+    expect(await store.pendingWithdrawalInputs('other')).toEqual(new Set())
+    await store.createOperatorWithdrawal({ ...input, asset, id: 'later' })
+    await expect(
+      store.transitionOperatorWithdrawal('later', 'preparing', 'sending', { feeSats: 0, assetInput }),
+    ).rejects.toThrow('an input for operator withdrawal later is already reserved')
+    await store.transitionOperatorWithdrawal(input.id, 'uncertain', 'sent', { reference: 'ef'.repeat(32) })
+    expect(await store.pendingWithdrawalInputs(input.scope)).toEqual(new Set())
+    expect(await store.getOperatorWithdrawal(input.id)).toMatchObject({
+      amountSats: 330,
+      asset,
+      feeSats: 0,
+      assetInput,
+    })
+  })
+
+  it('reports the winning state when two attempts advance the same withdrawal', async () => {
+    await store.createOperatorWithdrawal(input)
+    const send = () => store.transitionOperatorWithdrawal(input.id, 'preparing', 'sending', { btcInput: 'coin:1' })
+    await Promise.all([
+      expect(send()).resolves.toMatchObject({ state: 'sending' }),
+      expect(send()).rejects.toThrow(/changed from preparing to sending/),
+    ])
+  })
+
+  it('keeps every input claimed for the same wallet across restarts and rail changes', async () => {
+    const driver = betterSqliteDriver(':memory:')
+    try {
+      const first = await AdminStore.open(driver, clock)
+      const scope = (network = 'regtest', key = 'provider', ln = false) =>
+        JSON.stringify([
+          'excludes-user-lockups',
+          network,
+          'url',
+          key,
+          ln ? 'lnd' : 'fake',
+          ln ? 'socket' : null,
+          ln,
+          !ln,
+        ])
+      const next = scope('regtest', 'provider', true)
+      const assetInput = `${'cd'.repeat(32)}:1`
+      const topUp = `${'ab'.repeat(32)}:2`
+      const btcInput = `${'ef'.repeat(32)}:3`
+      await first.createOperatorWithdrawal({ ...input, scope: scope(), asset: { assetId: USDA, amount: '10' } })
+      await first.transitionOperatorWithdrawal(input.id, 'preparing', 'sending', {
+        feeSats: 0,
+        assetInput,
+        additionalInputs: [topUp],
+      })
+      await first.transitionOperatorWithdrawal(input.id, 'sending', 'uncertain')
+      const reopened = await AdminStore.open(driver, clock)
+      expect(await reopened.pendingWithdrawalInputs(next)).toEqual(new Set([assetInput, topUp]))
+      expect(await reopened.listOperatorWithdrawals(next, 0)).toEqual([])
+      expect(await reopened.listOperatorWithdrawals(next, 0, 'reconciliation')).toMatchObject([{ id: input.id }])
+      expect(await reopened.listOperatorWithdrawals(scope(), 0, 'reconciliation')).toHaveLength(1)
+      expect(await reopened.pendingWithdrawalInputs(scope('regtest', 'other'))).toEqual(new Set())
+      expect(await reopened.pendingWithdrawalInputs(scope('bitcoin'))).toEqual(new Set())
+      await reopened.createOperatorWithdrawal({ ...input, id: 'later', scope: next })
+      const send = () =>
+        reopened.transitionOperatorWithdrawal('later', 'preparing', 'sending', {
+          feeSats: 0,
+          btcInput,
+          additionalInputs: [topUp],
+        })
+      await expect(send()).rejects.toThrow(/already reserved/)
+      expect((await reopened.getOperatorWithdrawal('later'))?.state).toBe('preparing')
+      await reopened.transitionOperatorWithdrawal(input.id, 'uncertain', 'failed')
+      await send()
+      expect(await reopened.pendingWithdrawalInputs(scope())).toEqual(new Set([btcInput, topUp]))
+    } finally {
+      await driver.close()
+    }
+  })
+
+  it('honours the recorded input of a pre-upgrade withdrawal after a backend change', async () => {
+    const driver = betterSqliteDriver(':memory:')
+    try {
+      const first = await AdminStore.open(driver, clock)
+      const identity = ['excludes-user-lockups', 'regtest', 'url', 'key']
+      const scope = JSON.stringify([...identity, 'lnd', 'old', true, true])
+      const next = JSON.stringify([...identity, 'lnd', 'new', true, true])
+      const btcInput = `${'cd'.repeat(32)}:1`
+      await first.createOperatorWithdrawal({ ...input, scope })
+      await driver.run("UPDATE operator_withdrawal SET state = 'sending', btc_input = ? WHERE id = ?", [
+        btcInput,
+        input.id,
+      ])
+      const reopened = await AdminStore.open(driver, clock)
+      expect(await reopened.pendingWithdrawalInputs(next)).toEqual(new Set([btcInput]))
+      await reopened.createOperatorWithdrawal({ ...input, id: 'later', scope: next })
+      await expect(
+        reopened.transitionOperatorWithdrawal('later', 'preparing', 'sending', { feeSats: 0, btcInput }),
+      ).rejects.toThrow(/already reserved/)
+    } finally {
+      await driver.close()
+    }
+  })
+
+  it('allows concurrent openers to add the journal columns and their constraint', async () => {
+    const driver = betterSqliteDriver(':memory:')
+    const openPair = () => Promise.all([AdminStore.open(driver, clock), AdminStore.open(driver, clock)])
+    try {
+      const [first] = await openPair()
+      await first.createOperatorWithdrawal(input)
+      await driver.exec('ALTER TABLE operator_withdrawal DROP COLUMN asset_amount')
+      const [writer, reader] = await openPair()
+      expect(await reader.getOperatorWithdrawal(input.id)).toMatchObject(input)
+      const asset = { assetId: USDA, amount: '51' }
+      await writer.createOperatorWithdrawal({ ...input, id: 'asset', asset })
+      expect((await reader.getOperatorWithdrawal('asset'))?.asset).toEqual(asset)
+      await expect(driver.run("UPDATE operator_withdrawal SET asset_amount = NULL WHERE id = 'asset'")).rejects.toThrow(
+        /CHECK constraint/,
+      )
+    } finally {
+      await driver.close()
+    }
+  })
+
+  it('still rejects a journal upgrade with an asset ID missing its amount', async () => {
+    const driver = betterSqliteDriver(':memory:')
+    try {
+      const journal = await AdminStore.open(driver, clock)
+      await journal.createOperatorWithdrawal(input)
+      await driver.exec('ALTER TABLE operator_withdrawal DROP COLUMN asset_amount')
+      await driver.run('UPDATE operator_withdrawal SET asset_id = ?', [USDA])
+      await expect(AdminStore.open(driver, clock)).rejects.toThrow(/CHECK constraint/)
+    } finally {
+      await driver.close()
+    }
+  })
+
+  it('requires both asset fields together in the withdrawal journal', async () => {
+    const driver = betterSqliteDriver(':memory:')
+    try {
+      const journal = await AdminStore.open(driver, clock)
+      await journal.createOperatorWithdrawal(input)
+      const update = 'UPDATE operator_withdrawal SET asset_id = ?, asset_amount = ? WHERE id = ?'
+      await expect(driver.run(update, [USDA, null, input.id])).rejects.toThrow(/CHECK constraint/)
+      await expect(driver.run(update, [null, '51', input.id])).rejects.toThrow(/CHECK constraint/)
+      await driver.run(update, [USDA, '51', input.id])
+      expect((await journal.getOperatorWithdrawal(input.id))?.asset).toEqual({ assetId: USDA, amount: '51' })
+      await driver.exec('PRAGMA ignore_check_constraints = ON')
+      await driver.run(update, [null, '51', input.id])
+      await expect(journal.getOperatorWithdrawal(input.id)).rejects.toThrow(/incomplete asset fields/)
+    } finally {
+      await driver.close()
+    }
+  })
+
   it('persists the prepared, sending and sent states across an opener', async () => {
     const driver = betterSqliteDriver(':memory:')
     try {
@@ -238,8 +394,10 @@ describe('operator withdrawals', () => {
         updatedAt: now,
       })
       now += 1
-      await first.transitionOperatorWithdrawal(input.id, 'preparing', 'sending', { feeSats: 9_275 })
+      const btcInput = `${'cd'.repeat(32)}:0`
+      await first.transitionOperatorWithdrawal(input.id, 'preparing', 'sending', { feeSats: 9_275, btcInput })
       const reopened = await AdminStore.open(driver, clock)
+      expect(await reopened.pendingWithdrawalInputs(input.scope)).toEqual(new Set([btcInput]))
       now += 1
       expect(
         await reopened.transitionOperatorWithdrawal(input.id, 'sending', 'sent', { reference: 'tx-1' }),
@@ -248,6 +406,7 @@ describe('operator withdrawals', () => {
         state: 'sent',
         reference: 'tx-1',
         feeSats: 9_275,
+        btcInput,
         createdAt: 1_000_000,
         updatedAt: 1_000_002,
       })

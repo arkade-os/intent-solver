@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { decimalsOf, toAtomic, toHuman } from '../../packages/solver-app/src/admin/static/simpleMarket.js'
 
 const source = readFileSync(new URL('../../packages/solver-app/src/admin/static/app.js', import.meta.url), 'utf8')
 const block = source.slice(source.indexOf('/* ---- assets (block owned'), source.indexOf('/* ---- end assets block'))
@@ -104,6 +105,153 @@ describe('the wallet shows its assets without opening anything', () => {
     const paint = source.slice(source.indexOf('const paintStatus'), source.indexOf('const render ='))
     expect(paint).toContain("if (state.view === 'overview') return render()")
     expect(paint).toContain('morph(assets, walletAssets(state.data.wallet))')
+  })
+})
+
+describe('wallet asset withdrawal', () => {
+  const address = 'tark1recipient'
+  const exercise = () => {
+    const sourceInfo = {
+      id: 'arkade',
+      can: { withdraw: true },
+      label: 'arkade float',
+      unit: 'sats',
+      assetCarrierSats: 330,
+    }
+    const wallet = { arkade: { balance: structuredClone(balance) } }
+    const state = {
+      view: 'wallet',
+      data: { wallet, funds: { sources: [sourceInfo] }, fundRead: null as { error: string } | null },
+    }
+    const arm = vi.fn()
+    const form = source.slice(source.indexOf('const fundAmount'), source.indexOf('const fundFigureRows'))
+    const fns = new Function(
+      'h',
+      'state',
+      'armDialog',
+      'render',
+      'document',
+      'legNode',
+      'legName',
+      'decimalsOf',
+      'toAtomic',
+      'toHuman',
+      'source',
+      `${block}; ${form}; return {
+        panel: () => walletAssets(state.data.wallet),
+        draft: withdrawDraft(source.id),
+        fields: () => withdrawalFields(source, withdrawDraft(source.id)),
+        review: () => fundWithdraw(source)
+      }`,
+    )(
+      h,
+      state,
+      arm,
+      vi.fn(),
+      { querySelector: () => null },
+      String,
+      String,
+      decimalsOf,
+      toAtomic,
+      toHuman,
+      sourceInfo,
+    ) as {
+      panel: () => Node
+      draft: { amount: string; address: string }
+      fields: () => Node
+      review: () => void
+    }
+    const click = (node: Node) => (node.args[0] as { onclick: () => void }).onclick()
+    const buttons = nodes(fns.panel()).filter((node) => node.spec === 'button.act')
+    return { ...fns, state, wallet, arm, buttons, click }
+  }
+
+  it('offers only spendable holdings, uses the spendable maximum and arms a single asset payment', () => {
+    const ui = exercise()
+    expect(ui.buttons.map((button) => (button.args[0] as Record<string, string>)['data-withdraw-asset'])).toEqual([
+      D,
+      A,
+      C,
+    ])
+    ui.click(ui.buttons[1]!)
+    expect(texts(ui.fields())).toEqual(expect.arrayContaining([A, '12.5', 'Amount (AAA)', 'To Arkade address']))
+    ui.click(nodes(ui.fields()).find((n) => n.spec === 'button.link')!)
+    expect(ui.draft.amount).toBe('12.5')
+    ui.draft.address = address
+    ui.review()
+    expect(ui.arm.mock.calls[0]![1]).toEqual({
+      source: 'arkade',
+      address,
+      assetId: A,
+      assetAmount: '1250',
+      carrierSats: 330,
+    })
+    expect(ui.arm.mock.calls[0]![2]).toContain('12.5 AAA')
+    const select = nodes(ui.fields()).find((n) => n.spec === 'select')!
+    ;(select.args[0] as { onchange: (event: unknown) => void }).onchange({ target: { value: '' } })
+    expect(ui.draft).toMatchObject({ amount: '', address, asset: null })
+    expect(texts(ui.fields())).toContain('Amount (sats)')
+  })
+
+  it('rejects mixed case but preserves a uniformly uppercase Arkade address', () => {
+    const ui = exercise()
+    ui.click(ui.buttons[1]!)
+    ui.draft.amount = '2'
+    ui.draft.address = 'TARK1recipient'
+    ui.review()
+    expect(ui.arm).not.toHaveBeenCalled()
+    ui.draft.address = address.toUpperCase()
+    ui.review()
+    expect(ui.arm.mock.calls[0]![1].address).toBe(ui.draft.address)
+  })
+
+  it('rejects onchain sends, excess precision, zero, overspending and an asset that has since left the wallet', () => {
+    const ui = exercise()
+    ui.click(ui.buttons[1]!)
+    ui.draft.address = 'bc1wrong'
+    ui.draft.amount = '2'
+    ui.review()
+    expect(ui.state.data.fundRead?.error).toMatch(/Arkade address/)
+    ui.draft.address = address
+    for (const raw of ['12.51', '0.001', '1e1', '0', '-1']) {
+      ui.draft.amount = raw
+      ui.review()
+    }
+    ui.wallet.arkade.balance.availableAssets = []
+    ui.draft.amount = '2'
+    ui.review()
+    expect(ui.arm).not.toHaveBeenCalled()
+    expect(ui.state.data.fundRead?.error).toMatch(/No spendable/)
+  })
+
+  it('labels a cold wallet without changing the units of an open withdrawal', async () => {
+    const ui = exercise()
+    ui.click(ui.buttons[0]!)
+    const amount = '9007199254740993'
+    ui.wallet.arkade.balance.availableAssets[0]!.amount = amount
+    ui.wallet.arkade.balance.assets[0]!.amount = amount
+    const labels = source.slice(source.indexOf('const ASSET_ID ='), source.indexOf('const liveLeg'))
+    const paint = vi.fn()
+    const lookup = new Function(
+      'api',
+      'state',
+      'render',
+      `${labels}; labelWalletAssets(state.data.wallet); return assetEntry('${D}').ready`,
+    )
+    await lookup(async () => ({ assetId: D, ticker: 'AAA', decimals: 8 }), ui.state, paint)
+    expect(paint).toHaveBeenCalledOnce()
+    expect(texts(ui.panel())).toEqual(expect.arrayContaining(['90071992.54740993', `${amount} base units`]))
+    expect(texts(ui.fields())).toContain('Amount (base units)')
+    ui.draft.address = address
+    ui.draft.amount = amount
+    ui.review()
+    expect(ui.arm.mock.calls[0]![1]).toEqual({
+      source: 'arkade',
+      address,
+      assetId: D,
+      assetAmount: amount,
+      carrierSats: 330,
+    })
   })
 })
 

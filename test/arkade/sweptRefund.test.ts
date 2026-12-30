@@ -438,6 +438,19 @@ describe('refundSweptSwapScript builds an intent the covenant can satisfy', () =
     expect(topics.at(-1)).toEqual(expect.arrayContaining([`${swept[0]!.txid}:0`, `${feeCoin.txid}:9`]))
   })
 
+  it.each(['claim', 'refund'])('keeps an unresolved withdrawal top-up out of the swept %s fee', async (kind) => {
+    const swept: FundedOutput[] = [{ txid: sourceTx(0, 1976n).id, vout: 0, value: 1976 }]
+    const fee = { txid: sourceTx(9, 50_000n).id, vout: 9, value: 50_000 }
+    const { ctx, registered } = stack({ swept, inputFee: 'amount * 0.01', floatCoins: [fee] })
+    ctx.pendingWithdrawalInputs = async () => new Set([`${fee.txid}:${fee.vout}`])
+    const spending =
+      kind === 'claim'
+        ? claimSweptSwapScript(ctx, swapScript(), swept, new Uint8Array(32).fill(7), 1976)
+        : refundSweptSwapScript(ctx, 'http://emulator', swapScript(), swept, CLIENT_REFUND)
+    await expect(spending).rejects.toThrow('no sats-only float coin')
+    expect(registered).toHaveLength(0)
+  })
+
   it('passes over a fee coin a funding pins while the float is being read', async () => {
     const swept: FundedOutput[] = [{ txid: sourceTx(0, 1976n).id, vout: 0, value: 1976 }]
     const cheapest = { txid: sourceTx(8, 40_000n).id, vout: 8, value: 40_000 }

@@ -38,13 +38,15 @@ const build = async (
     withdrawalSince?: number[]
     rebalanceSince?: number[]
     staleUncertain?: boolean
+    changeBackend?: boolean
   } = {},
 ) => {
   let clock = NOW - 2_000
   const adminStore = await AdminStore.open(':memory:', () => clock)
+  const config = { network: 'regtest', arkade: { operatorUrl: 'http://arkade.test' }, lnBackend: 'test' }
   const services = {
     adminStore,
-    config: { network: 'regtest', arkade: { operatorUrl: 'http://arkade.test' }, lnBackend: 'test' },
+    config,
     providerPubkey: 'provider',
     ln: {},
     onchain: null,
@@ -95,18 +97,22 @@ const build = async (
   }
   if (options.withdrawals || options.withdrawalSince) {
     const listWithdrawals = adminStore.listOperatorWithdrawals.bind(adminStore)
-    vi.spyOn(adminStore, 'listOperatorWithdrawals').mockImplementation(async (scopeArg, sinceArg) => {
+    vi.spyOn(adminStore, 'listOperatorWithdrawals').mockImplementation(async (scopeArg, sinceArg, view) => {
       options.withdrawalSince?.push(sinceArg)
-      return options.withdrawals ? options.withdrawals(scopeArg) : listWithdrawals(scopeArg, sinceArg)
+      return options.withdrawals ? options.withdrawals(scopeArg) : listWithdrawals(scopeArg, sinceArg, view)
     })
   }
-  await adminStore.recordBalanceCheckpoint(checkpoint(scope, NOW - 1_500, '10000'))
-  await adminStore.recordBalanceCheckpoint(checkpoint(scope, NOW - 1_300, '10500'))
-  await adminStore.recordBalanceCheckpoint(checkpoint(scope, NOW - 900, '10400'))
-  await adminStore.recordBalanceCheckpoint(
+  for (const entry of [
+    checkpoint(scope, NOW - 1_500, '10000'),
+    checkpoint(scope, NOW - 1_300, '10500'),
+    checkpoint(scope, NOW - 900, '10400'),
     checkpoint(scope, NOW - 500, null, { errors: { lightning: 'node unavailable' } }),
-  )
-  await adminStore.recordBalanceCheckpoint(checkpoint(scope, NOW - 400, '10450'))
+    checkpoint(scope, NOW - 400, '10450'),
+  ]) {
+    if (entry.totalSats !== null)
+      entry.previousId = (await adminStore.latestCompleteBalanceCheckpoint(scope))?.id ?? null
+    expect(await adminStore.recordBalanceCheckpoint(entry)).toBeDefined()
+  }
 
   clock = NOW - 5_000
   if (options.staleUncertain) {
@@ -134,6 +140,7 @@ const build = async (
     reference: 'ab'.repeat(32),
   })
 
+  if (options.changeBackend) config.lnBackend = 'lnd'
   const app = buildAdminApp({ services, startedAt: 1, mode: 'serve', now: () => NOW })
   const response = await app.fetch(new Request(`http://admin${path}`))
   return { response, body: (await response.json()) as Record<string, any>, adminStore }
@@ -166,6 +173,29 @@ describe('GET /api/reconciliation', () => {
     const { response, body, adminStore } = await build('/api/reconciliation?window=forever')
     expect(response.status).toBe(400)
     expect(body.error).toBe('bad_request')
+    await adminStore.close()
+  })
+
+  it('reports the asset and counts just its carrier in the BTC withdrawal total', async () => {
+    const asset = { assetId: 'aa'.repeat(34), amount: '9007199254740993' }
+    const { body, adminStore } = await build(undefined, {
+      withdrawals: (scope) => [
+        {
+          id: 'asset-send',
+          scope,
+          source: 'arkade',
+          address: 'tark1destination',
+          asset,
+          amountSats: 330,
+          feeSats: 0,
+          reference: 'ac'.repeat(32),
+          state: 'sent',
+          createdAt: NOW - 1000,
+          updatedAt: NOW - 900,
+        },
+      ],
+    })
+    expect(body.withdrawals).toMatchObject({ amountSats: 330, debitSats: 330, records: [{ asset, debitSats: 330 }] })
     await adminStore.close()
   })
 
@@ -205,6 +235,25 @@ describe('GET /api/reconciliation', () => {
     expect(body.withdrawals.records).toContainEqual(
       expect.objectContaining({ id: 'stale-uncertain', state: 'uncertain', createdAt: NOW - 5_000 }),
     )
+    await adminStore.close()
+  })
+
+  it('keeps an unsettled withdrawal visible in a window that ends before it was created', async () => {
+    const path = `/api/reconciliation?since=${NOW - 9_000}&until=${NOW - 6_000}`
+    const { response, body, adminStore } = await build(path, { staleUncertain: true })
+    expect(response.status).toBe(200)
+    expect(body.withdrawals.records).toEqual([expect.objectContaining({ id: 'stale-uncertain', state: 'uncertain' })])
+    await adminStore.close()
+  })
+
+  it('shows an unresolved send after a backend change without importing the old BTC debit', async () => {
+    const { response, body, adminStore } = await build(undefined, { staleUncertain: true, changeBackend: true })
+    expect(response.status).toBe(200)
+    expect(body.withdrawals).toMatchObject({
+      sentCount: 0,
+      debitSats: 0,
+      records: [{ id: 'stale-uncertain', state: 'uncertain' }],
+    })
     await adminStore.close()
   })
 
