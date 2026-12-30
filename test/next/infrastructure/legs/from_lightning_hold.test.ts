@@ -53,6 +53,7 @@ const nodeSaying = (answer: HoldState | Error, cancel?: () => Promise<void>) => 
 }
 const saying = (status: HoldStatus, expiresAt: number | null = null) => nodeSaying({ status, expiresAt })
 const DOWN = new Error('node unreachable')
+const cancelHold = async (): Promise<void> => undefined
 
 describe('a hold invoice on our Lightning node', () => {
   let dir: string
@@ -106,6 +107,7 @@ describe('a hold invoice on our Lightning node', () => {
 describe('the state of a hold', () => {
   it('passes on the words of a node that refuses to settle', async () => {
     const refusing = new FromLightningHold({
+      cancelHold,
       getHoldState: async () => ({ status: 'armed', expiresAt: HTLC_EXPIRES_AT }),
       settleHold: async () => {
         throw new Error('permission denied')
@@ -172,6 +174,7 @@ describe('a hold on the from leg of a swap', () => {
   const settling = (): Swap => filled().startSettle(t(1_005))
   const failing = (status: HoldStatus) =>
     new FromLightningHold({
+      cancelHold,
       getHoldState: async () => ({ status, expiresAt: null }),
       settleHold: async () => {
         throw new Error('no answer')
@@ -262,19 +265,6 @@ describe('closing an invoice', () => {
       throw new Error('a payment just arrived')
     })
     await expect(refusing.invoice.closeDeposit(unfilled())).resolves.toBeUndefined()
-  })
-
-  it('does nothing on a node that cannot close invoices', async () => {
-    let asked = false
-    const cannotClose: HoldInvoiceNode = {
-      getHoldState: async () => {
-        asked = true
-        return { status: 'pending', expiresAt: null }
-      },
-      settleHold: async () => undefined,
-    }
-    await new FromLightningHold(cannotClose).closeDeposit(unfilled())
-    expect(asked).toBe(false)
   })
 })
 

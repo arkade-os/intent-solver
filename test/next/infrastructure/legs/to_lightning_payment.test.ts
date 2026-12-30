@@ -67,6 +67,7 @@ const nodeSaying = (answers: { payment?: Partial<PaymentResult> | Error; htlc?: 
     return { id: 'pay-1', status: 'pending', ...answers.payment }
   }
   const node: PayingNode = {
+    ...SILENT,
     payInvoice: async (order) => (orders.push(order), answer()),
     getPayment: async (id) => (asked.push(`payment ${id}`), answer()),
     ...(answers.htlc === undefined
@@ -84,11 +85,21 @@ const nodeSaying = (answers: { payment?: Partial<PaymentResult> | Error; htlc?: 
   return { leg: new ToLightningPayment(node, toPay()), asked, orders }
 }
 const DOWN = new Error('node unreachable')
+const cannotSay = async (): Promise<never> => Promise.reject(new Error('the node cannot say'))
+const SILENT = { getSendHtlcState: cannotSay, walletFingerprint: cannotSay, getOwnInvoiceState: cannotSay }
 const neverLeftAt = (now: number) => ({
   state: 'pending',
   refundOpensAt: t(now + (40 + 18 + 1) * 600),
   wasNotSent: true,
   canResend: true,
+})
+
+// The fake keeps no payment by its hash, so a test that reads by the id alone is given a node that holds none.
+const asked = (node: FakeLightningBackend): PayingNode => ({
+  ...SILENT,
+  payInvoice: (order) => node.payInvoice(order),
+  getPayment: (id) => node.getPayment(id),
+  getOwnInvoiceState: (hash) => node.getOwnInvoiceState(hash),
 })
 
 const sentBy = async (leg: ToLightningPayment, swap: Swap): Promise<Reference> => {
@@ -112,7 +123,7 @@ describe('a payment from our Lightning node', () => {
 
   it('pays the invoice, learns the preimage, and reads the same again by the id it got', async () => {
     const { invoice, paymentHash } = node.forgeInvoice(9_990)
-    const leg = new ToLightningPayment(node, toPay(invoice))
+    const leg = new ToLightningPayment(asked(node), toPay(invoice))
     const swap = filling(Hashlock.of(paymentHash))
     const sent = swap.record('to', { ...Observation.pending(), reference: await sentBy(leg, swap) }, t(1_002))
     const payment = await leg.read(sent)
@@ -124,7 +135,7 @@ describe('a payment from our Lightning node', () => {
   it('reports a payment the node could not route as failed', async () => {
     const stranger = new FakeLightningBackend(join(dir, 'other.json'), 'bcrt', () => 1_000)
     const { invoice, paymentHash } = stranger.forgeInvoice(9_990)
-    const leg = new ToLightningPayment(node, toPay(invoice))
+    const leg = new ToLightningPayment(asked(node), toPay(invoice))
     const swap = filling(Hashlock.of(paymentHash))
     const sent = swap.record('to', { ...Observation.pending(), reference: await sentBy(leg, swap) }, t(1_002))
     expect(await leg.read(sent)).toEqual({ status: 'failed', ...NOTHING })
@@ -144,6 +155,7 @@ describe('paying', () => {
   it('caps the routing fee by the amount where the quote kept none', async () => {
     const orders: PayInvoiceParams[] = []
     const node: PayingNode = {
+      ...SILENT,
       payInvoice: async (order) => (orders.push(order), { id: 'pay-1', status: 'pending' }),
       getPayment: async () => Promise.reject(DOWN),
     }
@@ -178,10 +190,6 @@ describe('paying', () => {
       expect(await blocked(null).fill(filling(), t(1_002 + HOUR))).toEqual(
         Fill.blocked(Reason.orphanedRegistration('hash already registered')),
       )
-    })
-
-    it('is tried again for good on a node that cannot be asked by the hash: it has contradicted nothing', async () => {
-      await expect(blocked().fill(filling(), t(1_002 + 10 * HOUR))).rejects.toBe(registered)
     })
   })
 
@@ -221,12 +229,6 @@ describe('the state of a payment with its id on record', () => {
 })
 
 describe('the state of a payment with no id on record', () => {
-  it('is unknown when the node cannot be asked by hash, and nothing is asked', async () => {
-    const { leg, asked } = nodeSaying({})
-    expect(await leg.read(filling())).toEqual({ status: 'unknown', ...NOTHING })
-    expect(asked).toEqual([])
-  })
-
   it.each([
     [null, { status: 'not_sent', ...NOTHING }],
     [{ status: 'committed' }, { status: 'in_flight', ...NOTHING }],
@@ -257,7 +259,7 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
   const funded = (): Swap => sent().abortFill(t(1_003))
   const legWith = (blocks = BLOCKS) =>
     new ToLightningPayment(
-      { payInvoice: async () => Promise.reject(DOWN), getPayment: async () => Promise.reject(DOWN) },
+      { ...SILENT, payInvoice: async () => Promise.reject(DOWN), getPayment: async () => Promise.reject(DOWN) },
       { of: async () => ({ invoice: 'lnbcrt1invoice', blocks, quotedRoutingFeeSats: null, idempotencyKey: KEY }) },
     )
 
@@ -298,16 +300,6 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
     expect(await paid.leg.observe(sent(), t(1_500))).toEqual({ state: 'claimed', preimage: SECRET })
   })
 
-  it('may be sent again when the node cannot be asked about it by its hash', async () => {
-    expect(await legWith().observe(filling(), t(1_500))).toEqual({
-      state: 'pending',
-      refundOpensAt: t(1_500 + (40 + 18 + 1) * 600),
-      unilateralRefundAfter: undefined,
-      canResend: true,
-      wasNotSent: false,
-    })
-  })
-
   it('never left, once the node says it holds nothing on the hash and a minute has passed', async () => {
     const { leg } = nodeSaying({ htlc: null })
     expect(await leg.observe(filling(), t(1_002 + 59))).toEqual({ state: 'unknown' })
@@ -324,10 +316,9 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
     const keyless = (node: PayingNode) =>
       new ToLightningPayment(node, { of: async () => ({ ...(await toPay().of()), idempotencyKey: null }) })
     const noKey = { state: 'unusable', reason: Reason.of(ReasonCode.NoIdempotencyKey), wasNotSent: false }
-    const asked = keyless({ payInvoice: down, getPayment: down, getSendHtlcState: async () => null })
+    const asked = keyless({ ...SILENT, payInvoice: down, getPayment: down, getSendHtlcState: async () => null })
     expect(await asked.observe(filling(), t(1_002 + 59))).toEqual(noKey)
     expect(await asked.observe(filling(), t(1_002 + 60))).toEqual(noKey)
-    expect(await keyless({ payInvoice: down, getPayment: down }).observe(filling(), t(1_500))).toEqual(noKey)
   })
 
   describe('a payment started on a node that kept its name', () => {
@@ -338,6 +329,8 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
       htlc: SendHtlcState | null = null,
     ) => {
       const node: PayingNode = {
+        ...SILENT,
+        ...SILENT,
         payInvoice: async () => Promise.reject(DOWN),
         getPayment: async () => Promise.reject(DOWN),
         getSendHtlcState: async () => htlc,
@@ -385,6 +378,8 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
     const startedOn = { backend: 'node-a', wallet: 'wallet-a' }
     const failedOn = (backendName: string, wallet: string | undefined) => {
       const node: PayingNode = {
+        ...SILENT,
+        ...SILENT,
         payInvoice: async () => Promise.reject(DOWN),
         getPayment: async () => ({ id: 'pay-1', status: 'failed' }),
         getOwnInvoiceState: async () => null,
@@ -407,6 +402,8 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
   describe('a payment that failed', () => {
     const failed = (ownInvoice?: (() => Promise<HoldState | null>) | undefined) => {
       const node: PayingNode = {
+        ...SILENT,
+        ...SILENT,
         payInvoice: async () => Promise.reject(DOWN),
         getPayment: async () => ({ id: 'pay-1', status: 'failed' }),
         getSendHtlcState: async () => ({ status: 'returned' }),

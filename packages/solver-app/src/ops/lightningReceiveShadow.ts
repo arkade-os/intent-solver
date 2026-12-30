@@ -83,6 +83,7 @@ export const createLightningReceiveShadow = (deps: ReceiveShadowDeps) => {
       from: new FromLightningHold({
         getHoldState: async (hash) => seen.hold ?? deps.ln.getHoldState(hash),
         settleHold: readOnly,
+        cancelHold: readOnly,
       }),
       to: new ToArkadeLockup(
         { contract: async () => contractOf(row) },

@@ -118,7 +118,7 @@ export class FromLightningHold implements FromLeg {
   async closeDeposit(swap: Swap): Promise<void> {
     const hash = swap.hashlock
     const isUntouched = swap.isDepositPending && !swap.hasFillStarted
-    if (!isUntouched || !this.node.cancelHold) {
+    if (!isUntouched) {
       return
     }
     try {

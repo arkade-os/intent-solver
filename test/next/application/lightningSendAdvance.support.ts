@@ -38,6 +38,8 @@ export interface LightningTrace extends Trace {
   readonly paymentsTaken: number
 }
 
+const cannotSay = async (): Promise<never> => Promise.reject(new Error('the node cannot say'))
+
 const MOVES_MONEY = /^(ln\.payInvoice|ark\.claim|ark\.refund)\b/
 const MAX_PASSES_A_TICK = 12
 const STEPS = 45
@@ -386,8 +388,8 @@ export const runScenario = async (seed: number, drive: Drive): Promise<Lightning
     payInvoice: (order) => ln.payInvoice(order).catch(inPortWords),
     getPayment: (paymentId) => ln.getPayment(paymentId),
     getSendHtlcState: () => ln.getSendHtlcState(),
-    ...(ln.walletFingerprint ? { walletFingerprint: () => ln.walletFingerprint() } : {}),
-    ...(ln.getOwnInvoiceState ? { getOwnInvoiceState: () => ln.getOwnInvoiceState() } : {}),
+    walletFingerprint: async () => (ln.walletFingerprint ? ln.walletFingerprint() : cannotSay()),
+    getOwnInvoiceState: async () => (ln.getOwnInvoiceState ? ln.getOwnInvoiceState() : cannotSay()),
   }
   const invoices = {
     of: async () => {

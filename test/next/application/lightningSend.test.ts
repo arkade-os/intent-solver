@@ -69,9 +69,13 @@ const node: PayingNode = {
     if (sent.length === 0) {
       return null
     }
+    if (fate === 'fails') {
+      return { status: 'returned' }
+    }
     return fate === 'settles' ? { status: 'settled', preimage: SECRET } : { status: 'committed' }
   },
   getOwnInvoiceState: async () => null,
+  walletFingerprint: async () => Promise.reject(new Error('the node cannot say')),
 }
 
 const spend = (verb: string, outputs: readonly ClientLockupOutput[]) => {

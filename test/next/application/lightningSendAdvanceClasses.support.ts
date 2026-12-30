@@ -23,6 +23,7 @@ const DEPOSIT_TAKEN = 'lockup already assigned to another swap'
 const FAILED = 'lightning payment failed terminally'
 const LEFT_AT_DEADLINE = /^lockup output\(s\) .* uncollected at the refund deadline$/
 const SHORT_UNPROVEN = /^lockup holds \d+ < amount \d+ while claiming; no claim txid recorded; needs review$/
+const UNRECORDED_FILL = 'deposit not handed back: the rail shows a fill the swap has no record of'
 const INJECTED = /^(ark|ln|coupled)\.\w+ failed$|^approval failed$/
 const DENIES_ITS_PREIMAGE = ['quoted', 'funded', 'paying']
 
@@ -45,6 +46,12 @@ const deniesItsPreimage = ({ today }: Parting): boolean =>
 
 /** Narrow on purpose: one cause each. A tick none of these explains is counted as unexplained, not guessed at. */
 export const KNOWN: readonly DifferenceClass[] = [
+  {
+    name: 'a deposit is not handed back while our node holds a payment on its hash that the row has no record of',
+    leans: Leans.Safer,
+    isInRegister: true,
+    explains: ({ model }) => (model.threw ?? '').endsWith(UNRECORDED_FILL),
+  },
   {
     name: 'a row that denies the preimage it holds is claimed, not paid or refused again',
     leans: Leans.Bolder,

@@ -150,18 +150,13 @@ export class ToLightningPayment implements ToLeg {
         : Observation.unknown()
     }
 
-    const canOnlyResend = hasNoPaymentId && !this.node.getSendHtlcState
-    if (status === PaymentStatus.NotSent || canOnlyResend) {
+    if (status === PaymentStatus.NotSent) {
       const { idempotencyKey } = await this.invoices.of(swap)
       if (idempotencyKey === null) {
         return Observation.unusable(Reason.of(ReasonCode.NoIdempotencyKey))
       }
       // Sent again from where it stands: an invoice about to lapse is the node's to turn down.
-      if (!canOnlyResend) {
-        return Observation.pendingNotSentResendable(await this.fillTerms(swap, now))
-      }
-      const again = await this.observeUnsent(swap, now)
-      return again.state === ObservedState.Pending ? Observation.pendingResendable(again) : again
+      return Observation.pendingNotSentResendable(await this.fillTerms(swap, now))
     }
 
     if (status !== PaymentStatus.Failed || (hasNoRecord && isWithinGrace)) {
@@ -185,9 +180,6 @@ export class ToLightningPayment implements ToLeg {
     const notAsked = Observation.unusable(Reason.of(ReasonCode.OwnInvoiceNotAsked))
     let own
     try {
-      if (!this.node.getOwnInvoiceState) {
-        return notAsked
-      }
       own = await this.node.getOwnInvoiceState(swap.hashlock)
     } catch {
       return notAsked
@@ -206,7 +198,7 @@ export class ToLightningPayment implements ToLeg {
   // sending again would pay twice. A side that kept nothing cannot be compared and does not count as different.
   private async answeringNode(swap: Swap): Promise<{ other: OtherNode | null; isUnconfirmed: boolean }> {
     const { startedOn } = await this.invoices.of(swap)
-    const wallet = await this.node.walletFingerprint?.().catch(() => undefined)
+    const wallet = await this.node.walletFingerprint().catch(() => undefined)
     const started: NodeIdentity = { backend: startedOn?.backend ?? null, wallet: startedOn?.wallet ?? null }
     const answering: NodeIdentity = { backend: this.backendName ?? null, wallet: wallet ?? null }
     const isDifferent =
@@ -236,9 +228,6 @@ export class ToLightningPayment implements ToLeg {
     }
 
     // A crash between paying and recording the id leaves only the hash to ask by.
-    if (!this.node.getSendHtlcState) {
-      return seenAs(PaymentStatus.Unknown)
-    }
     const htlc = await this.node.getSendHtlcState(hash)
     switch (htlc?.status) {
       case undefined:
@@ -254,8 +243,10 @@ export class ToLightningPayment implements ToLeg {
     }
   }
 
-  async hasUnrecordedFill(): Promise<boolean> {
-    return false
+  // The id on record names one attempt; the hash answers for every attempt, also one no row kept.
+  async hasUnrecordedFill(swap: Swap): Promise<boolean> {
+    const htlc = await this.node.getSendHtlcState(swap.hashlock)
+    return htlc !== null && htlc.status !== SendHtlcStatus.Returned
   }
 
   async fill(swap: Swap, now: Timestamp): Promise<Fill> {
@@ -285,7 +276,7 @@ export class ToLightningPayment implements ToLeg {
         return Fill.notSent(`swap ${swap.id}: ${error.message}`)
       }
       // Counted from the start of the fill, which is on record, so a restart does not start the count again.
-      const isRefusingTheHash = error instanceof PaymentHashRegistered && this.node.getSendHtlcState !== undefined
+      const isRefusingTheHash = error instanceof PaymentHashRegistered
       if (isRefusingTheHash && now.since(swap.to.since).isAtLeast(MAX_ORPHANED_REGISTRATION)) {
         return Fill.blocked(Reason.orphanedRegistration(error.message))
       }

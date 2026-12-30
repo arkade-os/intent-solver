@@ -203,7 +203,7 @@ export class ToArkadeLockup implements ToLeg {
 
     // A refund id on record is no proof: a refund made by hand may have swept only dust while the client's claim
     // took ours. Only the wallet can prove a refund, by rebuilding the spend through the refund leaf.
-    const provenRefund = swap.isRefunding ? ((await arkade.finalizePendingRefund?.(contract)) ?? null) : null
+    const provenRefund = swap.isRefunding ? await arkade.finalizePendingRefund(contract) : null
     return provenRefund === null
       ? lockupAt(LockupStatus.Gone, ours)
       : lockupAt(LockupStatus.Refunded, ours, { refundTx: Reference.of(provenRefund) })

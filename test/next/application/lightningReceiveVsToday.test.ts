@@ -133,7 +133,11 @@ const READS: ReceiveReads = {
 }
 
 const legsWith = (isUnilateralRefundIgnored: boolean, canRefundUnrolled: boolean) => ({
-  from: new FromLightningHold({ getHoldState: async () => s.hold, settleHold: async () => undefined }),
+  from: new FromLightningHold({
+    getHoldState: async () => s.hold,
+    settleHold: async () => undefined,
+    cancelHold: async () => undefined,
+  }),
   to: new ToArkadeLockup(
     { contract: async () => CONTRACT },
     {

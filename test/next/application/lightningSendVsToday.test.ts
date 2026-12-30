@@ -60,6 +60,9 @@ interface Situation {
 
 // Built once and pointed at one situation at a time.
 let s: Situation
+const cannotSay = async (): Promise<never> => Promise.reject(new Error('the node cannot say'))
+const SILENT = { getSendHtlcState: cannotSay, walletFingerprint: cannotSay, getOwnInvoiceState: cannotSay }
+
 const notCalled = async (): Promise<never> => {
   throw new Error('the decision must not pay')
 }
@@ -178,7 +181,7 @@ const LEGS = {
     },
   ),
   to: new ToLightningPayment(
-    { payInvoice: notCalled, getPayment: async (id) => ({ id, status: 'pending' }) },
+    { ...SILENT, payInvoice: notCalled, getPayment: async (id) => ({ id, status: 'pending' }) },
     {
       of: async () => ({
         invoice: s.invoice.invoice,
@@ -333,6 +336,7 @@ describe('the Lightning send decision', () => {
       const orders: PayInvoiceParams[] = []
       const leg = new ToLightningPayment(
         {
+          ...SILENT,
           payInvoice: async (order) => (orders.push(order), { id: 'pay-1', status: 'pending' }),
           getPayment: notCalled,
         },

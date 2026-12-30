@@ -52,7 +52,7 @@ export interface ArkadeLockups {
   fund(contract: LockupContract): Promise<string | null>
   refund(contract: LockupContract, outputs: readonly FundedOutput[]): Promise<string>
   /** Our own refund that the operator accepted before its answer was lost, finished now. Null when there is none. */
-  finalizePendingRefund?(contract: LockupContract): Promise<string | null>
+  finalizePendingRefund(contract: LockupContract): Promise<string | null>
   isRefundOpen(contract: LockupContract): Promise<boolean>
   /** Unix seconds. An estimate when the contract counts blocks. */
   refundOpensAt(contract: LockupContract): Promise<number>

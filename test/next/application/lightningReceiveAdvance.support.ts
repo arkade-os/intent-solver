@@ -102,6 +102,8 @@ const named = (outputs: readonly Outpoint[]): string => outputs.map((o) => `${o.
 const isAt = (wanted: Outpoint) => (output: Outpoint) => output.txid === wanted.txid && output.vout === wanted.vout
 
 // The port says a funding that never left with a null; the wallet says it with its own error.
+const cannotSay = async (): Promise<never> => Promise.reject(new Error('the node cannot say'))
+
 const nullWhenNotSubmitted = (error: unknown): null => {
   if (error instanceof FundNotSubmittedError) {
     return null
@@ -295,7 +297,7 @@ export const runScenario = async (seed: number, drive: Drive): Promise<ReceiveTr
         .fund(swap.lockupAddress, payout, claimPacketStamp(swap.claimPacket, covenantScriptFromRow(covenant)))
         .catch(nullWhenNotSubmitted),
     refund: (_contract, outputs) => arkade.refund(covenant, outputs),
-    ...(arkade.finalizePendingRefund ? { finalizePendingRefund: () => arkade.finalizePendingRefund(covenant) } : {}),
+    finalizePendingRefund: async () => (arkade.finalizePendingRefund ? arkade.finalizePendingRefund(covenant) : null),
     isRefundOpen: () => refundDeadlineReached(swap.refundLocktime, clock, undefined),
     refundOpensAt: () => refundDeadlineSeconds(swap.refundLocktime, clock, undefined, 'compare with today'),
     unilateralRefundDelay: () => rawDelaySeconds(swap.refundWithoutReceiverDelay),
@@ -303,7 +305,7 @@ export const runScenario = async (seed: number, drive: Drive): Promise<ReceiveTr
   const node: HoldInvoiceNode = {
     getHoldState: () => ln.getHoldState(),
     settleHold: () => ln.settleHold(),
-    ...(ln.cancelHold ? { cancelHold: () => ln.cancelHold() } : {}),
+    cancelHold: async () => (ln.cancelHold ? ln.cancelHold() : cannotSay()),
   }
   const legs = {
     from: new FromLightningHold(node),

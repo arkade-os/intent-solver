@@ -151,7 +151,16 @@ export const createLightningSendShadow = (deps: SendShadowDeps) => {
     const { swap, toPay } = read(row)
     const legs = {
       from: lockup(row, seen),
-      to: new ToLightningPayment({ payInvoice: readOnly, getPayment: readOnly }, toPay),
+      to: new ToLightningPayment(
+        {
+          payInvoice: readOnly,
+          getPayment: readOnly,
+          getSendHtlcState: readOnly,
+          walletFingerprint: readOnly,
+          getOwnInvoiceState: readOnly,
+        },
+        toPay,
+      ),
     }
     // Asking for approval and taking the lockup are actions. A gate today's code never reached is let
     // through, so a fill it did not get to shows as a difference.
@@ -169,18 +178,13 @@ export const createLightningSendShadow = (deps: SendShadowDeps) => {
     const node: PayingNode = {
       payInvoice: readOnly,
       getPayment: async () => seen.payment ?? notRead('the payment')(),
-      ...(seen.canAskByHash
-        ? { getSendHtlcState: async () => (seen.htlc === undefined ? notRead('the payment by its hash')() : seen.htlc) }
-        : {}),
-      ...(typeof seen.wallet === 'string' ? { walletFingerprint: async () => seen.wallet as string } : {}),
-      ...(seen.canAskOwnInvoice
-        ? {
-            getOwnInvoiceState: async () => {
-              if (seen.ownInvoice === THREW) throw new Error('the node could not be asked about its own invoice')
-              return seen.ownInvoice === undefined ? notRead('our own invoice')() : seen.ownInvoice
-            },
-          }
-        : {}),
+      getSendHtlcState: async () =>
+        seen.canAskByHash && seen.htlc !== undefined ? seen.htlc : notRead('the payment by its hash')(),
+      walletFingerprint: async () => (typeof seen.wallet === 'string' ? seen.wallet : notRead('the wallet')()),
+      getOwnInvoiceState: async () => {
+        if (seen.ownInvoice === THREW) throw new Error('the node could not be asked about its own invoice')
+        return seen.canAskOwnInvoice && seen.ownInvoice !== undefined ? seen.ownInvoice : notRead('our own invoice')()
+      },
     }
     const legs = { from: lockup(row, seen), to: new ToLightningPayment(node, toPay, deps.backendName) }
     let swap: Swap = before
