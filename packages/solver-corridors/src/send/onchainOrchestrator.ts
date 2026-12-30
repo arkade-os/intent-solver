@@ -35,7 +35,7 @@ import type { Limits } from '@arkade-os/solver-core/core/limits.js'
 import { FREE, type Fee } from '@arkade-os/solver-core/core/corridorPolicy.js'
 import { fixedFeePricing, type PricingStrategy } from '@arkade-os/solver-core/core/pricing.js'
 import { paymentHashFromPreimage } from '@arkade-os/solver-core/core/preimage.js'
-import { RFQ_ONCHAIN_SEND_V2, RFQ_UNIFIED_HTLC_V1 } from '@arkade-os/solver-core/core/rfqContract.js'
+import { isUnifiedHtlc, RFQ_ONCHAIN_SEND_V2, RFQ_UNIFIED_HTLC_V1 } from '@arkade-os/solver-core/core/rfqContract.js'
 import { arkadeAddressPkScript, clientFundedLockupScript } from '@arkade-os/solver-arkade/arkade/quoteLockup.js'
 import { COLLATERAL_ALREADY_ASSIGNED, type ClaimCollateral } from '@arkade-os/solver-core/core/sendCollateral.js'
 import { claimOutputs, satsOutputs, type FundedOutput } from '@arkade-os/solver-arkade/arkade/wallet.js'
@@ -188,7 +188,7 @@ export interface OnchainQuoteRequest {
   /** The co-signer key the client derived with, x-only. Absent: the default. */
   emulatorPubkey?: string
   contractVersion?: string
-  /** The client's half of the `unified-htlc-v1` Bitcoin lockup terms. */
+  /** The client's half of the unified Bitcoin lockup terms. */
   unifiedHtlc?: { payoutPkScript: string; maxNetworkFeeSats: number }
   rfqId?: string
 }
@@ -280,9 +280,22 @@ const MIN_RELAY_FEE_RATE = 1
  */
 export { HTLC_REFUND_MTP_MARGIN }
 
+const payoutDust = (script: string) => {
+  if (script.startsWith('76a914')) return 546
+  if (script.startsWith('a914')) return 540
+  return ONCHAIN_DUST_SATS
+}
+
 type HtlcTermsRow = Pick<
   OnchainSendSwapRow,
-  'paymentHash' | 'payoutPubkey' | 'htlcPubkey' | 'htlcLocktime' | 'serverPubkey' | 'payoutSats' | 'unifiedHtlc'
+  | 'paymentHash'
+  | 'payoutPubkey'
+  | 'htlcPubkey'
+  | 'htlcLocktime'
+  | 'serverPubkey'
+  | 'payoutSats'
+  | 'unifiedHtlc'
+  | 'contractVersion'
 >
 
 const htlcTermsOf = (network: SwapNetwork, row: HtlcTermsRow) => ({
@@ -299,6 +312,7 @@ const buildUnifiedOnchainHtlcFor = (
 ) =>
   buildUnifiedOnchainHtlc({
     ...htlcTermsOf(network, row),
+    contractVersion: row.contractVersion,
     operatorPubkey: hex.decode(row.serverPubkey).subarray(-32),
     refundDelay: row.unifiedHtlc.refundDelay,
     claimDelay: row.unifiedHtlc.claimDelay,
@@ -389,15 +403,25 @@ export class OnchainSendSwapService {
    */
   shouldSkipTick?: (id: string) => boolean
 
+  canReissueQuote(row: OnchainSendSwapRow, refundAddress: string): boolean {
+    const { arkade } = this.deps
+    const script = arkadeAddressPkScript(refundAddress, arkade.hrp, arkade.serverPubkey)
+    return (
+      row.state === 'quoted' &&
+      this.now() < (row.unifiedHtlc?.quote?.validUntil ?? 0) &&
+      row.serverPubkey === arkade.serverPubkey &&
+      script !== null &&
+      hex.encode(script) === row.refundPkScript &&
+      this.fundingRefusal(row) === null
+    )
+  }
+
   async quote(request: OnchainQuoteRequest): Promise<QuoteOutcome> {
-    const unifiedHtlc = request.contractVersion === RFQ_UNIFIED_HTLC_V1 ? request.unifiedHtlc : undefined
+    const unifiedHtlc = isUnifiedHtlc(request.contractVersion) ? request.unifiedHtlc : undefined
     const unifiedLockup = unifiedHtlc !== undefined
     // `paySender` pins a v1 program, so a wallet whose refund address is not Taproot cannot serve it.
     const solverRefundPkScript = hex.encode(this.deps.refundDestinationScript)
-    if (
-      request.contractVersion === RFQ_UNIFIED_HTLC_V1 &&
-      (!unifiedHtlc || !/^5120[0-9a-f]{64}$/.test(solverRefundPkScript))
-    ) {
+    if (isUnifiedHtlc(request.contractVersion) && (!unifiedHtlc || !/^5120[0-9a-f]{64}$/.test(solverRefundPkScript))) {
       return { accepted: false, reason: 'contract_version_unsupported' }
     }
     if (!unifiedLockup && request.contractVersion !== undefined && request.contractVersion !== RFQ_ONCHAIN_SEND_V2) {
@@ -449,6 +473,7 @@ export class OnchainSendSwapService {
       unifiedHtlc && acceptance.htlcRefundDelay !== undefined && acceptance.htlcClaimDelay !== undefined
         ? {
             ...unifiedHtlc,
+            quote: { amountSide: request.amountSide ?? 'from', validUntil: acceptance.lockupDeadline },
             refundPkScript: solverRefundPkScript,
             refundDelay: acceptance.htlcRefundDelay,
             claimDelay: acceptance.htlcClaimDelay,
@@ -456,7 +481,8 @@ export class OnchainSendSwapService {
         : null
     if (
       unifiedTerms &&
-      (unifiedTerms.maxNetworkFeeSats <= 0 || payoutSats - unifiedTerms.maxNetworkFeeSats < ONCHAIN_DUST_SATS)
+      (unifiedTerms.maxNetworkFeeSats <= 0 ||
+        payoutSats - unifiedTerms.maxNetworkFeeSats < payoutDust(unifiedTerms.payoutPkScript))
     ) {
       return { accepted: false, reason: 'payout_below_dust' }
     }
@@ -522,6 +548,7 @@ export class OnchainSendSwapService {
       // roles can swap this for a dedicated onchain key without protocol impact.
       const htlcPubkey = arkade.providerPubkey
       const onchainHtlc = onchainHtlcFor(network, {
+        contractVersion: request.contractVersion,
         paymentHash: request.paymentHash,
         payoutPubkey: request.payoutPubkey,
         htlcPubkey,

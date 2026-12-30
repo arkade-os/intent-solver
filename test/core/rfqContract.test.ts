@@ -12,6 +12,7 @@ import {
   RFQ_LIGHTNING_SEND_V2,
   RFQ_ONCHAIN_SEND_V2,
   RFQ_UNIFIED_HTLC_V1,
+  RFQ_UNIFIED_HTLC_V2,
   rfqContractEnabled,
 } from '@arkade-os/solver-core/core/rfqContract.js'
 
@@ -27,6 +28,7 @@ describe('RFQ contract versions', () => {
       RFQ_EVM_SEND_V1,
       RFQ_EVM_RECEIVE_V1,
       RFQ_UNIFIED_HTLC_V1,
+      RFQ_UNIFIED_HTLC_V2,
     ])
   })
 
@@ -42,6 +44,7 @@ describe('RFQ contract versions', () => {
       'evm-send-v1',
       'evm-receive-v1',
       'unified-htlc-v1',
+      'unified-htlc-v2',
     ])
   })
 

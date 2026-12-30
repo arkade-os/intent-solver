@@ -25,6 +25,10 @@ const onchainQuote = {
   htlc_locktime: 1_799_994_800,
   min_confirmations: 1,
   htlc_address: 'bcrt1pexample',
+  htlc_refund_pk_script: pkScript,
+  htlc_refund_delay: 512,
+  htlc_claim_delay: 1024,
+  max_network_fee: '1000',
 }
 const onchainRequest = { ...refund, payment_hash: paymentHash, payout_pubkey: pubkey }
 const fixtures = {
@@ -41,13 +45,12 @@ const fixtures = {
   'unified-htlc-v1.onchain-send': {
     pair: 'arkade:BTC->onchain:BTC',
     request: { ...onchainRequest, payout_pk_script: pkScript, max_network_fee: '1000' },
-    quote: {
-      ...onchainQuote,
-      htlc_refund_pk_script: pkScript,
-      htlc_refund_delay: 512,
-      htlc_claim_delay: 1024,
-      max_network_fee: '1000',
-    },
+    quote: onchainQuote,
+  },
+  'unified-htlc-v2.onchain-send': {
+    pair: 'arkade:BTC->onchain:BTC',
+    request: { ...onchainRequest, payout_pk_script: '0014' + 'ab'.repeat(20), max_network_fee: '1000' },
+    quote: onchainQuote,
   },
 } satisfies Record<keyof typeof RFQ_CONTRACT_SCHEMAS, unknown>
 
@@ -192,6 +195,38 @@ it('requires the unified receive delay in either encodable CSV unit', () => {
   expectValidity(receive, 'quote', { ...envelope, profile: missing }, false)
   expectValidity(receive, 'quote', { ...envelope, profile: { ...profile, refund_without_receiver_delay: 12 } }, true)
   expectValidity(receive, 'quote', { ...envelope, profile: { ...profile, refund_without_receiver_delay: 513 } }, false)
+})
+
+it('allows only standard Bitcoin destinations on v2 and keeps the refund Taproot', () => {
+  const id = 'unified-htlc-v2.onchain-send'
+  const { profile, ...envelope } = request(id)
+  const hash = 'ab'.repeat(20)
+  for (const payout_pk_script of [
+    pkScript,
+    '0020' + pubkey,
+    '0014' + hash,
+    '76a914' + hash + '88ac',
+    'a914' + hash + '87',
+  ]) {
+    expectValidity(id, 'request', { ...envelope, profile: { ...profile, payout_pk_script } }, true)
+  }
+  for (const payout_pk_script of [
+    '6a',
+    '5220' + pubkey,
+    '5114' + hash,
+    '0014' + pubkey,
+    'a914' + hash,
+    '76a914' + hash + '88ad',
+    pkScript + '00',
+  ]) {
+    expectValidity(id, 'request', { ...envelope, profile: { ...profile, payout_pk_script } }, false)
+  }
+  expectValidity(
+    id,
+    'quote',
+    { ...quote(id), profile: { ...quote(id).profile, htlc_refund_pk_script: '0014' + hash } },
+    false,
+  )
 })
 
 it('requires representable integer seconds for L1 CSV and permits block-mode Arkade CSV', () => {

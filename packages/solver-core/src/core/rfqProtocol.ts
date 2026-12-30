@@ -150,6 +150,7 @@ export const RFQ_REFUSAL_ERROR_CODE_VALUES = [
   'invoice_sub_satoshi_amount',
   'invoice_too_long',
   'invoice_wrong_network',
+  'payout_not_taproot',
   'unsupported_emulator_pubkey',
 ] as const
 

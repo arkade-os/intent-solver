@@ -17,6 +17,7 @@ import {
   RFQ_LIGHTNING_SEND_V2,
   RFQ_ONCHAIN_SEND_V2,
   RFQ_UNIFIED_HTLC_V1,
+  RFQ_UNIFIED_HTLC_V2,
 } from '@arkade-os/solver-core/core/rfqContract.js'
 import { servedContractVersions } from '@arkade-os/solver-app/ops/corridorSet.js'
 import { schnorr } from '@noble/curves/secp256k1.js'
@@ -194,6 +195,21 @@ const rfqRequest = (over: Record<string, unknown> = {}) => ({
   ...over,
 })
 
+const bitcoinRequest = (payoutPkScript: string, version: string = RFQ_UNIFIED_HTLC_V2, maxFee = 500) =>
+  rfqRequest({
+    pair: 'arkade:BTC->onchain:BTC',
+    contract_versions: [version],
+    amount: '2100',
+    profile: {
+      payment_hash: 'dd'.repeat(32),
+      payout_pubkey: CLIENT_REFUND_PUBKEY,
+      refund_address: REFUND_ADDRESS,
+      client_refund_pubkey: CLIENT_REFUND_PUBKEY,
+      payout_pk_script: payoutPkScript,
+      max_network_fee: String(maxFee),
+    },
+  })
+
 const shapeOf = (payload: Record<string, unknown>): Record<string, string> =>
   Object.fromEntries(
     Object.entries(payload)
@@ -293,6 +309,131 @@ describe('POST /v1/swap with rfq_request', () => {
     })
     expect(quote).not.toHaveProperty('contract_version')
     expect(quote).not.toHaveProperty('profile.amount')
+  })
+
+  it.each([
+    ['P2WPKH', '0014' + 'ab'.repeat(20), 330],
+    ['P2WSH', '0020' + key(8), 330],
+    ['P2TR', '5120' + key(8), 330],
+    ['P2PKH', '76a914' + 'ab'.repeat(20) + '88ac', 546],
+    ['P2SH', 'a914' + 'ab'.repeat(20) + '87', 540],
+  ])('quotes an external %s payout only at or above the v2 dust floor', async (_, script, floor) => {
+    const maxFee = 2100 - floor
+    const below = await post(bitcoinRequest(script, RFQ_UNIFIED_HTLC_V2, maxFee + 1))
+    expect(below.status).toBe(422)
+    expect(await below.json()).toMatchObject({ reason: 'pricing_unavailable' })
+    expect(await onchainStore.findByRfqId(RFQ_ID)).toBeNull()
+    const response = await post(bitcoinRequest(script, RFQ_UNIFIED_HTLC_V2, maxFee))
+    expect(response.status).toBe(201)
+    expect(await response.json()).toMatchObject({
+      contract_version: 'unified-htlc-v2',
+      profile: { max_network_fee: String(maxFee) },
+    })
+    expect(await onchainStore.findByRfqId(RFQ_ID)).toMatchObject({
+      contractVersion: 'unified-htlc-v2',
+      unifiedHtlc: { payoutPkScript: script, maxNetworkFeeSats: maxFee },
+    })
+  })
+
+  it.each([RFQ_UNIFIED_HTLC_V1, RFQ_UNIFIED_HTLC_V2])(
+    're-emits a live %s Bitcoin quote without extending it or accepting changed terms',
+    async (version) => {
+      const request = bitcoinRequest(
+        version === RFQ_UNIFIED_HTLC_V1 ? '5120' + key(8) : '0014' + 'ab'.repeat(20),
+        version,
+      )
+      const quoted = (await (await post(request)).json()) as { type: string; valid_until: number }
+      expect(quoted.type).toBe('rfq_quote')
+      clock += 30
+      const retry = await post(request)
+      expect(retry.status).toBe(201)
+      expect(await retry.json()).toEqual(quoted)
+      for (const change of [
+        { amount: '2200' },
+        { amount_side: 'from' },
+        { profile: { ...request.profile, payout_pubkey: key(6) } },
+        { profile: { ...request.profile, client_refund_pubkey: key(7) } },
+        { profile: { ...request.profile, refund_address: 'invalid' } },
+      ]) {
+        expect(await (await post({ ...request, ...change })).json()).toMatchObject({ reason: 'quote_conflict' })
+      }
+      clock = quoted.valid_until
+      expect(await (await post(request)).json()).toMatchObject({ reason: 'quote_conflict' })
+    },
+  )
+
+  it('keeps a pre-upgrade Bitcoin quote intact when it lacks the original side and deadline', async () => {
+    const insert = onchainStore.insertQuote.bind(onchainStore)
+    vi.spyOn(onchainStore, 'insertQuote').mockImplementationOnce((record) => {
+      if (record.unifiedHtlc) delete record.unifiedHtlc.quote
+      return insert(record)
+    })
+    const request = bitcoinRequest('5120' + key(8), RFQ_UNIFIED_HTLC_V1)
+    expect((await post(request)).status).toBe(201)
+    const saved = await onchainStore.findByRfqId(RFQ_ID)
+    expect(saved).toMatchObject({ state: 'quoted', contractVersion: RFQ_UNIFIED_HTLC_V1 })
+    expect(saved!.unifiedHtlc).not.toHaveProperty('quote')
+
+    clock += 30
+    const freshId = { ...request, rfq_id: OTHER_RFQ_ID }
+    for (const retry of [request, freshId]) {
+      const response = await post(retry)
+      expect(response.status).toBe(422)
+      expect(await response.json()).toMatchObject({ type: 'rfq_refusal', reason: 'quote_conflict' })
+    }
+    expect(await onchainStore.findByRfqId(RFQ_ID)).toEqual(saved)
+    expect(await onchainStore.findByRfqId(OTHER_RFQ_ID)).toBeNull()
+
+    const fresh = { ...freshId, profile: { ...request.profile, payment_hash: 'ee'.repeat(32) } }
+    expect((await post(fresh)).status).toBe(201)
+  })
+
+  it('refuses to re-emit a funded Bitcoin quote', async () => {
+    const request = bitcoinRequest('0014' + 'ab'.repeat(20))
+    expect((await post(request)).status).toBe(201)
+    const row = await onchainStore.findByRfqId(RFQ_ID)
+    await onchainStore.transition(row!.id, 'quoted', 'funded', {})
+    expect(await (await post(request)).json()).toMatchObject({ reason: 'quote_conflict' })
+  })
+
+  it('refuses a change of recipient, fee or contract version on the same onchain RFQ', async () => {
+    const script = '5120' + key(8)
+    expect((await post(bitcoinRequest(script))).status).toBe(201)
+    for (const changed of [
+      bitcoinRequest('0020' + key(8)),
+      bitcoinRequest(script, RFQ_UNIFIED_HTLC_V2, 501),
+      bitcoinRequest(script, RFQ_UNIFIED_HTLC_V1),
+    ]) {
+      expect(await (await post(changed)).json()).toMatchObject({ reason: 'quote_conflict' })
+    }
+  })
+
+  it.each([RFQ_UNIFIED_HTLC_V1, RFQ_UNIFIED_HTLC_V2])(
+    'rejects malformed %s scripts without suggesting another version or reserving the RFQ',
+    async (version) => {
+      const response = await post(bitcoinRequest('0014' + key(8), version))
+      expect(response.status).toBe(400)
+      const refusal = await response.json()
+      expect(refusal).toMatchObject({ reason: 'unsupported_payload' })
+      expect(refusal).not.toHaveProperty('error_code', 'payout_not_taproot')
+      expect(await onchainStore.findByRfqId(RFQ_ID)).toBeNull()
+    },
+  )
+
+  it('keeps Bitcoin payout v2 out of Lightning and respects a v1-only configuration', async () => {
+    const unsupported = { reason: 'unsupported_payload', error_code: 'contract_version_unsupported' }
+    expect(await (await post(rfqRequest({ contract_versions: [RFQ_UNIFIED_HTLC_V2] }))).json()).toMatchObject(
+      unsupported,
+    )
+    app = quoteApp([RFQ_UNIFIED_HTLC_V1])
+    const script = '0014' + 'aa'.repeat(20)
+    expect(await (await post(bitcoinRequest(script))).json()).toMatchObject(unsupported)
+    expect(await (await post(bitcoinRequest(script, RFQ_UNIFIED_HTLC_V1))).json()).toMatchObject({
+      reason: 'unsupported_payload',
+      error_code: 'payout_not_taproot',
+      field: 'profile.payout_pk_script',
+    })
+    expect(await onchainStore.findByRfqId(RFQ_ID)).toBeNull()
   })
 
   it('disables new legacy quotes while retaining unified quotes and funded swap status', async () => {

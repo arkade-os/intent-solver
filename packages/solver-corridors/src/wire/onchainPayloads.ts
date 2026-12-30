@@ -55,7 +55,7 @@ export const OnchainRfqRequest = z
         refund_address: z.string().min(1).max(200),
         client_refund_pubkey: XONLY_HEX,
         emulator_pubkey: EMULATOR_PUBKEY,
-        // `unified-htlc-v1` only; its contract schema holds their exact shape.
+        // Unified HTLC only. The negotiated contract determines the allowed payout scripts.
         payout_pk_script: z.string().max(200).optional(),
         max_network_fee: z.string().max(20).optional(),
       })

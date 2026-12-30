@@ -1767,6 +1767,40 @@ cli send "$INVOICE"
 run shows `"state":"claimed"` and exits 0 (exit code 2 means it did not
 reach `claimed` — the same convention the fake-backend walkthrough uses).
 
+## Operating exact Bitcoin withdrawals
+
+An unset `rfq.contractVersions` enables `unified-htlc-v2` for BTC withdrawals.
+Only clients requesting it receive it. To stage a rollout, set an explicit
+allowlist of the versions you already serve and omit v2 until the client and,
+for offline payments, the Executor are ready. Keep the existing versions for
+older clients. Disabling new quotes does not change funded contracts.
+
+After an upgrade, retrying an older unified Bitcoin quote that lacks the
+original amount side and deadline returns `quote_conflict`. The original
+quote stays on record. If the client may have funded it, check its status
+and follow that swap. For a confirmed unfunded request, start over with a
+fresh `rfq_id` and a new preimage and payment hash. Changing the ID alone
+still conflicts while the original quote is live.
+
+For a fixed deposit the client asks for the net amount plus the claim fee.
+V2 pins both numbers. Before funding, check the deposit expiry, confirmations,
+operator boarding floor and client refund window. Requote an expired or
+underpriced offer before either side locks funds.
+
+If fee rates rise after funding, the built-in client and v2 Executor will
+not reduce the deposit to cover the difference. They can submit the quoted
+claim when the budget suffices and the claim window is still safe. The
+solver cannot authorize a different payout or switch to a receiver-signed
+claim on the client's behalf. An operator outage can also prevent co-signing.
+
+Keep watching the original outpoint. A claim revealing the preimage lets the
+solver claim the Arkade leg. If the coin remains unspent, the solver can
+refund its Bitcoin through the solo CSV leaf once the delay has elapsed
+from confirmation, without an operator signature. Wait for refund evidence
+before returning the Arkade lockup. A client still has its timed Arkade
+refund if cooperation is unavailable. Never treat a delayed claim as proof
+that a repeat deposit is safe.
+
 ## Replicating end to end on regtest, onchain leg (`arkade:BTC->onchain:BTC`)
 
 Reuses the SAME LND setup as the section above — `OnchainSendBackend`

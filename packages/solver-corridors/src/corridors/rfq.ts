@@ -18,7 +18,12 @@
  * third-party code from the host's point of view.
  */
 import { ArkAddress } from '@arkade-os/sdk'
-import { RFQ_UNIFIED_HTLC_V1 } from '@arkade-os/solver-core/core/rfqContract.js'
+import {
+  isUnifiedHtlc,
+  ONCHAIN_PAYOUT_SCRIPT,
+  RFQ_UNIFIED_HTLC_V1,
+  RFQ_UNIFIED_HTLC_V2,
+} from '@arkade-os/solver-core/core/rfqContract.js'
 import { RFQ_CONTRACT_VERSION_KEY } from '@arkade-os/swap/rfq-contract'
 import { hex } from '@scure/base'
 import { lockupDeadlineFor } from '@arkade-os/solver-core/core/send.js'
@@ -112,7 +117,7 @@ const htlcWire = (contract: HtlcWireContract) => {
       request: { rfq_id: string; profile: { emulator_pubkey?: string } },
       options?: QuoteOptions,
     ): RfqOutcome | undefined {
-      if (options?.contractVersion !== RFQ_UNIFIED_HTLC_V1) return
+      if (!isUnifiedHtlc(options?.contractVersion)) return
       // Keep the typed refusal for a legacy key sent with the single-operator version.
       if (request.profile.emulator_pubkey !== undefined) {
         return {
@@ -136,8 +141,8 @@ const htlcWire = (contract: HtlcWireContract) => {
       options?: QuoteOptions,
       withdraw?: (reason: string) => Promise<void>,
     ): Promise<RfqOutcome> {
-      if (options?.contractVersion === RFQ_UNIFIED_HTLC_V1) {
-        const parsed = contract.quote.safeParse({ ...payload, [RFQ_CONTRACT_VERSION_KEY]: RFQ_UNIFIED_HTLC_V1 })
+      if (isUnifiedHtlc(options?.contractVersion)) {
+        const parsed = contract.quote.safeParse({ ...payload, [RFQ_CONTRACT_VERSION_KEY]: options.contractVersion })
         // The transport's pricing_unavailable path reports a solver failure without returning invalid terms.
         if (!parsed.success) {
           const reason = `UnifiedHTLC quote schema: ${zodDetail(parsed.error)}`
@@ -152,7 +157,8 @@ const htlcWire = (contract: HtlcWireContract) => {
 
 const lightningSendHtlc = htlcWire(RFQ_CONTRACT_SCHEMAS['unified-htlc-v1.lightning-send'])
 const lightningReceiveHtlc = htlcWire(RFQ_CONTRACT_SCHEMAS['unified-htlc-v1.lightning-receive'])
-const onchainSendHtlc = htlcWire(RFQ_CONTRACT_SCHEMAS['unified-htlc-v1.onchain-send'])
+const onchainSendHtlcV1 = htlcWire(RFQ_CONTRACT_SCHEMAS['unified-htlc-v1.onchain-send'])
+const onchainSendHtlcV2 = htlcWire(RFQ_CONTRACT_SCHEMAS['unified-htlc-v2.onchain-send'])
 
 export const respondToLightningReceiveRfqRequest = async (
   service: ReceiveSwapService,
@@ -347,13 +353,30 @@ export const respondToOnchainRfqRequest = async (
   const parsed = parseRfq(OnchainRfqRequest, payload, RFQ_PAIR_ONCHAIN_SEND)
   if ('invalid' in parsed) return parsed.invalid
   const { request } = parsed
-  const unified = options?.contractVersion === RFQ_UNIFIED_HTLC_V1
+  const version = options?.contractVersion
+  const unified = isUnifiedHtlc(version)
+  const onchainSendHtlc = version === RFQ_UNIFIED_HTLC_V2 ? onchainSendHtlcV2 : onchainSendHtlcV1
   const { payout_pk_script: payoutPkScript, max_network_fee: maxNetworkFee } = request.profile
   if (!unified && (payoutPkScript !== undefined || maxNetworkFee !== undefined)) {
     return {
       kind: 'invalid',
       payload: rfqRefusalPayload(request.rfq_id, 'unsupported_payload'),
-      detail: 'payout_pk_script and max_network_fee belong to unified-htlc-v1',
+      detail: 'payout_pk_script and max_network_fee belong to UnifiedHTLC',
+    }
+  }
+  if (
+    version === RFQ_UNIFIED_HTLC_V1 &&
+    payoutPkScript &&
+    !payoutPkScript.startsWith('5120') &&
+    ONCHAIN_PAYOUT_SCRIPT.test(payoutPkScript)
+  ) {
+    return {
+      kind: 'invalid',
+      payload: rfqRefusalPayload(request.rfq_id, 'unsupported_payload', {
+        error_code: 'payout_not_taproot',
+        field: 'profile.payout_pk_script',
+      }),
+      detail: 'unified-htlc-v1 requires a Taproot payout',
     }
   }
   const invalid = onchainSendHtlc.requestError(payload, request, options)
@@ -363,11 +386,35 @@ export const respondToOnchainRfqRequest = async (
   // corridor resolves exact-out into the give against its own fee.
 
   const prior = await store.findByRfqId(request.rfq_id)
-  if (prior && prior.paymentHash !== request.profile.payment_hash) {
+  if (
+    prior &&
+    (prior.paymentHash !== request.profile.payment_hash ||
+      (prior.contractVersion ?? null) !== (unified ? version : null) ||
+      prior.unifiedHtlc?.payoutPkScript !== payoutPkScript ||
+      prior.unifiedHtlc?.maxNetworkFeeSats?.toString() !== maxNetworkFee)
+  ) {
     return {
       kind: 'refused',
       payload: rfqRefusalPayload(request.rfq_id, 'quote_conflict'),
       detail: 'rfq_id reused with different content',
+    }
+  }
+
+  if (prior && unified) {
+    const quote = prior.unifiedHtlc?.quote
+    if (
+      quote?.amountSide === request.amount_side &&
+      request.amount === (request.amount_side === 'to' ? prior.payoutSats : prior.amountSats) &&
+      prior.clientRefundPubkey === request.profile.client_refund_pubkey &&
+      prior.payoutPubkey === request.profile.payout_pubkey &&
+      service.canReissueQuote(prior, request.profile.refund_address)
+    ) {
+      return onchainSendHtlc.quote(onchainRfqQuotePayload(prior, quote.validUntil, request.rfq_id), options)
+    }
+    return {
+      kind: 'refused',
+      payload: rfqRefusalPayload(request.rfq_id, 'quote_conflict'),
+      detail: 'no matching live Bitcoin quote',
     }
   }
 

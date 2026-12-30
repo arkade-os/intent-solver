@@ -81,6 +81,7 @@ export interface UnifiedOnchainHtlcTerms {
   payoutPkScript: string
   refundPkScript: string
   maxNetworkFeeSats: number
+  quote?: { amountSide: 'from' | 'to'; validUntil: number }
 }
 
 const unifiedHtlcOf = (raw: string | null): Pick<OnchainSendSwapRow, 'unifiedHtlc' | 'htlcRefundDelay'> => {

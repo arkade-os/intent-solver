@@ -1,5 +1,9 @@
 import { z } from 'zod'
-import { RFQ_UNIFIED_HTLC_V1 } from '@arkade-os/solver-core/core/rfqContract.js'
+import {
+  ONCHAIN_PAYOUT_SCRIPT,
+  RFQ_UNIFIED_HTLC_V1,
+  RFQ_UNIFIED_HTLC_V2,
+} from '@arkade-os/solver-core/core/rfqContract.js'
 import { RFQ_CONTRACT_VERSIONS_FIELD, RFQ_ID } from '@arkade-os/solver-core/core/rfqProtocol.js'
 import {
   LOCKTIME_THRESHOLD,
@@ -47,6 +51,10 @@ const OnchainSendRequest = OnchainRfqRequest.extend({
     payout_pk_script: P2trPkScript,
     max_network_fee: NonnegativeDecimal,
   }),
+})
+
+const OnchainSendRequestV2 = OnchainSendRequest.extend({
+  profile: OnchainSendRequest.shape.profile.extend({ payout_pk_script: z.string().regex(ONCHAIN_PAYOUT_SCRIPT) }),
 })
 
 const Quote = z
@@ -123,6 +131,11 @@ export const RFQ_CONTRACT_SCHEMAS = {
   [`${RFQ_UNIFIED_HTLC_V1}.onchain-send` as const]: wireContract(
     RFQ_UNIFIED_HTLC_V1,
     OnchainSendRequest,
+    OnchainSendQuoteProfile,
+  ),
+  [`${RFQ_UNIFIED_HTLC_V2}.onchain-send` as const]: wireContract(
+    RFQ_UNIFIED_HTLC_V2,
+    OnchainSendRequestV2,
     OnchainSendQuoteProfile,
   ),
 }
