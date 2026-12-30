@@ -785,13 +785,15 @@ describe('operator withdrawal balance accounting', () => {
     { first: 120, next: 540, upgrade: false },
     { first: 330, next: 330, upgrade: true },
   ])(
-    'reserves a legacy BTC debit once across drops of $first and $next sats (upgrade = $upgrade)',
+    'reserves a legacy BTC debit once across a restart between drops of $first and $next sats (upgrade = $upgrade)',
     async ({ first, next, upgrade }) => {
-      const f = await withdrawalFixture()
-      const store = f.services.adminStore
-      const held = f.arkade.assets[0]!
-      await f.sample()
-      await f.create('btc', 320)
+      const directory = mkdtempSync(join(tmpdir(), 'solver-legacy-btc-'))
+      directories.push(directory)
+      const path = join(directory, 'admin.sqlite')
+      const before = await withdrawalFixture(path)
+      const store = before.services.adminStore
+      await before.sample()
+      await before.create('btc', 320)
       await store.transitionOperatorWithdrawal('btc', 'preparing', 'sending', { feeSats: 10 })
       if (upgrade) {
         const insert = store.recordBalanceCheckpoint.bind(store)
@@ -799,23 +801,31 @@ describe('operator withdrawal balance accounting', () => {
           delete entry.operatorWithdrawals!.pending[0]!.reservedBtcSats
           return insert(entry)
         })
-        f.arkade.total -= 120
-        await f.sample()
-        f.arkade.total -= first - 120
-        await f.sample()
+        before.arkade.total -= 120
+        await before.sample()
+        before.arkade.total -= first - 120
+        await before.sample()
         old.mockRestore()
       } else {
-        f.arkade.total -= first
-        await f.sample()
+        before.arkade.total -= first
+        await before.sample()
       }
+      await store.close()
+
+      const f = await withdrawalFixture(path)
+      f.arkade.total = before.arkade.total
+      const saved = await f.services.adminStore.latestCompleteBalanceCheckpoint(balanceCheckpointScope(f.services))
+      expect(saved?.operatorWithdrawals?.pending[0]?.reservedBtcSats).toBe(upgrade ? undefined : String(first))
+      const held = f.arkade.assets[0]!
       await f.create('asset', 330, { assetId: held.assetId, amount: '51' })
-      await store.transitionOperatorWithdrawal('asset', 'preparing', 'sending', {
+      await f.services.adminStore.transitionOperatorWithdrawal('asset', 'preparing', 'sending', {
         feeSats: 0,
         assetInput: `${'de'.repeat(32)}:3`,
       })
       f.arkade.total -= next
       held.amount -= 51n
       const drop = await f.sample()
+      expect(drop.operatorWithdrawals?.pending.find((row) => row.id === 'btc')?.reservedBtcSats).toBe('330')
       expect(drop.operatorWithdrawals?.pending.find((row) => row.id === 'asset')?.observedCarrierSats).toBe('330')
       await f.settle('asset', 0)
       f.history[0]!.assets = [{ assetId: held.assetId, amount: -51n }]
