@@ -57,7 +57,7 @@ Not a class of the test, and deliberate all the same:
   either: the payment fails back to its payer when its HTLC expires.
 - The note of how much CLTV headroom an armed hold had is not written to the
   event log.
-- A lockup that left the Arkade tree is not refunded on Bitcoin by this route yet.
+- A lockup that left the Arkade tree is not refunded on Bitcoin by this route yet. The swap is left to a person as soon as its refund is tried.
 
 ## Lightning send
 

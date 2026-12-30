@@ -230,6 +230,11 @@ export class ToArkadeLockup implements ToLeg {
     // A refund of dust alone would return a transaction id that nothing could tell from a refund of the fill.
     const outputs = await this.arkade.spendable(contract)
     if (!outputs.some(same(ours))) {
+      // Its refund is a spend on Bitcoin, which this leg does not make: a person does.
+      const { status } = await this.read(swap)
+      if (status === LockupStatus.Unrolled) {
+        return Transfer.blocked(Reason.lockupUnrolled([`${ours.txid}:${ours.vout}`]))
+      }
       return Transfer.notSent('our output is not spendable')
     }
     try {

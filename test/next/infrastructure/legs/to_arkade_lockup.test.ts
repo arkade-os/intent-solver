@@ -408,6 +408,13 @@ describe('our lockup on Arkade: funding and refunding', () => {
     expect(world.refunded).toEqual([])
   })
 
+  it('leaves an unrolled lockup to a person, as its refund is a spend on Bitcoin', async () => {
+    world.history = [output('pay', PAYOUT, { unrolled: true })]
+    const blocked = await lockup.refund(refunding(), t(1_020))
+    expect(blocked).toMatchObject({ kind: TransferKind.Blocked, reason: { code: 'lockup_unrolled' } })
+    expect(world.refunded).toEqual([])
+  })
+
   it('passes on the words of a server that refuses the refund', async () => {
     world.history = [output('pay')]
     world.refund = async () => {
