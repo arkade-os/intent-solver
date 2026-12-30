@@ -221,7 +221,10 @@ The notice shows the full BTC debit. The balance comparison uses the net
 decrease when the input was spent, counting BTC withdrawals and fees before
 asset carriers. If an incoming deposit offsets a payment, a later loss still
 raises a warning. A BTC withdrawal without a recorded input still requires
-the full source balance drop. The solver adjusts asset recovery targets once
+the full source balance drop. Until it is reconciled it also reserves each
+new BTC decrease, so an asset withdrawal sent meanwhile can raise a false
+warning for its carrier. Only a withdrawal started before the upgrade can
+lack its input. The solver adjusts asset recovery targets once
 for losses that predate the payment. A warning can arrive before
 confirmation. Older journals without input records use the recorded balance
 changes to estimate timing. If several changes could match, verify the
@@ -735,7 +738,8 @@ Include that value as a positive integer in `carrierSats` (a JSON number,
 such as `330`) so the solver rejects a change in the BTC you approved.
 Omitting it accepts the solver's current carrier without
 comparing it to your quote. The solver still checks the operator's current
-output minimum before sending. This example sends 125.75 units of an
+output minimum before sending. It reads its carrier once at startup, so
+restart it after the operator changes that minimum. This example sends 125.75 units of an
 eight-decimal asset when the carrier is 330 sats.
 
 ```http

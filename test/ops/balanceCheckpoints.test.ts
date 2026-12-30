@@ -690,6 +690,58 @@ describe('operator withdrawal balance accounting', () => {
     expect(proof.decreases).toEqual([expect.objectContaining({ asset: 'BTC', decrease: '330' })])
   })
 
+  it('keeps a loss visible when the sent asset input is still in the wallet', async () => {
+    const f = await withdrawalFixture()
+    const held = f.arkade.assets[0]!
+    const asset = { assetId: held.assetId, amount: '5' }
+    await f.sample()
+    const input = { txid: 'ef'.repeat(32), vout: 0 }
+    f.inputs.push(input)
+    await f.create('asset', 330, asset)
+    await f.services.adminStore.transitionOperatorWithdrawal('asset', 'preparing', 'sending', {
+      feeSats: 0,
+      assetInput: `${input.txid}:0`,
+    })
+    await f.settle('asset', 0)
+    f.history[0]!.assets = [{ assetId: held.assetId, amount: -5n }]
+    f.arkade.total -= 330
+    held.amount -= 5n
+    const pending = await f.sample()
+    expect(pending.operatorWithdrawals?.explained).toBeUndefined()
+    expect(pending.operatorWithdrawals?.deferred).toBeDefined()
+    f.inputs.pop()
+    expect((await f.sample()).operatorWithdrawals?.explained?.[0]).toMatchObject({ asset, debitSats: '330' })
+  })
+
+  it('does not take an asset transfer as proof of a BTC withdrawal', async () => {
+    const f = await withdrawalFixture()
+    await f.sample()
+    await f.create()
+    await f.sent()
+    f.history[0]!.assets = [{ assetId: f.arkade.assets[0]!.assetId, amount: -5n }]
+    f.arkade.total -= 510
+    const pending = await f.sample()
+    expect(pending.operatorWithdrawals?.explained).toBeUndefined()
+    expect(pending.operatorWithdrawals?.deferred).toBeDefined()
+  })
+
+  it('never reports a negative balance before a drop that a later withdrawal outgrew', async () => {
+    const f = await withdrawalFixture()
+    const held = f.arkade.assets[0]!
+    held.amount = 40n
+    await f.sample()
+    held.amount = 30n
+    await f.sample()
+    await f.create('asset', 330, { assetId: held.assetId, amount: '60' })
+    await f.sent('asset', 0)
+    f.history[0]!.assets = [{ assetId: held.assetId, amount: -60n }]
+    f.arkade.total -= 330
+    held.amount = 20n
+    const settled = await f.sample()
+    const balances = [...(settled.recovered ?? []), ...(settled.unrecovered ?? [])].map(({ before }) => before)
+    expect(balances).toEqual(['0'])
+  })
+
   it.each(['sending', 'sent'])('restores a %s BTC payment from a checkpoint without a net debit', async (state) => {
     const f = await withdrawalFixture()
     const store = f.services.adminStore

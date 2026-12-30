@@ -609,11 +609,10 @@ const historyDebit = (
   )
   if (!matched.length || matched.some((row) => !row.settled)) return null
   try {
-    if (asset) {
-      const sent = matched.flatMap((row) => row.assets ?? []).filter(({ amount }) => amount !== 0n)
-      if (sent.length !== 1 || sent[0]!.assetId !== asset.assetId || sent[0]!.amount !== -BigInt(asset.amount))
-        return null
-    }
+    const sent = matched.flatMap((row) => row.assets ?? []).filter(({ amount }) => amount !== 0n)
+    if (!asset && sent.length) return null
+    if (asset && (sent.length !== 1 || sent[0]!.assetId !== asset.assetId || sent[0]!.amount !== -BigInt(asset.amount)))
+      return null
     return matched.reduce((sum, row) => sum + BigInt(sats(row.amount)), 0n)
   } catch {
     return null
@@ -1107,7 +1106,7 @@ const sampleBalanceCheckpoint = async (services: CheckpointServices): Promise<Ba
   const seen = new Set(baseline?.operatorWithdrawals?.seenIds)
   const tracking = relevantWithdrawals.flatMap(({ id, state, assetInput, btcInput }) => {
     const input = assetInput ?? btcInput
-    return input && (state === 'sending' || state === 'uncertain' || (btcInput && state === 'sent' && !seen.has(id)))
+    return input && (state === 'sending' || state === 'uncertain' || (state === 'sent' && !seen.has(id)))
       ? [{ id, input, assetInput }]
       : []
   })
@@ -1364,7 +1363,12 @@ const sampleBalanceCheckpoint = async (services: CheckpointServices): Promise<Ba
           }
         }
         return [
-          { ...row, before: String(before), ...(pendingDecrease && { pendingDecrease }), at: row.at ?? startedAt },
+          {
+            ...row,
+            before: String(positive(before)),
+            ...(pendingDecrease && { pendingDecrease }),
+            at: row.at ?? startedAt,
+          },
         ]
       })
     : []

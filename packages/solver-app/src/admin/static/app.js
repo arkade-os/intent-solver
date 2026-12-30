@@ -335,7 +335,7 @@ const walletAssetsPanel = (balance, markets) => {
                     'div',
                     h('b', toHuman(available, asset.decimals)),
                     ' ',
-                    asset.ticker,
+                    asset.ticker || asset.shortId,
                     available !== asset.amount
                       ? h('div.muted', `of ${toHuman(asset.amount, asset.decimals)} held`)
                       : null,
@@ -1366,7 +1366,12 @@ const withdrawalFields = (source, draft) => {
               onchange: (e) => {
                 const id = e.target.value
                 const next = choices.find((row) => row.assetId === id)
-                if (!id || next) openWithdrawal(source, next?.asset)
+                if (id && !next) return
+                // Not openWithdrawal: it clears the address and moves focus out of this list.
+                Object.assign(draft, { asset: next?.asset ?? null, amount: '' })
+                if (state.data.fundRead?.source === source.id || state.data.fundRead?.name === 'fund-withdraw')
+                  delete state.data.fundRead
+                render()
               },
             },
             h('option', { value: '', selected: !asset }, 'BTC (sats)'),
@@ -4590,6 +4595,13 @@ const runAction = async (name, body) => {
       state.withdrawing = null
       state.result = null
       const detail = error instanceof Error ? error.message : String(error)
+      delete state.data.funds
+      // The reload clears the banner, so the warning has to be set after it.
+      try {
+        await load(state.view)
+      } catch {
+        // The warning below matters more than why the refresh failed.
+      }
       state.banner =
         error?.body?.error === 'withdrawal_uncertain'
           ? detail

@@ -307,20 +307,32 @@ const assetWithdrawal = (services: Services): NonNullable<FundSource['assetWithd
         carrierSats <= 0 ||
         carrierSats !== Math.max(Number(info.dust), minimum)
       )
-        throw new Error('Arkade output minimum changed. Refresh the solver before withdrawing assets.')
+        throw new Error('Arkade output minimum changed. Restart the solver before withdrawing assets.')
 
       const coins = await wallet.getSpendableVtxos({ withRecoverable: false, requireSynced: true, maxSyncAgeMs: 0 })
       const pending = await services.adminStore.pendingWithdrawalInputs(balanceCheckpointScope(services))
       // Keep selection and reservation synchronous so a concurrent withdrawal sees the pins.
-      const free = coins.filter(availableInput(reservations.reserved(), pending))
-      const carriesAsset = (coin: NormalizedExtendedVirtualCoin) => coin.assets?.some((a) => a.assetId === assetId)
-      if (
-        pending.size &&
-        !free.some(carriesAsset) &&
-        coins.some((coin) => pending.has(inputKey(coin)) && carriesAsset(coin))
-      )
-        throw heldByWithdrawal()
-      const selected = selectAssetInputs(free, assetId, target, carrierSats, minimum, info.vtxoMaxAmount ?? -1n)
+      const selectSkipping = (held: ReadonlySet<string>) =>
+        selectAssetInputs(
+          coins.filter(availableInput(reservations.reserved(), held)),
+          assetId,
+          target,
+          carrierSats,
+          minimum,
+          info.vtxoMaxAmount ?? -1n,
+        )
+      let selected: NormalizedExtendedVirtualCoin[]
+      try {
+        selected = selectSkipping(pending)
+      } catch (shortfall) {
+        let isHeldCoinsShortfall = false
+        try {
+          isHeldCoinsShortfall = pending.size > 0 && selectSkipping(new Set()).length > 0
+        } catch {
+          // Short even with every held coin back: the first refusal names the real reason.
+        }
+        throw isHeldCoinsShortfall ? heldByWithdrawal() : shortfall
+      }
       const release = reservations.reserve(selected)
       try {
         const router = new PaymentRouter({ wallet, prefs: {} }).use(arkAssetRail())

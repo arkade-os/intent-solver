@@ -189,7 +189,7 @@ describe('wallet asset withdrawal', () => {
     expect(ui.arm.mock.calls[0]![2]).toContain('12.5 AAA')
     const select = nodes(ui.fields()).find((n) => n.spec === 'select')!
     ;(select.args[0] as { onchange: (event: unknown) => void }).onchange({ target: { value: '' } })
-    expect(ui.draft).toMatchObject({ amount: '', address: '', asset: null })
+    expect(ui.draft).toMatchObject({ amount: '', address, asset: null })
     expect(texts(ui.fields())).toContain('Amount (sats)')
   })
 
