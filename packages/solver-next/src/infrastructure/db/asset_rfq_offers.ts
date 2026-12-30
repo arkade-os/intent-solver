@@ -3,6 +3,7 @@ import type { SwapId } from '../../domain/shared/ids.js'
 import type { Timestamp } from '../../domain/shared/time.js'
 import { FillPhase, type FillLatch, type Offer, type Offers } from '../../ports/arkade.js'
 import type { SqlConnection } from './sql_connection.js'
+import { oneOf } from '../../domain/shared/brand.js'
 
 type Column = string | number | null
 
@@ -31,7 +32,8 @@ export class AssetRfqOffers implements Offers, FillLatch {
       payoutAssetId: row.to_asset_id === null ? null : String(row.to_asset_id),
       payoutAmount: BigInt(String(row.to_amount)),
       deposit: txid === null || vout === null ? null : { txid: String(txid), vout: Number(vout) },
-      fillPhase: (row.fill_phase ?? null) as FillPhase | null,
+      fillPhase:
+        (row.fill_phase ?? null) === null ? null : oneOf(FillPhase, 'asset_rfq_swap.fill_phase', row.fill_phase),
     }
   }
 

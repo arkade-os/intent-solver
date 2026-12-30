@@ -12,7 +12,9 @@ import {
   InvalidTimestamp,
   InvalidValue,
   NegativeAmount,
+  NotOneOf,
 } from '@arkade-os/solver-next/domain/shared/error.js'
+import { oneOf } from '@arkade-os/solver-next/domain/shared/brand.js'
 import { RfqId, RouteId, SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
 import { Duration, Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
 
@@ -155,5 +157,17 @@ describe('DomainError', () => {
     expect(error).toBeInstanceOf(DomainError)
     expect(error).toBeInstanceOf(InvalidValue)
     expect(error).toMatchObject({ code: ErrorCode.NegativeAmount, kind: ErrorKind.Invalid, name: 'NegativeAmount' })
+  })
+})
+
+describe('oneOf', () => {
+  const Colour = { Red: 'red', Blue: 'blue' } as const
+
+  it('passes a member of the set through', () => {
+    expect(oneOf(Colour, 'colour', 'red')).toBe(Colour.Red)
+  })
+
+  it.each(['green', '', null, undefined, 1])('refuses %j, which the set does not hold', (value) => {
+    expect(() => oneOf(Colour, 'colour', value)).toThrow(NotOneOf)
   })
 })

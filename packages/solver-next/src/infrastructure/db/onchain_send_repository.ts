@@ -14,6 +14,7 @@ import { ONCHAIN_SEND_ROW_WORDS } from './onchain_send_reasons.js'
 import { wordsOf } from './reason_words.js'
 import { RefundOutcome } from './refund_outcome.js'
 import type { SqlConnection } from './sql_connection.js'
+import { oneOf } from '../../domain/shared/brand.js'
 
 type Column = string | number | null
 
@@ -83,7 +84,7 @@ const refundDelayOf = (row: Stored): number | null => {
 
 const recordOf = (row: Stored): OnchainSendSwapRecord => ({
   id: String(row.id),
-  state: row.state as OnchainSendSwapRecord['state'],
+  state: oneOf(OnchainSendRowState, 'send_onchain_swap.state', row.state),
   updatedAt: Number(row.updated_at),
   paymentHash: String(row.payment_hash),
   amountSats: Number(row.amount_sats),

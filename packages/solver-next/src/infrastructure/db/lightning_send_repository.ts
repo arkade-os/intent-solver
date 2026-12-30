@@ -13,6 +13,7 @@ import { RefundOutcome } from './refund_outcome.js'
 import { LightningSendRowState, swapFromLightningSendRow, type LightningSendRecord } from './lightning_send_row.js'
 import { lightningSendReasonOf, lightningSendWords } from './lightning_send_reasons.js'
 import type { SqlConnection } from './sql_connection.js'
+import { oneOf } from '../../domain/shared/brand.js'
 
 type Column = string | number | null
 
@@ -257,7 +258,7 @@ export class LightningSendRepository implements SwapRepository {
   private recordOf(row: Stored): LightningSendRecord {
     return {
       id: String(row.id),
-      state: row.state as LightningSendRecord['state'],
+      state: oneOf(LightningSendRowState, 'send_swap.state', row.state),
       updatedAt: Number(row.updated_at),
       paymentHash: String(row.payment_hash),
       amountSats: Number(row.amount_sats),

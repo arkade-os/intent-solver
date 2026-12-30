@@ -11,6 +11,7 @@ import type { SwapRepository } from '../../ports/swap_repository.js'
 import { assetRfqReasonOf, assetRfqWords } from './asset_rfq_reasons.js'
 import { AssetRfqRowState, swapFromAssetRfqRow, type AssetRfqSwapRecord } from './asset_rfq_row.js'
 import type { SqlConnection } from './sql_connection.js'
+import { oneOf } from '../../domain/shared/brand.js'
 
 type Column = string | number | null
 
@@ -89,8 +90,9 @@ export class AssetRfqRepository implements SwapRepository {
     }
     const record: AssetRfqSwapRecord = {
       id: String(row.id),
-      state: row.state as AssetRfqRowState,
-      fillPhase: textOrNull(row.fill_phase) as FillPhase | null,
+      state: oneOf(AssetRfqRowState, 'asset_rfq_swap.state', row.state),
+      fillPhase:
+        (row.fill_phase ?? null) === null ? null : oneOf(FillPhase, 'asset_rfq_swap.fill_phase', row.fill_phase),
       updatedAt: Number(row.updated_at),
       rfqId: String(row.rfq_id),
       fromAssetId: textOrNull(row.from_asset_id),

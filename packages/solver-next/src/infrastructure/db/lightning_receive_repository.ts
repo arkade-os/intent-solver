@@ -14,6 +14,7 @@ import {
   type LightningReceiveRecord,
 } from './lightning_receive_row.js'
 import type { SqlConnection } from './sql_connection.js'
+import { oneOf } from '../../domain/shared/brand.js'
 
 type Column = string | number | null
 
@@ -55,7 +56,7 @@ const textOrNull = (value: Column | undefined): string | null =>
 
 const recordOf = (row: Stored): LightningReceiveRecord => ({
   id: String(row.id),
-  state: row.state as LightningReceiveRecord['state'],
+  state: oneOf(LightningReceiveRowState, 'receive_swap.state', row.state),
   updatedAt: Number(row.updated_at),
   paymentHash: String(row.payment_hash),
   amountSats: Number(row.amount_sats),
