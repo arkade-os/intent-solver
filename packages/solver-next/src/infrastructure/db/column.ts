@@ -1,4 +1,5 @@
 import type { ValueOf } from '../../domain/shared/brand.js'
+import { PayoutExceedsDeposit } from '../../domain/swap/error.js'
 
 export type Column = string | number | null
 
@@ -35,4 +36,11 @@ export const wordOrCareful = <T extends Words>(
     return null
   }
   return isOneOf(words, value) ? value : careful
+}
+
+export const feeSats = (depositSats: number, payoutSats: number): number => {
+  if (payoutSats > depositSats) {
+    throw new PayoutExceedsDeposit(depositSats, payoutSats)
+  }
+  return depositSats - payoutSats
 }

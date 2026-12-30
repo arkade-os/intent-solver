@@ -1,3 +1,4 @@
+import { feeSats } from './column.js'
 import type { ValueOf } from '../../domain/shared/brand.js'
 import { Rail } from '../../domain/shared/endpoint.js'
 import { Amount } from '../../domain/shared/amount.js'
@@ -138,7 +139,7 @@ export const swapFromLightningSendRow = (row: LightningSendRecord): Swap => {
       id: SwapId.of(row.id),
       rfqId: row.rfqId === null ? null : RfqId.of(row.rfqId),
       quote: Quote.of(Timestamp.ofUnixSeconds(row.invoiceExpiresAt), {
-        fee: Amount.of(BTC, BigInt(Math.max(0, row.amountSats - row.invoiceSats))),
+        fee: Amount.of(BTC, BigInt(feeSats(row.amountSats, row.invoiceSats))),
         spreadBps: 0,
       }),
       binding: Binding.hashlock(hashlock, to === LegState.Claimed ? preimage : null),

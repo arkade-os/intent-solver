@@ -74,6 +74,7 @@ export const ErrorCode = {
 
   SwapNotFound: 'swap_not_found',
   RowUnreadable: 'row_unreadable',
+  PayoutExceedsDeposit: 'payout_exceeds_deposit',
   UnknownRoute: 'unknown_route',
 
   SwapContractDepositGone: 'swap_contract_deposit_gone',

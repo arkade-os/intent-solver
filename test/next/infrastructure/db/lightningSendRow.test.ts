@@ -1,3 +1,4 @@
+import { PayoutExceedsDeposit } from '@arkade-os/solver-next/domain/swap/error.js'
 import { describe, expect, it } from 'vitest'
 import { LnSendMachine } from '@arkade-os/solver-corridors/machines/lnSend.js'
 import type { SendSwapRow } from '@arkade-os/solver-corridors/db/swaps.js'
@@ -117,9 +118,9 @@ describe('a send row read as a swap', () => {
     expect(owed({ ...PAID, lockupValue: 10_030 })).toBe(false)
   })
 
-  it('takes an empty preimage as none, and never charges a negative fee', () => {
+  it('takes an empty preimage as none, and makes no swap of a row that pays out more than it takes', () => {
     expect(swapFromLightningSendRow(row({ state: 'paid', ...SENT, preimage: '' })).preimage).toBeNull()
-    expect(swapFromLightningSendRow(row({ invoiceSats: 10_031 })).quote.pricing.fee.units).toBe(0n)
+    expect(() => swapFromLightningSendRow(row({ invoiceSats: 10_031 }))).toThrow(PayoutExceedsDeposit)
   })
 
   it('reads the payment as claimed wherever the row holds the preimage that opens its hashlock', () => {

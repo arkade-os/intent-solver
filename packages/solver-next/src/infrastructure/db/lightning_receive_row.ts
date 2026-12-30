@@ -1,3 +1,4 @@
+import { feeSats } from './column.js'
 import type { ValueOf } from '../../domain/shared/brand.js'
 import { Rail } from '../../domain/shared/endpoint.js'
 import { Amount } from '../../domain/shared/amount.js'
@@ -113,7 +114,7 @@ export const swapFromLightningReceiveRow = (row: LightningReceiveRecord): Swap =
   const fillStarted = to === LegState.Locking ? Timestamp.ofUnixSecondsOrNull(row.fundStartedAt) : null
   const amount = Amount.of(BTC, BigInt(row.amountSats))
   const payout = Amount.of(BTC, BigInt(row.payoutSats))
-  const fee = Amount.of(BTC, BigInt(Math.max(0, row.amountSats - row.payoutSats)))
+  const fee = Amount.of(BTC, BigInt(feeSats(row.amountSats, row.payoutSats)))
   const refund = row.refundArkTxid === null ? [] : [Reference.of(row.refundArkTxid)]
   const version = row.contractVersion ? ContractVersion.of(row.contractVersion) : null
   return Swap.restore(

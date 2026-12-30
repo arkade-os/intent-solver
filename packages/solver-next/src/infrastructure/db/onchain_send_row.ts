@@ -1,3 +1,4 @@
+import { feeSats } from './column.js'
 import { OnchainHtlc } from '../../domain/contract/onchain_htlc.js'
 import type { ValueOf } from '../../domain/shared/brand.js'
 import { Rail } from '../../domain/shared/endpoint.js'
@@ -182,7 +183,7 @@ export const swapFromOnchainSendRow = (row: OnchainSendSwapRecord): Swap => {
       rfqId: row.rfqId === null ? null : RfqId.of(row.rfqId),
       // No quote expiry: the deposit leg limits how long the lockup may take to arrive.
       quote: Quote.of(null, {
-        fee: Amount.of(BTC, BigInt(Math.max(0, row.amountSats - row.payoutSats))),
+        fee: Amount.of(BTC, BigInt(feeSats(row.amountSats, row.payoutSats))),
         spreadBps: 0,
       }),
       binding: Binding.hashlock(hashlock, to === LegState.Claimed ? preimage : null),

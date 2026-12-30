@@ -94,6 +94,18 @@ export class FillWithoutOutpoint extends RuleViolated {
   }
 }
 
+/** A row that pays out more than it takes in: no quote of ours made it, so no swap is made of it. */
+export class PayoutExceedsDeposit extends RuleViolated {
+  readonly code = ErrorCode.PayoutExceedsDeposit
+
+  constructor(
+    readonly depositSats: number,
+    readonly payoutSats: number,
+  ) {
+    super(`a payout of ${payoutSats} sats exceeds its deposit of ${depositSats} sats`)
+  }
+}
+
 export class NoRowState extends RuleViolated {
   readonly code = ErrorCode.NoRowState
 

@@ -1,3 +1,4 @@
+import { PayoutExceedsDeposit } from '@arkade-os/solver-next/domain/swap/error.js'
 import { describe, expect, it } from 'vitest'
 import { LnReceiveMachine } from '@arkade-os/solver-corridors/machines/lnReceive.js'
 import { Unhandled } from '@arkade-os/solver-next/domain/shared/error.js'
@@ -116,8 +117,8 @@ describe('a receive_swap row read as a swap', () => {
     }
   })
 
-  it('never charges a negative fee when the row pays out more than it takes', () => {
-    expect(swapFromLightningReceiveRow(row({ payoutSats: 6_000 })).quote.pricing.fee.units).toBe(0n)
+  it('makes no swap of a row that pays out more than it takes', () => {
+    expect(() => swapFromLightningReceiveRow(row({ payoutSats: 6_000 }))).toThrow(PayoutExceedsDeposit)
   })
 })
 
