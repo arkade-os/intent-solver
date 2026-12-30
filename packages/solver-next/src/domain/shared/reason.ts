@@ -61,6 +61,7 @@ export const ReasonCode = {
   FundedOutputGone: 'funded_output_gone',
   RefundFailing: 'refund_failing',
   HoldExpiryUnknown: 'hold_expiry_unknown',
+  BoardingExitDelayNotMet: 'boarding_exit_delay_not_met',
 
   InsufficientInventory: 'insufficient_inventory',
   DepositShort: 'deposit_short',

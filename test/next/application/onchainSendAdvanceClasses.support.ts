@@ -15,6 +15,7 @@ const WORDS: readonly [model: string, today: RegExp][] = [
   ['lockup_expires_too_soon', /^lockup expires at \d+, before \d+ /],
   ['claim_window_too_short', /^refused to fund: -?\d+s to htlc_locktime \d+ is inside /],
   ['deposit_not_locked', /^lockup holds \d+ of \d+ sats at funding: unrolled, swept or spent$/],
+  ['refunded_offchain', /^onchain HTLC refunded through a batch registration: /],
 ]
 const UNADOPTED = 'refused to pay: lockup_insufficient'
 const INJECTED = /^(\w+ failed|indexer down|finalize refused)$/
@@ -71,6 +72,10 @@ const isReasonAlike = (parting: Parting): boolean =>
   reasonOf(parting.today.row) === reasonOf(parting.model.row) ||
   isSameInOtherWords(parting) ||
   (GATES.includes(reasonOf(parting.model.row)) && !makes(parting.today.calls, 'chain.'))
+const BOARDING_DELAY_NOT_MET = 'refused to fund: Bitcoin HTLC does not meet the current boarding exit delay'
+const LOCKUP_TAKEN = 'lockup already assigned to another swap'
+const wasRefundedByAnyone = ({ events, index }: Parting): boolean =>
+  events.some((event) => event.startsWith('refundByAnyone@') && Number(event.split('@')[1]) <= index)
 const SHORT_UNPROVEN = /^lockup holds \d+ < amount \d+ while claiming; no claim txid recorded; needs review$/
 const UNROLLED = /^lockup output\(s\) .* unrolled to Bitcoin; /
 const isInjected = (threw: string | null): boolean => threw !== null && INJECTED.test(threw)
@@ -374,6 +379,99 @@ export const KNOWN: readonly DifferenceClass[] = [
       callsAlike(parting) &&
       NO_SPEND_PROVABLE.test(String(parting.today.threw)) &&
       NO_SPEND_PROVABLE.test(String(parting.model.threw)),
+  },
+  {
+    name: 'refused on both sides with nothing sent: named by the boarding exit delay, weighed with the HTLC before the lockup',
+    leans: Leans.Same,
+    isInRegister: false,
+    explains: (parting) =>
+      parting.today.row.state === REFUSED &&
+      differsOnlyIn(parting, 'failureReason') &&
+      actsAlike(parting) &&
+      !makes(parting.today.calls, 'chain.') &&
+      reasonOf(parting.model.row) === BOARDING_DELAY_NOT_MET,
+  },
+  {
+    name: 'a held swap under the boarding exit delay: refused without waiting for the approval',
+    leans: Leans.Safer,
+    isInRegister: true,
+    explains: (parting) =>
+      isHeld(parting) &&
+      BEFORE_FUNDING.includes(String(parting.today.loaded.state)) &&
+      parting.today.row.state === 'funded' &&
+      isQuiet(parting.today) &&
+      parting.model.row.state === REFUSED &&
+      reasonOf(parting.model.row) === BOARDING_DELAY_NOT_MET &&
+      !makes(parting.model.calls, 'chain.'),
+  },
+  {
+    name: 'a lockup another swap took, with a refund rule broken too: named by the rule, weighed before the lockup is taken',
+    leans: Leans.Same,
+    isInRegister: false,
+    explains: (parting) =>
+      parting.today.row.state === REFUSED &&
+      differsOnlyIn(parting, 'failureReason') &&
+      actsAlike(parting) &&
+      !makes(parting.today.calls, 'chain.') &&
+      reasonOf(parting.today.row) === LOCKUP_TAKEN &&
+      REFUND_RULES.includes(reasonOf(parting.model.row)),
+  },
+  {
+    name: 'an unconfirmed refund that anyone may send, before ours is due: waits as today does one pass later',
+    leans: Leans.Same,
+    isInRegister: true,
+    explains: (parting) =>
+      wasRefundedByAnyone(parting) &&
+      parting.today.row.state === REFUNDING &&
+      parting.model.row.state === 'awaiting_claim' &&
+      differsOnlyIn(parting, 'state') &&
+      isQuiet(parting.today) &&
+      isQuiet(parting.model),
+  },
+  {
+    name: 'a refund anyone sent that ours outbids is not kept on the row: the chain names it once it confirms',
+    leans: Leans.Same,
+    isInRegister: false,
+    explains: (parting) =>
+      wasRefundedByAnyone(parting) &&
+      differsOnlyIn(parting, 'onchainRefundPriorTxids') &&
+      actsAlike(parting) &&
+      makes(parting.today.calls, 'chain.broadcastRefund') &&
+      parting.model.row.onchainRefundPriorTxids === parting.model.loaded.onchainRefundPriorTxids,
+  },
+  {
+    name: 'a refund anyone sent that ours outbids, and the node does not show ours right after: both differences at once',
+    leans: Leans.Same,
+    isInRegister: false,
+    explains: (parting) =>
+      wasRefundedByAnyone(parting) &&
+      differsOnlyIn(parting, 'onchainRefundPriorTxids') &&
+      verbs(parting.today.calls) === 'chain.broadcastRefund' &&
+      verbs(parting.model.calls) === 'chain.broadcastRefund chain.broadcastRefund' &&
+      parting.model.row.onchainRefundPriorTxids === parting.model.loaded.onchainRefundPriorTxids,
+  },
+  {
+    name: 'our refund and one anyone sent both shown confirmed, as no chain shows: named by the spend, where production names ours',
+    leans: Leans.Same,
+    isInRegister: false,
+    explains: (parting) =>
+      wasRefundedByAnyone(parting) &&
+      differsOnlyIn(parting, 'onchainRefundTxid') &&
+      actsAlike(parting) &&
+      parting.today.row.state === 'refunded' &&
+      parting.today.row.onchainRefundTxid === parting.today.loaded.onchainRefundTxid,
+  },
+  {
+    name: 'a row not yet funding with a stale lease, refused under the boarding exit delay: the lease is left as it was',
+    leans: Leans.Same,
+    isInRegister: false,
+    explains: (parting) =>
+      differsOnlyIn(parting, 'fundStartedAt') &&
+      actsAlike(parting) &&
+      BEFORE_FUNDING.includes(String(parting.today.loaded.state)) &&
+      reasonOf(parting.model.row) === BOARDING_DELAY_NOT_MET &&
+      parting.today.row.fundStartedAt === null &&
+      parting.model.row.fundStartedAt === parting.model.loaded.fundStartedAt,
   },
   {
     name: 'the lockup is not released after our refund confirmed: left for a later step',

@@ -1,4 +1,5 @@
 import { Duration, Timestamp } from '../shared/time.js'
+import type { BoardingExitDelay } from './onchain_boarding_delay.js'
 import { blocksToDuration } from './timing.js'
 import { assertUnreachable } from '../shared/unreachable.js'
 
@@ -67,6 +68,19 @@ export class OnchainHtlc {
           return null
         }
         return fundingConfirmedAt.plus(terms.refundCsvDelay).plus(CSV_MARGIN)
+      default:
+        return assertUnreachable(terms)
+    }
+  }
+
+  /** The operator cosigns the spends of an HTLC whose refund waits a delay, so that delay must be one it still accepts. */
+  meetsBoardingExitDelay(asked: BoardingExitDelay): boolean {
+    const { terms } = this
+    switch (terms.kind) {
+      case RefundKind.Fixed:
+        return true
+      case RefundKind.Delayed:
+        return asked.isMetBy(terms.refundCsvDelay)
       default:
         return assertUnreachable(terms)
     }

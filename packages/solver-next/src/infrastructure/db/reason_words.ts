@@ -95,6 +95,7 @@ export const MODEL_WORDS = {
   [ReasonCode.FundedOutputGone]: 'funded output gone during refunding with no matching claim found; needs review',
   [ReasonCode.RefundFailing]: ({ data }) => `refund failing past the refund deadline: ${data.detail}`,
   [ReasonCode.HoldExpiryUnknown]: 'claimed state with no htlcExpiresAt recorded',
+  [ReasonCode.BoardingExitDelayNotMet]: 'boarding_exit_delay_not_met',
 
   [ReasonCode.InsufficientInventory]: () => INSUFFICIENT_INVENTORY,
   [ReasonCode.DepositShort]: 'deposit_short',

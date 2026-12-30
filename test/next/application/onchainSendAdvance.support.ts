@@ -8,13 +8,17 @@ import { CovenantSwapScript } from '@arkade-os/solver-arkade/arkade/covenant.js'
 import { MAX_LOCKUP_SPEND_INPUTS, boundedSpendInputs } from '@arkade-os/solver-arkade/arkade/wallet.js'
 import { AdmissionControl } from '@arkade-os/solver-core/core/admission.js'
 import { DEFAULT_ONCHAIN_LOCKUP_TIMEOUT } from '@arkade-os/solver-core/core/onchainSend.js'
+import { paymentHashFromPreimage } from '@arkade-os/solver-core/core/preimage.js'
+import { RFQ_UNIFIED_HTLC_V1 } from '@arkade-os/solver-core/core/rfqContract.js'
 import { rawDelaySeconds } from '@arkade-os/solver-core/core/timelocks.js'
 import { betterSqliteDriver } from '@arkade-os/solver-corridors/db/driver.js'
 import { OnchainSendSwapStore, type OnchainSendSwapRow } from '@arkade-os/solver-corridors/db/onchainSwaps.js'
 import { providerKeyCurrent } from '@arkade-os/solver-corridors/legs/arkadeLockup.js'
 import { OnchainSendSwapService, covenantRowFor } from '@arkade-os/solver-corridors/send/onchainOrchestrator.js'
+import { buildUnifiedOnchainHtlc } from '@arkade-os/solver-corridors/send/unifiedOnchainHtlc.js'
 import { lockupLeftover } from '@arkade-os/solver-corridors/unrolledSpendStep.js'
 import { SwapService } from '@arkade-os/solver-next/application/swap_service.js'
+import { BoardingExitDelay } from '@arkade-os/solver-next/domain/contract/onchain_boarding_delay.js'
 import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
 import { Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
 import { OnchainSendRepository } from '@arkade-os/solver-next/infrastructure/db/onchain_send_repository.js'
@@ -24,6 +28,8 @@ import { ToOnchainHtlc } from '@arkade-os/solver-next/infrastructure/legs/to_onc
 import type { ClientLockupContract, ClientLockupSpends, ClientLockups } from '@arkade-os/solver-next/ports/arkade.js'
 import type { FillGates } from '@arkade-os/solver-next/ports/gates.js'
 import type {
+  HtlcSpend,
+  OperatorTerms,
   PayoutChain,
   PayoutHtlc,
   PayoutSends,
@@ -65,6 +71,12 @@ const MOVES_MONEY = /^(chain\.signFunding|chain\.broadcastFunding|chain\.broadca
 const MAX_PASSES_A_TICK = 12
 const INJECTED_FAULT = /^(\w+ failed|indexer down|finalize refused)$/
 const STEPS = 45
+/** One scenario in this many quotes the unified Bitcoin HTLC. Told by the seed, so the others draw as they always did. */
+const UNIFIED_EVERY = 4
+const BIP68_UNIT = 512
+const MAX_BIP68_SECONDS = 0xffff * BIP68_UNIT
+const BOARDING_EXIT_DELAY = 20 * BIP68_UNIT
+const MAX_NETWORK_FEE_SATS = 500
 const MIN = 60
 const START = 1_800_000_000
 
@@ -163,19 +175,66 @@ const fundingOutputOf = (tx: string, row: OnchainSendSwapRow): SignedFunding => 
   return { tx, txid: parsed.id, vout: vouts[0]! }
 }
 
-const refundOf = (row: OnchainSendSwapRow, network: Network, feeSats: number) => {
-  if (row.fundingTxid === null || row.fundingVout === null) {
-    throw new Error('no funded output to refund')
-  }
-  const htlc = buildOnchainHtlc({
+const onchainHtlcOf = (row: OnchainSendSwapRow, network: Network) => {
+  const terms = {
     network: ONCHAIN_NETWORKS[network],
     paymentHash: row.paymentHash,
     claimPubkey: hex.decode(row.payoutPubkey),
     refundPubkey: hex.decode(row.htlcPubkey),
     refundLocktime: row.htlcLocktime,
+  }
+  const unified = row.unifiedHtlc
+  if (!unified) {
+    return { ...buildOnchainHtlc(terms), covenantRefundScripts: [] as Uint8Array[] }
+  }
+  return buildUnifiedOnchainHtlc({
+    ...terms,
+    operatorPubkey: hex.decode(row.serverPubkey).subarray(-32),
+    refundDelay: unified.refundDelay,
+    claimDelay: unified.claimDelay,
+    payoutPkScript: hex.decode(unified.payoutPkScript),
+    refundPkScript: hex.decode(unified.refundPkScript),
+    amountSats: row.payoutSats,
+    maxNetworkFeeSats: unified.maxNetworkFeeSats,
   })
+}
+
+type ChainSpend = { txid: string; witness: Uint8Array[]; outputs: { pkScript: Uint8Array; valueSats: number }[] }
+
+/** A spend of our HTLC as production's own read tells it: a unified HTLC can also be refunded by anyone, to us. */
+const htlcSpendOf = async (
+  row: OnchainSendSwapRow,
+  network: Network,
+  spend: ChainSpend,
+  isConfirmed: (txid: string) => Promise<boolean>,
+): Promise<HtlcSpend> => {
+  const unified = row.unifiedHtlc
+  if (!unified) {
+    return { preimage: spend.witness[1] ?? null }
+  }
+  const opensHashlock = (item: Uint8Array) => item.length === 32 && paymentHashFromPreimage(item) === row.paymentHash
+  const preimage = spend.witness.find(opensHashlock) ?? null
+  if (preimage !== null) {
+    return { preimage }
+  }
+  const paysUs = (output: ChainSpend['outputs'][number]) =>
+    hex.encode(output.pkScript) === unified.refundPkScript && output.valueSats >= row.payoutSats
+  if (spend.outputs.some(paysUs)) {
+    return { preimage, refundToUs: { txid: spend.txid, confirmed: await isConfirmed(spend.txid) } }
+  }
+  const leaf = spend.witness.at(-2)
+  const refundLeaves = onchainHtlcOf(row, network).covenantRefundScripts.map((script) => hex.encode(script))
+  return leaf !== undefined && refundLeaves.includes(hex.encode(leaf))
+    ? { preimage, refundedOffchain: { pkScript: unified.refundPkScript } }
+    : { preimage }
+}
+
+const refundOf = (row: OnchainSendSwapRow, network: Network, feeSats: number) => {
+  if (row.fundingTxid === null || row.fundingVout === null) {
+    throw new Error('no funded output to refund')
+  }
   return {
-    htlc,
+    htlc: onchainHtlcOf(row, network),
     fundingTxid: row.fundingTxid,
     fundingVout: row.fundingVout,
     fundingValueSats: row.payoutSats,
@@ -213,6 +272,7 @@ const viewOf = (row: OnchainSendSwapRow): Columns => ({
  */
 export const runScenario = async (seed: number, drive: Drive): Promise<OnchainTrace> => {
   const rand = seeded(seed)
+  const isUnified = seed % UNIFIED_EVERY === UNIFIED_EVERY - 1
   const pick = <T>(items: readonly T[]): T => items[Math.floor(rand() * items.length)]!
   const chance = (p: number) => rand() < p
   const events: string[] = []
@@ -236,6 +296,7 @@ export const runScenario = async (seed: number, drive: Drive): Promise<OnchainTr
     claimSeen: null as Uint8Array | null,
     pendingClaim: 'none' as 'none' | 'txid' | 'throw',
     unrolled: [] as { txid: string; vout: number; value: number }[],
+    boardingExitDelay: BOARDING_EXIT_DELAY as number | undefined,
   }
   const realOnchain = new FakeOnchainBackend(5, 0)
   const onchain = new Proxy(realOnchain, {
@@ -275,6 +336,9 @@ export const runScenario = async (seed: number, drive: Drive): Promise<OnchainTr
   const arkade: any = {
     get providerPubkey() {
       return w.providerPubkey
+    },
+    get boardingExitDelay() {
+      return w.boardingExitDelay
     },
     serverPubkey: hex.encode(keyBytes(5)),
     emulatorPubkey: hex.encode(keyBytes(6)),
@@ -372,6 +436,12 @@ export const runScenario = async (seed: number, drive: Drive): Promise<OnchainTr
     payoutPubkey: hex.encode(new Uint8Array(32).fill(3)),
     refundAddress: REFUND_ADDRESS,
     clientRefundPubkey: hex.encode(keyBytes(10)),
+    ...(isUnified
+      ? {
+          contractVersion: RFQ_UNIFIED_HTLC_V1,
+          unifiedHtlc: { payoutPkScript: hex.encode(p2tr(keyBytes(3))), maxNetworkFeeSats: MAX_NETWORK_FEE_SATS },
+        }
+      : {}),
   } as never)
   if (!quoted.accepted) {
     await store.close()
@@ -392,7 +462,8 @@ export const runScenario = async (seed: number, drive: Drive): Promise<OnchainTr
         vout: row.fundingVout!,
         outputScript: hex.decode(row.onchainPkScript),
       })
-      return spend === null ? null : { preimage: spend.witness[1] ?? null }
+      const isConfirmed = async (txid: string) => (await onchain.transactionOutcome(txid)) === 'confirmed'
+      return spend === null ? null : htlcSpendOf(row, network, spend, isConfirmed)
     },
     fundingOutcome: async () => onchain.transactionOutcome((await fresh()).fundingTxid!),
     refundOutcome: async () => outcomeOfAny(onchain, trackedRefunds(await fresh())),
@@ -472,7 +543,13 @@ export const runScenario = async (seed: number, drive: Drive): Promise<OnchainTr
     isApproved: async () => !gated || approval(),
     takeDeposit: async () => claimCollateral === undefined || claimCollateral(),
   }
-  const to = new ToOnchainHtlc({ htlc: async () => htlcOf(await fresh(), network) }, chain, wallet, sends)
+  const operator: OperatorTerms = {
+    boardingExitDelay: async () =>
+      w.boardingExitDelay === undefined
+        ? BoardingExitDelay.unusable()
+        : BoardingExitDelay.ofSeconds(w.boardingExitDelay),
+  }
+  const to = new ToOnchainHtlc({ htlc: async () => htlcOf(await fresh(), network) }, chain, wallet, sends, operator)
   const settings = {
     maxLockupOutputs: MAX_LOCKUP_SPEND_INPUTS,
     maxLockupWait: DEFAULT_ONCHAIN_LOCKUP_TIMEOUT,
@@ -643,6 +720,31 @@ export const runScenario = async (seed: number, drive: Drive): Promise<OnchainTr
         ),
     ],
   ]
+  const refundDelay = swap.htlcRefundDelay ?? 0
+  const changeBoardingDelay = () =>
+    void (w.boardingExitDelay = pick([
+      BOARDING_EXIT_DELAY,
+      refundDelay,
+      refundDelay + BIP68_UNIT,
+      refundDelay + BIP68_UNIT,
+      refundDelay + 1,
+      MAX_BIP68_SECONDS + BIP68_UNIT,
+      undefined,
+    ]))
+  // A refund anyone may send: it pays our script on Bitcoin, or shows the refund leaf and pays us within Arkade.
+  const refundByAnyone = async () => {
+    const isOnBitcoin = chance(0.7)
+    const row = await fresh()
+    if (row.fundingTxid === null || row.fundingVout === null || !row.unifiedHtlc) {
+      return
+    }
+    const [leaf] = onchainHtlcOf(row, network).covenantRefundScripts
+    const pays = [{ pkScript: hex.decode(row.unifiedHtlc.refundPkScript), valueSats: row.payoutSats }]
+    realOnchain.spendClaim(row.fundingTxid, row.fundingVout, [leaf!, new Uint8Array(33)], isOnBitcoin ? pays : [])
+  }
+  if (isUnified) {
+    moves.push([2, 'boardingDelay', changeBoardingDelay], [2, 'refundByAnyone', refundByAnyone])
+  }
   const total = moves.reduce((sum, [weight]) => sum + weight, 0)
   const choose = () => {
     let at = rand() * total
@@ -656,6 +758,10 @@ export const runScenario = async (seed: number, drive: Drive): Promise<OnchainTr
   if (chance(0.85)) {
     w.lockups = [{ txid: 'lock', vout: 0, value: amount }]
     events.push('funded at start')
+  }
+  if (isUnified && chance(0.4)) {
+    changeBoardingDelay()
+    events.push('boardingDelay@0')
   }
 
   const fundingsOut = async (): Promise<number> => {

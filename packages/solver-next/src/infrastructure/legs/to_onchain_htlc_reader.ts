@@ -4,7 +4,14 @@ import { Duration, Timestamp } from '../../domain/shared/time.js'
 import { Preimage } from '../../domain/swap/hashlock.js'
 import { LegState, Reference, ObservedState, Observation, type Warning } from '../../domain/swap/leg.js'
 import type { Swap } from '../../domain/swap/swap.js'
-import { TxOutcome, type HtlcSpend, type PayoutChain, type PayoutHtlc, type PayoutHtlcs } from '../../ports/onchain.js'
+import {
+  TxOutcome,
+  type HtlcSpend,
+  type OperatorTerms,
+  type PayoutChain,
+  type PayoutHtlc,
+  type PayoutHtlcs,
+} from '../../ports/onchain.js'
 import type { LegReader } from '../../ports/leg.js'
 import {
   FUND_LEASE_TIME,
@@ -52,6 +59,7 @@ export class ToOnchainHtlcReader implements LegReader {
   constructor(
     private readonly htlcs: PayoutHtlcs,
     private readonly chain: PayoutChain,
+    private readonly operator: OperatorTerms,
   ) {}
 
   async observe(swap: Swap, now: Timestamp): Promise<Observation> {
@@ -73,7 +81,7 @@ export class ToOnchainHtlcReader implements LegReader {
     return timesOf(await this.htlcs.htlc(swap.id)).contract.depositNeededUntil()
   }
 
-  private observeUnfunded(htlc: PayoutHtlc, now: Timestamp): Observation {
+  private async observeUnfunded(htlc: PayoutHtlc, now: Timestamp): Promise<Observation> {
     const { contract } = timesOf(htlc)
     const timeNeeded = minClaimTime(htlc.minConfirmations)
     if (contract.terms.refundLocktime.isAtOrBefore(now.plus(timeNeeded))) {
@@ -86,6 +94,11 @@ export class ToOnchainHtlcReader implements LegReader {
         depositRefundOpensAt,
       })
       return Observation.unusable(reason)
+    }
+    // Asked only where it counts: no other HTLC needs the operator.
+    const isHeldToOperator = contract.terms.kind === RefundKind.Delayed
+    if (isHeldToOperator && !contract.meetsBoardingExitDelay(await this.operator.boardingExitDelay())) {
+      return Observation.unusable(Reason.of(ReasonCode.BoardingExitDelayNotMet))
     }
     return Observation.pending({ refundOpensAt: contract.quotedRefundOpensAt(), unilateralRefundAfter: null })
   }
@@ -107,7 +120,7 @@ export class ToOnchainHtlcReader implements LegReader {
     if (leasedAt !== null && now.isBefore(leasedAt.plus(FUND_LEASE_TIME))) {
       return Observation.pending()
     }
-    const again = this.observeUnfunded(htlc, now)
+    const again = await this.observeUnfunded(htlc, now)
     return again.state === ObservedState.Pending ? Observation.pendingResendable(again) : again
   }
 

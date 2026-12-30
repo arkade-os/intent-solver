@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { BoardingExitDelay } from '@arkade-os/solver-next/domain/contract/onchain_boarding_delay.js'
 import { Reason, ReasonCode } from '@arkade-os/solver-next/domain/shared/reason.js'
 import { ToOnchainHtlcReader } from '@arkade-os/solver-next/infrastructure/legs/to_onchain_htlc_reader.js'
 import { hex } from '@scure/base'
@@ -32,6 +33,7 @@ const FUNDED: PayoutHtlc = { ...HTLC, funding: { txid: 'fund', vout: 0 }, fundin
 const DELAYED: PayoutHtlc = { ...FUNDED, refundCsvDelay: DELAY }
 
 interface Chain {
+  boardingExitDelay?: BoardingExitDelay
   outputs?: { txid: string; vout: number; valueSats: number }[]
   spend?: HtlcSpend | null
   funding?: TxOutcome
@@ -54,7 +56,8 @@ const legOn = (htlc: PayoutHtlc, answers: Chain = {}) => {
     fundingOutcome: async () => answer('funding')!,
     refundOutcome: async () => answer('refund')!,
   }
-  return { leg: new ToOnchainHtlcReader({ htlc: async () => htlc }, chain), asked }
+  const operator = { boardingExitDelay: async () => answer('boardingExitDelay')! }
+  return { leg: new ToOnchainHtlcReader({ htlc: async () => htlc }, chain, operator), asked }
 }
 const see = (swap: Swap, htlc: PayoutHtlc, answers?: Chain, now = NOW) => legOn(htlc, answers).leg.observe(swap, t(now))
 
@@ -71,12 +74,31 @@ describe('an HTLC on Bitcoin before it is funded', () => {
       sent: 'maybe',
       resend: 'unsafe',
     })
-    expect(await see(locked, { ...HTLC, refundCsvDelay: DELAY })).toEqual({
+    const asksNoMore = { boardingExitDelay: BoardingExitDelay.ofSeconds(DELAY) }
+    expect(await see(locked, { ...HTLC, refundCsvDelay: DELAY }, asksNoMore)).toEqual({
       state: 'pending',
       refundOpensAt: t(REFUND_NOT_BEFORE + DELAY),
       sent: 'maybe',
       resend: 'unsafe',
     })
+  })
+
+  it.each([
+    ['asks a longer delay than the refund waits', BoardingExitDelay.ofSeconds(DELAY + 512)],
+    ['asks a delay no timelock can hold', BoardingExitDelay.ofSeconds(DELAY + 1)],
+    ['gives no delay', BoardingExitDelay.unusable()],
+  ])('is unusable with a delayed refund once the operator %s', async (_, boardingExitDelay) => {
+    expect(await see(locked, { ...HTLC, refundCsvDelay: DELAY }, { boardingExitDelay })).toEqual({
+      state: 'unusable',
+      reason: Reason.of(ReasonCode.BoardingExitDelayNotMet),
+      wasNotSent: false,
+    })
+  })
+
+  it('does not ask the operator about a refund that waits no delay', async () => {
+    const { leg, asked } = legOn(HTLC)
+    await leg.observe(locked, t(NOW))
+    expect(asked).toEqual([])
   })
 
   it.each([

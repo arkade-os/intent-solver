@@ -169,6 +169,7 @@ export const createOnchainSendShadow = (deps: OnchainSendShadowDeps) => {
         fundingOutcome: async () => seen.fundingOutcome ?? notRead('the funding'),
         refundOutcome: async () => seen.refundOutcome ?? notRead('our refunds'),
       },
+      { boardingExitDelay: async () => notRead('the boarding exit delay') },
     )
     const from = new FromArkadeLockupReader(
       { contract: async () => contractOf(row) },

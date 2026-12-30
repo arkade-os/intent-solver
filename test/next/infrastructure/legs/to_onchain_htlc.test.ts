@@ -1,3 +1,4 @@
+import { BoardingExitDelay } from '@arkade-os/solver-next/domain/contract/onchain_boarding_delay.js'
 import { Fill, TransferKind } from '@arkade-os/solver-next/ports/leg.js'
 import { describe, expect, it } from 'vitest'
 import { Reason } from '@arkade-os/solver-next/domain/shared/reason.js'
@@ -86,7 +87,8 @@ const legIn = (world: World = {}) => {
     latestRefund: async () => world.refundOnRecord ?? null,
     saveRefund: async (_id, { txid, feeRate, sentAt }) => void log.push(`save ${txid} at ${feeRate}, ${sentAt - NOW}`),
   }
-  return { leg: new ToOnchainHtlc({ htlc: async () => htlc }, chain, wallet, sends), log }
+  const operator = { boardingExitDelay: async () => BoardingExitDelay.ofSeconds(512) }
+  return { leg: new ToOnchainHtlc({ htlc: async () => htlc }, chain, wallet, sends, operator), log }
 }
 
 const DEPOSIT = Observation.locked({ units: 10_000n, refundOpensAt: t(NOW + 12 * HOUR) })

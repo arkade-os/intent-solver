@@ -1,3 +1,4 @@
+import { BoardingExitDelay } from '@arkade-os/solver-next/domain/contract/onchain_boarding_delay.js'
 import { ONCHAIN_SEND } from '@arkade-os/solver-next/domain/swap/routes.js'
 import { RouteLegs } from '@arkade-os/solver-next/application/route_legs.js'
 import { readFileSync } from 'node:fs'
@@ -180,6 +181,8 @@ const TO = new ToOnchainHtlcReader(
     fundingOutcome: async () => s.fundingOutcome,
     refundOutcome: async () => s.refundOutcome,
   },
+  // The planner does not weigh it: the orchestrator does, after the planner chose to fund.
+  { boardingExitDelay: async () => BoardingExitDelay.ofSeconds(512) },
 )
 const FROM = new FromArkadeLockupReader(
   { contract: async () => contractOf(s) },

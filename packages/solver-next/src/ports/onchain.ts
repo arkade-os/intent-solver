@@ -1,3 +1,4 @@
+import type { BoardingExitDelay } from '../domain/contract/onchain_boarding_delay.js'
 import type { ValueOf } from '../domain/shared/brand.js'
 import type { Timestamp } from '../domain/shared/time.js'
 import type { Outpoint } from './arkade.js'
@@ -36,6 +37,11 @@ export interface PayoutHtlc {
 
 export interface PayoutHtlcs {
   htlc(swapId: string): Promise<PayoutHtlc>
+}
+
+/** What the operator asks today, which can be more than it asked when a swap was quoted. */
+export interface OperatorTerms {
+  boardingExitDelay(): Promise<BoardingExitDelay>
 }
 
 export interface HtlcSpend {

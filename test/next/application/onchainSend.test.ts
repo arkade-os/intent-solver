@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { hex } from '@scure/base'
 import { betterSqliteDriver, type SqlDriver } from '@arkade-os/solver-corridors/db/driver.js'
 import { OnchainSendSwapStore, type OnchainSendSwapRow } from '@arkade-os/solver-corridors/db/onchainSwaps.js'
+import { BoardingExitDelay } from '@arkade-os/solver-next/domain/contract/onchain_boarding_delay.js'
 import { SwapService, type Pass } from '@arkade-os/solver-next/application/swap_service.js'
 import { RuleViolated, StaleSwap } from '@arkade-os/solver-next/domain/shared/error.js'
 import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
@@ -53,6 +54,7 @@ let isDepositOurs: boolean
 let isKeyCurrent: boolean
 let isApproved: boolean
 let signingTime: number
+let boardingExitDelay: BoardingExitDelay
 /** The call that takes the process down, once. */
 let diesAt: string | null
 /** Everything that signs or sends, in order. */
@@ -208,7 +210,8 @@ const serviceOver = (swaps: SwapRepository): SwapService => {
     refundOpensAt: async () => DEPOSIT_REFUND_OPENS_AT,
     unilateralRefundDelay: () => 100_000,
   }
-  const to = new ToOnchainHtlc(htlcs, chain, wallet, sends)
+  const operator = { boardingExitDelay: async () => boardingExitDelay }
+  const to = new ToOnchainHtlc(htlcs, chain, wallet, sends, operator)
   const settings = {
     maxLockupOutputs: 16,
     maxLockupWait: 900,
@@ -278,6 +281,7 @@ beforeEach(async () => {
   isKeyCurrent = true
   isApproved = true
   signingTime = 0
+  boardingExitDelay = BoardingExitDelay.ofSeconds(512)
   diesAt = null
   calls = []
   steps = []
@@ -707,6 +711,42 @@ describe('a lockup refused before it was adopted', () => {
     await driver.exec(`UPDATE send_onchain_swap SET state = 'funded', failure_reason = NULL`)
     await advanceOver()
     expect([(await row()).state, calls]).toEqual(['refused', ['refund a']])
+  })
+})
+
+describe('an onchain send whose refund of the HTLC waits a delay', () => {
+  const DELAY = 4 * 512
+  const TERMS = {
+    refundDelay: DELAY,
+    claimDelay: 2 * DELAY,
+    payoutPkScript: '',
+    refundPkScript: '',
+    maxNetworkFeeSats: 100,
+  }
+
+  beforeEach(async () => {
+    await driver.exec('DELETE FROM send_onchain_swap_event; DELETE FROM send_onchain_swap')
+    await store.insertQuote({ ...QUOTE, htlcLocktime: QUOTE.htlcLocktime - DELAY, unifiedHtlc: TERMS })
+  })
+
+  it('is funded while the delay is still one the operator accepts', async () => {
+    boardingExitDelay = BoardingExitDelay.ofSeconds(DELAY)
+    await funded()
+  })
+
+  it.each([
+    ['asks a longer one', BoardingExitDelay.ofSeconds(DELAY + 512)],
+    ['gives none', BoardingExitDelay.unusable()],
+  ])('is refused with nothing signed, and its lockup handed back, once the operator %s', async (_, asked) => {
+    boardingExitDelay = asked
+    await advanceOver()
+    expect(await row()).toMatchObject({
+      state: 'refused',
+      failureReason: 'refused to fund: Bitcoin HTLC does not meet the current boarding exit delay',
+      fundingTx: null,
+      refundOutcome: 'pushed',
+    })
+    expect(calls).toEqual(['refund a+b'])
   })
 })
 

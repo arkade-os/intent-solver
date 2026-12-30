@@ -14,6 +14,7 @@ import type { Swap } from '../../domain/swap/swap.js'
 import { Fill, Transfer, type ToLeg } from '../../ports/leg.js'
 import {
   TxOutcome,
+  type OperatorTerms,
   type PayoutChain,
   type PayoutHtlc,
   type PayoutHtlcs,
@@ -38,8 +39,9 @@ export class ToOnchainHtlc implements ToLeg {
     private readonly chain: PayoutChain,
     private readonly wallet: PayoutWallet,
     private readonly sends: PayoutSends,
+    operator: OperatorTerms,
   ) {
-    this.reader = new ToOnchainHtlcReader(htlcs, chain)
+    this.reader = new ToOnchainHtlcReader(htlcs, chain, operator)
   }
 
   async observe(swap: Swap, now: Timestamp): Promise<Observation> {
