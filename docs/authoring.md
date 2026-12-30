@@ -189,14 +189,6 @@ cadences and the lockup watcher — so a swap waiting on FUNDING is noticed on t
 next sweep instead of on the event, and the four different wait profiles collapse
 into one. Those are policy; the line above is the contract.
 
-`buildWorker` (`worker.ts:88`) is exported and is the other scheduler, but it is
-not a way round this. It is Workers-shaped (`fetch`/`scheduled`/`queue`),
-`WorkerDeps` (line 68) carries no `corridors` field, and its `scheduled` handler
-names `deps.service` and `deps.onchainService` directly (lines 110-113) rather
-than iterating the set — so an injected corridor is quotable through its `fetch`
-and never driven by its cron. It also has no VTXO-lifecycle pass, which its own
-module comment states as a decision rather than an omission.
-
 Two smaller things sit in the same private file. `HONO_SERVE_OPTIONS`
 (`cli.ts:563`) is `{ overrideGlobalObjects: false }`, and its comment records a
 mainnet incident that read as a payment-provider outage for most of a day — a

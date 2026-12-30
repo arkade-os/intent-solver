@@ -1,18 +1,14 @@
 /**
- * The SQL driver port: one async surface, one driver per runtime.
+ * The SQL driver port: one async surface.
  *
  * The port lives in core because a corridor's store is a corridor's own code —
  * a corridor package owns its store and must be able to compile it against
- * nothing but this interface. The DRIVERS stay beside their runtime:
- * `better-sqlite3` in the corridors package today (and the node host
- * tomorrow), the D1 driver beside the Workers host. Neither may leak INTO this
- * file: `better-sqlite3` is a native binding and D1's types would drag in a
- * Workers dependency, and either makes core unshippable as a type-level
- * package.
+ * nothing but this interface. The driver stays out of this file:
+ * `better-sqlite3` is a native binding, and it would make core unshippable as
+ * a type-level package.
  *
- * The surface is async even though better-sqlite3 is synchronous, because a
- * port has to be as asynchronous as its most asynchronous implementation, and
- * D1 only speaks promises.
+ * The surface is async even though better-sqlite3 is synchronous, so a store
+ * does not change the day a driver that speaks promises is put behind it.
  */
 export interface SqlDriver {
   /** Run one or more statements that return no rows (schema, ALTER TABLE). */
@@ -26,10 +22,7 @@ export interface SqlDriver {
   get<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T | undefined>
   all<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T[]>
   /**
-   * Run `fn` inside a transaction where the runtime supports one, rolling back
-   * if it throws. better-sqlite3 gives real atomicity; D1 has no interactive
-   * transaction over discrete calls, so it runs `fn` as-is (best effort) — a
-   * caller needing atomicity on D1 cannot rely on this.
+   * Run `fn` inside a transaction, rolling back if it throws.
    */
   transaction<T>(fn: () => Promise<T>): Promise<T>
   close(): Promise<void>

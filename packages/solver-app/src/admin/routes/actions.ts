@@ -701,7 +701,7 @@ export const ACTIONS: Record<string, ActionDefinition> = {
    * Credit what has arrived but is not yet spendable.
    *
    * Safe for exactly the reason `tick` is: on the rail it is the same sweep the
-   * daemon already runs (`settleRefundDeposits`, worker.ts), and the seam defines
+   * daemon already runs (`settleRefundDeposits`, cli.ts), and the seam defines
    * it as re-listing whatever is still unsettled — so an extra pass costs one
    * redundant listing. Reaching it from here matters on a deployment with the
    * `arkade:BTC->onchain:BTC` corridor switched off, where that sweep is never

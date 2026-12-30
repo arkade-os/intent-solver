@@ -1,8 +1,8 @@
 /**
  * The SQL drivers this runtime ships. The PORT type lives in core
  * (`core/driver.ts`) — a corridor's store must compile against nothing but
- * that interface, and this file's implementations are the runtime-specific
- * halves: file pragmas on Node, statement splitting on D1.
+ * that interface, and this file's implementation is the runtime-specific
+ * half: file pragmas on Node.
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks'
@@ -20,7 +20,7 @@ export const betterSqliteDriver = (path: string): SqlDriver => {
   ensureDatabaseDir(path)
   const db = new Database(path)
   // The durability pragmas are a Node-file concern, so they live in this
-  // driver and not in the store: D1 manages its own durability.
+  // driver and not in the store.
   db.pragma('journal_mode = WAL')
   // WAL's default (NORMAL) can lose the most recent commit on power loss, and
   // the most recent commit is precisely the one recording that we are about to
@@ -99,81 +99,3 @@ export const betterSqliteDriver = (path: string): SqlDriver => {
     },
   }
 }
-
-/**
- * The subset of Cloudflare D1's `D1Database` this service touches, declared
- * structurally so `@cloudflare/workers-types` never becomes a dependency: a
- * real `D1Database` binding satisfies this by shape, and the tests satisfy it
- * with a fake over better-sqlite3.
- */
-export interface D1BoundStatementLike {
-  run(): Promise<{ meta: { changes: number } }>
-  first<T = unknown>(): Promise<T | null>
-  all<T = unknown>(): Promise<{ results: T[] }>
-}
-
-export interface D1Like {
-  prepare(sql: string): { bind(...params: unknown[]): D1BoundStatementLike }
-  exec(sql: string): Promise<unknown>
-}
-
-// Unlike better-sqlite3 above this half IS message matching and cannot honestly be
-// anything else: D1 throws a plain Error with no code, and buries the SQLite text in
-// `cause` on some versions — hence the walk. Its whole phrase, not the bare word, is
-// as narrow as the runtime lets this get.
-const d1SaysUnique = (error: unknown): boolean => {
-  for (let at: unknown = error, depth = 0; at instanceof Error && depth < 4; at = at.cause, depth++) {
-    if (/UNIQUE constraint failed/i.test(at.message)) return true
-  }
-  return false
-}
-
-/** Cloudflare Workers driver over a D1 binding. */
-export const d1Driver = (db: D1Like): SqlDriver => ({
-  // D1's exec() dislikes multi-statement strings with comments, and it treats
-  // each newline as its own statement — so a multi-line CREATE TABLE fails
-  // outright. Split on ';' and flatten every statement to a single line, then
-  // exec them one at a time. (Safe for this schema: no string literal here
-  // ever contains ';' or meaningful whitespace.)
-  exec: async (sql) => {
-    const statements = sql
-      .split(';')
-      .map((statement) => statement.replace(/\s+/g, ' ').trim())
-      .filter((statement) => statement.length > 0)
-    for (const statement of statements) await db.exec(statement)
-  },
-  run: async (sql, params = []) => {
-    try {
-      const { meta } = await db
-        .prepare(sql)
-        .bind(...params)
-        .run()
-      return { changes: meta.changes }
-    } catch (error) {
-      if (d1SaysUnique(error)) throw new UniqueConstraintError((error as Error).message, { cause: error })
-      throw error
-    }
-  },
-  get: async <T>(sql: string, params: unknown[] = []) => {
-    // D1 says "no row" with null; the port says undefined, so both drivers
-    // read identically to the store.
-    const row = await db
-      .prepare(sql)
-      .bind(...params)
-      .first<T>()
-    return row ?? undefined
-  },
-  all: async <T>(sql: string, params: unknown[] = []) => {
-    const { results } = await db
-      .prepare(sql)
-      .bind(...params)
-      .all<T>()
-    return results
-  },
-  // D1 has no interactive BEGIN/COMMIT across discrete exec calls, so run the
-  // body as-is: a body that fails part-way keeps its earlier writes. Issuing a
-  // bare `BEGIN` here would instead throw and brick the isolate.
-  transaction: <T>(fn: () => Promise<T>): Promise<T> => fn(),
-  // A D1 binding has no close: its lifetime is the isolate's, not ours.
-  close: async () => {},
-})

@@ -103,7 +103,7 @@ describe('rfq status dispatch — all three corridors', () => {
   })
 
   /**
-   * A deployment without the receive stores (packages/solver-app/src/worker.ts) must answer for the
+   * A deployment without the receive stores must answer for the
    * corridors it does serve rather than throw into the transport. With readers
    * the absent legs are simply not registered, so there is nothing to skip.
    */

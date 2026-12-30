@@ -4,6 +4,5 @@
  * keeps the specifier existing consumers already use.
  */
 
-export { betterSqliteDriver, d1Driver } from '@arkade-os/solver-db/driver.js'
-export type { D1BoundStatementLike, D1Like } from '@arkade-os/solver-db/driver.js'
+export { betterSqliteDriver } from '@arkade-os/solver-db/driver.js'
 export type { SqlDriver } from '@arkade-os/solver-core/core/driver.js'

@@ -5,8 +5,7 @@
 // its still-valid invoice may be quoted again. Every other state blocks the
 // hash — including terminal 'claimed'/'stuck', whose preimage the provider may
 // KNOW: re-quoting one would invite a lockup the provider could take without
-// paying again. (No SQL comments in this string: the D1 driver's exec flattens
-// newlines, which would turn a `--` comment into a statement-eater.)
+// paying again.
 const SEND_SWAP_COLUMNS = `
   id                            TEXT PRIMARY KEY,
   state                         TEXT NOT NULL,
@@ -70,8 +69,6 @@ CREATE INDEX IF NOT EXISTS idx_send_swap_hash_refund_time ON send_swap(payment_h
 -- lockup_txid is the cold one, but it is the only identifier an operator
 -- actually has: the swap id is ours and appears in no UI, and a finished swap
 -- is terminal so the list command will not show it either.
-CREATE INDEX IF NOT EXISTS idx_send_swap_rfq_id
-  ON send_swap(rfq_id) WHERE rfq_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_send_swap_lockup_txid
   ON send_swap(lockup_txid) WHERE lockup_txid IS NOT NULL;
 
@@ -108,6 +105,12 @@ export const SEND_SEARCH_COLUMNS: readonly string[] = [
   'unrolled_claim',
   'rfq_id',
 ]
+
+/** Created once `ADDED_COLUMNS` are in place: an index in `SCHEMA` on a column an older database lacks stops the open. */
+export const INDEXES_ON_ADDED_COLUMNS = `
+CREATE INDEX IF NOT EXISTS idx_send_swap_rfq_id
+  ON send_swap(rfq_id) WHERE rfq_id IS NOT NULL;
+`
 
 /** Columns a database created before they existed is given on open. */
 export const ADDED_COLUMNS: readonly (readonly [column: string, type: string])[] = [

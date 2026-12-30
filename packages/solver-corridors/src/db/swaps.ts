@@ -335,8 +335,8 @@ export class SwapStore extends BaseSwapStore<SendSwapRow, SendSwapState> {
    * Open a store over a driver — or a SQLite file path, the Node convenience —
    * and bring the schema up to date BEFORE handing the store out. Nothing can
    * read or write a row until the columns that reconstruct its script exist.
-   * (Durability pragmas live in the Node driver, not here: they are a
-   * file-on-disk concern, and D1 manages its own.)
+   * (Durability pragmas live in the driver, not here: they are a
+   * file-on-disk concern.)
    */
   static async open(driver: SqlDriver | string, now: () => number = nowSeconds): Promise<SwapStore> {
     const store = new SwapStore(typeof driver === 'string' ? betterSqliteDriver(driver) : driver, now)
@@ -348,12 +348,11 @@ export class SwapStore extends BaseSwapStore<SendSwapRow, SendSwapState> {
   /**
    * Additive migration for databases created before a column existed.
    * `CREATE TABLE IF NOT EXISTS` never alters an existing table, so columns
-   * added to the schema must also be added to `ADDED_COLUMNS`. The column check goes through
-   * the driver's prepared `all` because that form works on both runtimes —
-   * D1 serves `PRAGMA table_info` via prepare().all() like any query.
+   * added to the schema must also be added to `ADDED_COLUMNS`.
    */
   private async migrate(): Promise<void> {
     await addColumns(this.driver, 'send_swap', sql.ADDED_COLUMNS)
+    await this.driver.exec(sql.INDEXES_ON_ADDED_COLUMNS)
 
     // Databases created when payment_hash carried a column-level UNIQUE burn a
     // hash forever once any swap — even a refused one that never moved money —
@@ -374,12 +373,8 @@ export class SwapStore extends BaseSwapStore<SendSwapRow, SendSwapState> {
       //  - the DDL runs through `driver.transaction`, so on Node a crash rolls
       //    back to the intact legacy table rather than stranding rows in a
       //    half-renamed one. `IF EXISTS` also recovers from a prior crash.
-      // The transaction and PRAGMA are driver-aware: better-sqlite3 gets real
-      // atomicity and honours the FK toggle, D1 runs best-effort (a fresh D1
-      // database never carries the legacy constraint, so this path is Node-only
-      // in practice; D1 also defaults foreign_keys OFF, so the drop needs no
-      // toggle there). The PRAGMA is best-effort precisely so a driver that
-      // rejects it degrades to "leave the constraint" rather than bricking.
+      // The PRAGMA is best-effort so a driver that rejects it degrades to
+      // "leave the constraint" rather than bricking.
       await this.setForeignKeys(false)
       try {
         await this.driver.transaction(async () => {
@@ -394,6 +389,7 @@ export class SwapStore extends BaseSwapStore<SendSwapRow, SendSwapState> {
       }
       // Recreate the indexes the dropped table took with it.
       await this.driver.exec(sql.SCHEMA)
+      await this.driver.exec(sql.INDEXES_ON_ADDED_COLUMNS)
     }
 
     // Backfill the outcome discriminator from the retired 'external' sentinel,
@@ -405,9 +401,7 @@ export class SwapStore extends BaseSwapStore<SendSwapRow, SendSwapState> {
 
   /**
    * Toggle FK enforcement, best-effort. better-sqlite3 honours it (needed so the
-   * rebuild's transient DROP does not trip send_swap_event's foreign key); D1
-   * rejects the PRAGMA but also defaults it off, so ignoring the failure there is
-   * correct rather than fatal.
+   * rebuild's transient DROP does not trip send_swap_event's foreign key).
    */
   private async setForeignKeys(on: boolean): Promise<void> {
     try {
