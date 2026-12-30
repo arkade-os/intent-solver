@@ -362,6 +362,32 @@ describe('POST /v1/swap with rfq_request', () => {
     },
   )
 
+  it('keeps a pre-upgrade Bitcoin quote intact when it lacks the original side and deadline', async () => {
+    const insert = onchainStore.insertQuote.bind(onchainStore)
+    vi.spyOn(onchainStore, 'insertQuote').mockImplementationOnce((record) => {
+      if (record.unifiedHtlc) delete record.unifiedHtlc.quote
+      return insert(record)
+    })
+    const request = bitcoinRequest('5120' + key(8), RFQ_UNIFIED_HTLC_V1)
+    expect((await post(request)).status).toBe(201)
+    const saved = await onchainStore.findByRfqId(RFQ_ID)
+    expect(saved).toMatchObject({ state: 'quoted', contractVersion: RFQ_UNIFIED_HTLC_V1 })
+    expect(saved!.unifiedHtlc).not.toHaveProperty('quote')
+
+    clock += 30
+    const freshId = { ...request, rfq_id: OTHER_RFQ_ID }
+    for (const retry of [request, freshId]) {
+      const response = await post(retry)
+      expect(response.status).toBe(422)
+      expect(await response.json()).toMatchObject({ type: 'rfq_refusal', reason: 'quote_conflict' })
+    }
+    expect(await onchainStore.findByRfqId(RFQ_ID)).toEqual(saved)
+    expect(await onchainStore.findByRfqId(OTHER_RFQ_ID)).toBeNull()
+
+    const fresh = { ...freshId, profile: { ...request.profile, payment_hash: 'ee'.repeat(32) } }
+    expect((await post(fresh)).status).toBe(201)
+  })
+
   it('refuses to re-emit a funded Bitcoin quote', async () => {
     const request = bitcoinRequest('0014' + 'ab'.repeat(20))
     expect((await post(request)).status).toBe(201)

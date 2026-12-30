@@ -77,7 +77,6 @@ export const buildUnifiedOnchainHtlc = (params: UnifiedOnchainHtlcParams): Unifi
     jointRefundDelay: refundDelay,
     soloRefundDelay: refundDelay,
     claimDelay: { type: 'seconds', value: BigInt(params.claimDelay) },
-    // The pinned SDK validates v1 terms. V2 replaces this key with the inspected destination in bitcoinV2Script.
     receiverScript: payout ? params.claimPubkey : p2trProgram(params.payoutPkScript, 'payout_pk_script'),
     senderScript: p2trProgram(params.refundPkScript, 'htlc_refund_pk_script'),
     minClaimSat: BigInt(params.amountSats - params.maxNetworkFeeSats),
@@ -106,6 +105,7 @@ export const buildUnifiedOnchainHtlc = (params: UnifiedOnchainHtlcParams): Unifi
 }
 
 const bitcoinV2Script = (options: UnifiedHTLC.Options, payout: ReturnType<typeof inspectPayout>) => {
+  // Omit payoutPkScript here. A v2-aware SDK would compare its program with the temporary v1 claim key.
   const { receiverScript, ...args } = UnifiedHTLC.args(options)
   return new arkade.ArkadeProgramScript(
     v2Program,

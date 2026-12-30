@@ -1775,6 +1775,13 @@ allowlist of the versions you already serve and omit v2 until the client and,
 for offline payments, the Executor are ready. Keep the existing versions for
 older clients. Disabling new quotes does not change funded contracts.
 
+After an upgrade, retrying an older unified Bitcoin quote that lacks the
+original amount side and deadline returns `quote_conflict`. The original
+quote stays on record. If the client may have funded it, check its status
+and follow that swap. For a confirmed unfunded request, start over with a
+fresh `rfq_id` and a new preimage and payment hash. Changing the ID alone
+still conflicts while the original quote is live.
+
 For a fixed deposit the client asks for the net amount plus the claim fee.
 V2 pins both numbers. Before funding, check the deposit expiry, confirmations,
 operator boarding floor and client refund window. Requote an expired or
