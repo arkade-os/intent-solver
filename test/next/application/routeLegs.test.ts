@@ -1,5 +1,4 @@
 import { ONCHAIN_SEND } from '@arkade-os/solver-next/domain/swap/routes.js'
-import { Route } from '@arkade-os/solver-next/domain/swap/route.js'
 import { NO_GATES, RouteLegs } from '@arkade-os/solver-next/application/route_legs.js'
 import { describe, expect, it } from 'vitest'
 import { Reason, ReasonCode } from '@arkade-os/solver-next/domain/shared/reason.js'
@@ -27,7 +26,7 @@ describe('the last gates before a fill', () => {
   })
   const stepWith = async (g: FillGates = NO_GATES) => (
     asked.splice(0),
-    (await new RouteLegs(Route.of(ONCHAIN_SEND.ends, WINDOWS), legs, g).decide(funded, t(1_200))).step
+    (await new RouteLegs(ONCHAIN_SEND.with(WINDOWS), legs, g).decide(funded, t(1_200))).step
   )
 
   it('fills when nothing holds it back, and asks no gate when none is given', async () => {
@@ -50,16 +49,15 @@ describe('the last gates before a fill', () => {
 
   it('halts a fill already started when the deposit backs another swap: it may be out', async () => {
     const again = { from: legs.from, to: { observe: async () => Observation.pendingResendable(PAYOUT) } }
-    const route = new RouteLegs(Route.of(ONCHAIN_SEND.ends, WINDOWS), again, gates(true, false))
+    const route = new RouteLegs(ONCHAIN_SEND.with(WINDOWS), again, gates(true, false))
     const { step } = await route.decide(funded.startFill(t(1_150)), t(1_200))
     expect(step).toEqual({ kind: 'halt', reason: Reason.of(ReasonCode.DepositTakenElsewhere) })
   })
 
   it('asks no gate when the fill is already stopped', async () => {
     asked.splice(0)
-    const late = (
-      await new RouteLegs(Route.of(ONCHAIN_SEND.ends, WINDOWS), legs, gates(true, false)).decide(funded, t(3_500))
-    ).step
+    const late = (await new RouteLegs(ONCHAIN_SEND.with(WINDOWS), legs, gates(true, false)).decide(funded, t(3_500)))
+      .step
     expect(late.kind).toBe('refuse')
     expect(asked).toEqual([])
   })
@@ -69,7 +67,7 @@ describe('a pass that records something new', () => {
   it('waits for the next one, and still passes on what the leg warned about', async () => {
     const warning = { code: 'late', figures: { secondsLeft: 5 } }
     const found = { from: legs.from, to: { observe: async (): Promise<Observation> => ({ state: 'locked', warning }) } }
-    const decision = await new RouteLegs(Route.of(ONCHAIN_SEND.ends, WINDOWS), found, NO_GATES).decide(funded, t(1_200))
+    const decision = await new RouteLegs(ONCHAIN_SEND.with(WINDOWS), found, NO_GATES).decide(funded, t(1_200))
     expect([decision.swap.to.state, decision.step]).toEqual(['locked', { kind: 'wait', warning }])
   })
 })

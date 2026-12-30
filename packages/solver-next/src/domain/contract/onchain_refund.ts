@@ -8,7 +8,7 @@ export const MIN_BUMP_INTERVAL = Duration.minutes(20)
 export const MAX_FEE_WINDOW = MIN_BUMP_INTERVAL.times(2)
 /** Further out than this a refund only keeps up with the estimate. */
 export const FEE_RAMP_WINDOW = MIN_BUMP_INTERVAL.times(6)
-export const MIN_RELAY_FEE_RATE = 1
+const MIN_RELAY_FEE_RATE = 1
 /** Of a Taproot output, which is where a refund pays. */
 export const DUST_SATS = 330
 

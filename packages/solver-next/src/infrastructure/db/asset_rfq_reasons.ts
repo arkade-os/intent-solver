@@ -18,7 +18,7 @@ export const AssetRfqFailure = {
 } as const
 
 /** What the `asset_rfq_swap` row says, as clients and logs already see it. */
-export const ASSET_RFQ_WORDS = {
+const ASSET_RFQ_WORDS = {
   ...MODEL_WORDS,
   [ReasonCode.QuoteExpired]: (_, { isDeposited }) =>
     isDeposited ? AssetRfqFailure.QuoteExpired : AssetRfqFailure.NeverDeposited,

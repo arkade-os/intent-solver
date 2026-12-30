@@ -2,12 +2,13 @@ import { DEPOSIT_REFUND_MARGIN, MIN_FUNDING_WINDOW } from '../contract/onchain_h
 import { Rail } from '../shared/endpoint.js'
 import { Duration } from '../shared/time.js'
 import { ContractKind } from './leg.js'
-import { Route } from './route.js'
+import { Route, RouteId } from './route.js'
 
 const ARKADE_LOCKUP = { rail: Rail.Arkade, contract: ContractKind.Vhtlc }
 
 /** The client's hold invoice (`FromLightningHold`) against our lockup within Arkade (`ToArkadeLockup`). */
 export const LIGHTNING_RECEIVE = Route.of(
+  RouteId.LightningReceive,
   {
     from: { rail: Rail.Lightning, contract: ContractKind.Lightning },
     to: ARKADE_LOCKUP,
@@ -21,6 +22,7 @@ export const LIGHTNING_RECEIVE = Route.of(
 
 /** The client's lockup within Arkade (`FromArkadeLockupReader`) against our payment of their invoice (`ToLightningPayment`). */
 export const LIGHTNING_SEND = Route.of(
+  RouteId.LightningSend,
   {
     from: ARKADE_LOCKUP,
     to: { rail: Rail.Lightning, contract: ContractKind.Lightning },
@@ -34,6 +36,7 @@ export const LIGHTNING_SEND = Route.of(
 
 /** The client's lockup within Arkade (`FromArkadeLockupReader`) against our HTLC on Bitcoin (`ToOnchainHtlc`). */
 export const ONCHAIN_SEND = Route.of(
+  RouteId.OnchainSend,
   {
     from: ARKADE_LOCKUP,
     to: { rail: Rail.Onchain, contract: ContractKind.OnchainHtlc },
@@ -48,6 +51,7 @@ export const ONCHAIN_SEND = Route.of(
 
 /** The client's deposit at an offer (`FromAssetSwap`) against our payment in the transaction that takes it (`ToAssetSwapPayout`). */
 export const ASSET_RFQ = Route.of(
+  RouteId.AssetRfq,
   {
     from: { rail: Rail.Arkade, contract: ContractKind.AssetSwap },
     to: { rail: Rail.Arkade, contract: ContractKind.AssetSwapPayout },

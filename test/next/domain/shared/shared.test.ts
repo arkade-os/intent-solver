@@ -15,7 +15,7 @@ import {
   NotOneOf,
 } from '@arkade-os/solver-next/domain/shared/error.js'
 import { oneOf } from '@arkade-os/solver-next/domain/shared/brand.js'
-import { RfqId, RouteId, SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
+import { RfqId, SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
 import { Duration, Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
 
 const BTC = Asset.of('BTC')
@@ -53,7 +53,7 @@ describe('Amount', () => {
 
 describe('Asset and ids', () => {
   it('refuse an empty string and keep the spelling they were given', () => {
-    for (const make of [Asset.of, SwapId.of, RfqId.of, RouteId.of]) {
+    for (const make of [Asset.of, SwapId.of, RfqId.of]) {
       expect(() => make('')).toThrow(EmptyValue)
     }
     expect(Asset.of('BTC')).not.toBe(Asset.of('btc'))

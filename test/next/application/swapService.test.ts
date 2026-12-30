@@ -1,5 +1,4 @@
 import { ASSET_RFQ, LIGHTNING_SEND, ONCHAIN_SEND } from '@arkade-os/solver-next/domain/swap/routes.js'
-import { Route } from '@arkade-os/solver-next/domain/swap/route.js'
 import { NO_GATES, RouteLegs } from '@arkade-os/solver-next/application/route_legs.js'
 import { describe, expect, it } from 'vitest'
 import { Reason, ReasonCode } from '@arkade-os/solver-next/domain/shared/reason.js'
@@ -66,7 +65,7 @@ interface Script {
   gates?: FillGates
 }
 
-const world = (swap: Swap, script: Script, ends = LIGHTNING_SEND.ends) => {
+const world = (swap: Swap, script: Script, route = LIGHTNING_SEND) => {
   const calls: string[] = []
   const swaps = new MemorySwaps(swap)
   const act = <T>(name: string, run: (() => Promise<T>) | undefined, otherwise: T): Promise<T> => {
@@ -91,10 +90,7 @@ const world = (swap: Swap, script: Script, ends = LIGHTNING_SEND.ends) => {
     refund: () => act('refund', script.payoutRefund, Transfer.partial(ref('our-refund'))),
     hasUnrecordedFill: async () => script.hasUnrecordedFill ?? false,
   }
-  const service = new SwapService(
-    [new RouteLegs(Route.of(ends, WINDOWS), { from, to }, script.gates ?? NO_GATES)],
-    swaps,
-  )
+  const service = new SwapService([new RouteLegs(route.with(WINDOWS), { from, to }, script.gates ?? NO_GATES)], swaps)
   const states = () => swaps.saved.map((saved) => `${saved.state} ${saved.from.state}/${saved.to.state}`)
   return { service, swaps, calls, states }
 }
@@ -131,7 +127,7 @@ describe('advance, one step at a time', () => {
     const offer = { rail: 'arkade', amount: btc(10_000n), contract: 'asset_swap', version: null } as const
     const atOffer = funded(quoted({ binding: Binding.atomic(), from: offer, to: payment }))
     const paysAndTakes = { from: DEPOSIT, to: PAYOUT, fill: async () => Fill.final(ref('fill-tx')) }
-    const { service, states, calls } = world(atOffer, paysAndTakes, ASSET_RFQ.ends)
+    const { service, states, calls } = world(atOffer, paysAndTakes, ASSET_RFQ)
     const { swap } = await service.advance(ID, t(1_200))
     expect([states(), calls]).toEqual([['filling locked/locking', 'settled claimed/claimed'], ['fill after 1 saves']])
     expect([swap.to.fact('funding'), swap.from.fact('claim')]).toEqual(['fill-tx', 'fill-tx'])
@@ -178,7 +174,7 @@ describe('advance, one step at a time', () => {
     const locked = funded(quoted())
       .startFill(t(1_150))
       .record('to', Observation.locked({ reference: ref('htlc') }), t(1_160))
-    const { service, states, calls } = world(locked, { to: Observation.refundable() }, ONCHAIN_SEND.ends)
+    const { service, states, calls } = world(locked, { to: Observation.refundable() }, ONCHAIN_SEND)
     const pass = await service.advance(ID, t(5_000))
     expect(states()).toEqual(['refunding locked/refunding', 'refunding locked/refunding'])
     expect([calls, pass.swap.to.fact('refund')]).toEqual([['refund after 1 saves'], 'our-refund'])
@@ -200,7 +196,7 @@ describe('a refund of our payout', () => {
       .startFill(t(1_150))
       .record('to', Observation.locked({ reference: ref('htlc') }), t(1_160))
   const refunding = (payoutRefund: Script['payoutRefund']) =>
-    world(locked(), { to: Observation.refundable(), payoutRefund }, ONCHAIN_SEND.ends)
+    world(locked(), { to: Observation.refundable(), payoutRefund }, ONCHAIN_SEND)
 
   it('is recorded as back at once when the rail says it is final', async () => {
     const { service, states } = refunding(async () => Transfer.final(ref('back')))
@@ -436,7 +432,7 @@ describe('the routes a service is given', () => {
 
   it('serve a swap by the pair of its legs, and no other', async () => {
     const service = new SwapService(
-      [new RouteLegs(Route.of(ONCHAIN_SEND.ends, WINDOWS), legs, NO_GATES)],
+      [new RouteLegs(ONCHAIN_SEND.with(WINDOWS), legs, NO_GATES)],
       new MemorySwaps(send()),
     )
     await expect(service.advance(ID, t(1_200))).rejects.toBeInstanceOf(UnknownRoute)
@@ -446,8 +442,8 @@ describe('the routes a service is given', () => {
 
   it('cannot hold the same pair twice', () => {
     const twice = [
-      new RouteLegs(Route.of(LIGHTNING_SEND.ends, WINDOWS), legs, NO_GATES),
-      new RouteLegs(Route.of(LIGHTNING_SEND.ends, WINDOWS), legs, NO_GATES),
+      new RouteLegs(LIGHTNING_SEND.with(WINDOWS), legs, NO_GATES),
+      new RouteLegs(LIGHTNING_SEND.with(WINDOWS), legs, NO_GATES),
     ]
     expect(() => new SwapService(twice, new MemorySwaps(send()))).toThrow('registered twice')
   })

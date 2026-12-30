@@ -18,7 +18,7 @@ import type { Swap } from '../domain/swap/swap.js'
 import { SwapOutcome } from '../domain/swap/swap_state.js'
 import { DepositReturnKind, SettlementKind, type Fill, type FromLeg, type Transfer } from '../ports/leg.js'
 import type { SwapRepository } from '../ports/swap_repository.js'
-import { Route, type Decision } from '../domain/swap/route.js'
+import type { Decision } from '../domain/swap/route.js'
 import type { ActingRoute } from './route_legs.js'
 import { assertUnreachable } from '../domain/shared/unreachable.js'
 
@@ -34,8 +34,8 @@ export class SwapService {
     private readonly routes: readonly ActingRoute[],
     private readonly swaps: SwapRepository,
   ) {
-    const names = routes.map(({ route }) => route.name)
-    const twice = names.find((name, at) => names.indexOf(name) !== at)
+    const ids = routes.map(({ route }) => route.id)
+    const twice = ids.find((id, at) => ids.indexOf(id) !== at)
     if (twice !== undefined) {
       throw new RouteRegisteredTwice(twice)
     }
@@ -49,7 +49,7 @@ export class SwapService {
   private routeOf(swap: Swap): ActingRoute {
     const found = this.routes.find(({ route }) => route.serves(swap))
     if (found === undefined) {
-      throw new UnknownRoute(swap.id, Route.nameOf(swap))
+      throw new UnknownRoute(swap.id, `${swap.from.rail}/${swap.from.contract} -> ${swap.to.rail}/${swap.to.contract}`)
     }
     return found
   }
