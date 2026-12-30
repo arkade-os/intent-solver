@@ -834,7 +834,12 @@ export const runScenario = async (seed: number, drive: Drive): Promise<OnchainTr
       const chain = (await Promise.all(named.map((txid) => realOnchain.transactionOutcome(txid)))).join(',')
       const at = (outputs: readonly { txid: string; vout: number }[]) =>
         outputs.map((o) => `${o.txid}:${o.vout}`).join(' ')
-      const world = `${chain}|${at(w.lockups)}|${at(w.gone)}|${at(w.unrolled)}`
+      // What stands at the HTLC address, spent or not: a side that never sent a funding reads another chain.
+      const atAddress = await realOnchain.findOutputs({ address: swap.onchainAddress })
+      const outputScript = hex.decode(started.onchainPkScript)
+      const spends = await Promise.all(atAddress.map((output) => realOnchain.findSpend({ ...output, outputScript })))
+      const payouts = `${atAddress.length} paid, ${spends.filter((spend) => spend !== null).length} spent`
+      const world = `${chain}|${at(w.lockups)}|${at(w.gone)}|${at(w.unrolled)}|${payouts}`
       const message = (error: unknown) => clean(String(error instanceof Error ? error.message : error))
       sweepFault = null
       const thrown = await tickOf[sideAt(drive, ticks.length)]().then(() => null, message)
