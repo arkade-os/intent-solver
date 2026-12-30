@@ -44,12 +44,10 @@ export const ErrorCode = {
   UnrecordedFill: 'unrecorded_fill',
   SettleWithoutPreimage: 'settle_without_preimage',
   PreimageDoesNotOpen: 'preimage_does_not_open',
-  HeldPaymentNotRefunded: 'held_payment_not_refunded',
   NotAnOutpoint: 'not_an_outpoint',
   NoOutpointToRefund: 'no_outpoint_to_refund',
   ClaimRevealedWrongPreimage: 'claim_revealed_wrong_preimage',
-  OfferDepositNotSettled: 'offer_deposit_not_settled',
-  OfferDepositNotRefunded: 'offer_deposit_not_refunded',
+  DepositSettledByFill: 'deposit_settled_by_fill',
   ClaimWithoutPreimage: 'claim_without_preimage',
   ShortLockupUnproven: 'short_lockup_unproven',
   RefundBeforeRefusal: 'refund_before_refusal',
@@ -80,10 +78,10 @@ export const ErrorCode = {
   RefundNotOpen: 'refund_not_open',
   LockupEmptyUnproven: 'lockup_empty_unproven',
   PaymentNeverStarted: 'payment_never_started',
-  OfferDepositGone: 'offer_deposit_gone',
+  SwapContractDepositGone: 'swap_contract_deposit_gone',
 
   LockupNotFunded: 'lockup_not_funded',
-  OfferFillNotSent: 'offer_fill_not_sent',
+  SwapContractFillNotSent: 'swap_contract_fill_not_sent',
 
   FillBlocked: 'fill_blocked',
   SettleBlocked: 'settle_blocked',
@@ -307,14 +305,6 @@ export class PreimageDoesNotOpen extends RuleViolated {
   }
 }
 
-export class HeldPaymentNotRefunded extends RuleViolated {
-  readonly code = ErrorCode.HeldPaymentNotRefunded
-
-  constructor(readonly swapId: SwapId) {
-    super(`swap ${swapId}: a held payment is not handed back, it expires`)
-  }
-}
-
 export class NotAnOutpoint extends RuleViolated {
   readonly code = ErrorCode.NotAnOutpoint
 
@@ -339,19 +329,11 @@ export class ClaimRevealedWrongPreimage extends RuleViolated {
   }
 }
 
-export class OfferDepositNotSettled extends RuleViolated {
-  readonly code = ErrorCode.OfferDepositNotSettled
+export class DepositSettledByFill extends RuleViolated {
+  readonly code = ErrorCode.DepositSettledByFill
 
   constructor(readonly swapId: SwapId) {
-    super(`swap ${swapId}: a deposit at an offer is taken by the fill, never settled apart`)
-  }
-}
-
-export class OfferDepositNotRefunded extends RuleViolated {
-  readonly code = ErrorCode.OfferDepositNotRefunded
-
-  constructor(readonly swapId: SwapId) {
-    super(`swap ${swapId}: a deposit at an offer is the client's alone to take back`)
+    super(`swap ${swapId}: the deposit is taken by the fill, never settled apart`)
   }
 }
 
@@ -573,8 +555,8 @@ export class PaymentNeverStarted extends NothingSent {
   }
 }
 
-export class OfferDepositGone extends NothingSent {
-  readonly code = ErrorCode.OfferDepositGone
+export class SwapContractDepositGone extends NothingSent {
+  readonly code = ErrorCode.SwapContractDepositGone
 
   constructor(override readonly cause: string) {
     super(cause)
@@ -589,8 +571,8 @@ export class LockupNotFunded extends FillDeferred {
   }
 }
 
-export class OfferFillNotSent extends FillDeferred {
-  readonly code = ErrorCode.OfferFillNotSent
+export class SwapContractFillNotSent extends FillDeferred {
+  readonly code = ErrorCode.SwapContractFillNotSent
 
   constructor(override readonly cause: string) {
     super(cause)

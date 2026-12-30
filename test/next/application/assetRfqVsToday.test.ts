@@ -9,7 +9,7 @@ import { swapFromAssetRfqRow } from '@arkade-os/solver-next/infrastructure/db/as
 import { assetRfqStep, type AssetRfqStep } from '@arkade-os/solver-next/infrastructure/db/asset_rfq_step.js'
 import { FromAssetSwapReader } from '@arkade-os/solver-next/infrastructure/legs/from_asset_swap_reader.js'
 import { ToAssetSwapPayoutReader } from '@arkade-os/solver-next/infrastructure/legs/to_asset_swap_payout_reader.js'
-import type { Offer, OfferDeposit } from '@arkade-os/solver-next/ports/arkade.js'
+import type { SwapContract, SwapContractDeposit } from '@arkade-os/solver-next/ports/arkade.js'
 import { t } from '../domain/support.js'
 
 const NOW = 1_800_000_000
@@ -79,7 +79,7 @@ const held = (s: Situation): bigint =>
   ({ absent: 0n, exact: FROM_AMOUNT, short: FROM_AMOUNT - 1n, over: FROM_AMOUNT + 1n })[s.deposit as 'exact'] ??
   (s.deposit === 'with_another_asset' ? FROM_AMOUNT : s.pair.from === null ? CARRIER : 0n)
 
-const depositOf = (s: Situation): OfferDeposit | null => {
+const depositOf = (s: Situation): SwapContractDeposit | null => {
   if (s.deposit === 'absent') {
     return null
   }
@@ -94,7 +94,7 @@ const depositOf = (s: Situation): OfferDeposit | null => {
 
 const inventoryOf = (s: Situation) => new Map([[s.pair.to, s.inventory === 'enough' ? TO_AMOUNT : TO_AMOUNT - 1n]])
 
-const offerOf = (row: AssetRfqSwapRow): Offer => ({
+const offerOf = (row: AssetRfqSwapRow): SwapContract => ({
   id: row.id,
   pkScript: row.offerPkScript,
   depositAssetId: row.fromAssetId,
@@ -189,7 +189,7 @@ const today = async (before: AssetRfqSwapRow): Promise<AssetRfqStep> => {
 
 const LEGS = {
   from: new FromAssetSwapReader(
-    { offer: async (id) => offerOf(await store.get(id)) },
+    { of: async (id) => offerOf(await store.get(id)) },
     {
       at: async (_offer, accept) => {
         const deposit = depositOf(s)
@@ -198,7 +198,7 @@ const LEGS = {
     },
   ),
   to: new ToAssetSwapPayoutReader(
-    { offer: async (id) => offerOf(await store.get(id)) },
+    { of: async (id) => offerOf(await store.get(id)) },
     { available: async () => inventoryOf(s) },
   ),
 }

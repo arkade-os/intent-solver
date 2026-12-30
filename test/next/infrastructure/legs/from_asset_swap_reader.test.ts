@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { Reason, ReasonCode } from '@arkade-os/solver-next/domain/shared/reason.js'
 import { FromAssetSwapReader } from '@arkade-os/solver-next/infrastructure/legs/from_asset_swap_reader.js'
 import { swapFromAssetRfqRow } from '@arkade-os/solver-next/infrastructure/db/asset_rfq_row.js'
-import type { Offer, OfferDeposit } from '@arkade-os/solver-next/ports/arkade.js'
+import type { SwapContract, SwapContractDeposit } from '@arkade-os/solver-next/ports/arkade.js'
 import { t } from '../../domain/support.js'
 
 const NOW = 1_800_000_000
@@ -10,7 +10,7 @@ const ASSET = `${'aa'.repeat(32)}0100`
 const OTHER = `${'ab'.repeat(32)}0100`
 const AMOUNT = 10_000n
 
-const OFFER: Offer = {
+const OFFER: SwapContract = {
   id: 'swap-1',
   pkScript: '5120dd',
   depositAssetId: null,
@@ -20,20 +20,20 @@ const OFFER: Offer = {
   deposit: null,
   fillPhase: null,
 }
-const FOR_SATS: Offer = { ...OFFER, depositAssetId: ASSET, payoutAssetId: null }
-const BETWEEN_ASSETS: Offer = { ...OFFER, depositAssetId: ASSET, payoutAssetId: OTHER }
+const FOR_SATS: SwapContract = { ...OFFER, depositAssetId: ASSET, payoutAssetId: null }
+const BETWEEN_ASSETS: SwapContract = { ...OFFER, depositAssetId: ASSET, payoutAssetId: OTHER }
 
-const sats = (amount: bigint, more: Partial<OfferDeposit> = {}): OfferDeposit => ({
+const sats = (amount: bigint, more: Partial<SwapContractDeposit> = {}): SwapContractDeposit => ({
   txid: 'dep',
   vout: 1,
   sats: amount,
   assets: [],
   ...more,
 })
-const asset = (amount: bigint, assetId = ASSET, more: Partial<OfferDeposit> = {}): OfferDeposit =>
+const asset = (amount: bigint, assetId = ASSET, more: Partial<SwapContractDeposit> = {}): SwapContractDeposit =>
   sats(330n, { assets: [{ assetId, amount }], ...more })
 
-const swapIn = (state: 'quoted' | 'funded' | 'filling' | 'filled', offer: Offer) =>
+const swapIn = (state: 'quoted' | 'funded' | 'filling' | 'filled', offer: SwapContract) =>
   swapFromAssetRfqRow({
     id: offer.id,
     state,
@@ -54,10 +54,15 @@ const swapIn = (state: 'quoted' | 'funded' | 'filling' | 'filled', offer: Offer)
   })
 
 /** A script holding what it is told to. The adapter's part of the contract is kept: it hands over only what is accepted. */
-const see = async (state: Parameters<typeof swapIn>[0], offer: Offer, deposit: OfferDeposit | null, now = NOW) => {
+const see = async (
+  state: Parameters<typeof swapIn>[0],
+  offer: SwapContract,
+  deposit: SwapContractDeposit | null,
+  now = NOW,
+) => {
   let asked = 0
   const leg = new FromAssetSwapReader(
-    { offer: async () => offer },
+    { of: async () => offer },
     {
       at: async (_offer, accept) => {
         asked += 1

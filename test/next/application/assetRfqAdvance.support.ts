@@ -9,14 +9,14 @@ import {
 import { AssetRfqSwapStore, type AssetRfqSwapRow } from '@arkade-os/solver-corridors/db/assetRfqSwaps.js'
 import { AssetRfqRoute } from '@arkade-os/solver-next/application/asset_rfq_route.js'
 import { SwapService } from '@arkade-os/solver-next/application/swap_service.js'
-import { OfferDepositGone, OfferFillNotSent } from '@arkade-os/solver-next/domain/shared/error.js'
+import { SwapContractDepositGone, SwapContractFillNotSent } from '@arkade-os/solver-next/domain/shared/error.js'
 import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
 import { Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
 import { AssetRfqOffers } from '@arkade-os/solver-next/infrastructure/db/asset_rfq_offers.js'
 import { AssetRfqRepository } from '@arkade-os/solver-next/infrastructure/db/asset_rfq_repository.js'
 import { FromAssetSwap } from '@arkade-os/solver-next/infrastructure/legs/from_asset_swap.js'
 import { ToAssetSwapPayout } from '@arkade-os/solver-next/infrastructure/legs/to_asset_swap_payout.js'
-import type { OfferFills } from '@arkade-os/solver-next/ports/arkade.js'
+import type { SwapContractFills } from '@arkade-os/solver-next/ports/arkade.js'
 import { Side, seeded, sideAt, type Drive, type Tick, type Trace } from './advanceDifference.support.js'
 
 export interface AssetRfqTrace extends Trace {
@@ -170,16 +170,16 @@ export const runScenario = async (seed: number, drive: Drive): Promise<AssetRfqT
   const id = swap.id
 
   // The port says how a fill that sent nothing ended with the errors of the domain; the wallet has its own.
-  const fills: OfferFills = {
+  const fills: SwapContractFills = {
     fill: async (offer, beforeSending) => {
       try {
         return await deps.settle(await store.get(offer.id), { markSubmitting: beforeSending })
       } catch (error) {
         if (error instanceof OfferSubmitRejectedError && error.depositSpent) {
-          throw new OfferDepositGone(error.message)
+          throw new SwapContractDepositGone(error.message)
         }
         if (error instanceof OfferNotSubmittedError || error instanceof OfferSubmitRejectedError) {
-          throw new OfferFillNotSent(error.message)
+          throw new SwapContractFillNotSent(error.message)
         }
         throw error
       }

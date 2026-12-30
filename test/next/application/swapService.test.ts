@@ -24,7 +24,14 @@ import { Binding } from '@arkade-os/solver-next/domain/swap/binding.js'
 import type { FillWindows } from '@arkade-os/solver-next/domain/swap/next_step.js'
 import type { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
 import type { FillGates } from '@arkade-os/solver-next/ports/gates.js'
-import { Fill, Transfer, type FromLeg, type ToLeg } from '@arkade-os/solver-next/ports/leg.js'
+import {
+  DepositReturnKind,
+  Fill,
+  SettlementKind,
+  Transfer,
+  type FromLeg,
+  type ToLeg,
+} from '@arkade-os/solver-next/ports/leg.js'
 import { btc, quoted, ref, SECRET, t } from '../domain/support.js'
 import { MemorySwaps } from './support.js'
 
@@ -68,8 +75,14 @@ const world = (swap: Swap, script: Script, ends = LIGHTNING_SEND_ENDS) => {
   }
   const from: FromLeg = {
     observe: async () => script.from ?? UNKNOWN,
-    settle: () => act('settle', script.settle, Transfer.final(ref('claim-tx'))),
-    refund: () => act('return', script.returned, Transfer.final(ref('refund-tx'))),
+    settlement: {
+      kind: SettlementKind.ByClaim,
+      settle: () => act('settle', script.settle, Transfer.final(ref('claim-tx'))),
+    },
+    depositReturn: {
+      kind: DepositReturnKind.ByUs,
+      refund: () => act('return', script.returned, Transfer.final(ref('refund-tx'))),
+    },
     closeDeposit: () => act('close', undefined, undefined),
   }
   const to: ToLeg = {

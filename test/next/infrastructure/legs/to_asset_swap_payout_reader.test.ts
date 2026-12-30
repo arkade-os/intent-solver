@@ -2,14 +2,14 @@ import { describe, expect, it } from 'vitest'
 import { Reason } from '@arkade-os/solver-next/domain/shared/reason.js'
 import { ToAssetSwapPayoutReader } from '@arkade-os/solver-next/infrastructure/legs/to_asset_swap_payout_reader.js'
 import { swapFromAssetRfqRow } from '@arkade-os/solver-next/infrastructure/db/asset_rfq_row.js'
-import type { FillPhase, Offer } from '@arkade-os/solver-next/ports/arkade.js'
+import type { FillPhase, SwapContract } from '@arkade-os/solver-next/ports/arkade.js'
 import { t } from '../../domain/support.js'
 
 const NOW = 1_800_000_000
 const ASSET = `${'aa'.repeat(32)}0100`
 const PAYOUT = 25_000n
 
-const OFFER: Offer = {
+const OFFER: SwapContract = {
   id: 'swap-1',
   pkScript: '5120dd',
   depositAssetId: null,
@@ -28,7 +28,7 @@ const see = async (
 ) => {
   let asked = 0
   const leg = new ToAssetSwapPayoutReader(
-    { offer: async () => ({ ...offer, fillPhase }) },
+    { of: async () => ({ ...offer, fillPhase }) },
     {
       available: async () => {
         asked += 1

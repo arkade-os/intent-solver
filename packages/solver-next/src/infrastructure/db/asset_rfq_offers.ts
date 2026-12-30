@@ -1,7 +1,7 @@
 import { SwapNotFound, SwapStore } from '../../domain/shared/error.js'
 import type { SwapId } from '../../domain/shared/ids.js'
 import type { Timestamp } from '../../domain/shared/time.js'
-import { FillPhase, type FillLatch, type Offer, type Offers } from '../../ports/arkade.js'
+import { FillPhase, type FillLatch, type SwapContract, type SwapContracts } from '../../ports/arkade.js'
 import type { SqlConnection } from './sql_connection.js'
 import { oneOf } from '../../domain/shared/brand.js'
 
@@ -12,13 +12,13 @@ const SET_PHASE = `UPDATE asset_rfq_swap SET fill_phase = ?, updated_at = ?
   WHERE id = ? AND state = 'filling' AND fill_phase = ?`
 
 /** The offers of the asset route and the latch of their fills, kept in the `asset_rfq_swap` table. */
-export class AssetRfqOffers implements Offers, FillLatch {
+export class AssetRfqOffers implements SwapContracts, FillLatch {
   constructor(
     private readonly sql: SqlConnection,
     private readonly now: () => Timestamp,
   ) {}
 
-  async offer(swapId: string): Promise<Offer> {
+  async of(swapId: string): Promise<SwapContract> {
     const row = await this.sql.get<Readonly<Record<string, Column>>>(SELECT, [swapId])
     if (row === undefined) {
       throw new SwapNotFound(SwapStore.AssetRfq, swapId as SwapId)

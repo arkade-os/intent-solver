@@ -2,13 +2,13 @@ import { describe, expect, it } from 'vitest'
 import {
   FillBlocked,
   FillDeferred,
-  OfferDepositGone,
-  OfferFillNotSent,
+  SwapContractDepositGone,
+  SwapContractFillNotSent,
 } from '@arkade-os/solver-next/domain/shared/error.js'
 import { Reason } from '@arkade-os/solver-next/domain/shared/reason.js'
 import { swapFromAssetRfqRow } from '@arkade-os/solver-next/infrastructure/db/asset_rfq_row.js'
 import { ToAssetSwapPayout } from '@arkade-os/solver-next/infrastructure/legs/to_asset_swap_payout.js'
-import type { FillPhase, Offer } from '@arkade-os/solver-next/ports/arkade.js'
+import type { FillPhase, SwapContract } from '@arkade-os/solver-next/ports/arkade.js'
 import { Fill } from '@arkade-os/solver-next/ports/leg.js'
 import { ref, t } from '../../domain/support.js'
 
@@ -16,7 +16,7 @@ const NOW = 1_800_000_000
 const VALID_UNTIL = NOW + 30
 const ASSET = `${'aa'.repeat(32)}0100`
 
-const OFFER: Offer = {
+const OFFER: SwapContract = {
   id: 'swap-1',
   pkScript: '5120dd',
   depositAssetId: null,
@@ -59,7 +59,7 @@ const legIn = (world: World = {}) => {
   const said: string[] = []
   const times = [...(world.clock ?? [NOW])]
   const leg = new ToAssetSwapPayout(
-    { offer: async () => ({ ...OFFER, fillPhase: world.fillPhase ?? OFFER.fillPhase }) },
+    { of: async () => ({ ...OFFER, fillPhase: world.fillPhase ?? OFFER.fillPhase }) },
     { available: async () => new Map() },
     {
       fill: async (offer, beforeSending) => {
@@ -67,7 +67,7 @@ const legIn = (world: World = {}) => {
           throw world.fail
         }
         if (!(await beforeSending())) {
-          throw new OfferFillNotSent('stopped before sending')
+          throw new SwapContractFillNotSent('stopped before sending')
         }
         said.push(`sent for ${offer.id}`)
         return 'fill-tx'
@@ -114,7 +114,7 @@ describe('paying the client inside the transaction that takes their deposit', ()
   })
 
   it('passes on that nothing was sent, as the rail said it', async () => {
-    const gone = new OfferDepositGone('the deposit is spent')
+    const gone = new SwapContractDepositGone('the deposit is spent')
     await expect(legIn({ fail: gone }).leg.fill(filling())).rejects.toBe(gone)
   })
 

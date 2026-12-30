@@ -2,18 +2,18 @@ import { Reason } from '../../domain/shared/reason.js'
 import type { Timestamp } from '../../domain/shared/time.js'
 import { LegState, Observation } from '../../domain/swap/leg.js'
 import type { Swap } from '../../domain/swap/swap.js'
-import { FillPhase, type Inventory, type Offers } from '../../ports/arkade.js'
+import { FillPhase, type Inventory, type SwapContracts } from '../../ports/arkade.js'
 import type { LegReader } from '../../ports/leg.js'
 
 /** The `to` leg of an asset swap: what we pay the client inside the one transaction that takes their deposit. */
 export class ToAssetSwapPayoutReader implements LegReader {
   constructor(
-    private readonly offers: Offers,
+    private readonly contracts: SwapContracts,
     private readonly inventory: Inventory,
   ) {}
 
   async observe(swap: Swap, now: Timestamp): Promise<Observation> {
-    const { payoutAssetId, payoutAmount, fillPhase } = await this.offers.offer(swap.id)
+    const { payoutAssetId, payoutAmount, fillPhase } = await this.contracts.of(swap.id)
     switch (swap.to.state) {
       case LegState.Pending: {
         const held = (await this.inventory.available()).get(payoutAssetId) ?? 0n

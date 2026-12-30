@@ -3,7 +3,13 @@ import { Reason } from '../../domain/shared/reason.js'
 import type { Timestamp } from '../../domain/shared/time.js'
 import { FactKind, type Observation, Reference } from '../../domain/swap/leg.js'
 import type { Swap } from '../../domain/swap/swap.js'
-import { FillPhase, type FillLatch, type Inventory, type OfferFills, type Offers } from '../../ports/arkade.js'
+import {
+  FillPhase,
+  type FillLatch,
+  type Inventory,
+  type SwapContractFills,
+  type SwapContracts,
+} from '../../ports/arkade.js'
 import { Fill, type ToLeg, type Transfer } from '../../ports/leg.js'
 import { ToAssetSwapPayoutReader } from './to_asset_swap_payout_reader.js'
 
@@ -12,13 +18,13 @@ export class ToAssetSwapPayout implements ToLeg {
   private readonly reader: ToAssetSwapPayoutReader
 
   constructor(
-    private readonly offers: Offers,
+    private readonly contracts: SwapContracts,
     inventory: Inventory,
-    private readonly fills: OfferFills,
+    private readonly fills: SwapContractFills,
     private readonly latch: FillLatch,
     private readonly clock: () => Timestamp,
   ) {
-    this.reader = new ToAssetSwapPayoutReader(offers, inventory)
+    this.reader = new ToAssetSwapPayoutReader(contracts, inventory)
   }
 
   observe(swap: Swap, now: Timestamp): Promise<Observation> {
@@ -26,7 +32,7 @@ export class ToAssetSwapPayout implements ToLeg {
   }
 
   async fill(swap: Swap): Promise<Fill> {
-    const offer = await this.offers.offer(swap.id)
+    const contract = await this.contracts.of(swap.id)
     const isQuoteOver = (): boolean => swap.quote.expiredAt(this.clock())
     // Choosing the coins takes time, so the quote is asked on both sides of the latch.
     const beforeSending = async (): Promise<boolean> => {
@@ -42,7 +48,7 @@ export class ToAssetSwapPayout implements ToLeg {
 
     let txid: string
     try {
-      txid = await this.fills.fill(offer, beforeSending)
+      txid = await this.fills.fill(contract, beforeSending)
     } catch (error) {
       if (error instanceof FillDeferred || error instanceof NothingSent) {
         throw error
@@ -59,7 +65,7 @@ export class ToAssetSwapPayout implements ToLeg {
   }
 
   async hasUnrecordedFill(swap: Swap): Promise<boolean> {
-    const { fillPhase } = await this.offers.offer(swap.id)
+    const { fillPhase } = await this.contracts.of(swap.id)
     return fillPhase === FillPhase.Submitting && swap.to.fact(FactKind.Funding) === null
   }
 }

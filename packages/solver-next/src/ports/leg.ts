@@ -18,11 +18,25 @@ export const Transfer = {
   partial: (reference: Reference): Transfer => ({ reference, isFinal: false }),
 }
 
+export const SettlementKind = { ByClaim: 'by_claim', ByFill: 'by_fill' } as const
+
+/** How the deposit becomes ours: by a claim of our own, or by the fill, which takes it in the one transaction. */
+export type Settlement =
+  | { readonly kind: typeof SettlementKind.ByClaim; settle(swap: Swap): Promise<Transfer> }
+  | { readonly kind: typeof SettlementKind.ByFill }
+
+export const DepositReturnKind = { ByUs: 'by_us', ByExpiry: 'by_expiry', ByClient: 'by_client' } as const
+
+/** How the deposit of a refused swap gets back to the client: we send it, it expires, or the client takes it. */
+export type DepositReturn =
+  | { readonly kind: typeof DepositReturnKind.ByUs; refund(swap: Swap): Promise<Transfer> }
+  | { readonly kind: typeof DepositReturnKind.ByExpiry }
+  | { readonly kind: typeof DepositReturnKind.ByClient }
+
 /** The client's side. `NothingSent` is certain that nothing moved. After any other throw: observe again. */
 export interface FromLeg extends LegReader {
-  settle(swap: Swap): Promise<Transfer>
-  /** Hands the deposit back to the client. Only for a swap that was refused. */
-  refund(swap: Swap): Promise<Transfer>
+  readonly settlement: Settlement
+  readonly depositReturn: DepositReturn
   /** Stops the rail taking a deposit for a swap refused before one came. Cleanup: it never throws. */
   closeDeposit(swap: Swap): Promise<void>
 }

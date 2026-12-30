@@ -1,16 +1,18 @@
-import {
-  HeldPaymentNotRefunded,
-  PreimageDoesNotOpen,
-  SettleBlocked,
-  SettleWithoutPreimage,
-} from '../../domain/shared/error.js'
+import { PreimageDoesNotOpen, SettleBlocked, SettleWithoutPreimage } from '../../domain/shared/error.js'
 import { Reason, ReasonCode } from '../../domain/shared/reason.js'
 import { Timestamp } from '../../domain/shared/time.js'
 import { Preimage } from '../../domain/swap/hashlock.js'
 import { LegState, Observation } from '../../domain/swap/leg.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import { HoldStatus, type HoldInvoiceNode } from '../../ports/lightning.js'
-import { Transfer, type FromLeg } from '../../ports/leg.js'
+import {
+  DepositReturnKind,
+  SettlementKind,
+  Transfer,
+  type DepositReturn,
+  type FromLeg,
+  type Settlement,
+} from '../../ports/leg.js'
 
 export interface Hold {
   readonly status: HoldStatus
@@ -27,6 +29,10 @@ const toTimestamp = (seconds: number | null): Timestamp | null => {
 
 /** The `from` leg of a Lightning receive: our node holds the payer's payment until we settle it with the preimage. */
 export class FromLightningHold implements FromLeg {
+  readonly settlement: Settlement = { kind: SettlementKind.ByClaim, settle: (swap) => this.settle(swap) }
+  // A node cannot promise to hand a held payment back: it fails back to its payer when its HTLC expires.
+  readonly depositReturn: DepositReturn = { kind: DepositReturnKind.ByExpiry }
+
   constructor(private readonly node: HoldInvoiceNode) {}
 
   async observe(swap: Swap, now: Timestamp): Promise<Observation> {
@@ -107,11 +113,6 @@ export class FromLightningHold implements FromLeg {
       throw error
     }
     return Transfer.final()
-  }
-
-  /** A node cannot promise to hand a held payment back: it fails back to its payer when its HTLC expires. */
-  async refund(swap: Swap): Promise<Transfer> {
-    throw new HeldPaymentNotRefunded(swap.id)
   }
 
   async closeDeposit(swap: Swap): Promise<void> {

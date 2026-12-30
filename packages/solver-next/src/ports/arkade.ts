@@ -136,8 +136,8 @@ export const FillPhase = {
 
 export type FillPhase = ValueOf<typeof FillPhase>
 
-/** The offer a client deposits at, as it was quoted, and what is on record about its deposit and its fill. */
-export interface Offer {
+/** The contract a client deposits at, as it was quoted, and what is on record about its deposit and its fill. */
+export interface SwapContract {
   readonly id: string
   readonly pkScript: string
   /** Null where the client deposits sats. */
@@ -150,27 +150,27 @@ export interface Offer {
   readonly fillPhase: FillPhase | null
 }
 
-export interface Offers {
-  offer(swapId: string): Promise<Offer>
+export interface SwapContracts {
+  of(swapId: string): Promise<SwapContract>
 }
 
-export interface OfferDeposit extends Outpoint {
+export interface SwapContractDeposit extends Outpoint {
   readonly sats: bigint
   readonly assets: readonly { readonly assetId: string; readonly amount: bigint }[]
 }
 
-export interface OfferDeposits {
-  /** The largest live output at the offer's script that `accept` lets through. Null when there is none. */
-  at(offer: Offer, accept: (deposit: OfferDeposit) => boolean): Promise<OfferDeposit | null>
+export interface SwapContractDeposits {
+  /** The largest live output at the contract's script that `accept` lets through. Null when there is none. */
+  at(contract: SwapContract, accept: (deposit: SwapContractDeposit) => boolean): Promise<SwapContractDeposit | null>
 }
 
-export interface OfferFills {
+export interface SwapContractFills {
   /**
    * Pays the client and takes their deposit in one transaction, and answers its id. `beforeSending` is asked
    * once the coins are chosen: on false nothing is sent. Throws `FillDeferred` when nothing was sent and a later
    * try may be, `NothingSent` when the deposit is gone. After any other throw nobody knows whether it left.
    */
-  fill(offer: Offer, beforeSending: () => Promise<boolean>): Promise<string>
+  fill(contract: SwapContract, beforeSending: () => Promise<boolean>): Promise<string>
 }
 
 /** Once closed, only the rail can say whether the fill was sent: a pass that finds it closed must not send again. */

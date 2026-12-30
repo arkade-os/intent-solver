@@ -18,7 +18,14 @@ import type {
   ClientLockupSpends,
   Outpoint,
 } from '../../ports/arkade.js'
-import { Transfer, type FromLeg } from '../../ports/leg.js'
+import {
+  DepositReturnKind,
+  SettlementKind,
+  Transfer,
+  type DepositReturn,
+  type FromLeg,
+  type Settlement,
+} from '../../ports/leg.js'
 import { FromArkadeLockupReader, type ClientLockupSettings } from './from_arkade_lockup_reader.js'
 
 const key = (output: Outpoint): string => `${output.txid}:${output.vout}`
@@ -26,6 +33,8 @@ const total = (outputs: readonly { value: number }[]): number => outputs.reduce(
 
 /** `FromArkadeLockupReader` as a leg that acts: it claims the lockup with the preimage, or hands it back to the client. */
 export class FromArkadeLockup implements FromLeg {
+  readonly settlement: Settlement = { kind: SettlementKind.ByClaim, settle: (swap) => this.settle(swap) }
+  readonly depositReturn: DepositReturn = { kind: DepositReturnKind.ByUs, refund: (swap) => this.refund(swap) }
   private readonly reader: FromArkadeLockupReader
 
   constructor(

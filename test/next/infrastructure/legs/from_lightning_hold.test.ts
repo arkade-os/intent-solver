@@ -223,8 +223,8 @@ describe('a hold on the from leg of a swap', () => {
     expect((blocked as SettleBlocked).reason).toEqual(Reason.of(ReasonCode.HoldExpiryUnknown))
   })
 
-  it('is never handed back by us', async () => {
-    await expect(saying('armed').invoice.refund(filling())).rejects.toBeInstanceOf(RuleViolated)
+  it('is never handed back by us', () => {
+    expect(saying('armed').invoice.depositReturn).toEqual({ kind: 'by_expiry' })
   })
 })
 

@@ -182,7 +182,7 @@ describe('swaps kept in the asset_rfq_swap table', () => {
 describe('the offers of the asset route', () => {
   it('reads an offer with the deposit and the latch on record', async () => {
     await filling()
-    expect(await offers.offer(ID)).toEqual({
+    expect(await offers.of(ID)).toEqual({
       id: ID,
       pkScript: `5120${'d'.repeat(64)}`,
       depositAssetId: null,
@@ -192,7 +192,7 @@ describe('the offers of the asset route', () => {
       deposit: { txid: 'dep', vout: 1 },
       fillPhase: 'selecting',
     })
-    await expect(offers.offer('nobody')).rejects.toBeInstanceOf(SwapNotFound)
+    await expect(offers.of('nobody')).rejects.toBeInstanceOf(SwapNotFound)
   })
 
   it('closes the latch of a fill once, and only while the fill is started', async () => {

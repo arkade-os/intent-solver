@@ -14,7 +14,7 @@ import { AssetRfqFailure } from '@arkade-os/solver-next/infrastructure/db/asset_
 import { assetRfqStep, type AssetRfqStep } from '@arkade-os/solver-next/infrastructure/db/asset_rfq_step.js'
 import { FromAssetSwapReader } from '@arkade-os/solver-next/infrastructure/legs/from_asset_swap_reader.js'
 import { ToAssetSwapPayoutReader } from '@arkade-os/solver-next/infrastructure/legs/to_asset_swap_payout_reader.js'
-import { FillPhase, type Offer, type Outpoint } from '@arkade-os/solver-next/ports/arkade.js'
+import { FillPhase, type SwapContract, type Outpoint } from '@arkade-os/solver-next/ports/arkade.js'
 import { shadowReport } from './shadowReport.js'
 
 export interface AssetRfqShadowDeps {
@@ -53,7 +53,7 @@ const depositIsAtTheSwapsOwnScript = async (): Promise<boolean> => true
 const recordedDeposit = (row: AssetRfqSwapRow): Outpoint | null =>
   row.depositTxid === null || row.depositVout === null ? null : { txid: row.depositTxid, vout: row.depositVout }
 
-const offerOf = (row: AssetRfqSwapRow): Offer => ({
+const offerOf = (row: AssetRfqSwapRow): SwapContract => ({
   id: row.id,
   pkScript: row.offerPkScript,
   depositAssetId: row.fromAssetId,
@@ -82,7 +82,7 @@ export const createAssetRfqShadow = (deps: AssetRfqShadowDeps) => {
   let filledAfterShort = 0
 
   const legsOver = (row: AssetRfqSwapRow, seen: AssetRfqReadsSeen) => {
-    const offers = { offer: async () => offerOf(row) }
+    const offers = { of: async () => offerOf(row) }
     return {
       from: new FromAssetSwapReader(offers, {
         // Only what today's tick was handed: an output its own filter turned away cannot be offered here.
