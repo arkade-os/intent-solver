@@ -250,14 +250,24 @@ export const KNOWN: readonly DifferenceClass[] = [
     name: 'a payment the node returned, found by its hash, ends as refused',
     leans: Leans.Bolder,
     isInRegister: true,
-    explains: (parting) =>
-      reasonOf(parting.today.row) === RETURNED &&
-      parting.today.row.state === 'stuck' &&
-      parting.model.row.state === 'refused' &&
-      reasonOf(parting.model.row) === `${FAILED}; client refunded` &&
-      differsOnlyIn(parting, 'state', 'failureReason') &&
-      parting.today.calls.join() === parting.model.calls.join() &&
-      parting.today.threw === parting.model.threw,
+    explains: (parting) => {
+      const { today, model } = parting
+      // Refused, the model's tick also hands back what one refund could not take; production, halted, leaves it.
+      const [first, ...rest] = model.calls
+      const handsBackTheRest =
+        rest.length > 0 &&
+        rest.every((call) => refunds([call]) && outputsOf(call).every((output) => outputsOf(first!).includes(output)))
+      return (
+        reasonOf(today.row) === RETURNED &&
+        today.row.state === 'stuck' &&
+        model.row.state === 'refused' &&
+        PROBE_ANSWERED.includes(reasonOf(model.row)) &&
+        today.calls.join() === (first ?? '') &&
+        differsOnlyIn(parting, 'state', 'failureReason', ...(handsBackTheRest ? ['refundOutcome'] : [])) &&
+        (rest.length === 0 || handsBackTheRest) &&
+        today.threw === model.threw
+      )
+    },
   },
   {
     name: 'a failed payment whose invoice may be our own: no refund until the node can be asked',

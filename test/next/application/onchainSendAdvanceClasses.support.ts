@@ -113,6 +113,7 @@ const verbOf = (call: string | undefined): string => (call ?? '').replace(/\(.*/
 const WAYS = [
   ['quoted', 'funded', FUNDING, AWAITING_CLAIM, REFUNDING, REFUNDED],
   ['quoted', 'funded', REFUSED],
+  [AWAITING_CLAIM, 'claiming', STUCK],
 ]
 const isOnTheWay = (stopped: Row, loaded: Row, other: Row): boolean =>
   WAYS.some((way) => {
@@ -135,6 +136,7 @@ const FUNDING_AND_LOCKUP_RETURN = ['fundingTx', 'fundStartedAt', ...LOCKUP_RETUR
 // To production a refused row is over: its sweep hands the lockup back, or does nothing.
 const isOverToday = ({ today }: Parting): boolean =>
   today.loaded.state === REFUSED && today.row.state === REFUSED && onlyMakes(today.calls, 'ark.refund')
+const REFUND_SENT = ['onchainRefundTxid', 'onchainRefundPriorTxids', 'onchainRefundFeeRate', 'onchainRefundBroadcastAt']
 const HALTS_OF_A_FUNDED_ROW = [
   'onchain HTLC spent by something other than a matching claim',
   'refused state with no funding txid/vout',
@@ -143,9 +145,16 @@ const HALTS_OF_A_FUNDED_ROW = [
 // What a running swap does about its HTLC, and nothing else: no funding signed or sent, no lockup handed back.
 const isReadAsRunning = (model: Parting['model']): boolean => {
   const state = String(model.row.state)
+  // The payout leg saves a refund before it sends it: a send that fails leaves that on the row, and the state as it was.
+  const isStoppedAsItSent =
+    state === REFUSED &&
+    isInjected(model.threw) &&
+    namesRefund(model.loaded) &&
+    keeps(model, ...Object.keys(model.row).filter((column) => !REFUND_SENT.includes(column)))
   const sendsAtMostOurRefund =
-    model.calls.length === 0 || (state === REFUNDING && onlyMakes(model.calls, 'chain.broadcastRefund'))
-  const waits = state === REFUSED && isUnchanged(model)
+    model.calls.length === 0 ||
+    (onlyMakes(model.calls, 'chain.broadcastRefund') && (state === REFUNDING || isStoppedAsItSent))
+  const waits = state === REFUSED && (isUnchanged(model) || isStoppedAsItSent)
   const takesTheFundingAsOut = state === AWAITING_CLAIM && model.row.fundingTxid !== null
   const refunds = state === REFUNDING || (state === REFUNDED && factsOf(model).isRefundConfirmedToNode)
   const answersTheClaim = state === 'claiming' && model.row.preimage !== null
