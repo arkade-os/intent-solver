@@ -391,7 +391,7 @@ export const respondToOnchainRfqRequest = async (
     (prior.paymentHash !== request.profile.payment_hash ||
       (prior.contractVersion ?? null) !== (unified ? version : null) ||
       prior.unifiedHtlc?.payoutPkScript !== payoutPkScript ||
-      prior.unifiedHtlc?.maxNetworkFeeSats.toString() !== maxNetworkFee)
+      prior.unifiedHtlc?.maxNetworkFeeSats?.toString() !== maxNetworkFee)
   ) {
     return {
       kind: 'refused',

@@ -77,7 +77,8 @@ export const buildUnifiedOnchainHtlc = (params: UnifiedOnchainHtlcParams): Unifi
     jointRefundDelay: refundDelay,
     soloRefundDelay: refundDelay,
     claimDelay: { type: 'seconds', value: BigInt(params.claimDelay) },
-    receiverScript: payout?.program ?? p2trProgram(params.payoutPkScript, 'payout_pk_script'),
+    // The pinned SDK validates v1 terms. V2 replaces this key with the inspected destination in bitcoinV2Script.
+    receiverScript: payout ? params.claimPubkey : p2trProgram(params.payoutPkScript, 'payout_pk_script'),
     senderScript: p2trProgram(params.refundPkScript, 'htlc_refund_pk_script'),
     minClaimSat: BigInt(params.amountSats - params.maxNetworkFeeSats),
     claimFeeCapSat: BigInt(params.maxNetworkFeeSats),

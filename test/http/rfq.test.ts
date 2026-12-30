@@ -347,12 +347,17 @@ describe('POST /v1/swap with rfq_request', () => {
     }
   })
 
-  it('rejects a malformed witness program without reserving the RFQ', async () => {
-    const response = await post(bitcoinRequest('0014' + key(8)))
-    expect(response.status).toBe(400)
-    expect(await response.json()).toMatchObject({ reason: 'unsupported_payload' })
-    expect(await onchainStore.findByRfqId(RFQ_ID)).toBeNull()
-  })
+  it.each([RFQ_UNIFIED_HTLC_V1, RFQ_UNIFIED_HTLC_V2])(
+    'rejects malformed %s scripts without suggesting another version or reserving the RFQ',
+    async (version) => {
+      const response = await post(bitcoinRequest('0014' + key(8), version))
+      expect(response.status).toBe(400)
+      const refusal = await response.json()
+      expect(refusal).toMatchObject({ reason: 'unsupported_payload' })
+      expect(refusal).not.toHaveProperty('error_code', 'payout_not_taproot')
+      expect(await onchainStore.findByRfqId(RFQ_ID)).toBeNull()
+    },
+  )
 
   it('keeps Bitcoin payout v2 out of Lightning and respects a v1-only configuration', async () => {
     const unsupported = { reason: 'unsupported_payload', error_code: 'contract_version_unsupported' }
