@@ -3,6 +3,8 @@ import { Reason, ReasonCode } from '../domain/shared/reason.js'
 import type { Timestamp } from '../domain/shared/time.js'
 import {
   DepositSettledByFill,
+  RouteRegisteredTwice,
+  UnknownRoute,
   FillBlocked,
   FillDeferred,
   NothingSent,
@@ -16,8 +18,8 @@ import type { Swap } from '../domain/swap/swap.js'
 import { SwapOutcome } from '../domain/swap/swap_state.js'
 import { DepositReturnKind, SettlementKind, type Fill, type FromLeg, type Transfer } from '../ports/leg.js'
 import type { SwapRepository } from '../ports/swap_repository.js'
-import type { Decision } from './route.js'
-import { RouteRegistry, type ActingRoute } from './route_registry.js'
+import { Route, type Decision } from '../domain/swap/route.js'
+import type { ActingRoute } from './route_legs.js'
 import { assertUnreachable } from '../domain/shared/unreachable.js'
 
 /** What one `advance` left: the swap as saved, the step it took, and whether another pass may have more to do. */
@@ -28,17 +30,28 @@ export interface Pass extends Decision {
 const causeOf = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
 export class SwapService {
-  private readonly routes: RouteRegistry
-
   constructor(
-    routes: readonly ActingRoute[],
+    private readonly routes: readonly ActingRoute[],
     private readonly swaps: SwapRepository,
   ) {
-    this.routes = RouteRegistry.of(routes)
+    const names = routes.map(({ route }) => route.name)
+    const twice = names.find((name, at) => names.indexOf(name) !== at)
+    if (twice !== undefined) {
+      throw new RouteRegisteredTwice(twice)
+    }
   }
 
   async decide(swap: Swap, now: Timestamp): Promise<Decision> {
-    return this.routes.for(swap).decide(swap, now)
+    return this.routeOf(swap).decide(swap, now)
+  }
+
+  /** Throws `UnknownRoute`. */
+  private routeOf(swap: Swap): ActingRoute {
+    const found = this.routes.find(({ route }) => route.serves(swap))
+    if (found === undefined) {
+      throw new UnknownRoute(swap.id, Route.nameOf(swap))
+    }
+    return found
   }
 
   /**
@@ -47,7 +60,7 @@ export class SwapService {
    */
   async advance(id: SwapId, now: Timestamp): Promise<Pass> {
     const loaded = await this.swaps.load(id)
-    const route = this.routes.for(loaded)
+    const route = this.routeOf(loaded)
     const decision = await route.decide(loaded, now)
     const moved = (swap: Swap): Pass => ({ ...decision, swap, hasMoved: swap.hasMovedSince(loaded) })
 

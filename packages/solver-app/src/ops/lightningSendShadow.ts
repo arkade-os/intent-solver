@@ -1,3 +1,5 @@
+import { LIGHTNING_SEND } from '@arkade-os/solver-next/domain/swap/routes.js'
+import { NO_GATES, RouteLegs } from '@arkade-os/solver-next/application/route_legs.js'
 import type { SendAction } from '@arkade-os/solver-core/core/sendPlan.js'
 import { rawDelaySeconds } from '@arkade-os/solver-core/core/timelocks.js'
 import { decodeInvoice } from '@arkade-os/solver-core/invoice/decode.js'
@@ -5,8 +7,6 @@ import type { SendSwapRow } from '@arkade-os/solver-corridors/db/swaps.js'
 import { THREW, type SendReadsSeen, type SendStepSeen } from '@arkade-os/solver-corridors/send/readsSeen.js'
 import { Cover, FromArkadeLockupReader } from '@arkade-os/solver-next/infrastructure/legs/from_arkade_lockup_reader.js'
 import { ToLightningPayment } from '@arkade-os/solver-next/infrastructure/legs/to_lightning_payment.js'
-import { Route } from '@arkade-os/solver-next/application/route.js'
-import { LIGHTNING_SEND_ENDS, LIGHTNING_SEND_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
 import { Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
 import { StepKind } from '@arkade-os/solver-next/domain/swap/next_step.js'
 import { LightningReceiveRowState } from '@arkade-os/solver-next/infrastructure/db/lightning_receive_row.js'
@@ -158,10 +158,7 @@ export const createLightningSendShadow = (deps: SendShadowDeps) => {
     const gates = { isApproved: async () => seen.approved ?? true, takeDeposit: async () => seen.ownsLockup ?? true }
     return lightningSendStep(
       swap,
-      await new Route(LIGHTNING_SEND_ENDS, legs, LIGHTNING_SEND_WINDOWS, gates).decide(
-        swap,
-        Timestamp.ofUnixSeconds(deps.now()),
-      ),
+      await new RouteLegs(LIGHTNING_SEND, legs, gates).decide(swap, Timestamp.ofUnixSeconds(deps.now())),
     )
   }
 
@@ -188,7 +185,7 @@ export const createLightningSendShadow = (deps: SendShadowDeps) => {
     const legs = { from: lockup(row, seen), to: new ToLightningPayment(node, toPay, deps.backendName) }
     let swap: Swap = before
     for (let pass = 0; pass < 3; pass++) {
-      const decision = await new Route(LIGHTNING_SEND_ENDS, legs, LIGHTNING_SEND_WINDOWS).decide(
+      const decision = await new RouteLegs(LIGHTNING_SEND, legs, NO_GATES).decide(
         swap,
         Timestamp.ofUnixSeconds(deps.now()),
       )

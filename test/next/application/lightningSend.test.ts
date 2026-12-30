@@ -1,8 +1,8 @@
+import { LIGHTNING_SEND } from '@arkade-os/solver-next/domain/swap/routes.js'
+import { NO_GATES, RouteLegs } from '@arkade-os/solver-next/application/route_legs.js'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { betterSqliteDriver } from '@arkade-os/solver-corridors/db/driver.js'
 import { SwapStore, type SendSwapRow } from '@arkade-os/solver-corridors/db/swaps.js'
-import { Route } from '@arkade-os/solver-next/application/route.js'
-import { LIGHTNING_SEND_ENDS, LIGHTNING_SEND_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
 import { SwapService, type Pass } from '@arkade-os/solver-next/application/swap_service.js'
 import { StaleSwap } from '@arkade-os/solver-next/domain/shared/error.js'
 import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
@@ -143,7 +143,7 @@ const serviceOver = (swaps: SwapRepository): SwapService => {
     from: new FromArkadeLockup(contracts, arkade, settings, lockupSpends),
     to: new ToLightningPayment(node, invoices),
   }
-  return new SwapService([new Route(LIGHTNING_SEND_ENDS, legs, LIGHTNING_SEND_WINDOWS)], swaps)
+  return new SwapService([new RouteLegs(LIGHTNING_SEND, legs, NO_GATES)], swaps)
 }
 
 /** Advances as a tick would: pass after pass while the swap moves, a second apart. */

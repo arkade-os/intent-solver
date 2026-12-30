@@ -1,3 +1,5 @@
+import { LIGHTNING_SEND } from '@arkade-os/solver-next/domain/swap/routes.js'
+import { RouteLegs } from '@arkade-os/solver-next/application/route_legs.js'
 import { schnorr } from '@noble/curves/secp256k1.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { hex } from '@scure/base'
@@ -15,8 +17,6 @@ import { refundDeadlineReached, refundDeadlineSeconds } from '@arkade-os/solver-
 import { SwapStore, type SendSwapRow } from '@arkade-os/solver-corridors/db/swaps.js'
 import { SendSwapService } from '@arkade-os/solver-corridors/send/orchestrator.js'
 import { lockupLeftover } from '@arkade-os/solver-corridors/unrolledSpendStep.js'
-import { Route } from '@arkade-os/solver-next/application/route.js'
-import { LIGHTNING_SEND_ENDS, LIGHTNING_SEND_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
 import { SwapService } from '@arkade-os/solver-next/application/swap_service.js'
 import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
 import { Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
@@ -418,7 +418,7 @@ export const runScenario = async (seed: number, drive: Drive): Promise<Lightning
     from: new FromArkadeLockup({ contract: async () => contractOf(await store.get(id)) }, lockups, settings, spends),
     to: new ToLightningPayment(node, invoices, serviceDeps.backendName),
   }
-  const model = new SwapService([new Route(LIGHTNING_SEND_ENDS, legs, LIGHTNING_SEND_WINDOWS, gates)], swaps)
+  const model = new SwapService([new RouteLegs(LIGHTNING_SEND, legs, gates)], swaps)
   const tickOf: Record<Side, () => Promise<unknown>> = {
     [Side.Today]: async () => {
       await service.tick(id)

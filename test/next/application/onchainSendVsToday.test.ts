@@ -1,3 +1,5 @@
+import { ONCHAIN_SEND } from '@arkade-os/solver-next/domain/swap/routes.js'
+import { RouteLegs } from '@arkade-os/solver-next/application/route_legs.js'
 import { readFileSync } from 'node:fs'
 import { ReasonCode } from '@arkade-os/solver-next/domain/shared/reason.js'
 import { MODEL_WORDS } from '@arkade-os/solver-next/infrastructure/db/reason_words.js'
@@ -17,8 +19,6 @@ import { COLLATERAL_ALREADY_ASSIGNED } from '@arkade-os/solver-core/core/sendCol
 import { rawDelaySeconds } from '@arkade-os/solver-core/core/timelocks.js'
 import { FromArkadeLockupReader } from '@arkade-os/solver-next/infrastructure/legs/from_arkade_lockup_reader.js'
 import { ToOnchainHtlcReader } from '@arkade-os/solver-next/infrastructure/legs/to_onchain_htlc_reader.js'
-import { Route } from '@arkade-os/solver-next/application/route.js'
-import { ONCHAIN_SEND_ENDS, ONCHAIN_SEND_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
 import {
   swapFromOnchainSendRow,
   type OnchainSendSwapRecord,
@@ -439,7 +439,7 @@ describe('the onchain send decision', () => {
       const gates = { isApproved: async () => s.approved, takeDeposit: async () => true }
       const ours = onchainSendStep(
         before,
-        await new Route(ONCHAIN_SEND_ENDS, LEGS, ONCHAIN_SEND_WINDOWS, gates).decide(before, t(NOW)),
+        await new RouteLegs(ONCHAIN_SEND, LEGS, gates).decide(before, t(NOW)),
         t(NOW),
       )
 
@@ -580,7 +580,7 @@ describe('the onchain send decision', () => {
     const before = swapFromOnchainSendRow(rowOf(s))
     expect(await planOnchainSend(rowOf(s), READS)).toEqual({ do: 'enter_funding' })
     const gates = { isApproved: async () => true, takeDeposit: async () => false }
-    const decision = await new Route(ONCHAIN_SEND_ENDS, LEGS, ONCHAIN_SEND_WINDOWS, gates).decide(before, t(NOW))
+    const decision = await new RouteLegs(ONCHAIN_SEND, LEGS, gates).decide(before, t(NOW))
     expect(onchainSendStep(before, decision, t(NOW))).toEqual({ kind: 'fail', reason: COLLATERAL_ALREADY_ASSIGNED })
   })
 })

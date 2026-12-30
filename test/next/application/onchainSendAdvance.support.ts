@@ -1,3 +1,5 @@
+import { ONCHAIN_SEND } from '@arkade-os/solver-next/domain/swap/routes.js'
+import { RouteLegs } from '@arkade-os/solver-next/application/route_legs.js'
 import { schnorr } from '@noble/curves/secp256k1.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { hex } from '@scure/base'
@@ -12,7 +14,6 @@ import { OnchainSendSwapStore, type OnchainSendSwapRow } from '@arkade-os/solver
 import { providerKeyCurrent } from '@arkade-os/solver-corridors/legs/arkadeLockup.js'
 import { OnchainSendSwapService, covenantRowFor } from '@arkade-os/solver-corridors/send/onchainOrchestrator.js'
 import { lockupLeftover } from '@arkade-os/solver-corridors/unrolledSpendStep.js'
-import { OnchainSendRoute } from '@arkade-os/solver-next/application/onchain_send_route.js'
 import { SwapService } from '@arkade-os/solver-next/application/swap_service.js'
 import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
 import { Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
@@ -474,7 +475,7 @@ export const runScenario = async (seed: number, drive: Drive): Promise<OnchainTr
     neededUntil: (it: Parameters<typeof to.depositNeededUntil>[0]) => to.depositNeededUntil(it),
   }
   const from = new FromArkadeLockup({ contract: async () => contractOf(await fresh()) }, lockups, settings, spends)
-  const model = new SwapService([new OnchainSendRoute({ from, to }, gates)], swaps)
+  const model = new SwapService([new RouteLegs(ONCHAIN_SEND, { from, to }, gates)], swaps)
 
   const tickOf: Record<Side, () => Promise<unknown>> = {
     [Side.Today]: async () => {

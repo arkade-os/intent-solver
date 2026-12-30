@@ -1,4 +1,4 @@
-import type { Decision } from '../../application/route.js'
+import type { Decision } from '../../domain/swap/route.js'
 import { type Reason, ReasonCode } from '../../domain/shared/reason.js'
 import { FactKind, LegState } from '../../domain/swap/leg.js'
 import { StepKind } from '../../domain/swap/next_step.js'

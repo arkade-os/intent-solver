@@ -1,8 +1,9 @@
+import { ONCHAIN_SEND } from '@arkade-os/solver-next/domain/swap/routes.js'
+import { RouteLegs } from '@arkade-os/solver-next/application/route_legs.js'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { hex } from '@scure/base'
 import { betterSqliteDriver, type SqlDriver } from '@arkade-os/solver-corridors/db/driver.js'
 import { OnchainSendSwapStore, type OnchainSendSwapRow } from '@arkade-os/solver-corridors/db/onchainSwaps.js'
-import { OnchainSendRoute } from '@arkade-os/solver-next/application/onchain_send_route.js'
 import { SwapService, type Pass } from '@arkade-os/solver-next/application/swap_service.js'
 import { RuleViolated, StaleSwap } from '@arkade-os/solver-next/domain/shared/error.js'
 import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
@@ -216,7 +217,7 @@ const serviceOver = (swaps: SwapRepository): SwapService => {
   }
   const from = new FromArkadeLockup(contracts, arkade, settings, lockupSpends)
   const gates = { isApproved: async () => isApproved, takeDeposit: async () => isDepositOurs }
-  return new SwapService([new OnchainSendRoute({ from, to }, gates)], swaps)
+  return new SwapService([new RouteLegs(ONCHAIN_SEND, { from, to }, gates)], swaps)
 }
 
 /** Advances as a tick would: pass after pass while the swap moves, a second apart. */

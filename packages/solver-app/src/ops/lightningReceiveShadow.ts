@@ -1,3 +1,5 @@
+import { LIGHTNING_RECEIVE } from '@arkade-os/solver-next/domain/swap/routes.js'
+import { NO_GATES, RouteLegs } from '@arkade-os/solver-next/application/route_legs.js'
 import { LockupPreimageReader } from '@arkade-os/solver-arkade/arkade/lockupPreimage.js'
 import type { ReceiveArkadeOps } from '@arkade-os/solver-arkade/arkade/arkadeOps.js'
 import type { ReceiveAction } from '@arkade-os/solver-core/core/receivePlan.js'
@@ -10,8 +12,6 @@ import type { ReceiveSwapRow } from '@arkade-os/solver-corridors/db/receiveSwaps
 import type { ReceiveReadsSeen } from '@arkade-os/solver-corridors/receive/readsSeen.js'
 import { FromLightningHold } from '@arkade-os/solver-next/infrastructure/legs/from_lightning_hold.js'
 import { ToArkadeLockup } from '@arkade-os/solver-next/infrastructure/legs/to_arkade_lockup.js'
-import { LIGHTNING_RECEIVE_ENDS, LIGHTNING_RECEIVE_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
-import { Route } from '@arkade-os/solver-next/application/route.js'
 import { Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
 import { swapFromLightningReceiveRow } from '@arkade-os/solver-next/infrastructure/db/lightning_receive_row.js'
 import {
@@ -113,10 +113,7 @@ export const createLightningReceiveShadow = (deps: ReceiveShadowDeps) => {
     const swap = swapFromLightningReceiveRow(row)
     return lightningReceiveStep(
       swap,
-      await new Route(LIGHTNING_RECEIVE_ENDS, legs, LIGHTNING_RECEIVE_WINDOWS).decide(
-        swap,
-        Timestamp.ofUnixSeconds(deps.now()),
-      ),
+      await new RouteLegs(LIGHTNING_RECEIVE, legs, NO_GATES).decide(swap, Timestamp.ofUnixSeconds(deps.now())),
     )
   }
 

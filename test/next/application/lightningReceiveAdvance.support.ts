@@ -1,3 +1,5 @@
+import { LIGHTNING_RECEIVE } from '@arkade-os/solver-next/domain/swap/routes.js'
+import { NO_GATES, RouteLegs } from '@arkade-os/solver-next/application/route_legs.js'
 import { schnorr } from '@noble/curves/secp256k1.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { hex } from '@scure/base'
@@ -11,7 +13,6 @@ import { claimPacketStamp } from '@arkade-os/solver-corridors/receive/claimPacke
 import { FundNotSubmittedError } from '@arkade-os/solver-corridors/receive/fundLockup.js'
 import { ReceiveSwapService, receiveCovenantRowFor } from '@arkade-os/solver-corridors/receive/orchestrator.js'
 import { covenantScriptFromRow } from '@arkade-os/solver-corridors/send/arkadeOps.js'
-import { LightningReceiveRoute } from '@arkade-os/solver-next/application/lightning_receive_route.js'
 import { SwapService } from '@arkade-os/solver-next/application/swap_service.js'
 import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
 import { Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
@@ -311,7 +312,7 @@ export const runScenario = async (seed: number, drive: Drive): Promise<ReceiveTr
     }),
   }
   const swaps = new LightningReceiveRepository((store as any).driver, () => Timestamp.ofUnixSeconds(now))
-  const model = new SwapService([new LightningReceiveRoute(legs)], swaps)
+  const model = new SwapService([new RouteLegs(LIGHTNING_RECEIVE, legs, NO_GATES)], swaps)
   const tickOf: Record<Side, () => Promise<unknown>> = {
     [Side.Today]: () => service.tick(id),
     [Side.Model]: async () => {

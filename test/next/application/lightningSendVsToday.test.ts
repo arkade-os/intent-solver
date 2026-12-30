@@ -1,3 +1,5 @@
+import { LIGHTNING_SEND } from '@arkade-os/solver-next/domain/swap/routes.js'
+import { RouteLegs } from '@arkade-os/solver-next/application/route_legs.js'
 import { describe, expect, it } from 'vitest'
 import { decodeInvoice } from '@arkade-os/solver-core/invoice/decode.js'
 import { planPayment, planSend, type SendReads } from '@arkade-os/solver-core/core/sendPlan.js'
@@ -5,9 +7,7 @@ import { rawDelaySeconds } from '@arkade-os/solver-core/core/timelocks.js'
 import { SendSwapService } from '@arkade-os/solver-corridors/send/orchestrator.js'
 import { FromArkadeLockupReader } from '@arkade-os/solver-next/infrastructure/legs/from_arkade_lockup_reader.js'
 import { ToLightningPayment } from '@arkade-os/solver-next/infrastructure/legs/to_lightning_payment.js'
-import { LIGHTNING_SEND_ENDS, LIGHTNING_SEND_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
 import { lightningSendStep } from '@arkade-os/solver-next/infrastructure/db/lightning_send_step.js'
-import { Route } from '@arkade-os/solver-next/application/route.js'
 import {
   swapFromLightningSendRow,
   type LightningSendRecord,
@@ -248,7 +248,7 @@ describe('the Lightning send decision', () => {
       const old = await planSend(row as never, READS)
       const before = swapFromLightningSendRow(row)
       const gates = { isApproved: async () => s.approved, takeDeposit: async () => true }
-      const decision = await new Route(LIGHTNING_SEND_ENDS, LEGS, LIGHTNING_SEND_WINDOWS, gates).decide(before, t(NOW))
+      const decision = await new RouteLegs(LIGHTNING_SEND, LEGS, gates).decide(before, t(NOW))
       const step = HANDED_OVER.includes(s.state) ? { kind: 'hand_over' } : lightningSendStep(before, decision)
       // On purpose: a funded row holding its preimage is claimed, where today's planner goes by the state.
       if (s.state === 'funded' && s.handEdited === 'preimage') {

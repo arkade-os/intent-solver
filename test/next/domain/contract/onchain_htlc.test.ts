@@ -1,9 +1,9 @@
+import { ONCHAIN_SEND } from '@arkade-os/solver-next/domain/swap/routes.js'
 import { describe, expect, it } from 'vitest'
 import * as today from '@arkade-os/solver-core/core/onchainSend.js'
 import { FUNDING_STUCK_ALERT_SECONDS } from '@arkade-os/solver-core/core/onchainSendPlan.js'
 import * as rules from '@arkade-os/solver-next/domain/contract/onchain_htlc.js'
 import { MAX_LOCKUP_WAIT } from '@arkade-os/solver-next/domain/contract/arkade_lockup.js'
-import { ONCHAIN_SEND_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
 import { Duration } from '@arkade-os/solver-next/domain/shared/time.js'
 import { t } from '../support.js'
 
@@ -25,7 +25,7 @@ describe('the rules of an onchain send against production', () => {
   })
 
   it('opens the windows of the route from them', () => {
-    expect(ONCHAIN_SEND_WINDOWS).toEqual({
+    expect(ONCHAIN_SEND.windows).toEqual({
       timeToSettle: Duration.seconds(today.MIN_ONCHAIN_FUND_WINDOW + 1),
       refundMargin: Duration.seconds(2 * today.ONCHAIN_ORDER_MARGIN_SECONDS),
       unilateralMargin: Duration.ZERO,

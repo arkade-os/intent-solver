@@ -1,10 +1,10 @@
+import { ASSET_RFQ } from '@arkade-os/solver-next/domain/swap/routes.js'
+import { RouteLegs } from '@arkade-os/solver-next/application/route_legs.js'
 import { readFileSync } from 'node:fs'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { betterSqliteDriver, type SqlDriver } from '@arkade-os/solver-corridors/db/driver.js'
 import { AssetRfqSwapStore, type AssetRfqSwapRow } from '@arkade-os/solver-corridors/db/assetRfqSwaps.js'
 import { AssetRfqSwapService } from '@arkade-os/solver-corridors/asset/assetRfqOrchestrator.js'
-import { Route } from '@arkade-os/solver-next/application/route.js'
-import { ASSET_RFQ_ENDS, ASSET_RFQ_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
 import { swapFromAssetRfqRow } from '@arkade-os/solver-next/infrastructure/db/asset_rfq_row.js'
 import { assetRfqStep, type AssetRfqStep } from '@arkade-os/solver-next/infrastructure/db/asset_rfq_step.js'
 import { FromAssetSwapReader } from '@arkade-os/solver-next/infrastructure/legs/from_asset_swap_reader.js'
@@ -244,10 +244,7 @@ describe('the asset swap decision', () => {
       const before = swapFromAssetRfqRow(row)
       const gates = { isApproved: async () => s.approval !== 'withheld', takeDeposit: async () => true }
       // Ours first: it changes nothing, and today's tick writes the row both read.
-      const ours = assetRfqStep(
-        before,
-        await new Route(ASSET_RFQ_ENDS, LEGS, ASSET_RFQ_WINDOWS, gates).decide(before, t(NOW)),
-      )
+      const ours = assetRfqStep(before, await new RouteLegs(ASSET_RFQ, LEGS, gates).decide(before, t(NOW)))
       const old = await today(row)
 
       said.add(`${s.state} -> ${old.state ?? 'nothing written'}${old.reason === undefined ? '' : `: ${old.reason}`}`)

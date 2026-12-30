@@ -1,3 +1,5 @@
+import { ASSET_RFQ } from '@arkade-os/solver-next/domain/swap/routes.js'
+import { RouteLegs } from '@arkade-os/solver-next/application/route_legs.js'
 import { heldOf } from '@arkade-os/solver-arkade/arkade/offerFill.js'
 import { OfferNotSubmittedError, OfferSubmitRejectedError } from '@arkade-os/solver-arkade/arkade/offerFulfill.js'
 import { RFQ_ASSET_SWAP_DIRECTED_NONCE } from '@arkade-os/solver-core/core/rfqContract.js'
@@ -7,7 +9,6 @@ import {
   type ObservedDeposit,
 } from '@arkade-os/solver-corridors/asset/assetRfqOrchestrator.js'
 import { AssetRfqSwapStore, type AssetRfqSwapRow } from '@arkade-os/solver-corridors/db/assetRfqSwaps.js'
-import { AssetRfqRoute } from '@arkade-os/solver-next/application/asset_rfq_route.js'
 import { SwapService } from '@arkade-os/solver-next/application/swap_service.js'
 import { SwapContractDepositGone, SwapContractFillNotSent } from '@arkade-os/solver-next/domain/shared/error.js'
 import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
@@ -198,7 +199,7 @@ export const runScenario = async (seed: number, drive: Drive): Promise<AssetRfqT
     isApproved: async () => deps.approvalGate === undefined || w.isApproved,
     takeDeposit: async () => true,
   }
-  const model = new SwapService([new AssetRfqRoute(legs, gates)], new AssetRfqRepository(sql, time))
+  const model = new SwapService([new RouteLegs(ASSET_RFQ, legs, gates)], new AssetRfqRepository(sql, time))
   const tickOf: Record<Side, () => Promise<unknown>> = {
     [Side.Today]: () => service.tick(id),
     [Side.Model]: async () => {

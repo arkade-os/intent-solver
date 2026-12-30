@@ -494,6 +494,12 @@ export class Swap {
     return isRefundDue ? Step.halt(Reason.of(ReasonCode.FillNeverSeen)) : waitingOn(observed)
   }
 
+  /** Another swap holds the deposit. A fill already started may be out: it is not sent again, and only a person can say how it ended. */
+  stepWithoutDeposit(): Step {
+    const reason = Reason.of(ReasonCode.DepositTakenElsewhere)
+    return this.hasFillStarted ? Step.halt(reason) : Step.refuse(reason)
+  }
+
   // Halt where the first attempt may already be sent. Refuse only where the rail is certain that none left.
   private stepToResend(refusal: Reason | null, isCertainNothingLeft: boolean): Step {
     if (refusal === null) {

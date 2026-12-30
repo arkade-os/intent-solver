@@ -1,4 +1,4 @@
-import type { Decision } from '../../application/route.js'
+import type { Decision } from '../../domain/swap/route.js'
 import { HtlcWarning } from '../legs/to_onchain_htlc_reader.js'
 import type { Reason } from '../../domain/shared/reason.js'
 import type { Timestamp } from '../../domain/shared/time.js'

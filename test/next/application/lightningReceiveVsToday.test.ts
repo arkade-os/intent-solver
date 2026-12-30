@@ -1,3 +1,5 @@
+import { LIGHTNING_RECEIVE } from '@arkade-os/solver-next/domain/swap/routes.js'
+import { NO_GATES, RouteLegs } from '@arkade-os/solver-next/application/route_legs.js'
 import { hex } from '@scure/base'
 import { describe, expect, it } from 'vitest'
 import { planReceive, type ReceivePlanRow, type ReceiveReads } from '@arkade-os/solver-core/core/receivePlan.js'
@@ -5,8 +7,6 @@ import { rawDelaySeconds } from '@arkade-os/solver-core/core/timelocks.js'
 import { adoptFunding } from '@arkade-os/solver-corridors/legs/arkadeLockup.js'
 import { FromLightningHold } from '@arkade-os/solver-next/infrastructure/legs/from_lightning_hold.js'
 import { ToArkadeLockup } from '@arkade-os/solver-next/infrastructure/legs/to_arkade_lockup.js'
-import { LIGHTNING_RECEIVE_ENDS, LIGHTNING_RECEIVE_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
-import { Route } from '@arkade-os/solver-next/application/route.js'
 import { Hashlock } from '@arkade-os/solver-next/domain/swap/hashlock.js'
 import {
   swapFromLightningReceiveRow,
@@ -239,7 +239,7 @@ describe('the Lightning receive decision', () => {
       const before = swapFromLightningReceiveRow(row)
       const ours = lightningReceiveStep(
         before,
-        await new Route(LIGHTNING_RECEIVE_ENDS, legs(), LIGHTNING_RECEIVE_WINDOWS).decide(before, t(s.now)),
+        await new RouteLegs(LIGHTNING_RECEIVE, legs(), NO_GATES).decide(before, t(s.now)),
       )
       counts[old.kind] = (counts[old.kind] ?? 0) + 1
       const same = old.kind === ours.kind && (old.reason ?? null) === (ours.reason ?? null)

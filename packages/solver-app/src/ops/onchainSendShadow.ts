@@ -1,3 +1,5 @@
+import { ONCHAIN_SEND } from '@arkade-os/solver-next/domain/swap/routes.js'
+import { RouteLegs } from '@arkade-os/solver-next/application/route_legs.js'
 import type { SwapNetwork } from '@arkade-os/solver-core/core/networks.js'
 import {
   ARKADE_CLAIM_WINDOW_SECONDS,
@@ -16,8 +18,6 @@ import { rawDelaySeconds } from '@arkade-os/solver-core/core/timelocks.js'
 import { FUND_LEASE_TTL_SECONDS, type OnchainSendSwapRow } from '@arkade-os/solver-corridors/db/onchainSwaps.js'
 import { providerKeyCurrent } from '@arkade-os/solver-corridors/legs/arkadeLockup.js'
 import type { OnchainSendReadsSeen } from '@arkade-os/solver-corridors/send/onchainReadsSeen.js'
-import { Route } from '@arkade-os/solver-next/application/route.js'
-import { ONCHAIN_SEND_ENDS, ONCHAIN_SEND_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
 import { ReasonCode } from '@arkade-os/solver-next/domain/shared/reason.js'
 import { Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
 import {
@@ -242,7 +242,7 @@ export const createOnchainSendShadow = (deps: OnchainSendShadowDeps) => {
         const endsTooSoon = why === OnchainSendFailure.LockupEndsTooSoon
         if (windowClosing && deadline === now) return OnPurpose.LockupChanged
         if ((windowClosing || endsTooSoon) && byBatch) return OnPurpose.BatchExpiresTooSoon
-        const tooClose = row.htlcLocktime + (row.htlcRefundDelay ?? 0) + ONCHAIN_SEND_WINDOWS.refundMargin.toSeconds()
+        const tooClose = row.htlcLocktime + (row.htlcRefundDelay ?? 0) + ONCHAIN_SEND.windows.refundMargin.toSeconds()
         if (endsTooSoon && row.refundLocktime < tooClose) return OnPurpose.RefundsTooClose
       }
     }
@@ -301,10 +301,7 @@ export const createOnchainSendShadow = (deps: OnchainSendShadowDeps) => {
           takeDeposit: async () => seen.ownsLockup ?? true,
         }
         const at = Timestamp.ofUnixSeconds(now)
-        const decision = await new Route(ONCHAIN_SEND_ENDS, legsOver(row, seen), ONCHAIN_SEND_WINDOWS, gates).decide(
-          before,
-          at,
-        )
+        const decision = await new RouteLegs(ONCHAIN_SEND, legsOver(row, seen), gates).decide(before, at)
         const ours = onchainSendStep(before, decision, at)
         const said: OnchainSendStep = collapseWays(old)
         const other = DETAILS.filter((detail) => said[detail] !== ours[detail])
