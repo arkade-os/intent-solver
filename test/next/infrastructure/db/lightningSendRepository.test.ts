@@ -7,7 +7,7 @@ import { Hashlock } from '@arkade-os/solver-next/domain/swap/hashlock.js'
 import { Observation } from '@arkade-os/solver-next/domain/swap/leg.js'
 import { Reason, ReasonCode } from '@arkade-os/solver-next/domain/shared/reason.js'
 import type { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
-import { SendSwapRepository } from '@arkade-os/solver-next/infrastructure/db/send_swap_repository.js'
+import { LightningSendRepository } from '@arkade-os/solver-next/infrastructure/db/lightning_send_repository.js'
 import { ref, SECRET, t } from '../../domain/support.js'
 
 const QUOTED_AT = 1_800_000_000
@@ -19,14 +19,14 @@ let now: number
 let node: { backend: string | null; wallet: string | null }
 let driver: SqlDriver
 let store: SwapStore
-let swaps: SendSwapRepository
+let swaps: LightningSendRepository
 
 beforeEach(async () => {
   now = QUOTED_AT
   node = { backend: 'node-a', wallet: 'wallet-a' }
   driver = betterSqliteDriver(':memory:')
   store = await SwapStore.open(driver, () => now)
-  swaps = new SendSwapRepository(
+  swaps = new LightningSendRepository(
     driver,
     () => t(now),
     () => 10_000,

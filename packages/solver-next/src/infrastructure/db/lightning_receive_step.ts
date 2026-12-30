@@ -16,7 +16,7 @@ const REFUSED_TO_FUND: Partial<Record<ReasonCode, string>> = {
 }
 
 /** The steps of the `receive_swap` planner, as it names them. */
-export const ReceiveStepKind = {
+export const LightningReceiveStepKind = {
   Wait: 'wait',
   Arm: 'arm',
   Fund: 'fund',
@@ -32,25 +32,30 @@ export const ReceiveStepKind = {
 } as const
 
 const RECORDED_AS: Partial<Record<LegState, string>> = {
-  [LegState.Locked]: ReceiveStepKind.Adopt,
-  [LegState.Claimed]: ReceiveStepKind.RecordClaim,
-  [LegState.Refunded]: ReceiveStepKind.RecordRefund,
+  [LegState.Locked]: LightningReceiveStepKind.Adopt,
+  [LegState.Claimed]: LightningReceiveStepKind.RecordClaim,
+  [LegState.Refunded]: LightningReceiveStepKind.RecordRefund,
 }
 
-export interface ReceiveStep {
+export interface LightningReceiveStep {
   readonly kind: string
   readonly reason?: string
 }
 
 /** One pass in the words of the `receive_swap` planner: what the pass recorded, or else the step it chose. */
-export const receiveStep = (before: Swap, { swap, step }: Decision): ReceiveStep => {
+export const lightningReceiveStep = (before: Swap, { swap, step }: Decision): LightningReceiveStep => {
   if (swap.outcome !== before.outcome) {
     const { outcomeReason } = swap
-    return { kind: ReceiveStepKind.Fail, reason: outcomeReason === null ? undefined : modelWords(outcomeReason) }
+    return {
+      kind: LightningReceiveStepKind.Fail,
+      reason: outcomeReason === null ? undefined : modelWords(outcomeReason),
+    }
   }
   if (swap.from.state !== before.from.state) {
     // A hold that already reads settled is not settled again: to the planner that is still its settle.
-    return { kind: swap.from.state === LegState.Claimed ? ReceiveStepKind.Settle : ReceiveStepKind.Arm }
+    return {
+      kind: swap.from.state === LegState.Claimed ? LightningReceiveStepKind.Settle : LightningReceiveStepKind.Arm,
+    }
   }
   if (swap.to.state !== before.to.state) {
     const recorded = RECORDED_AS[swap.to.state]
@@ -61,17 +66,17 @@ export const receiveStep = (before: Swap, { swap, step }: Decision): ReceiveStep
   }
   switch (step.kind) {
     case StepKind.Fill:
-      return { kind: ReceiveStepKind.Fund }
+      return { kind: LightningReceiveStepKind.Fund }
     case StepKind.Refuse:
       return swap.from.state === LegState.Pending
-        ? { kind: ReceiveStepKind.Fail, reason: 'invoice expired before it was ever armed' }
-        : { kind: ReceiveStepKind.Fail, reason: `refused to fund: ${REFUSED_TO_FUND[step.reason.code]}` }
+        ? { kind: LightningReceiveStepKind.Fail, reason: 'invoice expired before it was ever armed' }
+        : { kind: LightningReceiveStepKind.Fail, reason: `refused to fund: ${REFUSED_TO_FUND[step.reason.code]}` }
     case StepKind.Halt:
       if (step.reason.is(ReasonCode.ClaimedWithoutPreimage)) {
-        return { kind: ReceiveStepKind.Fail, reason: 'claimed state with no preimage' }
+        return { kind: LightningReceiveStepKind.Fail, reason: 'claimed state with no preimage' }
       }
       return {
-        kind: ReceiveStepKind.Stuck,
+        kind: LightningReceiveStepKind.Stuck,
         reason: step.reason.is(ReasonCode.FillNeverSeen)
           ? 'funding response lost; refund deadline reached with no lockup adopted — review for a stray lockup'
           : modelWords(step.reason),
@@ -88,7 +93,7 @@ export const collapseRefunds = ({
 }: {
   readonly do: string
   readonly reason?: string
-}): ReceiveStep =>
-  kind === ReceiveStepKind.StartRefund || kind === ReceiveStepKind.RefundUnrolled
-    ? { kind: ReceiveStepKind.Refund }
+}): LightningReceiveStep =>
+  kind === LightningReceiveStepKind.StartRefund || kind === LightningReceiveStepKind.RefundUnrolled
+    ? { kind: LightningReceiveStepKind.Refund }
     : { kind, ...rest }

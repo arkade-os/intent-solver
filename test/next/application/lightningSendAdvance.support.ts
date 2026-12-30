@@ -16,11 +16,11 @@ import { SwapStore, type SendSwapRow } from '@arkade-os/solver-corridors/db/swap
 import { SendSwapService } from '@arkade-os/solver-corridors/send/orchestrator.js'
 import { lockupLeftover } from '@arkade-os/solver-corridors/unrolledSpendStep.js'
 import { Route } from '@arkade-os/solver-next/application/route.js'
-import { SEND_ENDS, SEND_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
+import { LIGHTNING_SEND_ENDS, LIGHTNING_SEND_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
 import { SwapService } from '@arkade-os/solver-next/application/swap_service.js'
 import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
 import { Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
-import { SendSwapRepository } from '@arkade-os/solver-next/infrastructure/db/send_swap_repository.js'
+import { LightningSendRepository } from '@arkade-os/solver-next/infrastructure/db/lightning_send_repository.js'
 import { FromArkade } from '@arkade-os/solver-next/infrastructure/legs/from_arkade.js'
 import { Cover } from '@arkade-os/solver-next/infrastructure/legs/from_arkade_reader.js'
 import { ToLightning } from '@arkade-os/solver-next/infrastructure/legs/to_lightning.js'
@@ -330,7 +330,7 @@ export const runScenario = async (seed: number, drive: Drive): Promise<Lightning
   const give = swap.amountSats
 
   const decoded = decodeInvoice(invoice, new Set())
-  const swaps = new SendSwapRepository(
+  const swaps = new LightningSendRepository(
     (store as any).driver,
     () => Timestamp.ofUnixSeconds(now),
     () => decoded.amountSats,
@@ -416,7 +416,7 @@ export const runScenario = async (seed: number, drive: Drive): Promise<Lightning
     from: new FromArkade({ contract: async () => contractOf(await store.get(id)) }, lockups, settings, spends),
     to: new ToLightning(node, invoices, serviceDeps.backendName),
   }
-  const model = new SwapService([new Route(SEND_ENDS, legs, SEND_WINDOWS, gates)], swaps)
+  const model = new SwapService([new Route(LIGHTNING_SEND_ENDS, legs, LIGHTNING_SEND_WINDOWS, gates)], swaps)
   const tickOf: Record<Side, () => Promise<unknown>> = {
     [Side.Today]: async () => {
       await service.tick(id)

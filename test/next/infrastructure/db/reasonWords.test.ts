@@ -12,15 +12,19 @@ import {
   wordsOf,
 } from '@arkade-os/solver-next/infrastructure/db/reason_words.js'
 import {
-  RECEIVE_WORDS,
-  receiveReasonOf,
-  receiveWords,
-} from '@arkade-os/solver-next/infrastructure/db/receive_swap_reasons.js'
-import { SEND_WORDS, sendReasonOf, sendWords } from '@arkade-os/solver-next/infrastructure/db/send_swap_reasons.js'
+  LIGHTNING_RECEIVE_WORDS,
+  lightningReceiveReasonOf,
+  lightningReceiveWords,
+} from '@arkade-os/solver-next/infrastructure/db/lightning_receive_reasons.js'
+import {
+  LIGHTNING_SEND_WORDS,
+  lightningSendReasonOf,
+  lightningSendWords,
+} from '@arkade-os/solver-next/infrastructure/db/lightning_send_reasons.js'
 
 const ROW = { amountUnits: 10_030n, rowState: 'awaiting_claim' }
 const onchainRowWords = (reason: Reason): string => wordsOf(ONCHAIN_SEND_ROW_WORDS, reason, ROW)
-const receiveRowWords = (reason: Reason): string => receiveWords(reason, { isArmed: true })
+const receiveRowWords = (reason: Reason): string => lightningReceiveWords(reason, { isArmed: true })
 const fixedTexts = (table: object): string[] =>
   Object.values(table).filter((words): words is string => typeof words === 'string')
 
@@ -29,8 +33,8 @@ describe('the words of a reason', () => {
 
   it('are the ones each route already writes', () => {
     expect(modelWords(Reason.of(ReasonCode.QuoteExpired))).toBe('quote_expired')
-    expect(sendWords(Reason.of(ReasonCode.QuoteExpired))).toBe('refused to pay: invoice_expired')
-    expect(sendWords(failed)).toBe('lightning payment failed terminally; client refunded')
+    expect(lightningSendWords(Reason.of(ReasonCode.QuoteExpired))).toBe('refused to pay: invoice_expired')
+    expect(lightningSendWords(failed)).toBe('lightning payment failed terminally; client refunded')
     expect(onchainRowWords(Reason.of(ReasonCode.KeyRotated))).toContain('refusing to fund')
     expect(onchainRowWords(Reason.of(ReasonCode.LockupArrivedLate))).toBe('lockup timeout with partial 10030 sats')
     expect(onchainRowWords(Reason.of(ReasonCode.NoFundingOutpoint))).toBe(
@@ -42,8 +46,8 @@ describe('the words of a reason', () => {
     const notReturned = Reason.depositNotReturned(failed)
     const settleFailed = Reason.settleFailedRefundOpen(Reason.unexpectedError('server down'))
     expect(modelWords(notReturned)).toBe('lightning payment failed terminally; the deposit was not handed back')
-    expect(sendWords(notReturned)).toBe('lightning payment failed terminally; the refund did not land')
-    expect(sendWords(settleFailed)).toBe('claim failing past the refund deadline: server down')
+    expect(lightningSendWords(notReturned)).toBe('lightning payment failed terminally; the refund did not land')
+    expect(lightningSendWords(settleFailed)).toBe('claim failing past the refund deadline: server down')
     expect(onchainRowWords(settleFailed)).toBe('claim failing past the refund deadline: server down')
   })
 
@@ -58,9 +62,9 @@ describe('the words of a reason', () => {
 
 describe('a reason read back from a row', () => {
   it.each([
-    ['send_swap', SEND_WORDS, sendReasonOf, sendWords],
+    ['send_swap', LIGHTNING_SEND_WORDS, lightningSendReasonOf, lightningSendWords],
     ['send_onchain_swap', ONCHAIN_SEND_ROW_WORDS, onchainSendReasonOf, onchainRowWords],
-    ['receive_swap', RECEIVE_WORDS, receiveReasonOf, receiveRowWords],
+    ['receive_swap', LIGHTNING_RECEIVE_WORDS, lightningReceiveReasonOf, receiveRowWords],
     ['the model', MODEL_WORDS, modelReasonOf, modelWords],
   ] as const)(
     'is the code of every fixed text %s writes, and words it the same again',
@@ -73,10 +77,10 @@ describe('a reason read back from a row', () => {
   )
 
   it('takes the reason a text follows apart, and puts it together the same', () => {
-    const notReturned = sendReasonOf('lightning payment failed terminally; the refund did not land')
+    const notReturned = lightningSendReasonOf('lightning payment failed terminally; the refund did not land')
     expect(notReturned).toEqual(Reason.depositNotReturned(Reason.of(ReasonCode.PaymentFailed)))
     for (const text of ['made up; the refund did not land', 'claim failing past the refund deadline: server down']) {
-      expect(sendWords(sendReasonOf(text))).toBe(text)
+      expect(lightningSendWords(lightningSendReasonOf(text))).toBe(text)
     }
     const settleFailed = onchainSendReasonOf('claim failing past the refund deadline: server down')
     expect([settleFailed.code, onchainRowWords(settleFailed)]).toEqual([
@@ -87,17 +91,17 @@ describe('a reason read back from a row', () => {
 
   it('words an expired invoice of a receive by whether it was ever paid into', () => {
     const expired = Reason.of(ReasonCode.QuoteExpired)
-    expect(receiveWords(expired, { isArmed: false })).toBe('invoice expired before it was ever armed')
-    expect(receiveWords(expired, { isArmed: true })).toBe('refused to fund: invoice_expired')
+    expect(lightningReceiveWords(expired, { isArmed: false })).toBe('invoice expired before it was ever armed')
+    expect(lightningReceiveWords(expired, { isArmed: true })).toBe('refused to fund: invoice_expired')
     for (const text of ['settle failing past E: node down', 'refund failing past the refund deadline: no — exit']) {
-      expect(receiveRowWords(receiveReasonOf(text))).toBe(text)
+      expect(receiveRowWords(lightningReceiveReasonOf(text))).toBe(text)
     }
   })
 
   it('keeps any other text byte for byte', () => {
     const text = 'lockup timeout with partial 4000 sats — written by hand '
     for (const [read, words] of [
-      [sendReasonOf, sendWords],
+      [lightningSendReasonOf, lightningSendWords],
       [onchainSendReasonOf, onchainRowWords],
     ] as const) {
       expect(read(text)).toEqual(Reason.legacyUnmapped(text))

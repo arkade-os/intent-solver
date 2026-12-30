@@ -6,12 +6,18 @@ import { THREW, type SendReadsSeen, type SendStepSeen } from '@arkade-os/solver-
 import { Cover, FromArkadeReader } from '@arkade-os/solver-next/infrastructure/legs/from_arkade_reader.js'
 import { ToLightning } from '@arkade-os/solver-next/infrastructure/legs/to_lightning.js'
 import { Route } from '@arkade-os/solver-next/application/route.js'
-import { SEND_ENDS, SEND_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
+import { LIGHTNING_SEND_ENDS, LIGHTNING_SEND_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
 import { Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
 import { StepKind } from '@arkade-os/solver-next/domain/swap/next_step.js'
-import { ReceiveRowState } from '@arkade-os/solver-next/infrastructure/db/receive_swap_row.js'
-import { SendRowState, swapFromSendRow } from '@arkade-os/solver-next/infrastructure/db/send_swap_row.js'
-import { sendStep, type SendStep } from '@arkade-os/solver-next/infrastructure/db/send_swap_step.js'
+import { LightningReceiveRowState } from '@arkade-os/solver-next/infrastructure/db/lightning_receive_row.js'
+import {
+  LightningSendRowState,
+  swapFromLightningSendRow,
+} from '@arkade-os/solver-next/infrastructure/db/lightning_send_row.js'
+import {
+  lightningSendStep,
+  type LightningSendStep,
+} from '@arkade-os/solver-next/infrastructure/db/lightning_send_step.js'
 import type { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
 import type { ClientLockupContract } from '@arkade-os/solver-next/ports/arkade.js'
 import type { PayingNode } from '@arkade-os/solver-next/ports/lightning.js'
@@ -57,9 +63,9 @@ const NOT_COMPARED: readonly SendAction['do'][] = ['collect', 'refuse_coupled', 
 const After = {
   InFlight: 'in_flight',
   Resent: 'resent',
-  Claiming: SendRowState.Claiming,
-  Stuck: SendRowState.Stuck,
-  Refused: SendRowState.Refused,
+  Claiming: LightningSendRowState.Claiming,
+  Stuck: LightningSendRowState.Stuck,
+  Refused: LightningSendRowState.Refused,
 } as const
 const REFUND_DID_NOT_LAND = 'the refund did not land'
 const RETURNED_BY_HASH = 'lightning payment returned by the backend'
@@ -67,10 +73,10 @@ const RETURNED_BY_HASH = 'lightning payment returned by the backend'
 const afterPayment = ({ state, failureReason }: SendSwapRow, seen: SendStepSeen): string => {
   // Where a resent payment left the row is the node's answer to the send, not a decision.
   if (seen.resent) return After.Resent
-  if (state === SendRowState.Paying || state === SendRowState.Paid) return After.InFlight
-  if (state === SendRowState.Claimed) return After.Claiming
+  if (state === LightningSendRowState.Paying || state === LightningSendRowState.Paid) return After.InFlight
+  if (state === LightningSendRowState.Claimed) return After.Claiming
   // The step chose to refuse and give the lockup back; the row is parked only because that send did not land.
-  const notOurInvoice = state === SendRowState.Stuck && seen.ownInvoice === null
+  const notOurInvoice = state === LightningSendRowState.Stuck && seen.ownInvoice === null
   const refusedButNotRefunded = notOurInvoice && failureReason?.includes(REFUND_DID_NOT_LAND)
   // Deliberate difference: today's code parks a payment the node returned when it was found by its hash.
   const returnedByHash = notOurInvoice && failureReason === RETURNED_BY_HASH
@@ -81,7 +87,9 @@ const notCompared = (row: SendSwapRow, old: SendAction, seen: SendReadsSeen): bo
   if (NOT_COMPARED.includes(old.do) || seen.coupledReceive) return true
   const failed = seen.failedReceive
   return Boolean(
-    failed && failed.state === ReceiveRowState.Refused && failed.invoice.toLowerCase() === row.invoice.toLowerCase(),
+    failed &&
+    failed.state === LightningReceiveRowState.Refused &&
+    failed.invoice.toLowerCase() === row.invoice.toLowerCase(),
   )
 }
 
@@ -90,13 +98,13 @@ const notCompared = (row: SendSwapRow, old: SendAction, seen: SendReadsSeen): bo
  * planner decided. It answers the new model only from what today's planner read on this tick, and reads
  * nothing itself. It holds no way to pay, claim, refund or write.
  */
-export const createSendShadow = (deps: SendShadowDeps) => {
+export const createLightningSendShadow = (deps: SendShadowDeps) => {
   const report = shadowReport('send_shadow', deps.log, deps.alert)
 
   const read = (row: SendSwapRow) => {
     const invoice = decodeInvoice(row.invoice, deps.hintDenylist)
     return {
-      swap: swapFromSendRow({ ...row, invoiceSats: invoice.amountSats }),
+      swap: swapFromLightningSendRow({ ...row, invoiceSats: invoice.amountSats }),
       toPay: {
         of: async () => ({
           invoice: row.invoice,
@@ -137,17 +145,20 @@ export const createSendShadow = (deps: SendShadowDeps) => {
   // Deliberate difference: a row holding the preimage that opens its hash is claimed by the new model in a
   // state where today's code still pays, polls or refuses. Only a hand edit leaves such a row.
   const claimsOnItsPreimage = (row: SendSwapRow): boolean =>
-    row.preimage !== null && row.state !== SendRowState.Claiming && read(row).swap.preimage !== null
+    row.preimage !== null && row.state !== LightningSendRowState.Claiming && read(row).swap.preimage !== null
 
-  const ourStep = async (row: SendSwapRow, seen: SendReadsSeen): Promise<SendStep> => {
+  const ourStep = async (row: SendSwapRow, seen: SendReadsSeen): Promise<LightningSendStep> => {
     const { swap, toPay } = read(row)
     const legs = { from: lockup(row, seen), to: new ToLightning({ payInvoice: readOnly, getPayment: readOnly }, toPay) }
     // Asking for approval and taking the lockup are actions. A gate today's code never reached is let
     // through, so a fill it did not get to shows as a difference.
     const gates = { isApproved: async () => seen.approved ?? true, takeDeposit: async () => seen.ownsLockup ?? true }
-    return sendStep(
+    return lightningSendStep(
       swap,
-      await new Route(SEND_ENDS, legs, SEND_WINDOWS, gates).decide(swap, Timestamp.ofUnixSeconds(deps.now())),
+      await new Route(LIGHTNING_SEND_ENDS, legs, LIGHTNING_SEND_WINDOWS, gates).decide(
+        swap,
+        Timestamp.ofUnixSeconds(deps.now()),
+      ),
     )
   }
 
@@ -174,7 +185,10 @@ export const createSendShadow = (deps: SendShadowDeps) => {
     const legs = { from: lockup(row, seen), to: new ToLightning(node, toPay, deps.backendName) }
     let swap: Swap = before
     for (let pass = 0; pass < 3; pass++) {
-      const decision = await new Route(SEND_ENDS, legs, SEND_WINDOWS).decide(swap, Timestamp.ofUnixSeconds(deps.now()))
+      const decision = await new Route(LIGHTNING_SEND_ENDS, legs, LIGHTNING_SEND_WINDOWS).decide(
+        swap,
+        Timestamp.ofUnixSeconds(deps.now()),
+      )
       if (decision.swap.outcome !== null) return decision.swap.outcome
       if (decision.step.kind === StepKind.Settle) return After.Claiming
       if (decision.step.kind === StepKind.Fill) return After.Resent
@@ -212,7 +226,7 @@ export const createSendShadow = (deps: SendShadowDeps) => {
     async compareStep(before: SendSwapRow, after: SendSwapRow, seen: SendStepSeen): Promise<void> {
       try {
         // No writer leaves a `paying` row without its key; only a hand edit does, and a swap has no such state.
-        if (before.state === SendRowState.Paying && before.idempotencyKey === null) return report.skipped()
+        if (before.state === LightningSendRowState.Paying && before.idempotencyKey === null) return report.skipped()
         if (claimsOnItsPreimage(before)) return report.onPurpose()
         const next = await stateAfter(before, seen)
         report.compared(before, { kind: afterPayment(after, seen) }, { kind: next }, after.failureReason)

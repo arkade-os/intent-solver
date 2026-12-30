@@ -61,7 +61,7 @@ Not a class of the test, and deliberate all the same:
 ## Lightning send
 
 Pinned by `test/next/application/lightningSendVsToday.test.ts` and, on live rows,
-by `packages/solver-app/src/ops/sendShadow.ts`.
+by `packages/solver-app/src/ops/lightningSendShadow.ts`.
 
 | Difference                                                                    | Why                                                                                        | Leans  | Status |
 | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ | ------ | ------ |

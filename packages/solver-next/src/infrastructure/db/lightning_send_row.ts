@@ -10,12 +10,12 @@ import { ContractKind, ContractVersion, Leg, LegState, Reference, Side } from '.
 import { Quote } from '../../domain/swap/quote.js'
 import { Swap } from '../../domain/swap/swap.js'
 import { SwapOutcome } from '../../domain/swap/swap_state.js'
-import { sendReasonOf } from './send_swap_reasons.js'
+import { lightningSendReasonOf } from './lightning_send_reasons.js'
 
 const BTC = Asset.of('BTC')
 
 /** The states of the legacy table, as its rows spell them. */
-export const SendRowState = {
+export const LightningSendRowState = {
   Quoted: 'quoted',
   Funded: 'funded',
   Paying: 'paying',
@@ -26,11 +26,11 @@ export const SendRowState = {
   Stuck: 'stuck',
 } as const
 
-type Failed = typeof SendRowState.Refused | typeof SendRowState.Stuck
-type Lived = Exclude<ValueOf<typeof SendRowState>, Failed>
+type Failed = typeof LightningSendRowState.Refused | typeof LightningSendRowState.Stuck
+type Lived = Exclude<ValueOf<typeof LightningSendRowState>, Failed>
 
 /** The columns of `swap` a Lightning send is read from. The table has more; they describe the contract and the payment. */
-export interface SendSwapRecord {
+export interface LightningSendRecord {
   readonly id: string
   readonly state: Lived | Failed
   readonly updatedAt: number
@@ -58,37 +58,37 @@ export interface SendSwapRecord {
   readonly contractVersion?: string | null
 }
 
-const legsAt = (row: SendSwapRecord, state: Lived): readonly [from: LegState, to: LegState] => {
+const legsAt = (row: LightningSendRecord, state: Lived): readonly [from: LegState, to: LegState] => {
   switch (state) {
-    case SendRowState.Quoted:
+    case LightningSendRowState.Quoted:
       return [LegState.Pending, LegState.Pending]
-    case SendRowState.Funded:
+    case LightningSendRowState.Funded:
       return [LegState.Locked, LegState.Pending]
-    case SendRowState.Paying:
+    case LightningSendRowState.Paying:
       return [LegState.Locked, LegState.Locking]
-    case SendRowState.Paid:
+    case LightningSendRowState.Paid:
       // The node reports the payment as paid, but without the preimage the leg cannot be recorded as claimed.
       return [LegState.Locked, LegState.Locking]
-    case SendRowState.Claiming:
+    case LightningSendRowState.Claiming:
       return [LegState.Claiming, LegState.Claimed]
-    case SendRowState.Claimed:
+    case LightningSendRowState.Claimed:
       return [LegState.Claimed, LegState.Claimed]
   }
 }
 
 // A failed row does not keep the state it failed from.
-const lastProvenState = (row: SendSwapRecord): Lived => {
+const lastProvenState = (row: LightningSendRecord): Lived => {
   if (row.paymentId !== null || row.payAttemptedAt !== null) {
-    return SendRowState.Paying
+    return LightningSendRowState.Paying
   }
-  return row.lockupTxid !== null ? SendRowState.Funded : SendRowState.Quoted
+  return row.lockupTxid !== null ? LightningSendRowState.Funded : LightningSendRowState.Quoted
 }
 
-const heldByRefused = (row: SendSwapRecord): LegState =>
+const heldByRefused = (row: LightningSendRecord): LegState =>
   (row.lockupValue ?? 0) > 0 ? LegState.Locked : LegState.Pending
 
 const isFailed = (state: Lived | Failed): state is Failed =>
-  state === SendRowState.Refused || state === SendRowState.Stuck
+  state === LightningSendRowState.Refused || state === LightningSendRowState.Stuck
 
 const references = (...values: (string | null)[]): Reference[] =>
   values.filter((value): value is string => value !== null).map(Reference.of)
@@ -111,11 +111,11 @@ const versionOf = (row: { contractVersion?: string | null }): ContractVersion | 
 /** The row has no revision column. Every write moves `updated_at` forward. */
 const revisionOf = (row: { readonly updatedAt: number }): number => row.updatedAt
 
-export const swapFromSendRow = (row: SendSwapRecord): Swap => {
+export const swapFromLightningSendRow = (row: LightningSendRecord): Swap => {
   const hasFailed = isFailed(row.state)
   const hashlock = Hashlock.of(row.paymentHash)
   const preimage = validPreimage(hashlock, row.preimage)
-  const isRefused = row.state === SendRowState.Refused
+  const isRefused = row.state === LightningSendRowState.Refused
   const [lived, sent] = legsAt(row, hasFailed ? lastProvenState(row) : row.state)
   // As the refund sweep reads it: a refused row holds what it wrote down, adopted or not.
   const held = isRefused ? heldByRefused(row) : lived
@@ -167,7 +167,7 @@ export const swapFromSendRow = (row: SendSwapRecord): Swap => {
         sentAt ?? updatedAt,
       ),
       outcome: hasFailed ? (isRefused ? SwapOutcome.Refused : SwapOutcome.Stuck) : null,
-      outcomeReason: hasFailed && row.failureReason !== null ? sendReasonOf(row.failureReason) : null,
+      outcomeReason: hasFailed && row.failureReason !== null ? lightningSendReasonOf(row.failureReason) : null,
     },
     revisionOf(row),
   )

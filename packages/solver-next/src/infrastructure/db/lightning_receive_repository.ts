@@ -6,8 +6,12 @@ import { FactKind, LegState } from '../../domain/swap/leg.js'
 import { Swap } from '../../domain/swap/swap.js'
 import { SwapOutcome } from '../../domain/swap/swap_state.js'
 import type { SwapRepository } from '../../ports/swap_repository.js'
-import { receiveReasonOf, receiveWords } from './receive_swap_reasons.js'
-import { ReceiveRowState, swapFromReceiveRow, type ReceiveSwapRecord } from './receive_swap_row.js'
+import { lightningReceiveReasonOf, lightningReceiveWords } from './lightning_receive_reasons.js'
+import {
+  LightningReceiveRowState,
+  swapFromLightningReceiveRow,
+  type LightningReceiveRecord,
+} from './lightning_receive_row.js'
 import type { SqlConnection } from './sql_connection.js'
 
 type Column = string | number | null
@@ -48,9 +52,9 @@ const numberOrNull = (value: Column | undefined): number | null =>
 const textOrNull = (value: Column | undefined): string | null =>
   value === null || value === undefined ? null : String(value)
 
-const recordOf = (row: Stored): ReceiveSwapRecord => ({
+const recordOf = (row: Stored): LightningReceiveRecord => ({
   id: String(row.id),
-  state: row.state as ReceiveSwapRecord['state'],
+  state: row.state as LightningReceiveRecord['state'],
   updatedAt: Number(row.updated_at),
   paymentHash: String(row.payment_hash),
   amountSats: Number(row.amount_sats),
@@ -78,21 +82,21 @@ const revisionOf = (row: Written): number => {
 }
 
 const STATE_OF_LEGS: Partial<Record<string, string>> = {
-  [`${LegState.Pending}/${LegState.Pending}`]: ReceiveRowState.Quoted,
-  [`${LegState.Locked}/${LegState.Pending}`]: ReceiveRowState.Armed,
-  [`${LegState.Locked}/${LegState.Locking}`]: ReceiveRowState.Armed,
-  [`${LegState.Locked}/${LegState.Locked}`]: ReceiveRowState.Funded,
-  [`${LegState.Locked}/${LegState.Claimed}`]: ReceiveRowState.Claimed,
-  [`${LegState.Claiming}/${LegState.Claimed}`]: ReceiveRowState.Claimed,
-  [`${LegState.Claimed}/${LegState.Claimed}`]: ReceiveRowState.Settled,
-  [`${LegState.Locked}/${LegState.Refunding}`]: ReceiveRowState.Refunding,
-  [`${LegState.Locked}/${LegState.Refunded}`]: ReceiveRowState.Refunded,
+  [`${LegState.Pending}/${LegState.Pending}`]: LightningReceiveRowState.Quoted,
+  [`${LegState.Locked}/${LegState.Pending}`]: LightningReceiveRowState.Armed,
+  [`${LegState.Locked}/${LegState.Locking}`]: LightningReceiveRowState.Armed,
+  [`${LegState.Locked}/${LegState.Locked}`]: LightningReceiveRowState.Funded,
+  [`${LegState.Locked}/${LegState.Claimed}`]: LightningReceiveRowState.Claimed,
+  [`${LegState.Claiming}/${LegState.Claimed}`]: LightningReceiveRowState.Claimed,
+  [`${LegState.Claimed}/${LegState.Claimed}`]: LightningReceiveRowState.Settled,
+  [`${LegState.Locked}/${LegState.Refunding}`]: LightningReceiveRowState.Refunding,
+  [`${LegState.Locked}/${LegState.Refunded}`]: LightningReceiveRowState.Refunded,
 }
 
 const stateOf = (swap: Swap): string => {
   // The table has no state for a loss: it is left to a person, as every exposed failure is.
   if (swap.outcome !== null) {
-    return swap.outcome === SwapOutcome.Refused ? ReceiveRowState.Refused : ReceiveRowState.Stuck
+    return swap.outcome === SwapOutcome.Refused ? LightningReceiveRowState.Refused : LightningReceiveRowState.Stuck
   }
   const state = STATE_OF_LEGS[`${swap.from.state}/${swap.to.state}`]
   if (state === undefined) {
@@ -123,7 +127,7 @@ const fundStartedAt = (swap: Swap, held: Written): number | null => {
   if (swap.to.state === LegState.Locking) {
     return held.fund_started_at ?? swap.to.since.toUnixSeconds()
   }
-  const wasFilling = held.state === ReceiveRowState.Armed && held.fund_started_at !== null
+  const wasFilling = held.state === LightningReceiveRowState.Armed && held.fund_started_at !== null
   const isFillTakenBack = wasFilling && swap.to.state === LegState.Pending && swap.outcome === null
   return isFillTakenBack ? null : held.fund_started_at
 }
@@ -139,11 +143,11 @@ const failureReasonOf = (swap: Swap, held: Written, state: string): string | nul
     return held.failure_reason
   }
   // A reason read from the row is worded again only when the swap moved since: saving must not rewrite history.
-  const isFromRow = held.failure_reason !== null && outcomeReason.equals(receiveReasonOf(held.failure_reason))
+  const isFromRow = held.failure_reason !== null && outcomeReason.equals(lightningReceiveReasonOf(held.failure_reason))
   if (isFromRow && state === held.state) {
     return held.failure_reason
   }
-  return receiveWords(outcomeReason, { isArmed: swap.from.state !== LegState.Pending })
+  return lightningReceiveWords(outcomeReason, { isArmed: swap.from.state !== LegState.Pending })
 }
 
 /**
@@ -153,7 +157,7 @@ const failureReasonOf = (swap: Swap, held: Written, state: string): string | nul
 const written = (swap: Swap, held: Written, at: number): Written => {
   const state = stateOf(swap)
   // The expiry the hold was armed under is what a failing settle is later judged by, so it is written once.
-  const isArmedNow = held.state === ReceiveRowState.Quoted && swap.from.state !== LegState.Pending
+  const isArmedNow = held.state === LightningReceiveRowState.Quoted && swap.from.state !== LegState.Pending
   const next: Written = {
     ...held,
     state,
@@ -181,7 +185,7 @@ const valuesOf = (row: Written): Column[] => WRITTEN.map((column) => row[column]
 const restamped = (swap: Swap, row: Written): Swap => Swap.restore(swap.snapshot, revisionOf(row))
 
 /** Swaps of the Lightning receive route, kept in the `receive_swap` table production already has. */
-export class ReceiveSwapRepository implements SwapRepository {
+export class LightningReceiveRepository implements SwapRepository {
   constructor(
     private readonly sql: SqlConnection,
     private readonly now: () => Timestamp,
@@ -192,7 +196,7 @@ export class ReceiveSwapRepository implements SwapRepository {
     if (row === undefined) {
       throw new SwapNotFound(`no receive swap ${id}`)
     }
-    return restamped(swapFromReceiveRow(recordOf(row)), row)
+    return restamped(swapFromLightningReceiveRow(recordOf(row)), row)
   }
 
   async save(swap: Swap): Promise<Swap> {

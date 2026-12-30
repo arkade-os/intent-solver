@@ -2,7 +2,7 @@ import { Reason, ReasonCode } from '../../domain/shared/reason.js'
 import { MODEL_WORDS, earlierWords, fixedTextReader, wordsOf, type ReasonWords } from './reason_words.js'
 
 /** What a reason alone does not say: an invoice that expired is worded by whether it was ever paid into. */
-export interface ReceiveRowContext {
+export interface LightningReceiveRowContext {
   readonly isArmed: boolean
 }
 
@@ -13,7 +13,7 @@ const SETTLE_FAILING = 'settle failing past E: '
 const REFUND_FAILING = 'refund failing past the refund deadline: '
 
 /** What the `receive_swap` row says, as clients and logs already see it. */
-export const RECEIVE_WORDS = {
+export const LIGHTNING_RECEIVE_WORDS = {
   ...MODEL_WORDS,
   [ReasonCode.QuoteExpired]: (_, { isArmed }) => (isArmed ? INVOICE_EXPIRED : NEVER_ARMED),
   [ReasonCode.DepositNotLocked]: () => `${REFUSED_TO_FUND}htlc_not_armed`,
@@ -24,12 +24,12 @@ export const RECEIVE_WORDS = {
     'funding response lost; refund deadline reached with no lockup adopted — review for a stray lockup',
   [ReasonCode.ClaimedWithoutPreimage]: 'claimed state with no preimage',
   [ReasonCode.SettleFailedRefundOpen]: (reason) => `${SETTLE_FAILING}${earlierWords(reason)}`,
-} satisfies ReasonWords<ReceiveRowContext>
+} satisfies ReasonWords<LightningReceiveRowContext>
 
-export const receiveWords = (reason: Reason, context: ReceiveRowContext): string =>
-  wordsOf(RECEIVE_WORDS, reason, context)
+export const lightningReceiveWords = (reason: Reason, context: LightningReceiveRowContext): string =>
+  wordsOf(LIGHTNING_RECEIVE_WORDS, reason, context)
 
-const fixedReceiveReason = fixedTextReader(RECEIVE_WORDS, MODEL_WORDS)
+const fixedLightningReceiveReason = fixedTextReader(LIGHTNING_RECEIVE_WORDS, MODEL_WORDS)
 
 // Worded by a function, so the reader of fixed texts cannot know them.
 const WORDED: Readonly<Record<string, () => Reason>> = {
@@ -41,8 +41,8 @@ const WORDED: Readonly<Record<string, () => Reason>> = {
 }
 
 /** The reason a `receive_swap` row holds. Text no code words is kept as it is. */
-export const receiveReasonOf = (text: string): Reason => {
-  const known = fixedReceiveReason(text) ?? WORDED[text]?.()
+export const lightningReceiveReasonOf = (text: string): Reason => {
+  const known = fixedLightningReceiveReason(text) ?? WORDED[text]?.()
   if (known !== undefined) {
     return known
   }

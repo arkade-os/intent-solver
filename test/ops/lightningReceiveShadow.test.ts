@@ -1,7 +1,10 @@
 import { hex } from '@scure/base'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { beforeEach, describe, expect, it } from 'vitest'
-import { createReceiveShadow, type ReceiveShadowDeps } from '@arkade-os/solver-app/ops/receiveShadow.js'
+import {
+  createLightningReceiveShadow,
+  type ReceiveShadowDeps,
+} from '@arkade-os/solver-app/ops/lightningReceiveShadow.js'
 import type { ReceiveAction } from '@arkade-os/solver-core/core/receivePlan.js'
 import type { HoldState } from '@arkade-os/solver-core/ports/lightning.js'
 import type { ReceiveSwapRow } from '@arkade-os/solver-corridors/db/receiveSwaps.js'
@@ -59,7 +62,7 @@ let lockups: { txid: string; vout: number; value: number; spent: boolean; unroll
 let coupled: unknown
 
 const shadow = (override: Partial<ReceiveShadowDeps> = {}) =>
-  createReceiveShadow({
+  createLightningReceiveShadow({
     alert: () => {},
     ln: {
       getHoldState: async () => {

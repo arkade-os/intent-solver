@@ -2,12 +2,12 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { betterSqliteDriver } from '@arkade-os/solver-corridors/db/driver.js'
 import { SwapStore, type SendSwapRow } from '@arkade-os/solver-corridors/db/swaps.js'
 import { Route } from '@arkade-os/solver-next/application/route.js'
-import { SEND_ENDS, SEND_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
+import { LIGHTNING_SEND_ENDS, LIGHTNING_SEND_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
 import { SwapService, type Pass } from '@arkade-os/solver-next/application/swap_service.js'
 import { StaleSwap } from '@arkade-os/solver-next/domain/shared/error.js'
 import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
 import { Hashlock } from '@arkade-os/solver-next/domain/swap/hashlock.js'
-import { SendSwapRepository } from '@arkade-os/solver-next/infrastructure/db/send_swap_repository.js'
+import { LightningSendRepository } from '@arkade-os/solver-next/infrastructure/db/lightning_send_repository.js'
 import { Cover } from '@arkade-os/solver-next/infrastructure/legs/from_arkade_reader.js'
 import { FromArkade } from '@arkade-os/solver-next/infrastructure/legs/from_arkade.js'
 import { ToLightning } from '@arkade-os/solver-next/infrastructure/legs/to_lightning.js'
@@ -37,7 +37,7 @@ type Fate = 'settles' | 'fails' | 'never starts' | 'registered' | 'stays in flig
 
 let now: number
 let store: SwapStore
-let repository: SendSwapRepository
+let repository: LightningSendRepository
 let atLockup: ClientLockupOutput[]
 let fate: Fate
 let sent: string[]
@@ -143,7 +143,7 @@ const serviceOver = (swaps: SwapRepository): SwapService => {
     from: new FromArkade(contracts, arkade, settings, lockupSpends),
     to: new ToLightning(node, invoices),
   }
-  return new SwapService([new Route(SEND_ENDS, legs, SEND_WINDOWS)], swaps)
+  return new SwapService([new Route(LIGHTNING_SEND_ENDS, legs, LIGHTNING_SEND_WINDOWS)], swaps)
 }
 
 /** Advances as a tick would: pass after pass while the swap moves, a second apart. */
@@ -184,7 +184,7 @@ beforeEach(async () => {
   lost = { claim: null, left: null }
   const driver = betterSqliteDriver(':memory:')
   store = await SwapStore.open(driver, () => QUOTED_AT)
-  repository = new SendSwapRepository(
+  repository = new LightningSendRepository(
     driver,
     () => t(now),
     () => 10_000,

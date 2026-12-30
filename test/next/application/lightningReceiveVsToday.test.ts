@@ -5,18 +5,18 @@ import { rawDelaySeconds } from '@arkade-os/solver-core/core/timelocks.js'
 import { adoptFunding } from '@arkade-os/solver-corridors/legs/arkadeLockup.js'
 import { FromLightning } from '@arkade-os/solver-next/infrastructure/legs/from_lightning.js'
 import { ToArkade } from '@arkade-os/solver-next/infrastructure/legs/to_arkade.js'
-import { RECEIVE_ENDS, RECEIVE_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
+import { LIGHTNING_RECEIVE_ENDS, LIGHTNING_RECEIVE_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
 import { Route } from '@arkade-os/solver-next/application/route.js'
 import { Hashlock } from '@arkade-os/solver-next/domain/swap/hashlock.js'
 import {
-  swapFromReceiveRow,
-  type ReceiveSwapRecord,
-} from '@arkade-os/solver-next/infrastructure/db/receive_swap_row.js'
+  swapFromLightningReceiveRow,
+  type LightningReceiveRecord,
+} from '@arkade-os/solver-next/infrastructure/db/lightning_receive_row.js'
 import {
   collapseRefunds,
-  receiveStep,
-  type ReceiveStep,
-} from '@arkade-os/solver-next/infrastructure/db/receive_swap_step.js'
+  lightningReceiveStep,
+  type LightningReceiveStep,
+} from '@arkade-os/solver-next/infrastructure/db/lightning_receive_step.js'
 import type { LockupOutpoint } from '@arkade-os/solver-next/ports/arkade.js'
 import type { HoldState } from '@arkade-os/solver-next/ports/lightning.js'
 import { SECRET, t } from '../domain/support.js'
@@ -81,7 +81,7 @@ const preimageOn = (s: Situation, outpoints: readonly { txid: string; vout: numb
   outpoints.some((o) => `${o.txid}:${o.vout}` === s.claimedOn)
 
 /** The row as `receive_swap` holds it. Both sides read this one. */
-const rowOf = (s: Situation): ReceiveSwapRecord & ReceivePlanRow => {
+const rowOf = (s: Situation): LightningReceiveRecord & ReceivePlanRow => {
   const fillStarted = s.state === 'armed_fill_started'
   const lockupRecorded = !['quoted', 'armed', 'armed_fill_started', 'refused'].includes(s.state)
   const claimed = s.state === 'claimed' || s.state === 'settled'
@@ -157,7 +157,7 @@ const legs = () => LEGS[Number(s.isUnilateralRefundIgnored)]![Number(s.canRefund
 const today = (row: ReceivePlanRow): Promise<{ do: string; reason?: string }> => planReceive(row, READS)
 
 // Where the new decision differs from today's on purpose. Each is safer, and takes one tick less.
-const intended = (s: Situation, old: { do: string }, step: ReceiveStep): string | null => {
+const intended = (s: Situation, old: { do: string }, step: LightningReceiveStep): string | null => {
   const claimReadable = preimageOn(s, s.history.some(isRecorded) ? s.history : [...s.history, RECORDED])
   if (s.state === 'funded' && old.do === 'start_refund' && step.kind === 'record_claim' && claimReadable) {
     return 'refund open and our output still there: today starts the refund and reads the claim a tick later'
@@ -170,7 +170,7 @@ const intended = (s: Situation, old: { do: string }, step: ReceiveStep): string 
   return null
 }
 
-const rows = function* (seed: number, count: number): Generator<ReceiveSwapRecord & ReceivePlanRow> {
+const rows = function* (seed: number, count: number): Generator<LightningReceiveRecord & ReceivePlanRow> {
   const next = random(seed)
   const pick = <T>(of: readonly T[]): T => of[Math.floor(next() * of.length)]!
   const TIMES = [-1, 0, 1].flatMap((d) => [INVOICE_EXPIRES_AT + d, REFUND_OPENS_AT + d, REFUND_OPENS_AT + 120 + d])
@@ -236,8 +236,11 @@ describe('the Lightning receive decision', () => {
     for (const row of rows(20261127, 10_000)) {
       const said = await today(row)
       const old = collapseRefunds(said)
-      const before = swapFromReceiveRow(row)
-      const ours = receiveStep(before, await new Route(RECEIVE_ENDS, legs(), RECEIVE_WINDOWS).decide(before, t(s.now)))
+      const before = swapFromLightningReceiveRow(row)
+      const ours = lightningReceiveStep(
+        before,
+        await new Route(LIGHTNING_RECEIVE_ENDS, legs(), LIGHTNING_RECEIVE_WINDOWS).decide(before, t(s.now)),
+      )
       counts[old.kind] = (counts[old.kind] ?? 0) + 1
       const same = old.kind === ours.kind && (old.reason ?? null) === (ours.reason ?? null)
       const why = same ? null : intended(s, said, ours)

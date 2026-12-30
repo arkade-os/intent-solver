@@ -9,8 +9,8 @@ import type { SwapRepository } from '../../ports/swap_repository.js'
 import { AdoptedOutputs } from '../../domain/contract/adopted_outputs.js'
 import { idempotencyKeyOf } from '../legs/to_lightning.js'
 import { RefundOutcome } from './refund_outcome.js'
-import { SendRowState, swapFromSendRow, type SendSwapRecord } from './send_swap_row.js'
-import { sendReasonOf, sendWords } from './send_swap_reasons.js'
+import { LightningSendRowState, swapFromLightningSendRow, type LightningSendRecord } from './lightning_send_row.js'
+import { lightningSendReasonOf, lightningSendWords } from './lightning_send_reasons.js'
 import type { SqlConnection } from './sql_connection.js'
 
 type Column = string | number | null
@@ -70,33 +70,33 @@ const revisionOf = (row: Written): number => {
 }
 
 const STATE_OF_LEGS: Partial<Record<string, string>> = {
-  [`${LegState.Pending}/${LegState.Pending}`]: SendRowState.Quoted,
-  [`${LegState.Locked}/${LegState.Pending}`]: SendRowState.Funded,
-  [`${LegState.Locked}/${LegState.Locking}`]: SendRowState.Paying,
-  [`${LegState.Locked}/${LegState.Claimed}`]: SendRowState.Claiming,
-  [`${LegState.Claiming}/${LegState.Claimed}`]: SendRowState.Claiming,
-  [`${LegState.Claimed}/${LegState.Claimed}`]: SendRowState.Claimed,
+  [`${LegState.Pending}/${LegState.Pending}`]: LightningSendRowState.Quoted,
+  [`${LegState.Locked}/${LegState.Pending}`]: LightningSendRowState.Funded,
+  [`${LegState.Locked}/${LegState.Locking}`]: LightningSendRowState.Paying,
+  [`${LegState.Locked}/${LegState.Claimed}`]: LightningSendRowState.Claiming,
+  [`${LegState.Claiming}/${LegState.Claimed}`]: LightningSendRowState.Claiming,
+  [`${LegState.Claimed}/${LegState.Claimed}`]: LightningSendRowState.Claimed,
 }
 
 const stateOf = (swap: Swap, held: Written): string => {
   // The table has no state for a loss: it is left to a person, as every exposed failure is.
   if (swap.outcome !== null) {
-    return swap.outcome === SwapOutcome.Refused ? SendRowState.Refused : SendRowState.Stuck
+    return swap.outcome === SwapOutcome.Refused ? LightningSendRowState.Refused : LightningSendRowState.Stuck
   }
   const state = STATE_OF_LEGS[`${swap.from.state}/${swap.to.state}`]
   if (state === undefined) {
     throw new RuleViolated(`send_swap has no state for swap ${swap.id}: ${swap.state}`)
   }
-  if (state !== SendRowState.Paying) {
+  if (state !== LightningSendRowState.Paying) {
     return state
   }
   // The table tells a payment the node took (`paid`) from one only started; a swap tells them apart by the id.
   const paymentId = swap.to.fact(FactKind.Funding)
-  const isInFlight = held.state === SendRowState.Paying || held.state === SendRowState.Paid
+  const isInFlight = held.state === LightningSendRowState.Paying || held.state === LightningSendRowState.Paid
   if (isInFlight && held.payment_id === paymentId) {
     return held.state
   }
-  return paymentId === null ? SendRowState.Paying : SendRowState.Paid
+  return paymentId === null ? LightningSendRowState.Paying : LightningSendRowState.Paid
 }
 
 /** Which node pays right now. Either part is null where it cannot be told. */
@@ -106,7 +106,7 @@ export interface PayingNodeNow {
 }
 
 const startsPaying = (swap: Swap, held: Written): boolean =>
-  swap.to.state === LegState.Locking && held.state === SendRowState.Funded
+  swap.to.state === LegState.Locking && held.state === LightningSendRowState.Funded
 
 const namesItsPayment = (swap: Swap, held: Written): boolean =>
   swap.to.state === LegState.Locking && (swap.to.fact(FactKind.Funding) ?? held.payment_id) !== held.payment_id
@@ -121,7 +121,7 @@ const adoptionOf = (swap: Swap, held: Written): Partial<Adoption> | null => {
     return null
   }
   // A lockup refused before it was adopted leaves only what it holds, for the refund sweep.
-  if (swap.outcome === SwapOutcome.Refused && held.state === SendRowState.Quoted) {
+  if (swap.outcome === SwapOutcome.Refused && held.state === LightningSendRowState.Quoted) {
     return { lockup_value: adopted.totalSats }
   }
   return {
@@ -160,10 +160,10 @@ const written = (swap: Swap, held: Written, at: number, node: PayingNodeNow | nu
   const isReasonFromRow =
     outcomeReason === null
       ? held.failure_reason === null
-      : held.failure_reason !== null && outcomeReason.equals(sendReasonOf(held.failure_reason))
+      : held.failure_reason !== null && outcomeReason.equals(lightningSendReasonOf(held.failure_reason))
   const hasMoved = state !== held.state || refundOutcome !== held.refund_outcome
   const isReasonKept = swap.outcome === null || (isReasonFromRow && !hasMoved)
-  const reworded = outcomeReason === null ? '' : sendWords(outcomeReason)
+  const reworded = outcomeReason === null ? '' : lightningSendWords(outcomeReason)
 
   const next: Written = {
     ...held,
@@ -196,7 +196,7 @@ const valuesOf = (row: Written): Column[] => WRITTEN.map((column) => row[column]
 const restamped = (swap: Swap, row: Written): Swap => Swap.restore(swap.snapshot, revisionOf(row))
 
 /** Swaps of the Lightning send route, kept in the `send_swap` table production already has. */
-export class SendSwapRepository implements SwapRepository {
+export class LightningSendRepository implements SwapRepository {
   constructor(
     private readonly sql: SqlConnection,
     private readonly now: () => Timestamp,
@@ -210,7 +210,7 @@ export class SendSwapRepository implements SwapRepository {
     if (row === undefined) {
       throw new SwapNotFound(`no send swap ${id}`)
     }
-    return restamped(swapFromSendRow(this.recordOf(row)), row)
+    return restamped(swapFromLightningSendRow(this.recordOf(row)), row)
   }
 
   async save(swap: Swap): Promise<Swap> {
@@ -251,10 +251,10 @@ export class SendSwapRepository implements SwapRepository {
     }
   }
 
-  private recordOf(row: Stored): SendSwapRecord {
+  private recordOf(row: Stored): LightningSendRecord {
     return {
       id: String(row.id),
-      state: row.state as SendSwapRecord['state'],
+      state: row.state as LightningSendRecord['state'],
       updatedAt: Number(row.updated_at),
       paymentHash: String(row.payment_hash),
       amountSats: Number(row.amount_sats),

@@ -7,11 +7,11 @@ import type { RouteEnds } from './route.js'
 
 const ARKADE_LOCKUP = { rail: Rail.Arkade, contract: ContractKind.Vhtlc }
 
-export const RECEIVE_ENDS: RouteEnds = {
+export const LIGHTNING_RECEIVE_ENDS: RouteEnds = {
   from: { rail: Rail.Lightning, contract: ContractKind.Lightning },
   to: ARKADE_LOCKUP,
 }
-export const SEND_ENDS: RouteEnds = {
+export const LIGHTNING_SEND_ENDS: RouteEnds = {
   from: ARKADE_LOCKUP,
   to: { rail: Rail.Lightning, contract: ContractKind.Lightning },
 }
@@ -25,14 +25,14 @@ export const ASSET_RFQ_ENDS: RouteEnds = {
 }
 
 /** The client's hold invoice (`FromLightning`) against our lockup on Arkade (`ToArkade`). */
-export const RECEIVE_WINDOWS: FillWindows = {
+export const LIGHTNING_RECEIVE_WINDOWS: FillWindows = {
   timeToSettle: Duration.minutes(90),
   refundMargin: Duration.minutes(15), // today's value; not derived
   unilateralMargin: Duration.minutes(30), // reasoned, not measured
 }
 
 /** The client's lockup on Arkade (`FromArkadeReader`) against our payment of their invoice (`ToLightning`). */
-export const SEND_WINDOWS: FillWindows = {
+export const LIGHTNING_SEND_WINDOWS: FillWindows = {
   timeToSettle: Duration.minutes(90),
   refundMargin: Duration.minutes(120),
   unilateralMargin: Duration.minutes(120),

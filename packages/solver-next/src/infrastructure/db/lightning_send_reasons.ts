@@ -15,7 +15,7 @@ const REFUND_DID_NOT_LAND = '; the refund did not land'
 const CLAIM_FAILING = 'claim failing past the refund deadline: '
 
 /** What the `send_swap` row says, as clients and logs already see it. */
-export const SEND_WORDS = {
+export const LIGHTNING_SEND_WORDS = {
   ...MODEL_WORDS,
   [ReasonCode.QuoteExpired]: refusedToPay(ReasonCode.QuoteExpired),
   [ReasonCode.SettleWindowTooShort]: refusedToPay(ReasonCode.SettleWindowTooShort),
@@ -29,13 +29,13 @@ export const SEND_WORDS = {
   [ReasonCode.SettleFailedRefundOpen]: (reason) => `${CLAIM_FAILING}${earlierWords(reason)}`,
 } satisfies ReasonWords
 
-export const sendWords = (reason: Reason): string => wordsOf<void>(SEND_WORDS, reason, undefined)
+export const lightningSendWords = (reason: Reason): string => wordsOf<void>(LIGHTNING_SEND_WORDS, reason, undefined)
 
-const fixedSendReason = fixedTextReader(SEND_WORDS, MODEL_WORDS)
+const fixedLightningSendReason = fixedTextReader(LIGHTNING_SEND_WORDS, MODEL_WORDS)
 
 /** The reason a `send_swap` row holds. Text no code words is kept as it is. */
-export const sendReasonOf = (text: string): Reason => {
-  const fixed = fixedSendReason(text)
+export const lightningSendReasonOf = (text: string): Reason => {
+  const fixed = fixedLightningSendReason(text)
   if (fixed !== null) {
     return fixed
   }

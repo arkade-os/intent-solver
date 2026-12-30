@@ -121,8 +121,8 @@ import { driveCoupledPeers } from '@arkade-os/solver-corridors/coupledHandoff.js
 import { receiveArkadeOpsFromContext } from '@arkade-os/solver-corridors/receive/arkadeOps.js'
 import { createAssetRfqShadow } from './assetRfqShadow.js'
 import { createOnchainSendShadow } from './onchainSendShadow.js'
-import { createReceiveShadow } from './receiveShadow.js'
-import { createSendShadow } from './sendShadow.js'
+import { createLightningReceiveShadow } from './lightningReceiveShadow.js'
+import { createLightningSendShadow } from './lightningSendShadow.js'
 import { json, log, messageOf, nowSeconds } from '@arkade-os/solver-core/util/poll.js'
 import { watchRail, type RailWatch } from './railWatch.js'
 import { createSerialiser } from '@arkade-os/solver-core/util/serialise.js'
@@ -1106,9 +1106,9 @@ export const createServices = async (
    */
   const chainTip = esploraChainTip(createEsploraClient(resolveOnchainEsploraUrl(config, config.chainTipEsploraUrl)))
 
-  const sendShadow =
-    config.sendShadow && enabled('arkade:BTC->lightning:BTC')
-      ? createSendShadow({
+  const lightningSendShadow =
+    config.lightningSendShadow && enabled('arkade:BTC->lightning:BTC')
+      ? createLightningSendShadow({
           providerPubkey: () => arkadeOps.providerPubkey,
           ln: rail!.ln,
           backendName: config.lnBackend ?? undefined,
@@ -1140,8 +1140,8 @@ export const createServices = async (
         sendHintScidDenylist: config.sendHintScidDenylist,
         network: config.network,
         approvalGate: gateFor('arkade:BTC->lightning:BTC'),
-        onPlanned: sendShadow?.compare,
-        onStepped: sendShadow?.compareStep,
+        onPlanned: lightningSendShadow?.compare,
+        onStepped: lightningSendShadow?.compareStep,
         // Every other corridor's store, so a hash that is live anywhere is
         // spoken for here too.
         //
@@ -1302,8 +1302,8 @@ export const createServices = async (
         // Gated on the SAME value the send corridor's `coupling` is, so the
         // pay half can never be wired without the collect half.
         coupledSendStore: selfPaymentCoupling ? store : undefined,
-        onPlanned: config.receiveShadow
-          ? createReceiveShadow({
+        onPlanned: config.lightningReceiveShadow
+          ? createLightningReceiveShadow({
               ln: rail!.ln,
               arkade: receiveOps,
               onchain: rail!.onchain,

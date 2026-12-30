@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { Reason, ReasonCode } from '@arkade-os/solver-next/domain/shared/reason.js'
 import { Route } from '@arkade-os/solver-next/application/route.js'
 import { RouteRegistry } from '@arkade-os/solver-next/application/route_registry.js'
-import { ASSET_RFQ_ENDS, ONCHAIN_SEND_ENDS, SEND_ENDS } from '@arkade-os/solver-next/application/routes.js'
+import { ASSET_RFQ_ENDS, ONCHAIN_SEND_ENDS, LIGHTNING_SEND_ENDS } from '@arkade-os/solver-next/application/routes.js'
 import { SwapService } from '@arkade-os/solver-next/application/swap_service.js'
 import {
   FillBlocked,
@@ -57,7 +57,7 @@ interface Script {
   gates?: FillGates
 }
 
-const world = (swap: Swap, script: Script, ends = SEND_ENDS) => {
+const world = (swap: Swap, script: Script, ends = LIGHTNING_SEND_ENDS) => {
   const calls: string[] = []
   const swaps = new MemorySwaps(swap)
   const act = <T>(name: string, run: (() => Promise<T>) | undefined, otherwise: T): Promise<T> => {
@@ -424,7 +424,7 @@ describe('the routes a service is given', () => {
   })
 
   it('cannot hold the same pair twice', () => {
-    const twice = [new Route(SEND_ENDS, legs, WINDOWS), new Route(SEND_ENDS, legs, WINDOWS)]
+    const twice = [new Route(LIGHTNING_SEND_ENDS, legs, WINDOWS), new Route(LIGHTNING_SEND_ENDS, legs, WINDOWS)]
     expect(() => RouteRegistry.of(twice)).toThrow('registered twice')
   })
 

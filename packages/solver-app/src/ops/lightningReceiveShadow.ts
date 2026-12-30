@@ -10,15 +10,15 @@ import type { ReceiveSwapRow } from '@arkade-os/solver-corridors/db/receiveSwaps
 import type { ReceiveReadsSeen } from '@arkade-os/solver-corridors/receive/readsSeen.js'
 import { FromLightning } from '@arkade-os/solver-next/infrastructure/legs/from_lightning.js'
 import { ToArkade } from '@arkade-os/solver-next/infrastructure/legs/to_arkade.js'
-import { RECEIVE_ENDS, RECEIVE_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
+import { LIGHTNING_RECEIVE_ENDS, LIGHTNING_RECEIVE_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
 import { Route } from '@arkade-os/solver-next/application/route.js'
 import { Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
-import { swapFromReceiveRow } from '@arkade-os/solver-next/infrastructure/db/receive_swap_row.js'
+import { swapFromLightningReceiveRow } from '@arkade-os/solver-next/infrastructure/db/lightning_receive_row.js'
 import {
   collapseRefunds,
-  receiveStep,
-  type ReceiveStep,
-} from '@arkade-os/solver-next/infrastructure/db/receive_swap_step.js'
+  lightningReceiveStep,
+  type LightningReceiveStep,
+} from '@arkade-os/solver-next/infrastructure/db/lightning_receive_step.js'
 import type { FundedOutput, LockupContract, LockupOutpoint } from '@arkade-os/solver-next/ports/arkade.js'
 import type { ChainTipProvider } from '@arkade-os/solver-rails/onchain/chainTip.js'
 import { shadowReport, type ShadowCounts } from './shadowReport.js'
@@ -74,11 +74,11 @@ const NOT_COMPARED: readonly ReceiveAction['do'][] = ['arm_coupled', 'record_set
  * today's planner decided. It answers the new model from what today's planner already read on this tick,
  * and reads for itself only what the planner did not. It holds no way to fund, settle, refund or write.
  */
-export const createReceiveShadow = (deps: ReceiveShadowDeps) => {
+export const createLightningReceiveShadow = (deps: ReceiveShadowDeps) => {
   const preimages = new LockupPreimageReader(deps.arkade, deps.onchain, () => {})
   const report = shadowReport('receive_shadow', deps.log, deps.alert)
 
-  const ourStep = async (row: ReceiveSwapRow, seen: ReceiveReadsSeen): Promise<ReceiveStep> => {
+  const ourStep = async (row: ReceiveSwapRow, seen: ReceiveReadsSeen): Promise<LightningReceiveStep> => {
     const legs = {
       from: new FromLightning({
         getHoldState: async (hash) => seen.hold ?? deps.ln.getHoldState(hash),
@@ -110,10 +110,13 @@ export const createReceiveShadow = (deps: ReceiveShadowDeps) => {
         { isUnilateralRefundIgnored: deps.acceptUnilateralGap },
       ),
     }
-    const swap = swapFromReceiveRow(row)
-    return receiveStep(
+    const swap = swapFromLightningReceiveRow(row)
+    return lightningReceiveStep(
       swap,
-      await new Route(RECEIVE_ENDS, legs, RECEIVE_WINDOWS).decide(swap, Timestamp.ofUnixSeconds(deps.now())),
+      await new Route(LIGHTNING_RECEIVE_ENDS, legs, LIGHTNING_RECEIVE_WINDOWS).decide(
+        swap,
+        Timestamp.ofUnixSeconds(deps.now()),
+      ),
     )
   }
 

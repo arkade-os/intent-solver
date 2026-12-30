@@ -7,7 +7,7 @@ import { Reason, ReasonCode } from '@arkade-os/solver-next/domain/shared/reason.
 import { Hashlock } from '@arkade-os/solver-next/domain/swap/hashlock.js'
 import { Observation } from '@arkade-os/solver-next/domain/swap/leg.js'
 import type { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
-import { ReceiveSwapRepository } from '@arkade-os/solver-next/infrastructure/db/receive_swap_repository.js'
+import { LightningReceiveRepository } from '@arkade-os/solver-next/infrastructure/db/lightning_receive_repository.js'
 import { ref, SECRET, t } from '../../domain/support.js'
 
 const QUOTED_AT = 1_800_000_000
@@ -21,13 +21,13 @@ const CLAIMED = Observation.claimed({ preimage: SECRET })
 let now: number
 let driver: SqlDriver
 let store: ReceiveSwapStore
-let swaps: ReceiveSwapRepository
+let swaps: LightningReceiveRepository
 
 beforeEach(async () => {
   now = QUOTED_AT
   driver = betterSqliteDriver(':memory:')
   store = await ReceiveSwapStore.open(driver, () => now)
-  swaps = new ReceiveSwapRepository(driver, () => t(now))
+  swaps = new LightningReceiveRepository(driver, () => t(now))
   await store.insertQuote({
     id: ID,
     paymentHash: HASH,

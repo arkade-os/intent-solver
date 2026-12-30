@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import { modelWords } from '@arkade-os/solver-next/infrastructure/db/reason_words.js'
-import { swapFromSendRow, type SendSwapRecord } from '@arkade-os/solver-next/infrastructure/db/send_swap_row.js'
+import {
+  swapFromLightningSendRow,
+  type LightningSendRecord,
+} from '@arkade-os/solver-next/infrastructure/db/lightning_send_row.js'
 import { Hashlock } from '@arkade-os/solver-next/domain/swap/hashlock.js'
 import { SECRET, t } from '../../domain/support.js'
 
 const HASH = Hashlock.ofPreimage(SECRET)
 
-const row = (override: Partial<SendSwapRecord> = {}): SendSwapRecord => ({
+const row = (override: Partial<LightningSendRecord> = {}): LightningSendRecord => ({
   id: 'swap-1',
   state: 'quoted',
   updatedAt: 1_000,
@@ -33,8 +36,8 @@ const FUNDED = { lockupTxid: 'lock', lockupVout: 1 }
 const SENT = { ...FUNDED, payAttemptedAt: 1_100, paymentId: 'pay-1' }
 const PAID = { ...SENT, preimage: SECRET }
 
-const read = (override: Partial<SendSwapRecord>) => {
-  const swap = swapFromSendRow(row(override))
+const read = (override: Partial<LightningSendRecord>) => {
+  const swap = swapFromLightningSendRow(row(override))
   return [swap.state, swap.from.state, swap.to.state]
 }
 
@@ -53,7 +56,7 @@ describe('a send row read as a swap', () => {
   })
 
   it('carries the amounts, the fee, the references and the times', () => {
-    const swap = swapFromSendRow(row({ state: 'claimed', ...PAID, claimArkTxid: 'claim', rfqId: 'rfq-9' }))
+    const swap = swapFromLightningSendRow(row({ state: 'claimed', ...PAID, claimArkTxid: 'claim', rfqId: 'rfq-9' }))
     expect([swap.from.amount.units, swap.to.amount.units, swap.quote.pricing.fee.units]).toEqual([
       10_030n,
       10_000n,
@@ -66,16 +69,16 @@ describe('a send row read as a swap', () => {
     ])
     expect([swap.hashlock, swap.preimage, swap.rfqId, swap.version]).toEqual([HASH, SECRET, 'rfq-9', 1_000])
     expect(swap.from.refundOpensAt).toEqual(t(90_000))
-    expect(swapFromSendRow(row({ state: 'paying', ...SENT })).to.since).toEqual(t(1_100))
+    expect(swapFromLightningSendRow(row({ state: 'paying', ...SENT })).to.since).toEqual(t(1_100))
   })
 
   it('keeps a lockup recorded without its output index as a bare txid', () => {
-    expect(swapFromSendRow(row({ state: 'funded', lockupTxid: 'lock' })).from.fact('funding')).toBe('lock')
+    expect(swapFromLightningSendRow(row({ state: 'funded', lockupTxid: 'lock' })).from.fact('funding')).toBe('lock')
   })
 
   it('reads a failed row at the furthest state its columns still prove', () => {
-    const failed = (override: Partial<SendSwapRecord>) => {
-      const swap = swapFromSendRow(row({ state: 'stuck', failureReason: 'why', ...override }))
+    const failed = (override: Partial<LightningSendRecord>) => {
+      const swap = swapFromLightningSendRow(row({ state: 'stuck', failureReason: 'why', ...override }))
       return [swap.state, swap.outcomeReason && modelWords(swap.outcomeReason), swap.from.state, swap.to.state]
     }
     expect(failed({})).toEqual(['stuck', 'why', 'pending', 'pending'])
@@ -84,13 +87,13 @@ describe('a send row read as a swap', () => {
     expect(failed({ ...FUNDED, payAttemptedAt: 1_100 })).toEqual(['stuck', 'why', 'locked', 'locking'])
     expect(failed({ ...FUNDED, paymentId: 'pay-1' })).toEqual(['stuck', 'why', 'locked', 'locking'])
     expect(failed(PAID)).toEqual(['stuck', 'why', 'locked', 'claimed'])
-    expect(swapFromSendRow(row({ state: 'refused', failureReason: 'late' })).state).toBe('refused')
+    expect(swapFromLightningSendRow(row({ state: 'refused', failureReason: 'late' })).state).toBe('refused')
   })
 
   it('reads a refused row as the refund sweep does: it holds what it wrote down, until that is given back', () => {
     const refused = { state: 'refused', failureReason: 'late' } as const
-    const owed = (override: Partial<SendSwapRecord>) =>
-      swapFromSendRow(row({ ...refused, ...override })).hasDepositToReturn
+    const owed = (override: Partial<LightningSendRecord>) =>
+      swapFromLightningSendRow(row({ ...refused, ...override })).hasDepositToReturn
     expect(read({ ...refused, lockupValue: 10_031 })).toEqual(['refused', 'locked', 'pending'])
     expect([owed({}), owed({ lockupValue: 10_031 }), owed({ ...SENT, lockupValue: 10_030 })]).toEqual([
       false,
@@ -107,35 +110,35 @@ describe('a send row read as a swap', () => {
   })
 
   it('takes an empty preimage as none, and never charges a negative fee', () => {
-    expect(swapFromSendRow(row({ state: 'paid', ...SENT, preimage: '' })).preimage).toBeNull()
-    expect(swapFromSendRow(row({ invoiceSats: 10_031 })).quote.pricing.fee.units).toBe(0n)
+    expect(swapFromLightningSendRow(row({ state: 'paid', ...SENT, preimage: '' })).preimage).toBeNull()
+    expect(swapFromLightningSendRow(row({ invoiceSats: 10_031 })).quote.pricing.fee.units).toBe(0n)
   })
 
   it('reads the payment as claimed wherever the row holds the preimage that opens its hashlock', () => {
     for (const state of ['funded', 'paying', 'paid'] as const) {
-      const swap = swapFromSendRow(row({ state, ...PAID }))
+      const swap = swapFromLightningSendRow(row({ state, ...PAID }))
       expect([swap.state, swap.to.state, swap.preimage], state).toEqual(['filled', 'claimed', SECRET])
     }
-    const typed = swapFromSendRow(row({ state: 'paying', ...SENT, preimage: SECRET.toUpperCase() }))
+    const typed = swapFromLightningSendRow(row({ state: 'paying', ...SENT, preimage: SECRET.toUpperCase() }))
     expect(typed.preimage).toBe(SECRET)
   })
 
   it('carries the contract version of the lockup, and none for a row written before versions', () => {
-    const unified = swapFromSendRow(row({ contractVersion: 'unified-htlc-v1' }))
+    const unified = swapFromLightningSendRow(row({ contractVersion: 'unified-htlc-v1' }))
     expect([unified.from.terms.version, unified.to.terms.version]).toEqual(['unified-htlc-v1', null])
-    expect(swapFromSendRow(row()).from.terms.version).toBeNull()
-    expect(swapFromSendRow(row({ contractVersion: null })).from.terms.version).toBeNull()
+    expect(swapFromLightningSendRow(row()).from.terms.version).toBeNull()
+    expect(swapFromLightningSendRow(row({ contractVersion: null })).from.terms.version).toBeNull()
   })
 
   it('treats a preimage that does not open the hashlock, or is not one, as absent', () => {
     for (const preimage of ['22'.repeat(32), 'not a preimage', '11'.repeat(31)]) {
-      const swap = swapFromSendRow(row({ state: 'paying', ...SENT, preimage }))
+      const swap = swapFromLightningSendRow(row({ state: 'paying', ...SENT, preimage }))
       expect([swap.to.state, swap.preimage], preimage).toEqual(['locking', null])
     }
   })
 
   it('does not claim against a lockup that was never adopted, whatever the row holds', () => {
-    const swap = swapFromSendRow(row({ state: 'quoted', preimage: SECRET }))
+    const swap = swapFromLightningSendRow(row({ state: 'quoted', preimage: SECRET }))
     expect([swap.state, swap.preimage]).toEqual(['quoted', null])
   })
 })
