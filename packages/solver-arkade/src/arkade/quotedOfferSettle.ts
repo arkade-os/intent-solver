@@ -14,6 +14,7 @@
  * no disagreement — so that one is typed. @see OfferNotSubmittedError
  */
 import type { ArkadeContext } from './wallet.js'
+import { supportsSponsoredFill } from '@arkade-os/solver-core/core/rfqContract.js'
 import { fulfillOffer, OfferNotSubmittedError, type FulfillOptions } from './offerFulfill.js'
 import { hasExactOfferAsset, heldOf } from './offerFill.js'
 import { liveOfferOutpoints, type OfferOutpoint } from './offerOutpoints.js'
@@ -69,6 +70,9 @@ const termsOf = (intent: QuotedOfferIntent): QuotedOfferTerms => ({
 export const quotedOfferHexFor = (derivation: OfferDerivation): ((intent: QuotedOfferIntent) => string) => {
   const derive = offerScriptFrom(derivation)
   return (intent) => {
+    if (intent.carrierTerms?.mode === 'recycle_receiver' && !supportsSponsoredFill(intent.contractVersion)) {
+      throw new Error(`contract ${intent.contractVersion ?? 'baseline'} does not support a sponsored fill`)
+    }
     const derived = derive(termsOf(intent), intent.contractVersion ?? undefined)
     if (derived.pkScript.toLowerCase() !== intent.offerPkScript.toLowerCase()) {
       throw new Error(`the recorded terms derive ${derived.pkScript}, not the offer script ${intent.offerPkScript}`)

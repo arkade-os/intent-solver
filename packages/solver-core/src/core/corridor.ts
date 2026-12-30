@@ -213,6 +213,9 @@ export interface CorridorReader {
  * plus the two things that need a live service behind them.
  */
 export interface Corridor extends CorridorReader {
+  /** Narrow negotiated versions for requests that need particular settlement capabilities. */
+  contractVersionsFor?(payload: unknown): readonly string[] | undefined
+
   /**
    * Validate an RFQ request and issue or refuse terms.
    *
@@ -388,7 +391,9 @@ const negotiatingContractVersion = (corridor: Corridor, supported: ReadonlySet<s
       }
     }
     // The client's most-preferred version this corridor serves — its order is the preference.
-    const chosen = parsed.data.find((v) => servedVersions.includes(v))
+    const required = corridor.contractVersionsFor?.(rest)
+    const usable = required === undefined ? servedVersions : servedVersions.filter((v) => required.includes(v))
+    const chosen = parsed.data.find((v) => usable.includes(v))
     if (chosen === undefined) {
       return {
         kind: 'refused',
@@ -396,7 +401,7 @@ const negotiatingContractVersion = (corridor: Corridor, supported: ReadonlySet<s
           error_code: RFQ_CONTRACT_VERSION_UNSUPPORTED,
           field: RFQ_CONTRACT_VERSIONS_KEY,
         }),
-        detail: `${pair} serves ${servedVersions.join(', ') || 'no contract version'}; ${RFQ_CONTRACT_VERSIONS_KEY} names none of them`,
+        detail: `${pair} serves ${usable.join(', ') || 'no contract version'}; ${RFQ_CONTRACT_VERSIONS_KEY} names none of them`,
       }
     }
     const outcome = await corridor.quote(rest, { ...options, contractVersion: chosen })

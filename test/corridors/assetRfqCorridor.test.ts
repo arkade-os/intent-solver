@@ -608,6 +608,44 @@ describe('profile.carrier through the corridor', () => {
   const carrierOf = (outcome: { kind: string; payload?: unknown }) =>
     (outcome.payload as { profile: { carrier?: Record<string, unknown> } }).profile.carrier
 
+  const offered = [RFQ_ASSET_SWAP_DIRECTED_NONCE, RFQ_ASSET_SWAP_DIRECTED, RFQ_ASSET_SWAP_DIRECTED_NONCE_V2]
+
+  it.for([
+    ['receiver loan', receiverRequest, RFQ_ASSET_SWAP_DIRECTED_NONCE_V2],
+    ['purchase', carrierRequest({ mode: 'purchase' }), RFQ_ASSET_SWAP_DIRECTED_NONCE],
+    ['ordinary', rfqRequest(), RFQ_ASSET_SWAP_DIRECTED_NONCE],
+  ] as const)(
+    'picks the first usable contract for %s and stores that exact choice',
+    async ([, request, expected], { onTestFinished }) => {
+      const { corridor, store } = await harness(undefined, { dustSats: 330n, carrier: {} })
+      onTestFinished(() => store.close())
+      const serving = createCorridorSet([corridor]).get(BUY.pair)!
+      const outcome = await serving.quote({ ...request, contract_versions: offered })
+      expect(outcome).toMatchObject({ kind: 'quote', payload: { contract_version: expected } })
+      expect((await store.get('swap-1')).contractVersion).toBe(expected)
+    },
+  )
+
+  it.for([
+    { topic: 'only a legacy version is enabled', versions: offered, enabled: [RFQ_ASSET_SWAP_DIRECTED_NONCE] },
+    {
+      topic: 'the client offers only unsupported contracts',
+      versions: ['future-contract-v7', RFQ_ASSET_SWAP_DIRECTED],
+      enabled: offered,
+    },
+  ])('refuses before reading Taxi when $topic', async ({ versions, enabled }, { onTestFinished }) => {
+    const { corridor, store, service } = await harness(undefined, { dustSats: 330n, carrier: {} })
+    onTestFinished(() => store.close())
+    const quote = vi.spyOn(service, 'quote')
+    const serving = createCorridorSet([corridor], {
+      supportedContractVersions: new Set(enabled),
+    })
+    const outcome = await serving.get(BUY.pair)!.quote({ ...receiverRequest, contract_versions: versions })
+    expect(outcome).toMatchObject({ kind: 'refused', payload: { error_code: 'contract_version_unsupported' } })
+    expect(quote).not.toHaveBeenCalled()
+    expect(await store.findByRfqId(RFQ_ID)).toBeNull()
+  })
+
   it('does not turn a stuck Taxi quote into an operator park', async ({ onTestFinished }) => {
     const { corridor, store } = await harness(undefined, { dustSats: 330n, carrier: {} })
     onTestFinished(() => store.close())

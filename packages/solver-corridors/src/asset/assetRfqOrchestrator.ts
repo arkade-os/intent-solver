@@ -53,8 +53,10 @@ import { QUOTE_RATE_LIMIT, QUOTE_RATE_WINDOW_SECONDS, RateLimiter } from '@arkad
 import { UniqueConstraintError } from '@arkade-os/solver-core/core/driver.js'
 import {
   NONCE_RFQ_CONTRACT_VERSIONS,
-  RFQ_ASSET_SWAP_DIRECTED_NONCE_V2,
+  SPONSORED_RFQ_CONTRACT_VERSIONS,
   bindsRfqNonce,
+  supportsSponsoredFill,
+  usesNativeFulfill,
 } from '@arkade-os/solver-core/core/rfqContract.js'
 import { hasExactOfferAsset, heldOf } from '@arkade-os/solver-arkade/arkade/offerFill.js'
 import { assetMarketFeedFor } from '@arkade-os/solver-core/core/assetMarketConfig.js'
@@ -487,12 +489,11 @@ export class AssetRfqSwapService {
         detail: 'profile.carrier applies to an asset payout funded in bitcoin only',
       }
     }
-    // The Taxi fills only v2's leaf, which arkd co-signs itself.
-    if (request.carrier?.mode === 'recycle_receiver' && request.contractVersion !== RFQ_ASSET_SWAP_DIRECTED_NONCE_V2) {
+    if (request.carrier?.mode === 'recycle_receiver' && !supportsSponsoredFill(request.contractVersion)) {
       return {
         accepted: false,
         reason: 'unsupported_payload',
-        detail: `profile.carrier ${request.carrier.mode} requires ${RFQ_ASSET_SWAP_DIRECTED_NONCE_V2}`,
+        detail: `profile.carrier ${request.carrier.mode} requires ${SPONSORED_RFQ_CONTRACT_VERSIONS.join(' or ')}`,
       }
     }
 
@@ -514,9 +515,8 @@ export class AssetRfqSwapService {
     ) {
       return { accepted: false, reason: 'rate_limited' }
     }
-    // v2's leaves name no co-signer key (arkd co-signs `fulfill` on its own), so a named one cannot move the address.
     const emulatorPubkey =
-      request.emulatorPubkey === undefined || request.contractVersion === RFQ_ASSET_SWAP_DIRECTED_NONCE_V2
+      request.emulatorPubkey === undefined || usesNativeFulfill(request.contractVersion)
         ? undefined
         : ((await this.deps.cosignerKey?.(request.emulatorPubkey)) ?? null)
     if (emulatorPubkey === null) return { accepted: false, reason: 'unsupported_emulator_pubkey' }
@@ -1166,13 +1166,7 @@ export class AssetRfqSwapService {
       this.markets.find(
         (m) => (pair.from === m.base && pair.to === m.quote) || (pair.from === m.quote && pair.to === m.base),
       )
-    if (
-      !pair ||
-      !market ||
-      pair.to === null ||
-      pair.from !== null ||
-      request.contractVersion !== RFQ_ASSET_SWAP_DIRECTED_NONCE_V2
-    )
+    if (!pair || !market || pair.to === null || pair.from !== null || !supportsSponsoredFill(request.contractVersion))
       return null
     return { market, payout: pair.to }
   }

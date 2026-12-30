@@ -14,9 +14,7 @@ import { asset, type RelativeTimelock } from '@arkade-os/sdk'
 import { isEncodableRelativeDelay, relativeDelayFrom } from '@arkade-os/solver-core/core/timelocks.js'
 import {
   RFQ_ASSET_SWAP_V2,
-  RFQ_ASSET_SWAP_DIRECTED,
-  RFQ_ASSET_SWAP_DIRECTED_NONCE,
-  RFQ_ASSET_SWAP_DIRECTED_NONCE_V2,
+  ASSET_RFQ_CONTRACT_VERSIONS,
   NONCE_RFQ_CONTRACT_VERSIONS,
   bindsRfqNonce,
 } from '@arkade-os/solver-core/core/rfqContract.js'
@@ -118,13 +116,8 @@ export const offerFromTerms = (
 // Keep the persisted baseline independent of the SDK's default.
 const derivableVersion = (id: string | undefined): AssetSwapContractVersion => {
   if (id === undefined || id === RFQ_ASSET_SWAP_V2) return RFQ_ASSET_SWAP_V2
-  if (
-    id === RFQ_ASSET_SWAP_DIRECTED ||
-    id === RFQ_ASSET_SWAP_DIRECTED_NONCE ||
-    id === RFQ_ASSET_SWAP_DIRECTED_NONCE_V2
-  ) {
-    return id
-  }
+  const directed = ASSET_RFQ_CONTRACT_VERSIONS.find((version) => version === id)
+  if (directed !== undefined) return directed
   throw new Error(`unsupported contract version ${id}`)
 }
 

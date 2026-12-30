@@ -37,9 +37,9 @@ import {
   type ExtendedVirtualCoin,
 } from '@arkade-os/sdk'
 import { buildOfferFillPlan, type BuildOfferFillPlanOpts } from '@arkade-os/swap'
+import { usesNativeFulfill } from '@arkade-os/solver-core/core/rfqContract.js'
 import {
   ASSET_CARRIER_SATS,
-  ASSET_SWAP_DIRECTED_NONCE_V2,
   bindingFromOffer,
   fillOffer,
   NoSpendableDepositError,
@@ -228,7 +228,7 @@ export const fulfillOffer = async (
   const binding = bindingFromOffer(offer, serverPubkey)
   // The SDK's own routing: a leaf naming arkd's key, tweaked, goes to arkd, past any emulator.
   const viaOperator =
-    binding.version === ASSET_SWAP_DIRECTED_NONCE_V2 ||
+    usesNativeFulfill(binding.version) ||
     operatorHolds(
       hex.encode(binding.emulatorPublicKey),
       await ctx.wallet.arkProvider.getInfo().catch((error: unknown) => {

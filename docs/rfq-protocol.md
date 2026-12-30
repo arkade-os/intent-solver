@@ -484,8 +484,9 @@ one.
   `asset-swap-v2`, or a content hash as hex or as `sha256:` followed by hex or
   unpadded base64url. These are the settlement contracts this client can
   derive for `pair`.
-  The solver quotes the first one it serves and names it in the quote's
-  `contract_version`; serving none, it refuses `unsupported_payload` with
+  The solver quotes the first one enabled for the pair and compatible with the
+  requested profile. It names that choice in the quote's `contract_version`.
+  Without a match, it refuses `unsupported_payload` with
   `error_code: "contract_version_unsupported"` (§ 10). Omitted, the solver
   quotes the pair's baseline contract and the quote carries no
   `contract_version`, byte for byte what a client predating the field
@@ -589,10 +590,12 @@ requires a new version identifier.
   `{ "mode": "recycle_receiver", "quote_id": "<Taxi quote id>", "taxi_url": "https://taxi.example.com", "taxi_key": "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798" }`
   (the payee's own Taxi loans the whole dust at no price; `taxi_key` is that
   Taxi's x-only operator key, 64 lowercase hex characters). Unknown modes and fields are `unsupported_payload`, as
-  is a mode on a BTC payout or on a two-asset pair, and a `recycle_receiver` on any
-  `contract_version` but `asset-swap-directed-nonce-v2`, whose `fulfill` leaf
-  arkd co-signs itself. A `recycle_receiver` needs a solver with a Taxi configured;
-  otherwise, or when the Taxi quote cannot be read or verified, the request is
+  is a mode on a BTC payout or on a two-asset pair. For `recycle_receiver` the solver
+  requires a nonce-bound offer whose `fulfill` arkd co-signs directly. Today
+  `asset-swap-directed-nonce-v2` qualifies. An earlier incompatible entry in the
+  client's list is skipped. Taxi checks the funded covenant and change independently
+  of the offer version. A `recycle_receiver` needs a solver with a Taxi configured.
+  If the solver has no Taxi or cannot read or verify its quote, the request is
   refused as `pricing_unavailable`. The quote echoes the terms it was netted
   against in `profile.carrier`: `mode`; `physical_sats`, `loan_sats`,
   `receipt_sats`, `service_fare_sats` and `priced_sats` as decimal strings;

@@ -421,7 +421,11 @@ describe('running solver to Taxi on regtest', () => {
         status: (id) => transport.status(id),
         close: () => transport.close(),
         requestQuote: (request) =>
-          transport.requestQuote({ ...request, profile: { ...(request.profile as Record<string, unknown>), carrier } }),
+          transport.requestQuote({
+            ...request,
+            contract_versions: [RFQ_ASSET_SWAP_DIRECTED, RFQ_ASSET_SWAP_DIRECTED_NONCE_V2],
+            profile: { ...(request.profile as Record<string, unknown>), carrier },
+          }),
       }
       let swap: Awaited<ReturnType<typeof requestArkadeSwap>>
       try {

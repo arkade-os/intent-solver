@@ -913,6 +913,12 @@ the reasons to take one.
      input with arkd. Check `funding` in the journal row's `body` and
      `snapshot.inputs` in `carrier_attempt`. Missing or unreadable evidence
      blocks the handoff. Never clear a hold to make a check pass.
+- **Upgrade recovery before enabling a new offer planner.** Every solver that
+  can take over this wallet must understand the saved template and covenant
+  output position. Older readers assume `offer-fill/1` and output zero.
+  Keep the previous offer builder available for outstanding quotes. A submitted
+  fill uses the signed transaction on disk even after a planner upgrade.
+  Drain pending fills before rolling back to a reader that cannot verify them.
 - **Unsetting `TAXI_URL` is drain-first** as well, because the knob also
   enables the adapter that settles the receiver-paid (`recycle_receiver`)
   quotes already issued. Without it, such a row that reaches `funded` is

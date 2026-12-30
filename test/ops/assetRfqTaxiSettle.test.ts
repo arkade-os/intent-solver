@@ -316,6 +316,12 @@ describe('the offer a Taxi fill rebuilds from', () => {
       ).toBe(row.offerPkScript)
       expect(offer.taker).toEqual(solverKey)
       expect(offer.nonce !== undefined).toBe(contractVersion !== RFQ_ASSET_SWAP_DIRECTED)
+      const sponsored = () => quotedOfferHexFor(derivation)({ ...row, carrierTerms: CARRIER_TERMS })
+      if (contractVersion === RFQ_ASSET_SWAP_DIRECTED_NONCE_V2) {
+        expect(sponsored()).toBe(quotedOfferHexFor(derivation)(row))
+      } else {
+        expect(sponsored).toThrow('does not support a sponsored fill')
+      }
       expect(() => quotedOfferHexFor(derivation)({ ...row, toAmount: 1n })).toThrow('derive')
     },
   )

@@ -33,7 +33,11 @@
 
 import { parkVia, type Corridor, type CorridorReader } from '@arkade-os/solver-core/core/corridor.js'
 import type { CorridorDescriptor } from '@arkade-os/solver-core/core/corridorDescriptor.js'
-import { RFQ_ASSET_SWAP_V2, assetRfqContractVersionsFor } from '@arkade-os/solver-core/core/rfqContract.js'
+import {
+  RFQ_ASSET_SWAP_V2,
+  SPONSORED_RFQ_CONTRACT_VERSIONS,
+  assetRfqContractVersionsFor,
+} from '@arkade-os/solver-core/core/rfqContract.js'
 import { diagnose, phaseOfStates, type AdminSwap } from '@arkade-os/solver-core/core/swapView.js'
 import type { CorridorRfqOutcome as RfqOutcome, QuoteOptions } from '@arkade-os/solver-core/core/corridor.js'
 import { rfqRefusalPayload } from '../wire/payloads.js'
@@ -205,6 +209,12 @@ export const assetRfqCorridor = (
   store: AssetRfqSwapStore,
 ): Corridor => ({
   ...assetRfqReader(descriptor, store),
+  contractVersionsFor: (payload) => {
+    const request = AssetRfqRequest.safeParse(payload)
+    return request.success && request.data.profile.carrier?.mode === 'recycle_receiver'
+      ? SPONSORED_RFQ_CONTRACT_VERSIONS
+      : undefined
+  },
   quote: (payload, options) => respondToAssetRfqRequest(service, descriptor.pair, payload, options),
   tick: (id) => service.tick(id),
   tickAll: async () => (await service.tickAll()).length,
