@@ -123,5 +123,15 @@
     "lnd": false,
     "evmChain": true,
     "arkdTimelocks": "seconds"
+  },
+  {
+    "name": "bridge-settlement",
+    "why": "Needs a minted Arkade asset for the NIS hop and anvil for the mock bridge ERC-20 payout; no other group enables both flags.",
+    "profiles": "emulator",
+    "files": ["bridgeSettlement.e2e.test.ts"],
+    "mintAsset": true,
+    "lnd": false,
+    "evmChain": true,
+    "arkdTimelocks": "seconds"
   }
 ]

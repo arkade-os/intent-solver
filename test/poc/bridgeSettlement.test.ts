@@ -1,0 +1,139 @@
+import { describe, expect, it } from 'vitest'
+import { depositForNet, payoutOf, serviceFeeOf } from '../../poc/bridge-settlement/fees.js'
+import { EquivalenceMap } from '../../poc/bridge-settlement/mapping.js'
+import { bindingMessage, pubkeyOf, signBinding, verifyBinding } from '../../poc/bridge-settlement/identity.js'
+import { RouteStore } from '../../poc/bridge-settlement/persist.js'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { randomBytes } from 'node:crypto'
+
+describe('bridge settlement fees', () => {
+  it('uses integer arithmetic for percentage and fixed fees', () => {
+    expect(serviceFeeOf(10_000n, 30n)).toBe(30n)
+    expect(payoutOf(10_000n, 30n, 15n)).toBe(9_955n)
+    expect(payoutOf(10n, 30n, 15n)).toBe(0n)
+  })
+
+  it('inverts exact-out so the net payout covers the requested amount', () => {
+    const deposit = depositForNet(9_955n, 30n, 15n, 1n)
+    expect(payoutOf(deposit, 30n, 15n)).toBeGreaterThanOrEqual(9_955n)
+    expect(payoutOf(deposit - 1n, 30n, 15n)).toBeLessThan(9_955n)
+  })
+
+  it('never returns a deposit below the bridge minimum', () => {
+    expect(depositForNet(10n, 0n, 0n, 100n)).toBe(100n)
+  })
+})
+
+describe('bridge settlement binding', () => {
+  it('maps a public token to a wrapped AssetId without using the ticker as identity', () => {
+    const map = new EquivalenceMap([
+      {
+        bridgeId: 'mock-typhoon',
+        arkadeAssetId: 'aa'.repeat(34),
+        wrappedTicker: 'USDC-CX',
+        chain: 'base',
+        token: '0xabc',
+        decimals: 6,
+      },
+    ])
+    expect(map.byPublicTo('base', '0xABC').arkadeAssetId).toBe('aa'.repeat(34))
+    expect(() => map.byPublicTo('base', '0xdef')).toThrow(/no equivalence/)
+  })
+
+  it('rejects a deposit instruction signed by a different identity', () => {
+    const secret = randomBytes(32)
+    const other = randomBytes(32)
+    const quote = {
+      id: 'q1',
+      type: 'unwrap' as const,
+      chain: 'base',
+      ticker: 'USDC-CX',
+      receiver: '0x' + '11'.repeat(20),
+      treasury: 'tark1example',
+      min_amount: '100',
+      service_fee_bps: 30,
+      network_fee_amount: '15',
+      expiry: 1,
+      wrapped_asset_id: 'aa'.repeat(34),
+      signature: signBinding(
+        {
+          id: 'q1',
+          type: 'unwrap',
+          chain: 'base',
+          ticker: 'USDC-CX',
+          receiver: '0x' + '11'.repeat(20),
+          treasury: 'tark1example',
+          min_amount: '100',
+          service_fee_bps: 30,
+          network_fee_amount: '15',
+          expiry: 1,
+          wrapped_asset_id: 'aa'.repeat(34),
+        },
+        secret,
+      ),
+      identity_pubkey: pubkeyOf(secret),
+    }
+    expect(() => verifyBinding(quote, pubkeyOf(secret))).not.toThrow()
+    expect(() => verifyBinding(quote, pubkeyOf(other))).toThrow(/pinned identity/)
+    expect(bindingMessage(quote).byteLength).toBeGreaterThan(10)
+  })
+
+  it('persists a route before any funding identifier exists', () => {
+    const store = new RouteStore(join(mkdtempSync(join(tmpdir(), 'bridge-poc-')), 'routes.json'))
+    store.put({
+      routeId: 'r1',
+      state: 'quoted',
+      quote: {
+        v: 1,
+        type: 'composed_bridge_quote',
+        route_id: 'r1',
+        amount_side: 'to',
+        public_from: 'arkade:BTC',
+        public_to: 'eip155:8453/erc20:0xabc',
+        from_amount: '1',
+        to_amount: '1',
+        recipient: '0x' + '11'.repeat(20),
+        wrapped_asset_id: 'aa'.repeat(34),
+        valid_until: 1,
+        hops: [
+          {
+            kind: 'nis',
+            pair: 'arkade:BTC->arkade:' + 'aa'.repeat(34),
+            rfq_id: 'bb'.repeat(32),
+            from_amount: '1',
+            to_amount: '1',
+            solver_pubkey: 'cc'.repeat(32),
+            valid_until: 1,
+            receive_address: 'tark1',
+            maker_public_key: 'dd'.repeat(32),
+            offer_address: 'tark1offer',
+            offer_pk_script: 'ee'.repeat(34),
+          },
+          {
+            kind: 'bridge',
+            bridge_id: 'mock-typhoon',
+            quote_id: 'q1',
+            wrapped_asset_id: 'aa'.repeat(34),
+            wrapped_amount: '1',
+            deposit_target: 'tark1',
+            chain: 'base',
+            token: '0xabc',
+            recipient: '0x' + '11'.repeat(20),
+            min_amount: '1',
+            service_fee_bps: 30,
+            network_fee_amount: '15',
+            expiry_ms: 1,
+            refunds_short_deposit: false,
+            refunds_excess_deposit: false,
+            identity_pubkey: 'ff'.repeat(32),
+            signature: '00'.repeat(64),
+          },
+        ],
+      },
+    })
+    expect(store.get('r1')?.fundingTxid).toBeUndefined()
+    expect(store.get('r1')?.quote.hops[1].deposit_target).toBe('tark1')
+  })
+})

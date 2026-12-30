@@ -40,6 +40,6 @@
       "@arkade-os/solver-app/*.js": ["./packages/solver-app/src/*.ts"]
     }
   },
-  "include": ["test/**/*", "scripts/**/*"],
+  "include": ["test/**/*", "scripts/**/*", "poc/**/*"],
   "exclude": ["node_modules", "dist", "packages"]
 }
