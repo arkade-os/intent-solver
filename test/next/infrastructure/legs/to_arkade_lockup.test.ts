@@ -46,6 +46,8 @@ interface World {
   refundOpen: boolean
   fund: () => Promise<string | null>
   refund: () => Promise<string>
+  /** Outputs a refund leaves where they are. */
+  leftOut: string[]
   refunded: string[][]
   reads: string[]
   searched: string[]
@@ -76,7 +78,10 @@ const arkade = (): ArkadeLockups => ({
     return world.searched.includes(world.claimedOn ?? '') ? hex.decode(world.revealed) : null
   },
   fund: () => world.fund(),
-  refund: (_contract, outputs) => (world.refunded.push(outputs.map((o) => `${o.txid}:${o.vout}`)), world.refund()),
+  refund: async (_contract, outputs) => {
+    world.refunded.push(outputs.map((o) => `${o.txid}:${o.vout}`))
+    return { txid: await world.refund(), spent: outputs.filter((o) => !world.leftOut.includes(o.txid)) }
+  },
   finalizePendingRefund: async () => world.lostRefund,
   isRefundOpen: async () => world.refundOpen,
   refundOpensAt: async () => CONTRACT.refundLocktime,
@@ -114,6 +119,7 @@ beforeEach(() => {
     refundOpen: false,
     fund: async () => 'pay',
     refund: async () => 'refund-tx',
+    leftOut: [],
     refunded: [],
     reads: [],
     searched: [],
@@ -387,6 +393,12 @@ describe('our lockup on Arkade: funding and refunding', () => {
     world.history = [output('pay'), output('dust', 330)]
     expect(await lockup.refund(refunding(), t(1_020))).toEqual(Transfer.final(Reference.of('refund-tx')))
     expect(world.refunded).toEqual([['pay:0', 'dust:0']])
+  })
+
+  it('is not over while the refund left our output where it is', async () => {
+    world.history = [output('pay'), output('dust', 330)]
+    world.leftOut = ['pay']
+    expect(await lockup.refund(refunding(), t(1_020))).toEqual(Transfer.partial(Reference.of('refund-tx')))
   })
 
   it('sends no refund when our own output is not there, even with dust at the address', async () => {

@@ -301,7 +301,7 @@ export const runScenario = async (seed: number, drive: Drive): Promise<ReceiveTr
       arkade
         .fund(swap.lockupAddress, payout, claimPacketStamp(swap.claimPacket, covenantScriptFromRow(covenant)))
         .catch(nullWhenNotSubmitted),
-    refund: (_contract, outputs) => arkade.refund(covenant, outputs),
+    refund: async (_contract, outputs) => ({ txid: await arkade.refund(covenant, outputs), spent: outputs }),
     finalizePendingRefund: async () => (arkade.finalizePendingRefund ? arkade.finalizePendingRefund(covenant) : null),
     isRefundOpen: () => refundDeadlineReached(swap.refundLocktime, clock, undefined),
     refundOpensAt: () => refundDeadlineSeconds(swap.refundLocktime, clock, undefined, 'compare with today'),

@@ -50,7 +50,8 @@ export interface ArkadeLockups {
   ): Promise<Uint8Array | null>
   /** Null only when it is certain nothing left our wallet; any other failure throws. */
   fund(contract: LockupContract): Promise<string | null>
-  refund(contract: LockupContract, outputs: readonly FundedOutput[]): Promise<string>
+  /** The spend names the outputs it took: an adapter may leave out one that is about to expire. */
+  refund(contract: LockupContract, outputs: readonly FundedOutput[]): Promise<LockupSpend>
   /** Our own refund that the operator accepted before its answer was lost, finished now. Null when there is none. */
   finalizePendingRefund(contract: LockupContract): Promise<string | null>
   isRefundOpen(contract: LockupContract): Promise<boolean>

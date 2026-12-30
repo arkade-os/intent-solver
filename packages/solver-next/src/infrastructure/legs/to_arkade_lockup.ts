@@ -240,7 +240,9 @@ export class ToArkadeLockup implements ToLeg {
       return Transfer.notSent('our output is not spendable')
     }
     try {
-      return Transfer.final(Reference.of(await this.arkade.refund(contract, outputs)))
+      const { txid, spent } = await this.arkade.refund(contract, outputs)
+      const reference = Reference.of(txid)
+      return spent.some(same(ours)) ? Transfer.final(reference) : Transfer.partial(reference)
     } catch (error) {
       if (now.isBefore(swap.to.since.plus(MAX_REFUND_FAILING))) {
         throw error

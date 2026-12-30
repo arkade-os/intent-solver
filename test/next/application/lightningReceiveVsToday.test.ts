@@ -146,7 +146,7 @@ const legsWith = (isUnilateralRefundIgnored: boolean, canRefundUnrolled: boolean
       history: async () => s.history,
       claimPreimage: async (_contract, outpoints) => (preimageOn(s, outpoints) ? SECRET_BYTES : null),
       fund: async () => null,
-      refund: async () => 'refund-tx',
+      refund: async (_contract, outputs) => ({ txid: 'refund-tx', spent: outputs }),
       finalizePendingRefund: async () => s.pendingRefund,
       isRefundOpen: async () => s.now >= REFUND_OPENS_AT,
       refundOpensAt: async () => REFUND_OPENS_AT,
