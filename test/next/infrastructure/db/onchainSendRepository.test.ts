@@ -10,6 +10,7 @@ import type { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
 import { OnchainSendRepository } from '@arkade-os/solver-next/infrastructure/db/onchain_send_repository.js'
 import { onchainSendQuote } from '../../application/support.js'
 import { ref, SECRET, t } from '../../domain/support.js'
+import { HISTORY_FAILED, withFailingHistory } from './historyFails.support.js'
 
 const QUOTED_AT = 1_800_000_000
 const HTLC_LOCKTIME = QUOTED_AT + 11_400
@@ -46,6 +47,14 @@ const funded = async (): Promise<Swap> => swaps.save((await funding()).record('t
 const refunding = async (): Promise<Swap> => swaps.save((await funded()).startRefund(t(now)))
 
 describe('swaps kept in the send_onchain_swap table', () => {
+  it('leaves the row as it was when its history cannot be written', async () => {
+    const before = await row()
+    const broken = new OnchainSendRepository(withFailingHistory(driver), () => t(now))
+    const moved = (await broken.load(ID)).record('from', ADOPTED, t(now))
+    await expect(broken.save(moved)).rejects.toThrow(HISTORY_FAILED)
+    expect(await row()).toEqual(before)
+  })
+
   it('throws SwapNotFound for an id the table does not hold', async () => {
     await expect(swaps.load(SwapId.of('nobody'))).rejects.toBeInstanceOf(SwapNotFound)
   })

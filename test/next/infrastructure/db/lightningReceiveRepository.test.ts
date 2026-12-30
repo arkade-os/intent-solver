@@ -9,6 +9,7 @@ import { Observation } from '@arkade-os/solver-next/domain/swap/leg.js'
 import type { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
 import { LightningReceiveRepository } from '@arkade-os/solver-next/infrastructure/db/lightning_receive_repository.js'
 import { ref, SECRET, t } from '../../domain/support.js'
+import { HISTORY_FAILED, withFailingHistory } from './historyFails.support.js'
 
 const QUOTED_AT = 1_800_000_000
 const HOLD_EXPIRES_AT = QUOTED_AT + 50_000
@@ -66,6 +67,14 @@ const claimed = async (): Promise<Swap> => swaps.save((await funded()).record('t
 const refunding = async (): Promise<Swap> => swaps.save((await funded()).startRefund(t(now)))
 
 describe('swaps kept in the receive_swap table', () => {
+  it('leaves the row as it was when its history cannot be written', async () => {
+    const before = await row()
+    const broken = new LightningReceiveRepository(withFailingHistory(driver), () => t(now))
+    const moved = (await broken.load(ID)).record('from', ARMED, t(now))
+    await expect(broken.save(moved)).rejects.toThrow(HISTORY_FAILED)
+    expect(await row()).toEqual(before)
+  })
+
   it('throws SwapNotFound for an id the table does not hold', async () => {
     await expect(swaps.load(SwapId.of('nobody'))).rejects.toBeInstanceOf(SwapNotFound)
   })

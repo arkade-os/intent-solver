@@ -9,6 +9,7 @@ import { Reason, ReasonCode } from '@arkade-os/solver-next/domain/shared/reason.
 import type { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
 import { LightningSendRepository } from '@arkade-os/solver-next/infrastructure/db/lightning_send_repository.js'
 import { ref, SECRET, t } from '../../domain/support.js'
+import { HISTORY_FAILED, withFailingHistory } from './historyFails.support.js'
 
 const QUOTED_AT = 1_800_000_000
 const ID = SwapId.of('swap-1')
@@ -61,6 +62,19 @@ const funded = async (): Promise<Swap> => swaps.save((await loaded()).record('fr
 const paying = async (): Promise<Swap> => swaps.save((await funded()).startFill(t(now)))
 
 describe('swaps kept in the send_swap table', () => {
+  it('leaves the row as it was when its history cannot be written', async () => {
+    const before = await row()
+    const broken = new LightningSendRepository(
+      withFailingHistory(driver),
+      () => t(now),
+      () => 10_000,
+      async () => node,
+    )
+    const moved = (await broken.load(ID)).record('from', ADOPTED, t(now))
+    await expect(broken.save(moved)).rejects.toThrow(HISTORY_FAILED)
+    expect(await row()).toEqual(before)
+  })
+
   it('throws SwapNotFound for an id the table does not hold', async () => {
     await expect(swaps.load(SwapId.of('nobody'))).rejects.toBeInstanceOf(SwapNotFound)
   })

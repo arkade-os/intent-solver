@@ -253,15 +253,17 @@ export class OnchainSendRepository implements SwapRepository {
     if (next === held) {
       return swap
     }
-    // The row read above is what the update is conditional on, so a write in between is still a lost race.
-    const values = [...WRITTEN.map((column) => next[column]), swap.id, ...HELD.map((column) => held[column])]
-    const { changes } = await this.sql.run(UPDATE, values)
-    if (changes !== 1) {
-      throw new StaleSwap(`onchain send swap ${swap.id} was changed while it was saved`)
-    }
-    if (next.state !== held.state) {
-      await this.sql.run(INSERT_EVENT, [swap.id, next.updated_at, held.state, next.state])
-    }
+    await this.sql.transaction(async () => {
+      // The row read above is what the update is conditional on, so a write in between is still a lost race.
+      const values = [...WRITTEN.map((column) => next[column]), swap.id, ...HELD.map((column) => held[column])]
+      const { changes } = await this.sql.run(UPDATE, values)
+      if (changes !== 1) {
+        throw new StaleSwap(`onchain send swap ${swap.id} was changed while it was saved`)
+      }
+      if (next.state !== held.state) {
+        await this.sql.run(INSERT_EVENT, [swap.id, next.updated_at, held.state, next.state])
+      }
+    })
     return restamped(swap, next)
   }
 }

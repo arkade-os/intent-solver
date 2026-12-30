@@ -226,17 +226,19 @@ export class LightningSendRepository implements SwapRepository {
     if (next === held) {
       return swap
     }
-    // The row read above is what the update is conditional on, so a write in between is still a lost race.
-    const { changes } = await this.sql.run(UPDATE, [...valuesOf(next), swap.id, ...valuesOf(held)])
-    if (changes !== 1) {
-      throw new StaleSwap(`send swap ${swap.id} was changed while it was saved`)
-    }
-    if (next.lockup_outpoints !== held.lockup_outpoints) {
-      await this.noteFundings(swap, held.state, at)
-    }
-    if (next.state !== held.state) {
-      await this.sql.run(INSERT_EVENT, [swap.id, at, held.state, next.state, null])
-    }
+    await this.sql.transaction(async () => {
+      // The row read above is what the update is conditional on, so a write in between is still a lost race.
+      const { changes } = await this.sql.run(UPDATE, [...valuesOf(next), swap.id, ...valuesOf(held)])
+      if (changes !== 1) {
+        throw new StaleSwap(`send swap ${swap.id} was changed while it was saved`)
+      }
+      if (next.lockup_outpoints !== held.lockup_outpoints) {
+        await this.noteFundings(swap, held.state, at)
+      }
+      if (next.state !== held.state) {
+        await this.sql.run(INSERT_EVENT, [swap.id, at, held.state, next.state, null])
+      }
+    })
     return restamped(swap, next)
   }
 
