@@ -90,8 +90,8 @@ const SILENT = { getSendHtlcState: cannotSay, walletFingerprint: cannotSay, getO
 const neverLeftAt = (now: number) => ({
   state: 'pending',
   refundOpensAt: t(now + (40 + 18 + 1) * 600),
-  wasNotSent: true,
-  canResend: true,
+  sent: 'never',
+  resend: 'safe',
 })
 
 // The fake keeps no payment by its hash, so a test that reads by the id alone is given a node that holds none.
@@ -139,7 +139,7 @@ describe('a payment from our Lightning node', () => {
     const swap = filling(Hashlock.of(paymentHash))
     const sent = swap.record('to', { ...Observation.pending(), reference: await sentBy(leg, swap) }, t(1_002))
     expect(await leg.read(sent)).toEqual({ status: 'failed', ...NOTHING })
-    expect(await leg.observe(sent, t(1_003))).toMatchObject({ state: 'unusable', wasNotSent: true })
+    expect(await leg.observe(sent, t(1_003))).toMatchObject({ state: 'unusable', sent: 'never' })
   })
 })
 
@@ -268,8 +268,8 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
       state: 'pending',
       refundOpensAt: t(1_500 + (40 + 18 + 1) * 600),
       unilateralRefundAfter: undefined,
-      wasNotSent: false,
-      canResend: false,
+      sent: 'maybe',
+      resend: 'unsafe',
     })
   })
 
@@ -278,8 +278,8 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
       state: 'pending',
       refundOpensAt: t(1_500 + (40 + 144 + 1) * 600),
       unilateralRefundAfter: Duration.seconds((40 + 144 + 432) * 600),
-      wasNotSent: false,
-      canResend: false,
+      sent: 'maybe',
+      resend: 'unsafe',
     })
   })
 
@@ -287,7 +287,7 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
     expect(await legWith().observe(funded(), t(1_881))).toEqual({
       state: 'unusable',
       reason: Reason.of(ReasonCode.InvoiceExpiresTooSoon),
-      wasNotSent: false,
+      sent: 'maybe',
     })
     expect((await legWith().observe(funded(), t(1_880))).state).toBe('pending')
   })
@@ -309,7 +309,7 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
     expect(await ours.observe(funded(), t(1_500))).toEqual({
       state: 'unusable',
       reason: Reason.of(ReasonCode.OwnInvoice),
-      wasNotSent: false,
+      sent: 'maybe',
     })
     expect((await issuedBy(async () => null).observe(funded(), t(1_500))).state).toBe('pending')
     expect((await issuedBy(cannotSay).observe(funded(), t(1_500))).state).toBe('pending')
@@ -338,7 +338,7 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
     const down = async () => Promise.reject(DOWN)
     const keyless = (node: PayingNode) =>
       new ToLightningPayment(node, { of: async () => ({ ...(await toPay().of()), idempotencyKey: null }) })
-    const noKey = { state: 'unusable', reason: Reason.of(ReasonCode.NoIdempotencyKey), wasNotSent: false }
+    const noKey = { state: 'unusable', reason: Reason.of(ReasonCode.NoIdempotencyKey), sent: 'maybe' }
     const asked = keyless({ ...SILENT, payInvoice: down, getPayment: down, getSendHtlcState: async () => null })
     expect(await asked.observe(filling(), t(1_002 + 59))).toEqual(noKey)
     expect(await asked.observe(filling(), t(1_002 + 60))).toEqual(noKey)
@@ -375,7 +375,7 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
       expect(await legOn('node-b', 'wallet-a').observe(filling(), t(1_500))).toEqual({
         state: 'unusable',
         reason: Reason.paymentOnAnotherNode({ startedOn: 'node-a/wallet-a', answeringOn: 'node-b/wallet-a' }),
-        wasNotSent: false,
+        sent: 'maybe',
       })
       expect((await legOn('node-a', 'wallet-b').observe(filling(), t(1_500))).state).toBe('unusable')
     })
@@ -413,7 +413,7 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
     const observe = (backendName: string, wallet?: string) => failedOn(backendName, wallet).observe(sent(), t(1_500))
     await expect(observe('node-b', 'wallet-a')).rejects.toThrow('not believing that the payment failed')
     await expect(observe('node-a')).rejects.toThrow(FailureOnUnreadNode)
-    expect(await observe('node-a', 'wallet-a')).toMatchObject({ state: 'unusable', wasNotSent: true })
+    expect(await observe('node-a', 'wallet-a')).toMatchObject({ state: 'unusable', sent: 'never' })
   })
 
   it('does not believe that a payment sent under a minute ago was never heard of', async () => {
@@ -440,7 +440,7 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
       expect(await failed(async () => null).observe(sent(), t(1_500))).toEqual({
         state: 'unusable',
         reason: Reason.of(ReasonCode.PaymentFailed),
-        wasNotSent: true,
+        sent: 'never',
       })
     })
 
@@ -448,7 +448,7 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
       expect(await failed(own(status)).observe(sent(), t(1_500))).toEqual({
         state: 'unusable',
         reason: Reason.of(ReasonCode.OwnInvoiceUnpaid),
-        wasNotSent: true,
+        sent: 'never',
       })
     })
 
@@ -459,7 +459,7 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
         expect(seen).toEqual({
           state: 'unusable',
           reason: Reason.of(ReasonCode.OwnInvoiceMayCollect),
-          wasNotSent: false,
+          sent: 'maybe',
         })
       },
     )
@@ -470,7 +470,7 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
         expect(await leg.observe(sent(), t(1_500))).toEqual({
           state: 'unusable',
           reason: Reason.of(ReasonCode.OwnInvoiceNotAsked),
-          wasNotSent: false,
+          sent: 'maybe',
         })
       }
     })
@@ -479,7 +479,7 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
       expect(await failed(async () => null).observe(filling(), t(1_500))).toEqual({
         state: 'unusable',
         reason: Reason.of(ReasonCode.PaymentFailed),
-        wasNotSent: true,
+        sent: 'never',
       })
     })
   })
@@ -491,7 +491,7 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
       expect(await leg.observe(sent(), t(1_500))).toEqual({
         state: 'unusable',
         reason: Reason.of(ReasonCode.WrongPreimage),
-        wasNotSent: false,
+        sent: 'maybe',
       })
     },
   )

@@ -21,6 +21,8 @@ import {
   Leg,
   LegState,
   ObservedState,
+  Resend,
+  Sent,
   Side,
   type LegFacts,
   type LegTerms,
@@ -236,8 +238,8 @@ export class Swap {
 
     const seen = toRecordedState(observation)
     const isTakenBack =
-      seen.state === ObservedState.Unusable || (seen.state === ObservedState.Pending && !seen.canResend)
-    const wasNotSent = isTakenBack && seen.wasNotSent
+      seen.state === ObservedState.Unusable || (seen.state === ObservedState.Pending && seen.resend === Resend.Unsafe)
+    const wasNotSent = isTakenBack && seen.sent === Sent.Never
     const isFillUnsent = wasNotSent && side === Side.To && this.canAbortFill
     const aborted = isFillUnsent ? this.with({ to: this.to.moveTo(LegState.Pending, at) }) : this
     if (seen.state === ObservedState.Unusable) {
@@ -434,7 +436,7 @@ export class Swap {
       this.to.state === LegState.Pending &&
       (payout.state === ObservedState.Locked || payout.state === ObservedState.Claimed)
     const isFillInFlight = this.to.state === LegState.Locking
-    const canResendFill = payout.state === ObservedState.Pending && payout.canResend
+    const canResendFill = payout.state === ObservedState.Pending && payout.resend === Resend.Safe
     return !isOver(this.from.state) && !isFillUnrecorded && (!isFillInFlight || canResendFill)
   }
 
@@ -495,11 +497,16 @@ export class Swap {
 
   private stepWhileFilling(observed: Observations, now: Timestamp, windows: FillWindows): Step {
     const payout = observed.to
-    if (hasFillTerms(payout) && payout.canResend) {
-      const refusal = payout.wasNotSent
+    if (hasFillTerms(payout) && payout.resend === Resend.Safe) {
+      const isSentNever = payout.sent === Sent.Never
+      const refusal = isSentNever
         ? this.resendRefusal(observed.from, payout, now, windows)
         : this.fillRefusal(observed.from, payout, now, windows)
-      return this.stepToResend(refusal, payout.wasNotSent)
+      if (refusal === null) {
+        return Step.fill()
+      }
+      // The first attempt may be out unless the rail is certain: then only a person can say how it ended.
+      return isSentNever ? Step.refuse(refusal) : Step.halt(refusal)
     }
     const { refundOpensAt } = this.to
     const isRefundDue = refundOpensAt !== null && now.isAtOrAfter(refundOpensAt)
@@ -510,14 +517,6 @@ export class Swap {
   stepWithoutDeposit(): Step {
     const reason = Reason.of(ReasonCode.DepositTakenElsewhere)
     return this.hasFillStarted ? Step.halt(reason) : Step.refuse(reason)
-  }
-
-  // Halt where the first attempt may already be sent. Refuse only where the rail is certain that none left.
-  private stepToResend(refusal: Reason | null, isCertainNothingLeft: boolean): Step {
-    if (refusal === null) {
-      return Step.fill()
-    }
-    return isCertainNothingLeft ? Step.refuse(refusal) : Step.halt(refusal)
   }
 
   private fail(outcome: SwapOutcome, reason: Reason): Swap {

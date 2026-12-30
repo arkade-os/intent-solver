@@ -62,13 +62,13 @@ describe('a payment not yet made', () => {
     expect((await see('funded', new Map([[ASSET, PAYOUT]]))).seen).toEqual({
       state: 'pending',
       refundOpensAt: t(NOW),
-      wasNotSent: false,
-      canResend: false,
+      sent: 'maybe',
+      resend: 'unsafe',
     })
   })
 
   it('is unusable while we hold less, of that asset and no other', async () => {
-    const short = { state: 'unusable', reason: Reason.insufficientInventory(24_999n, 25_000n), wasNotSent: false }
+    const short = { state: 'unusable', reason: Reason.insufficientInventory(24_999n, 25_000n), sent: 'maybe' }
     expect((await see('funded', new Map([[ASSET, PAYOUT - 1n]]))).seen).toEqual(short)
     const none = { ...short, reason: Reason.insufficientInventory(0n, 25_000n) }
     expect((await see('funded', new Map([[null, PAYOUT]]))).seen).toEqual(none)
@@ -86,7 +86,7 @@ describe('a payment begun and not on record as made', () => {
 
   it('is certain never to have left while its inputs were still being chosen', async () => {
     expect(await see('filling', HELD, 'selecting')).toEqual({
-      seen: { state: 'pending', wasNotSent: true, canResend: false },
+      seen: { state: 'pending', sent: 'never', resend: 'unsafe' },
       asked: 0,
     })
   })

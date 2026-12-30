@@ -99,13 +99,19 @@ interface Held<S> {
   readonly warning?: Warning
 }
 
+/** `never`: the rail is certain nothing of ours left on this leg, whatever the swap has on record. */
+export const Sent = { Never: 'never', Maybe: 'maybe' } as const
+export type Sent = ValueOf<typeof Sent>
+
+/** `safe`: sending the fill we started again cannot pay twice. */
+export const Resend = { Safe: 'safe', Unsafe: 'unsafe' } as const
+export type Resend = ValueOf<typeof Resend>
+
 interface Pending extends Held<typeof ObservedState.Pending> {
   /** From funding until they can take it back with nobody's help. Absent when that is not asked for. */
   readonly unilateralRefundAfter?: Duration
-  /** The rail is certain a fill we started never left. */
-  readonly wasNotSent: boolean
-  /** Sending the fill we started again is safe: the rail cannot say whether it left, or is certain it did not. */
-  readonly canResend: boolean
+  readonly sent: Sent
+  readonly resend: Resend
 }
 
 /** What a fill sent now would be held to. A null `unilateralRefundAfter` says the rail has no such refund to wait out. */
@@ -137,8 +143,7 @@ export type Observation =
       readonly units?: bigint
       /** Names what sits there. With it the swap keeps the value as held, so that it can be handed back. */
       readonly reference?: Reference
-      /** The rail is certain that nothing of ours is out on this leg, whatever the swap has on record. */
-      readonly wasNotSent: boolean
+      readonly sent: Sent
     }
   | Pending
   | Held<typeof ObservedState.Locked>
@@ -159,7 +164,7 @@ export const Observation = {
     state: ObservedState.Unusable,
     reason,
     ...details,
-    wasNotSent: false,
+    sent: Sent.Maybe,
   }),
   /** Unusable with value at it. A reference names what sits there, so that it can be handed back. */
   unusableHolding: (
@@ -170,23 +175,23 @@ export const Observation = {
     reason,
     units: held.units,
     ...(held.reference === null ? {} : { reference: held.reference }),
-    wasNotSent: false,
+    sent: Sent.Maybe,
   }),
-  unusableNotSent: (reason: Reason): Seen<'Unusable'> => ({ state: ObservedState.Unusable, reason, wasNotSent: true }),
+  unusableNotSent: (reason: Reason): Seen<'Unusable'> => ({ state: ObservedState.Unusable, reason, sent: Sent.Never }),
   pending: (fill?: FillTerms): Seen<'Pending'> => ({
     state: ObservedState.Pending,
     ...termsOf(fill),
-    wasNotSent: false,
-    canResend: false,
+    sent: Sent.Maybe,
+    resend: Resend.Unsafe,
   }),
-  pendingNotSent: (): Seen<'Pending'> => ({ state: ObservedState.Pending, wasNotSent: true, canResend: false }),
+  pendingNotSent: (): Seen<'Pending'> => ({ state: ObservedState.Pending, sent: Sent.Never, resend: Resend.Unsafe }),
   pendingNotSentResendable: (fill: FillTerms): Seen<'Pending'> => ({
     state: ObservedState.Pending,
     ...termsOf(fill),
-    wasNotSent: true,
-    canResend: true,
+    sent: Sent.Never,
+    resend: Resend.Safe,
   }),
-  pendingResendable: (pending: Seen<'Pending'>): Seen<'Pending'> => ({ ...pending, canResend: true }),
+  pendingResendable: (pending: Seen<'Pending'>): Seen<'Pending'> => ({ ...pending, resend: Resend.Safe }),
   locked: (held: HeldDetails = {}): Seen<'Locked'> => ({ state: ObservedState.Locked, ...held }),
   refundable: (held: HeldDetails = {}): Seen<'Refundable'> => ({ state: ObservedState.Refundable, ...held }),
   claimed: (details: Omit<Seen<'Claimed'>, 'state'> = {}): Seen<'Claimed'> => ({

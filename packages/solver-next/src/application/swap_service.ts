@@ -9,7 +9,7 @@ import {
   FillDeferred,
   UnrecordedFill,
 } from '../domain/shared/error.js'
-import { FactKind, LegState, Observation, ObservedState, Reference, Side } from '../domain/swap/leg.js'
+import { FactKind, LegState, Observation, ObservedState, Reference, Sent, Side } from '../domain/swap/leg.js'
 import { StepKind } from '../domain/swap/next_step.js'
 import type { Swap } from '../domain/swap/swap.js'
 import { SwapOutcome } from '../domain/swap/swap_state.js'
@@ -185,7 +185,8 @@ export class SwapService {
         throw new FillDeferred(fill.cause)
       case FillKind.NotSent: {
         // A resend that sent nothing says nothing of the send before it, unless the rail was certain of that too.
-        const isNothingOut = !isResend || (observed.to.state === ObservedState.Pending && observed.to.wasNotSent)
+        const isNothingOut =
+          !isResend || (observed.to.state === ObservedState.Pending && observed.to.sent === Sent.Never)
         if (!isNothingOut || !started.canAbortFill) {
           return started
         }

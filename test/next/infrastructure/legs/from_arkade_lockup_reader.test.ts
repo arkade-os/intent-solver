@@ -68,7 +68,7 @@ const adopted = (...outputs: ClientLockupOutput[]): ClientLockupContract => ({
   adopted: outputs.map(({ txid, vout, value }) => ({ txid, vout, value })),
 })
 
-const PENDING = { state: 'pending', wasNotSent: false, canResend: false }
+const PENDING = { state: 'pending', sent: 'maybe', resend: 'unsafe' }
 const ADOPTED_WHOLE = { state: 'locked', units: 10_000n, reference: 'a:0:10000' }
 
 describe('a client lockup on Arkade', () => {
@@ -138,7 +138,7 @@ describe('a client lockup: what it shows the swap', () => {
       reason: Reason.lockupOverfunded({ claimableSats: 10_001, amountSats: 10_000 }),
       units: 10_001n,
       reference: 'a:0:10001',
-      wasNotSent: false,
+      sent: 'maybe',
     })
   })
 
@@ -163,7 +163,7 @@ describe('a client lockup: what it shows the swap', () => {
     expect(await legOn([whole], contract, false, keyStillOurs).observe(funded, t(NOW))).toEqual({
       state: 'unusable',
       reason: Reason.of(code),
-      wasNotSent: false,
+      sent: 'maybe',
     })
   })
 
@@ -198,7 +198,7 @@ describe('a client lockup: what it shows the swap', () => {
     expect(await leg(PLAIN).observe(open, t(NOW + 900))).toMatchObject({
       state: 'unusable',
       reason: Reason.of(ReasonCode.LockupArrivedLate),
-      wasNotSent: false,
+      sent: 'maybe',
     })
     await expect(leg(LIGHTNING).observe(open, t(NOW))).rejects.toThrow('must expire')
   })
@@ -223,7 +223,7 @@ describe('a client lockup: what it shows the swap', () => {
       reason: Reason.lockupExpiresTooSoon({ expiresAt: until - 9, neededUntil: until }),
       units: 10_000n,
       reference: `a:0:6000:${until},b:0:3000:${until - 1},c:0:1000:${until - 9}`,
-      wasNotSent: false,
+      sent: 'maybe',
     })
     expect((await leg(early, true).observe(fresh, t(NOW))).state).toBe('locked')
   })

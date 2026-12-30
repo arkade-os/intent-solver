@@ -160,7 +160,7 @@ describe('the next step of a swap, whatever its rails', () => {
   it('sends a fill again only where its rail says that is safe, and never refuses it', () => {
     const filling = funded().startFill(t(1_200))
     expect(step(filling, 1_300)).toEqual({ kind: 'wait' })
-    const again = { to: { ...ourRefund(), canResend: true } }
+    const again = { to: Observation.pendingResendable(Observation.pending(TERMS)) }
     expect(step(filling, 1_300, again)).toEqual({ kind: 'fill' })
     expect(step(funded(REFUND_OPENS_AT + 99).startFill(t(1_200)), 1_300, again)).toEqual({
       kind: 'halt',

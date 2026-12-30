@@ -75,7 +75,7 @@ const see = async (
 
 const locked = (units: bigint, at = NOW) => ({ state: 'locked', units, refundOpensAt: t(at), reference: 'dep:1' })
 
-const PENDING = { state: 'pending', wasNotSent: false, canResend: false }
+const PENDING = { state: 'pending', sent: 'maybe', resend: 'unsafe' }
 
 describe('a deposit awaited at an offer', () => {
   it('is pending while nothing of the asset is there', async () => {
@@ -105,7 +105,7 @@ describe('a deposit awaited at an offer', () => {
       reason: Reason.of(ReasonCode.DepositShort),
       units: AMOUNT - 1n,
       reference: 'dep:1',
-      wasNotSent: false,
+      sent: 'maybe',
     }
     expect((await see('quoted', OFFER, sats(AMOUNT - 1n))).seen).toEqual(short)
     expect((await see('quoted', FOR_SATS, asset(AMOUNT - 1n))).seen).toEqual(short)

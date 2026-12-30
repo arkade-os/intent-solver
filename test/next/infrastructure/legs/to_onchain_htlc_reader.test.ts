@@ -68,14 +68,14 @@ describe('an HTLC on Bitcoin before it is funded', () => {
     expect(await see(locked, HTLC)).toEqual({
       state: 'pending',
       refundOpensAt: t(REFUND_NOT_BEFORE),
-      wasNotSent: false,
-      canResend: false,
+      sent: 'maybe',
+      resend: 'unsafe',
     })
     expect(await see(locked, { ...HTLC, refundCsvDelay: DELAY })).toEqual({
       state: 'pending',
       refundOpensAt: t(REFUND_NOT_BEFORE + DELAY),
-      wasNotSent: false,
-      canResend: false,
+      sent: 'maybe',
+      resend: 'unsafe',
     })
   })
 
@@ -94,7 +94,7 @@ describe('an HTLC on Bitcoin before it is funded', () => {
         confirmationsToClaim: confirmations,
         depositRefundOpensAt: DEPOSIT_REFUND,
       }),
-      wasNotSent: false,
+      sent: 'maybe',
     })
   })
 
@@ -120,14 +120,14 @@ describe('an HTLC on Bitcoin while its funding is being sent', () => {
     expect(await see(funding, HTLC, { outputs: [dust] })).toEqual({
       state: 'pending',
       refundOpensAt: t(REFUND_NOT_BEFORE),
-      canResend: true,
-      wasNotSent: false,
+      resend: 'safe',
+      sent: 'maybe',
     })
   })
 
   it('sends a signed funding again as it is, without looking for another', async () => {
     const { leg, asked } = legOn({ ...HTLC, isFundingSigned: true })
-    expect(await leg.observe(funding, t(NOW))).toMatchObject({ state: 'pending', canResend: true })
+    expect(await leg.observe(funding, t(NOW))).toMatchObject({ state: 'pending', resend: 'safe' })
     expect(asked).toEqual([])
   })
 
@@ -135,10 +135,10 @@ describe('an HTLC on Bitcoin while its funding is being sent', () => {
     const LEASE = 10 * MINUTE
     const leased = { ...HTLC, fundingStartedAt: NOW - LEASE + 1 }
     const late = await see(funding, { ...leased, refundLocktime: NOW + HOUR }, { outputs: [] })
-    expect(late).toEqual({ state: 'pending', canResend: false, wasNotSent: false })
+    expect(late).toEqual({ state: 'pending', resend: 'unsafe', sent: 'maybe' })
     const stale = { ...leased, fundingStartedAt: NOW - LEASE }
-    expect(await see(funding, stale, { outputs: [] })).toMatchObject({ canResend: true })
-    expect(await see(funding, { ...leased, isFundingSigned: true })).toMatchObject({ canResend: true })
+    expect(await see(funding, stale, { outputs: [] })).toMatchObject({ resend: 'safe' })
+    expect(await see(funding, { ...leased, isFundingSigned: true })).toMatchObject({ resend: 'safe' })
   })
 
   it('is unusable, not sent again, once a claim would no longer fit', async () => {
@@ -151,7 +151,7 @@ describe('a funded HTLC on Bitcoin', () => {
   const OPENS_AT = REFUND_NOT_BEFORE + 90 * MINUTE
 
   it('is unusable with no funded output on record', async () => {
-    const lost = { state: 'unusable', reason: Reason.of(ReasonCode.NoFundingOutpoint), wasNotSent: false }
+    const lost = { state: 'unusable', reason: Reason.of(ReasonCode.NoFundingOutpoint), sent: 'maybe' }
     expect(await see(awaiting, HTLC)).toEqual(lost)
     expect(await see(refunding, { ...FUNDED, funding: { txid: 'fund', vout: null } })).toEqual(lost)
   })
@@ -212,14 +212,14 @@ describe('a funded HTLC on Bitcoin', () => {
       expect(await see(awaiting, FUNDED, { spend: { preimage } })).toEqual({
         state: 'unusable',
         reason: Reason.of(ReasonCode.SpentByAnother),
-        wasNotSent: false,
+        sent: 'maybe',
       })
     }
     const offchain = { preimage: null, refundedOffchain: { pkScript: '5120ab' } }
     expect(await see(refunding, DELAYED, { spend: offchain })).toEqual({
       state: 'unusable',
       reason: Reason.refundedOffchain('5120ab'),
-      wasNotSent: false,
+      sent: 'maybe',
     })
   })
 

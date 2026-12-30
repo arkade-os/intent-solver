@@ -33,38 +33,38 @@ describe('Observation factories', () => {
   it('always states whether a pending fill was not sent and whether it may be sent again', () => {
     const fill = { refundOpensAt: t(3_000), unilateralRefundAfter: Duration.seconds(60) }
     const pending = Observation.pending(fill)
-    expect(Observation.pending()).toStrictEqual({ state: 'pending', wasNotSent: false, canResend: false })
-    expect(pending).toStrictEqual({ state: 'pending', ...fill, wasNotSent: false, canResend: false })
+    expect(Observation.pending()).toStrictEqual({ state: 'pending', sent: 'maybe', resend: 'unsafe' })
+    expect(pending).toStrictEqual({ state: 'pending', ...fill, sent: 'maybe', resend: 'unsafe' })
     expect(Observation.pending({ ...fill, unilateralRefundAfter: null })).toStrictEqual({
       state: 'pending',
       refundOpensAt: t(3_000),
-      wasNotSent: false,
-      canResend: false,
+      sent: 'maybe',
+      resend: 'unsafe',
     })
-    expect(Observation.pendingNotSent()).toStrictEqual({ state: 'pending', wasNotSent: true, canResend: false })
+    expect(Observation.pendingNotSent()).toStrictEqual({ state: 'pending', sent: 'never', resend: 'unsafe' })
     expect(Observation.pendingNotSentResendable(fill)).toStrictEqual({
       state: 'pending',
       ...fill,
-      wasNotSent: true,
-      canResend: true,
+      sent: 'never',
+      resend: 'safe',
     })
-    expect(Observation.pendingResendable(pending)).toStrictEqual({ ...pending, canResend: true })
+    expect(Observation.pendingResendable(pending)).toStrictEqual({ ...pending, resend: 'safe' })
   })
 
   it('always states whether anything of ours is out on an unusable leg', () => {
     const short = Reason.of(ReasonCode.DepositShort)
     const failed = Reason.of(ReasonCode.PaymentFailed)
-    expect(Observation.unusable(short)).toStrictEqual({ state: 'unusable', reason: short, wasNotSent: false })
+    expect(Observation.unusable(short)).toStrictEqual({ state: 'unusable', reason: short, sent: 'maybe' })
     expect(Observation.unusable(short, { units: 5n })).toStrictEqual({
       state: 'unusable',
       reason: short,
       units: 5n,
-      wasNotSent: false,
+      sent: 'maybe',
     })
     expect(Observation.unusableNotSent(failed)).toStrictEqual({
       state: 'unusable',
       reason: failed,
-      wasNotSent: true,
+      sent: 'never',
     })
   })
 })
