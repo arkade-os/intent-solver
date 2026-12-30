@@ -91,7 +91,7 @@ describe('an HTLC on Bitcoin before it is funded', () => {
     expect(await see(locked, { ...HTLC, refundCsvDelay: DELAY }, { boardingExitDelay })).toEqual({
       state: 'unusable',
       reason: Reason.of(ReasonCode.BoardingExitDelayNotMet),
-      wasNotSent: false,
+      sent: 'maybe',
     })
   })
 
