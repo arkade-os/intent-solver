@@ -7,7 +7,7 @@ import {
 } from '@arkade-os/solver-next/domain/shared/error.js'
 import { Reason } from '@arkade-os/solver-next/domain/shared/reason.js'
 import { swapFromAssetRfqRow } from '@arkade-os/solver-next/infrastructure/db/asset_rfq_row.js'
-import { ToPayment } from '@arkade-os/solver-next/infrastructure/legs/to_payment.js'
+import { ToAssetSwapPayout } from '@arkade-os/solver-next/infrastructure/legs/to_asset_swap_payout.js'
 import type { FillPhase, Offer } from '@arkade-os/solver-next/ports/arkade.js'
 import { Fill } from '@arkade-os/solver-next/ports/leg.js'
 import { ref, t } from '../../domain/support.js'
@@ -58,7 +58,7 @@ interface World {
 const legIn = (world: World = {}) => {
   const said: string[] = []
   const times = [...(world.clock ?? [NOW])]
-  const leg = new ToPayment(
+  const leg = new ToAssetSwapPayout(
     { offer: async () => ({ ...OFFER, fillPhase: world.fillPhase ?? OFFER.fillPhase }) },
     { available: async () => new Map() },
     {

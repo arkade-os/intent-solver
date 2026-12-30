@@ -15,8 +15,8 @@ import {
 } from '@arkade-os/solver-core/core/onchainSendPlan.js'
 import { COLLATERAL_ALREADY_ASSIGNED } from '@arkade-os/solver-core/core/sendCollateral.js'
 import { rawDelaySeconds } from '@arkade-os/solver-core/core/timelocks.js'
-import { FromArkadeReader } from '@arkade-os/solver-next/infrastructure/legs/from_arkade_reader.js'
-import { ToOnchainReader } from '@arkade-os/solver-next/infrastructure/legs/to_onchain_reader.js'
+import { FromArkadeLockupReader } from '@arkade-os/solver-next/infrastructure/legs/from_arkade_lockup_reader.js'
+import { ToOnchainHtlcReader } from '@arkade-os/solver-next/infrastructure/legs/to_onchain_htlc_reader.js'
 import { Route } from '@arkade-os/solver-next/application/route.js'
 import { ONCHAIN_SEND_ENDS, ONCHAIN_SEND_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
 import {
@@ -172,7 +172,7 @@ const htlcOf = (s: Situation): PayoutHtlc => ({
   depositBatchExpiresAt: batchExpiry(s) ?? null,
 })
 
-const TO = new ToOnchainReader(
+const TO = new ToOnchainHtlcReader(
   { htlc: async () => htlcOf(s) },
   {
     outputsAt: async () => s.payoutOutputs,
@@ -181,7 +181,7 @@ const TO = new ToOnchainReader(
     refundOutcome: async () => s.refundOutcome,
   },
 )
-const FROM = new FromArkadeReader(
+const FROM = new FromArkadeLockupReader(
   { contract: async () => contractOf(s) },
   {
     available: async () => s.outputs,

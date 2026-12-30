@@ -92,7 +92,7 @@ interface OtherNode {
 }
 
 /** The `to` leg of a Lightning send: our node pays the client's invoice and learns the preimage. */
-export class ToLightning implements ToLeg {
+export class ToLightningPayment implements ToLeg {
   constructor(
     private readonly node: PayingNode,
     private readonly invoices: InvoicesToPay,

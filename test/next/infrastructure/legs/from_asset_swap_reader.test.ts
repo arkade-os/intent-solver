@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { Reason, ReasonCode } from '@arkade-os/solver-next/domain/shared/reason.js'
-import { FromOfferReader } from '@arkade-os/solver-next/infrastructure/legs/from_offer_reader.js'
+import { FromAssetSwapReader } from '@arkade-os/solver-next/infrastructure/legs/from_asset_swap_reader.js'
 import { swapFromAssetRfqRow } from '@arkade-os/solver-next/infrastructure/db/asset_rfq_row.js'
 import type { Offer, OfferDeposit } from '@arkade-os/solver-next/ports/arkade.js'
 import { t } from '../../domain/support.js'
@@ -56,7 +56,7 @@ const swapIn = (state: 'quoted' | 'funded' | 'filling' | 'filled', offer: Offer)
 /** A script holding what it is told to. The adapter's part of the contract is kept: it hands over only what is accepted. */
 const see = async (state: Parameters<typeof swapIn>[0], offer: Offer, deposit: OfferDeposit | null, now = NOW) => {
   let asked = 0
-  const leg = new FromOfferReader(
+  const leg = new FromAssetSwapReader(
     { offer: async () => offer },
     {
       at: async (_offer, accept) => {

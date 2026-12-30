@@ -26,7 +26,7 @@ import { Fill, Transfer, type ToLeg } from '../../ports/leg.js'
 /** How long a lockup may read as gone before that is believed: its claim is readable a little after the spend. */
 export const CLAIM_LOOKUP_GRACE = Duration.minutes(2) // today's value; not derived
 
-/** How long a refund may keep failing before a person is asked: the server may be holding it back. */
+/** How long a refund may keep failing before a person is asked: the operator may be holding it back. */
 export const MAX_REFUND_FAILING = Duration.hours(6) // today's value; not derived
 
 export const LockupStatus = {
@@ -85,7 +85,7 @@ const isFillRecordedOn = ({ to }: Swap): boolean => to.state !== LegState.Pendin
 
 const NOT_FUNDED: Lockup = { status: LockupStatus.NotFunded, outpoint: null, preimage: null, refundTx: null }
 
-export class ToArkade implements ToLeg {
+export class ToArkadeLockup implements ToLeg {
   constructor(
     private readonly contracts: LockupContracts,
     private readonly arkade: ArkadeLockups,
@@ -123,7 +123,7 @@ export class ToArkade implements ToLeg {
     const canRefund = lockup.status === LockupStatus.Funded || lockup.status === LockupStatus.Unrolled
     if (!isRefunding || canRefund) {
       const { isRefundOpen, refundOpensAt } = await this.refundTimes(swap)
-      // A refund begun is carried on: the server already let it start.
+      // A refund begun is carried on: the operator already let it start.
       const isOpen = isRefundOpen || isRefunding
       return isOpen ? Observation.refundable({ refundOpensAt }) : Observation.locked({ refundOpensAt })
     }

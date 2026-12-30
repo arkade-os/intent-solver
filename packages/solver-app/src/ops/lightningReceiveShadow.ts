@@ -8,8 +8,8 @@ import { hex } from '@scure/base'
 import { refundDeadlineReached, refundDeadlineSeconds } from '@arkade-os/solver-corridors/chainClock.js'
 import type { ReceiveSwapRow } from '@arkade-os/solver-corridors/db/receiveSwaps.js'
 import type { ReceiveReadsSeen } from '@arkade-os/solver-corridors/receive/readsSeen.js'
-import { FromLightning } from '@arkade-os/solver-next/infrastructure/legs/from_lightning.js'
-import { ToArkade } from '@arkade-os/solver-next/infrastructure/legs/to_arkade.js'
+import { FromLightningHold } from '@arkade-os/solver-next/infrastructure/legs/from_lightning_hold.js'
+import { ToArkadeLockup } from '@arkade-os/solver-next/infrastructure/legs/to_arkade_lockup.js'
 import { LIGHTNING_RECEIVE_ENDS, LIGHTNING_RECEIVE_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
 import { Route } from '@arkade-os/solver-next/application/route.js'
 import { Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
@@ -60,7 +60,7 @@ const contractOf = (row: ReceiveSwapRow): LockupContract => ({
   refundWithoutReceiverDelay: row.refundWithoutReceiverDelay,
   receiverPubkey: row.payoutPubkey,
   receiverPkScript: row.payoutPkScript,
-  serverPubkey: row.serverPubkey,
+  operatorPubkey: row.serverPubkey,
   emulatorPubkey: row.emulatorPubkey,
   clientRefundPubkey: null,
   refundPkScript: row.solverRefundPkScript,
@@ -80,11 +80,11 @@ export const createLightningReceiveShadow = (deps: ReceiveShadowDeps) => {
 
   const ourStep = async (row: ReceiveSwapRow, seen: ReceiveReadsSeen): Promise<LightningReceiveStep> => {
     const legs = {
-      from: new FromLightning({
+      from: new FromLightningHold({
         getHoldState: async (hash) => seen.hold ?? deps.ln.getHoldState(hash),
         settleHold: readOnly,
       }),
-      to: new ToArkade(
+      to: new ToArkadeLockup(
         { contract: async () => contractOf(row) },
         {
           canRefundUnrolled: deps.arkade.refundUnrolled !== undefined,

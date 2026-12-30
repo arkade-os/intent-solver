@@ -21,9 +21,9 @@ import { SwapService } from '@arkade-os/solver-next/application/swap_service.js'
 import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
 import { Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
 import { LightningSendRepository } from '@arkade-os/solver-next/infrastructure/db/lightning_send_repository.js'
-import { FromArkade } from '@arkade-os/solver-next/infrastructure/legs/from_arkade.js'
-import { Cover } from '@arkade-os/solver-next/infrastructure/legs/from_arkade_reader.js'
-import { ToLightning } from '@arkade-os/solver-next/infrastructure/legs/to_lightning.js'
+import { FromArkadeLockup } from '@arkade-os/solver-next/infrastructure/legs/from_arkade_lockup.js'
+import { Cover } from '@arkade-os/solver-next/infrastructure/legs/from_arkade_lockup_reader.js'
+import { ToLightningPayment } from '@arkade-os/solver-next/infrastructure/legs/to_lightning_payment.js'
 import type { ClientLockupContract, ClientLockupSpends, ClientLockups } from '@arkade-os/solver-next/ports/arkade.js'
 import type { FillGates } from '@arkade-os/solver-next/ports/gates.js'
 import { PaymentHashRegistered, PaymentNotStarted, type PayingNode } from '@arkade-os/solver-next/ports/lightning.js'
@@ -413,8 +413,8 @@ export const runScenario = async (seed: number, drive: Drive): Promise<Lightning
     neededUntil: null,
   }
   const legs = {
-    from: new FromArkade({ contract: async () => contractOf(await store.get(id)) }, lockups, settings, spends),
-    to: new ToLightning(node, invoices, serviceDeps.backendName),
+    from: new FromArkadeLockup({ contract: async () => contractOf(await store.get(id)) }, lockups, settings, spends),
+    to: new ToLightningPayment(node, invoices, serviceDeps.backendName),
   }
   const model = new SwapService([new Route(LIGHTNING_SEND_ENDS, legs, LIGHTNING_SEND_WINDOWS, gates)], swaps)
   const tickOf: Record<Side, () => Promise<unknown>> = {

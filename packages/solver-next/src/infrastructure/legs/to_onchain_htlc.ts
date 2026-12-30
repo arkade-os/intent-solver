@@ -21,7 +21,7 @@ import {
   type PayoutWallet,
   type SignedFunding,
 } from '../../ports/onchain.js'
-import { ToOnchainReader } from './to_onchain_reader.js'
+import { ToOnchainHtlcReader } from './to_onchain_htlc_reader.js'
 
 const fundingReference = ({ txid, vout }: SignedFunding): Reference => Reference.of(`${txid}:${vout}`)
 
@@ -32,9 +32,9 @@ const timeOrNull = (seconds: number | null): Timestamp | null =>
 export const unaffordableRefund = (payoutSats: number, vsize: number): string =>
   RefundUnaffordable.words(payoutSats, vsize, DUST_SATS)
 
-/** `ToOnchainReader` as a leg that acts: it funds the HTLC from our wallet, and refunds it once the refund has opened. */
-export class ToOnchain implements ToLeg {
-  private readonly reader: ToOnchainReader
+/** `ToOnchainHtlcReader` as a leg that acts: it funds the HTLC from our wallet, and refunds it once the refund has opened. */
+export class ToOnchainHtlc implements ToLeg {
+  private readonly reader: ToOnchainHtlcReader
 
   constructor(
     private readonly htlcs: PayoutHtlcs,
@@ -42,7 +42,7 @@ export class ToOnchain implements ToLeg {
     private readonly wallet: PayoutWallet,
     private readonly sends: PayoutSends,
   ) {
-    this.reader = new ToOnchainReader(htlcs, chain)
+    this.reader = new ToOnchainHtlcReader(htlcs, chain)
   }
 
   async observe(swap: Swap, now: Timestamp): Promise<Observation> {

@@ -26,7 +26,7 @@ const toTimestamp = (seconds: number | null): Timestamp | null => {
 }
 
 /** The `from` leg of a Lightning receive: our node holds the payer's payment until we settle it with the preimage. */
-export class FromLightning implements FromLeg {
+export class FromLightningHold implements FromLeg {
   constructor(private readonly node: HoldInvoiceNode) {}
 
   async observe(swap: Swap, now: Timestamp): Promise<Observation> {

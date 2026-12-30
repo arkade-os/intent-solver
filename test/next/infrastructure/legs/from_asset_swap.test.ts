@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { RuleViolated } from '@arkade-os/solver-next/domain/shared/error.js'
 import { Leg, LegState } from '@arkade-os/solver-next/domain/swap/leg.js'
 import { swapFromAssetRfqRow } from '@arkade-os/solver-next/infrastructure/db/asset_rfq_row.js'
-import { FromOffer } from '@arkade-os/solver-next/infrastructure/legs/from_offer.js'
+import { FromAssetSwap } from '@arkade-os/solver-next/infrastructure/legs/from_asset_swap.js'
 import type { Offer, OfferDeposit } from '@arkade-os/solver-next/ports/arkade.js'
 import { t } from '../../domain/support.js'
 
@@ -39,7 +39,7 @@ const quoted = swapFromAssetRfqRow({
   contractVersion: null,
 })
 
-const leg = new FromOffer({ offer: async () => OFFER }, { at: async () => DEPOSIT })
+const leg = new FromAssetSwap({ offer: async () => OFFER }, { at: async () => DEPOSIT })
 
 describe('the deposit at an offer, as a leg that acts', () => {
   it('reads the deposit as its reader does', async () => {
@@ -53,7 +53,7 @@ describe('the deposit at an offer, as a leg that acts', () => {
   })
 
   it('is never asked to hand a deposit back: the leg cannot enter refunding', () => {
-    const offer = { side: 'from', contract: 'offer' } as const
+    const offer = { side: 'from', contract: 'asset_swap' } as const
     expect(Leg.canTransition(offer, LegState.Locked, LegState.Refunding)).toBe(false)
   })
 })

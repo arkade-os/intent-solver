@@ -34,8 +34,8 @@ import {
   type OnchainSendStep,
 } from '@arkade-os/solver-next/infrastructure/db/onchain_send_step.js'
 import { MODEL_WORDS } from '@arkade-os/solver-next/infrastructure/db/reason_words.js'
-import { Cover, FromArkadeReader } from '@arkade-os/solver-next/infrastructure/legs/from_arkade_reader.js'
-import { ToOnchainReader } from '@arkade-os/solver-next/infrastructure/legs/to_onchain_reader.js'
+import { Cover, FromArkadeLockupReader } from '@arkade-os/solver-next/infrastructure/legs/from_arkade_lockup_reader.js'
+import { ToOnchainHtlcReader } from '@arkade-os/solver-next/infrastructure/legs/to_onchain_htlc_reader.js'
 import type { ClientLockupContract, FundedOutput } from '@arkade-os/solver-next/ports/arkade.js'
 import type { HtlcSpend, PayoutHtlc } from '@arkade-os/solver-next/ports/onchain.js'
 import { shadowReport } from './shadowReport.js'
@@ -158,7 +158,7 @@ export const createOnchainSendShadow = (deps: OnchainSendShadowDeps) => {
     seen.providerKeyCurrent ?? providerKeyCurrent(row.providerPubkey, deps.providerPubkey())
 
   const legsOver = (row: OnchainSendSwapRow, seen: OnchainSendReadsSeen) => {
-    const to = new ToOnchainReader(
+    const to = new ToOnchainHtlcReader(
       { htlc: async () => htlcOf(row, deps.network) },
       {
         outputsAt: async () => seen.payoutOutputs ?? notRead('the payout address'),
@@ -170,7 +170,7 @@ export const createOnchainSendShadow = (deps: OnchainSendShadowDeps) => {
         refundOutcome: async () => seen.refundOutcome ?? notRead('our refunds'),
       },
     )
-    const from = new FromArkadeReader(
+    const from = new FromArkadeLockupReader(
       { contract: async () => contractOf(row) },
       {
         available: async () => [...(seen.available ?? notRead('the lockup'))],

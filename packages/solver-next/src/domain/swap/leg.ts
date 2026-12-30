@@ -18,9 +18,9 @@ export const ContractKind = {
   Lightning: 'lightning',
   OnchainHtlc: 'onchain-htlc',
   EvmHtlc: 'evm-htlc',
-  Offer: 'offer',
+  AssetSwap: 'asset_swap',
   /** A plain output paid inside the transaction that takes an offer: no contract of its own. */
-  Payment: 'payment',
+  AssetSwapPayout: 'asset_swap_payout',
 } as const
 
 export type ContractKind = ValueOf<typeof ContractKind>
@@ -208,8 +208,8 @@ export interface LegTerms {
 // A payment held for us is never handed back by us: it goes back to its payer when it expires.
 const UNREACHABLE_STATES: Partial<Record<ContractKind, Partial<Record<Side, readonly LegState[]>>>> = {
   [ContractKind.Lightning]: { [Side.From]: [Refunding], [Side.To]: [Locked, Refunding, Refunded] },
-  [ContractKind.Offer]: { [Side.From]: [Refunding, Refunded], [Side.To]: [Refunding, Refunded] },
-  [ContractKind.Payment]: { [Side.To]: [Locked, Refunding, Refunded] },
+  [ContractKind.AssetSwap]: { [Side.From]: [Refunding, Refunded], [Side.To]: [Refunding, Refunded] },
+  [ContractKind.AssetSwapPayout]: { [Side.To]: [Locked, Refunding, Refunded] },
 }
 
 const NO_FACTS: FactHistory = { funding: [], claim: [], refund: [] }

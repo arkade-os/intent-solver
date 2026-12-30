@@ -1,6 +1,6 @@
 import type { ValueOf } from '../domain/shared/brand.js'
 
-/** The contract our fill is locked under on Arkade, as it was quoted. Nothing in it changes afterwards. */
+/** The contract our fill is locked under within Arkade, as it was quoted. Nothing in it changes afterwards. */
 export interface LockupContract {
   readonly id: string
   readonly paymentHash: string
@@ -16,7 +16,7 @@ export interface LockupContract {
   readonly refundWithoutReceiverDelay: number
   readonly receiverPubkey: string
   readonly receiverPkScript: string | null
-  readonly serverPubkey: string
+  readonly operatorPubkey: string
   readonly emulatorPubkey: string | null
   readonly clientRefundPubkey: string | null
   readonly refundPkScript: string | null
@@ -43,7 +43,7 @@ export interface ArkadeLockups {
   readonly canRefundUnrolled: boolean
   spendable(contract: LockupContract): Promise<FundedOutput[]>
   history(contract: LockupContract): Promise<LockupOutpoint[]>
-  /** The preimage a claim of one of these outpoints revealed, on Arkade or on Bitcoin. Null while none is readable. */
+  /** The preimage a claim of one of these outpoints revealed, within Arkade or on Bitcoin. Null while none is readable. */
   claimPreimage(
     contract: LockupContract,
     outpoints: readonly (Outpoint & { unrolled?: boolean })[],
@@ -51,12 +51,12 @@ export interface ArkadeLockups {
   /** Null only when it is certain nothing left our wallet; any other failure throws. */
   fund(contract: LockupContract): Promise<string | null>
   refund(contract: LockupContract, outputs: readonly FundedOutput[]): Promise<string>
-  /** Our own refund that the server accepted before its answer was lost, finished now. Null when there is none. */
+  /** Our own refund that the operator accepted before its answer was lost, finished now. Null when there is none. */
   finalizePendingRefund?(contract: LockupContract): Promise<string | null>
   isRefundOpen(contract: LockupContract): Promise<boolean>
   /** Unix seconds. An estimate when the contract counts blocks. */
   refundOpensAt(contract: LockupContract): Promise<number>
-  /** After funding, with no help from the server or the client. */
+  /** After funding, with no help from the operator or the client. */
   unilateralRefundDelay(contract: LockupContract): number
 }
 
@@ -118,7 +118,7 @@ export interface ClientLockupSpends {
   claim(contract: ClientLockupContract, outputs: readonly ClientLockupOutput[], preimage: string): Promise<LockupSpend>
   /** Adopted outputs nothing shows claimed by us, `spentNow` counted as claimed. None where no record tells. */
   uncollected(contract: ClientLockupContract, spentNow: readonly Outpoint[]): Promise<readonly string[]>
-  /** Our own claim that the server took before its answer was lost, finished now. Null when there is none. */
+  /** Our own claim that the operator took before its answer was lost, finished now. Null when there is none. */
   finalizePendingClaim(contract: ClientLockupContract, preimage: string): Promise<string | null>
   /** True only when a spend of the lockup shows our preimage and no adopted output is left unclaimed by us. */
   isClaimedByUs(contract: ClientLockupContract): Promise<boolean>

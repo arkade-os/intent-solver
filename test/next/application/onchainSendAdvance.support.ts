@@ -17,9 +17,9 @@ import { SwapService } from '@arkade-os/solver-next/application/swap_service.js'
 import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
 import { Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
 import { OnchainSendRepository } from '@arkade-os/solver-next/infrastructure/db/onchain_send_repository.js'
-import { FromArkade } from '@arkade-os/solver-next/infrastructure/legs/from_arkade.js'
-import { Cover } from '@arkade-os/solver-next/infrastructure/legs/from_arkade_reader.js'
-import { ToOnchain } from '@arkade-os/solver-next/infrastructure/legs/to_onchain.js'
+import { FromArkadeLockup } from '@arkade-os/solver-next/infrastructure/legs/from_arkade_lockup.js'
+import { Cover } from '@arkade-os/solver-next/infrastructure/legs/from_arkade_lockup_reader.js'
+import { ToOnchainHtlc } from '@arkade-os/solver-next/infrastructure/legs/to_onchain_htlc.js'
 import type { ClientLockupContract, ClientLockupSpends, ClientLockups } from '@arkade-os/solver-next/ports/arkade.js'
 import type { FillGates } from '@arkade-os/solver-next/ports/gates.js'
 import type {
@@ -463,7 +463,7 @@ export const runScenario = async (seed: number, drive: Drive): Promise<OnchainTr
     isApproved: async () => !gated || approval(),
     takeDeposit: async () => claimCollateral === undefined || claimCollateral(),
   }
-  const to = new ToOnchain({ htlc: async () => htlcOf(await fresh(), network) }, chain, wallet, sends)
+  const to = new ToOnchainHtlc({ htlc: async () => htlcOf(await fresh(), network) }, chain, wallet, sends)
   const settings = {
     maxLockupOutputs: MAX_LOCKUP_SPEND_INPUTS,
     maxLockupWait: DEFAULT_ONCHAIN_LOCKUP_TIMEOUT,
@@ -471,7 +471,7 @@ export const runScenario = async (seed: number, drive: Drive): Promise<OnchainTr
     cover: Cover.PlainOutputs,
     neededUntil: (it: Parameters<typeof to.depositNeededUntil>[0]) => to.depositNeededUntil(it),
   }
-  const from = new FromArkade({ contract: async () => contractOf(await fresh()) }, lockups, settings, spends)
+  const from = new FromArkadeLockup({ contract: async () => contractOf(await fresh()) }, lockups, settings, spends)
   const model = new SwapService([new OnchainSendRoute({ from, to }, gates)], swaps)
 
   const tickOf: Record<Side, () => Promise<unknown>> = {

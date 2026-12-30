@@ -102,7 +102,12 @@ export const swapFromAssetRfqRow = (row: AssetRfqSwapRecord): Swap => {
       binding: Binding.atomic(),
       from: Leg.restore(
         Side.From,
-        { rail: Rail.Arkade, amount: amount(row.fromAssetId, row.fromAmount), contract: ContractKind.Offer, version },
+        {
+          rail: Rail.Arkade,
+          amount: amount(row.fromAssetId, row.fromAmount),
+          contract: ContractKind.AssetSwap,
+          version,
+        },
         from,
         // The fill is one transaction: it is the claim of the deposit and the payment at once.
         { funding: references(deposit), claim: references(row.fillTxid), refund: [] },
@@ -113,7 +118,7 @@ export const swapFromAssetRfqRow = (row: AssetRfqSwapRecord): Swap => {
         {
           rail: Rail.Arkade,
           amount: amount(row.toAssetId, row.toAmount),
-          contract: ContractKind.Payment,
+          contract: ContractKind.AssetSwapPayout,
           version: null,
         },
         to,

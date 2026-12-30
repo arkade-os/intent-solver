@@ -3,8 +3,8 @@ import { rawDelaySeconds } from '@arkade-os/solver-core/core/timelocks.js'
 import { decodeInvoice } from '@arkade-os/solver-core/invoice/decode.js'
 import type { SendSwapRow } from '@arkade-os/solver-corridors/db/swaps.js'
 import { THREW, type SendReadsSeen, type SendStepSeen } from '@arkade-os/solver-corridors/send/readsSeen.js'
-import { Cover, FromArkadeReader } from '@arkade-os/solver-next/infrastructure/legs/from_arkade_reader.js'
-import { ToLightning } from '@arkade-os/solver-next/infrastructure/legs/to_lightning.js'
+import { Cover, FromArkadeLockupReader } from '@arkade-os/solver-next/infrastructure/legs/from_arkade_lockup_reader.js'
+import { ToLightningPayment } from '@arkade-os/solver-next/infrastructure/legs/to_lightning_payment.js'
 import { Route } from '@arkade-os/solver-next/application/route.js'
 import { LIGHTNING_SEND_ENDS, LIGHTNING_SEND_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
 import { Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
@@ -124,7 +124,7 @@ export const createLightningSendShadow = (deps: SendShadowDeps) => {
   }
 
   const lockup = (row: SendSwapRow, seen: Partial<SendReadsSeen>) =>
-    new FromArkadeReader(
+    new FromArkadeLockupReader(
       { contract: async () => contractOf(row) },
       {
         available: async () => [...(seen.available ?? notRead('the lockup')())],
@@ -149,7 +149,10 @@ export const createLightningSendShadow = (deps: SendShadowDeps) => {
 
   const ourStep = async (row: SendSwapRow, seen: SendReadsSeen): Promise<LightningSendStep> => {
     const { swap, toPay } = read(row)
-    const legs = { from: lockup(row, seen), to: new ToLightning({ payInvoice: readOnly, getPayment: readOnly }, toPay) }
+    const legs = {
+      from: lockup(row, seen),
+      to: new ToLightningPayment({ payInvoice: readOnly, getPayment: readOnly }, toPay),
+    }
     // Asking for approval and taking the lockup are actions. A gate today's code never reached is let
     // through, so a fill it did not get to shows as a difference.
     const gates = { isApproved: async () => seen.approved ?? true, takeDeposit: async () => seen.ownsLockup ?? true }
@@ -182,7 +185,7 @@ export const createLightningSendShadow = (deps: SendShadowDeps) => {
           }
         : {}),
     }
-    const legs = { from: lockup(row, seen), to: new ToLightning(node, toPay, deps.backendName) }
+    const legs = { from: lockup(row, seen), to: new ToLightningPayment(node, toPay, deps.backendName) }
     let swap: Swap = before
     for (let pass = 0; pass < 3; pass++) {
       const decision = await new Route(LIGHTNING_SEND_ENDS, legs, LIGHTNING_SEND_WINDOWS).decide(

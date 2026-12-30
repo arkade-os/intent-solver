@@ -4,8 +4,8 @@ import { NothingSent, RuleViolated, SettleBlocked } from '@arkade-os/solver-next
 import { Observation } from '@arkade-os/solver-next/domain/swap/leg.js'
 import { Quote } from '@arkade-os/solver-next/domain/swap/quote.js'
 import type { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
-import { Cover } from '@arkade-os/solver-next/infrastructure/legs/from_arkade_reader.js'
-import { FromArkade } from '@arkade-os/solver-next/infrastructure/legs/from_arkade.js'
+import { Cover } from '@arkade-os/solver-next/infrastructure/legs/from_arkade_lockup_reader.js'
+import { FromArkadeLockup } from '@arkade-os/solver-next/infrastructure/legs/from_arkade_lockup.js'
 import type {
   ClientLockupContract,
   ClientLockupOutput,
@@ -91,7 +91,7 @@ const legOn = (world: World) => {
     unilateralRefundDelay: () => 100_000,
   }
   const contracts = { contract: async () => world.contract ?? CONTRACT }
-  return { leg: new FromArkade(contracts, arkade, SETTINGS, spends), calls }
+  return { leg: new FromArkadeLockup(contracts, arkade, SETTINGS, spends), calls }
 }
 
 const fresh = (): Swap =>

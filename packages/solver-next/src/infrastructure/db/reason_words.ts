@@ -1,5 +1,5 @@
 import { Reason, ReasonCode, type PlainCode } from '../../domain/shared/reason.js'
-import { unaffordableRefund } from '../legs/to_onchain.js'
+import { unaffordableRefund } from '../legs/to_onchain_htlc.js'
 
 type Worded<C extends ReasonCode, Context> = (reason: Reason<C>, context: Context) => string
 

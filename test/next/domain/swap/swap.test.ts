@@ -48,7 +48,7 @@ const quoted = (over: Partial<NewSwap> = {}): Swap =>
     ...over,
   })
 
-const offer = (): Swap => quoted({ binding: Binding.atomic(), from: leg('offer'), to: leg('payment') })
+const offer = (): Swap => quoted({ binding: Binding.atomic(), from: leg('asset_swap'), to: leg('asset_swap_payout') })
 
 type Step = (swap: Swap) => Swap
 
@@ -83,7 +83,7 @@ describe('Swap.quote', () => {
 
   it('needs a hashlock exactly when the swap is not an offer', () => {
     expect(() => quoted({ binding: Binding.atomic() })).toThrow(QuoteBindingMismatch)
-    expect(() => quoted({ from: leg('offer'), to: leg('payment') })).toThrow(QuoteBindingMismatch)
+    expect(() => quoted({ from: leg('asset_swap'), to: leg('asset_swap_payout') })).toThrow(QuoteBindingMismatch)
     expect(offer().binding.kind).toBe('atomic')
   })
 
@@ -408,6 +408,6 @@ describe('a payer who is our own client', () => {
   })
 
   it('cannot turn a hashlocked swap into an offer', () => {
-    expect(() => overLightning().replaceDeposit(leg('offer'), t(2))).toThrow(DepositBindingMismatch)
+    expect(() => overLightning().replaceDeposit(leg('asset_swap'), t(2))).toThrow(DepositBindingMismatch)
   })
 })

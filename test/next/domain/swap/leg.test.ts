@@ -43,7 +43,7 @@ describe('leg moves', () => {
   })
 
   it('never locks or refunds a payment we send, on Lightning or inside an offer', () => {
-    for (const contract of [ContractKind.Lightning, ContractKind.Payment]) {
+    for (const contract of [ContractKind.Lightning, ContractKind.AssetSwapPayout]) {
       expect([...reachable({ side: Side.To, contract })].sort()).toEqual(['claimed', 'claiming', 'locking', 'pending'])
     }
     expect(reachable({ side: Side.From, contract: ContractKind.Lightning }).has('refunded')).toBe(true)
@@ -56,7 +56,7 @@ describe('leg moves', () => {
 
   it('never refunds an offer, on either side', () => {
     for (const side of Object.values(Side)) {
-      const states = reachable({ side, contract: ContractKind.Offer })
+      const states = reachable({ side, contract: ContractKind.AssetSwap })
       expect([states.has('refunding'), states.has('refunded'), states.has('locked')]).toEqual([false, false, true])
     }
   })

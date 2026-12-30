@@ -31,7 +31,7 @@ export type LockupStep =
   /** `heldSats` is what the client has to take back. Null when nothing is there. */
   | { readonly kind: typeof LockupStepKind.Refuse; readonly reason: Reason; readonly heldSats: number | null }
 
-/** The client's lockup on Arkade, by the terms it was quoted under. */
+/** The client's lockup within Arkade, by the terms it was quoted under. */
 export class ArkadeLockup {
   private constructor(private readonly rules: LockupRules) {}
 
@@ -90,7 +90,7 @@ export class ArkadeLockup {
   }
 }
 
-/** True means the quote is unsafe: with the Arkade server gone, the client could refund before the refund we quoted. */
+/** True means the quote is unsafe: with the operator gone, the client could refund before the refund we quoted. */
 export const canClientRefundUnilaterally = (
   unilateralRefundDelay: Duration,
   refundOpensAt: Timestamp,

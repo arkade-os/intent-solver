@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { Reason } from '@arkade-os/solver-next/domain/shared/reason.js'
-import { ToPaymentReader } from '@arkade-os/solver-next/infrastructure/legs/to_payment_reader.js'
+import { ToAssetSwapPayoutReader } from '@arkade-os/solver-next/infrastructure/legs/to_asset_swap_payout_reader.js'
 import { swapFromAssetRfqRow } from '@arkade-os/solver-next/infrastructure/db/asset_rfq_row.js'
 import type { FillPhase, Offer } from '@arkade-os/solver-next/ports/arkade.js'
 import { t } from '../../domain/support.js'
@@ -27,7 +27,7 @@ const see = async (
   offer = OFFER,
 ) => {
   let asked = 0
-  const leg = new ToPaymentReader(
+  const leg = new ToAssetSwapPayoutReader(
     { offer: async () => ({ ...offer, fillPhase }) },
     {
       available: async () => {

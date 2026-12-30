@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { Reason, ReasonCode } from '@arkade-os/solver-next/domain/shared/reason.js'
-import { ToOnchainReader } from '@arkade-os/solver-next/infrastructure/legs/to_onchain_reader.js'
+import { ToOnchainHtlcReader } from '@arkade-os/solver-next/infrastructure/legs/to_onchain_htlc_reader.js'
 import { hex } from '@scure/base'
 import type { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
 import type { HtlcSpend, PayoutChain, PayoutHtlc, TxOutcome } from '@arkade-os/solver-next/ports/onchain.js'
@@ -54,7 +54,7 @@ const legOn = (htlc: PayoutHtlc, answers: Chain = {}) => {
     fundingOutcome: async () => answer('funding')!,
     refundOutcome: async () => answer('refund')!,
   }
-  return { leg: new ToOnchainReader({ htlc: async () => htlc }, chain), asked }
+  return { leg: new ToOnchainHtlcReader({ htlc: async () => htlc }, chain), asked }
 }
 const see = (swap: Swap, htlc: PayoutHtlc, answers?: Chain, now = NOW) => legOn(htlc, answers).leg.observe(swap, t(now))
 

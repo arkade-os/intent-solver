@@ -55,7 +55,7 @@ describe('an asset swap row read as a swap', () => {
     const swap = swapFromAssetRfqRow(row())
     expect(swap.binding).toEqual({ kind: 'atomic' })
     expect(swap.preimage).toBeNull()
-    expect([swap.from.contract, swap.to.contract]).toEqual(['offer', 'payment'])
+    expect([swap.from.contract, swap.to.contract]).toEqual(['asset_swap', 'asset_swap_payout'])
     expect([swap.from.rail, swap.to.rail]).toEqual(['arkade', 'arkade'])
   })
 

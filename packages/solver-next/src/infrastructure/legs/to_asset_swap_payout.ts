@@ -5,11 +5,11 @@ import { FactKind, type Observation, Reference } from '../../domain/swap/leg.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import { FillPhase, type FillLatch, type Inventory, type OfferFills, type Offers } from '../../ports/arkade.js'
 import { Fill, type ToLeg, type Transfer } from '../../ports/leg.js'
-import { ToPaymentReader } from './to_payment_reader.js'
+import { ToAssetSwapPayoutReader } from './to_asset_swap_payout_reader.js'
 
-/** `ToPaymentReader` as a leg that acts: one transaction pays the client and takes their deposit. */
-export class ToPayment implements ToLeg {
-  private readonly reader: ToPaymentReader
+/** `ToAssetSwapPayoutReader` as a leg that acts: one transaction pays the client and takes their deposit. */
+export class ToAssetSwapPayout implements ToLeg {
+  private readonly reader: ToAssetSwapPayoutReader
 
   constructor(
     private readonly offers: Offers,
@@ -18,7 +18,7 @@ export class ToPayment implements ToLeg {
     private readonly latch: FillLatch,
     private readonly clock: () => Timestamp,
   ) {
-    this.reader = new ToPaymentReader(offers, inventory)
+    this.reader = new ToAssetSwapPayoutReader(offers, inventory)
   }
 
   observe(swap: Swap, now: Timestamp): Promise<Observation> {

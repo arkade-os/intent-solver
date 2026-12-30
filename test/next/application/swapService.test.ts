@@ -111,8 +111,8 @@ describe('advance, one step at a time', () => {
   })
 
   it('ends the swap with the fill when one transaction pays the client and takes the deposit', async () => {
-    const payment = { rail: 'arkade', amount: btc(9_990n), contract: 'payment', version: null } as const
-    const offer = { rail: 'arkade', amount: btc(10_000n), contract: 'offer', version: null } as const
+    const payment = { rail: 'arkade', amount: btc(9_990n), contract: 'asset_swap_payout', version: null } as const
+    const offer = { rail: 'arkade', amount: btc(10_000n), contract: 'asset_swap', version: null } as const
     const atOffer = funded(quoted({ binding: Binding.atomic(), from: offer, to: payment }))
     const paysAndTakes = { from: DEPOSIT, to: PAYOUT, fill: async () => Fill.final(ref('fill-tx')) }
     const { service, states, calls } = world(atOffer, paysAndTakes, ASSET_RFQ_ENDS)

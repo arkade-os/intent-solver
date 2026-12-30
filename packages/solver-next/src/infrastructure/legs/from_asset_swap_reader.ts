@@ -14,7 +14,7 @@ const hasOnly = (deposit: OfferDeposit, assetId: string | null, amount: bigint):
   heldOf(deposit, assetId) === amount && deposit.assets.every((held) => held.assetId === assetId || held.amount === 0n)
 
 /** The `from` leg of an asset swap: the client deposits at the offer's script, and our fill takes it from there. */
-export class FromOfferReader implements LegReader {
+export class FromAssetSwapReader implements LegReader {
   constructor(
     private readonly offers: Offers,
     private readonly deposits: OfferDeposits,

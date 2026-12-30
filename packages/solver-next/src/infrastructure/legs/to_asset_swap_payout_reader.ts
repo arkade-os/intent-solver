@@ -6,7 +6,7 @@ import { FillPhase, type Inventory, type Offers } from '../../ports/arkade.js'
 import type { LegReader } from '../../ports/leg.js'
 
 /** The `to` leg of an asset swap: what we pay the client inside the one transaction that takes their deposit. */
-export class ToPaymentReader implements LegReader {
+export class ToAssetSwapPayoutReader implements LegReader {
   constructor(
     private readonly offers: Offers,
     private readonly inventory: Inventory,

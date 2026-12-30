@@ -3,9 +3,9 @@ import { Reason, ReasonCode } from '@arkade-os/solver-next/domain/shared/reason.
 import { SendSwapService } from '@arkade-os/solver-corridors/send/orchestrator.js'
 import {
   Cover,
-  FromArkadeReader,
+  FromArkadeLockupReader,
   type ClientLockupSettings,
-} from '@arkade-os/solver-next/infrastructure/legs/from_arkade_reader.js'
+} from '@arkade-os/solver-next/infrastructure/legs/from_arkade_lockup_reader.js'
 import { Quote } from '@arkade-os/solver-next/domain/swap/quote.js'
 import type { ClientLockupContract, ClientLockupOutput, ClientLockups } from '@arkade-os/solver-next/ports/arkade.js'
 import { btc, quoted, SECRET, t } from '../../domain/support.js'
@@ -60,7 +60,7 @@ const legOn = (
     isClaimKeyCurrent: () => keyStillOurs,
     canClaimExpiredBatch: () => canClaimExpiredBatch,
   }
-  return new FromArkadeReader({ contract: async () => contract }, arkade, settings)
+  return new FromArkadeLockupReader({ contract: async () => contract }, arkade, settings)
 }
 const adopted = (...outputs: ClientLockupOutput[]): ClientLockupContract => ({
   ...CONTRACT,
@@ -179,7 +179,11 @@ describe('a client lockup: what it shows the swap', () => {
     const withAssets = [output('a', 10_000, { assets: [{}] })]
     const legacy = { ...taken, adopted: null }
     const leg = (settings: ClientLockupSettings) =>
-      new FromArkadeReader({ contract: async () => legacy }, { ...ARKADE, available: async () => withAssets }, settings)
+      new FromArkadeLockupReader(
+        { contract: async () => legacy },
+        { ...ARKADE, available: async () => withAssets },
+        settings,
+      )
     expect(await leg(LIGHTNING).observe(funded, t(NOW))).toMatchObject({
       units: 10_000n,
       refundOpensAt: t(REFUND_OPENS_AT),
@@ -202,7 +206,7 @@ describe('a client lockup: what it shows the swap', () => {
   it('does not adopt an output whose batch expires before a claim could last need it', async () => {
     const until = NOW + 50_000
     const leg = (outputs: ClientLockupOutput[], canClaimExpiredBatch = false) =>
-      new FromArkadeReader(
+      new FromArkadeLockupReader(
         { contract: async () => CONTRACT },
         { ...ARKADE, available: async () => outputs, canClaimExpiredBatch: () => canClaimExpiredBatch },
         { ...PLAIN, maxLockupOutputs: 4, neededUntil: async () => t(until) },

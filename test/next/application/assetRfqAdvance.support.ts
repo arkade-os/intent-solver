@@ -14,8 +14,8 @@ import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
 import { Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
 import { AssetRfqOffers } from '@arkade-os/solver-next/infrastructure/db/asset_rfq_offers.js'
 import { AssetRfqRepository } from '@arkade-os/solver-next/infrastructure/db/asset_rfq_repository.js'
-import { FromOffer } from '@arkade-os/solver-next/infrastructure/legs/from_offer.js'
-import { ToPayment } from '@arkade-os/solver-next/infrastructure/legs/to_payment.js'
+import { FromAssetSwap } from '@arkade-os/solver-next/infrastructure/legs/from_asset_swap.js'
+import { ToAssetSwapPayout } from '@arkade-os/solver-next/infrastructure/legs/to_asset_swap_payout.js'
 import type { OfferFills } from '@arkade-os/solver-next/ports/arkade.js'
 import { Side, seeded, sideAt, type Drive, type Tick, type Trace } from './advanceDifference.support.js'
 
@@ -189,10 +189,10 @@ export const runScenario = async (seed: number, drive: Drive): Promise<AssetRfqT
   const sql = (store as any).driver
   const offers = new AssetRfqOffers(sql, time)
   const legs = {
-    from: new FromOffer(offers, {
+    from: new FromAssetSwap(offers, {
       at: (offer, accept) => deps.depositAt(offer.pkScript, offer.depositAssetId, accept),
     }),
-    to: new ToPayment(offers, { available: () => deps.balance() }, fills, offers, time),
+    to: new ToAssetSwapPayout(offers, { available: () => deps.balance() }, fills, offers, time),
   }
   const gates = {
     isApproved: async () => deps.approvalGate === undefined || w.isApproved,

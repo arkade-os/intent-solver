@@ -91,7 +91,7 @@ export class Swap {
   ) {}
 
   static quote(args: NewSwap): Swap {
-    const hasAnOfferLeg = args.from.contract === ContractKind.Offer || args.to.contract === ContractKind.Offer
+    const hasAnOfferLeg = args.from.contract === ContractKind.AssetSwap || args.to.contract === ContractKind.AssetSwap
     if (hasAnOfferLeg !== (args.binding.kind === BindingKind.Atomic)) {
       throw new QuoteBindingMismatch(args.id)
     }
@@ -176,7 +176,7 @@ export class Swap {
     if (!this.isUntouched) {
       throw new DepositAlreadyMoved(this.id)
     }
-    const isOfferDeposit = terms.contract === ContractKind.Offer
+    const isOfferDeposit = terms.contract === ContractKind.AssetSwap
     if (isOfferDeposit !== (this.binding.kind === BindingKind.Atomic)) {
       throw new DepositBindingMismatch(this.id)
     }

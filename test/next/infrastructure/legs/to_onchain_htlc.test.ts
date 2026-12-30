@@ -3,7 +3,7 @@ import { Reason } from '@arkade-os/solver-next/domain/shared/reason.js'
 import { StaleSwap } from '@arkade-os/solver-next/domain/shared/error.js'
 import { Observation } from '@arkade-os/solver-next/domain/swap/leg.js'
 import { Fill } from '@arkade-os/solver-next/ports/leg.js'
-import { ToOnchain } from '@arkade-os/solver-next/infrastructure/legs/to_onchain.js'
+import { ToOnchainHtlc } from '@arkade-os/solver-next/infrastructure/legs/to_onchain_htlc.js'
 import {
   TxOutcome,
   type PayoutChain,
@@ -86,7 +86,7 @@ const legIn = (world: World = {}) => {
     latestRefund: async () => world.refundOnRecord ?? null,
     saveRefund: async (_id, { txid, feeRate, sentAt }) => void log.push(`save ${txid} at ${feeRate}, ${sentAt - NOW}`),
   }
-  return { leg: new ToOnchain({ htlc: async () => htlc }, chain, wallet, sends), log }
+  return { leg: new ToOnchainHtlc({ htlc: async () => htlc }, chain, wallet, sends), log }
 }
 
 const DEPOSIT = Observation.locked({ units: 10_000n, refundOpensAt: t(NOW + 12 * HOUR) })

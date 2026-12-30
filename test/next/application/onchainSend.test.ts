@@ -8,9 +8,9 @@ import { RuleViolated, StaleSwap } from '@arkade-os/solver-next/domain/shared/er
 import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
 import { Hashlock } from '@arkade-os/solver-next/domain/swap/hashlock.js'
 import { OnchainSendRepository } from '@arkade-os/solver-next/infrastructure/db/onchain_send_repository.js'
-import { FromArkade } from '@arkade-os/solver-next/infrastructure/legs/from_arkade.js'
-import { Cover } from '@arkade-os/solver-next/infrastructure/legs/from_arkade_reader.js'
-import { ToOnchain } from '@arkade-os/solver-next/infrastructure/legs/to_onchain.js'
+import { FromArkadeLockup } from '@arkade-os/solver-next/infrastructure/legs/from_arkade_lockup.js'
+import { Cover } from '@arkade-os/solver-next/infrastructure/legs/from_arkade_lockup_reader.js'
+import { ToOnchainHtlc } from '@arkade-os/solver-next/infrastructure/legs/to_onchain_htlc.js'
 import type { ClientLockupOutput, ClientLockupSpends } from '@arkade-os/solver-next/ports/arkade.js'
 import {
   TxOutcome,
@@ -206,7 +206,7 @@ const serviceOver = (swaps: SwapRepository): SwapService => {
     refundOpensAt: async () => DEPOSIT_REFUND_OPENS_AT,
     unilateralRefundDelay: () => 100_000,
   }
-  const to = new ToOnchain(htlcs, chain, wallet, sends)
+  const to = new ToOnchainHtlc(htlcs, chain, wallet, sends)
   const settings = {
     maxLockupOutputs: 16,
     maxLockupWait: 900,
@@ -214,7 +214,7 @@ const serviceOver = (swaps: SwapRepository): SwapService => {
     cover: Cover.PlainOutputs,
     neededUntil: (swap: Parameters<typeof to.depositNeededUntil>[0]) => to.depositNeededUntil(swap),
   }
-  const from = new FromArkade(contracts, arkade, settings, lockupSpends)
+  const from = new FromArkadeLockup(contracts, arkade, settings, lockupSpends)
   const gates = { isApproved: async () => isApproved, takeDeposit: async () => isDepositOurs }
   return new SwapService([new OnchainSendRoute({ from, to }, gates)], swaps)
 }

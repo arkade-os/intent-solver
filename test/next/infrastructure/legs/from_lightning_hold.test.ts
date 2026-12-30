@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { RuleViolated, SettleBlocked } from '@arkade-os/solver-next/domain/shared/error.js'
 import { Reason, ReasonCode } from '@arkade-os/solver-next/domain/shared/reason.js'
 import { Transfer } from '@arkade-os/solver-next/ports/leg.js'
-import { FromLightning } from '@arkade-os/solver-next/infrastructure/legs/from_lightning.js'
+import { FromLightningHold } from '@arkade-os/solver-next/infrastructure/legs/from_lightning_hold.js'
 import { Hashlock } from '@arkade-os/solver-next/domain/swap/hashlock.js'
 import { Quote } from '@arkade-os/solver-next/domain/swap/quote.js'
 import type { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
@@ -49,7 +49,7 @@ const nodeSaying = (answer: HoldState | Error, cancel?: () => Promise<void>) => 
       await cancel?.()
     },
   }
-  return { invoice: new FromLightning(node), closed }
+  return { invoice: new FromLightningHold(node), closed }
 }
 const saying = (status: HoldStatus, expiresAt: number | null = null) => nodeSaying({ status, expiresAt })
 const DOWN = new Error('node unreachable')
@@ -57,12 +57,12 @@ const DOWN = new Error('node unreachable')
 describe('a hold invoice on our Lightning node', () => {
   let dir: string
   let node: FakeLightningBackend
-  let invoice: FromLightning
+  let invoice: FromLightningHold
 
   beforeEach(async () => {
     dir = mkdtempSync(join(tmpdir(), 'hold-invoice-'))
     node = new FakeLightningBackend(join(dir, 'ln.json'), 'bcrt', () => 1_000)
-    invoice = new FromLightning(node)
+    invoice = new FromLightningHold(node)
     await node.createHoldInvoice({
       amountSats: 5_000,
       paymentHash: HASH,
@@ -105,7 +105,7 @@ describe('a hold invoice on our Lightning node', () => {
 
 describe('the state of a hold', () => {
   it('passes on the words of a node that refuses to settle', async () => {
-    const refusing = new FromLightning({
+    const refusing = new FromLightningHold({
       getHoldState: async () => ({ status: 'armed', expiresAt: HTLC_EXPIRES_AT }),
       settleHold: async () => {
         throw new Error('permission denied')
@@ -157,8 +157,8 @@ describe('the state of a hold', () => {
     const offer = quoted({
       binding: Binding.atomic(),
       quote: Quote.of(null, { fee: btc(0n), spreadBps: 0 }),
-      from: { rail: 'arkade', amount: btc(5_000n), contract: 'offer', version: null },
-      to: { rail: 'arkade', amount: btc(4_950n), contract: 'payment', version: null },
+      from: { rail: 'arkade', amount: btc(5_000n), contract: 'asset_swap', version: null },
+      to: { rail: 'arkade', amount: btc(4_950n), contract: 'asset_swap_payout', version: null },
     })
     const { invoice, closed } = saying('pending')
     await expect(invoice.read(offer)).rejects.toThrow('it has no hashlock')
@@ -171,7 +171,7 @@ describe('the state of a hold', () => {
 describe('a hold on the from leg of a swap', () => {
   const settling = (): Swap => filled().startSettle(t(1_005))
   const failing = (status: HoldStatus) =>
-    new FromLightning({
+    new FromLightningHold({
       getHoldState: async () => ({ status, expiresAt: null }),
       settleHold: async () => {
         throw new Error('no answer')
@@ -275,7 +275,7 @@ describe('closing an invoice', () => {
       },
       settleHold: async () => undefined,
     }
-    await new FromLightning(cannotClose).closeDeposit(unfilled())
+    await new FromLightningHold(cannotClose).closeDeposit(unfilled())
     expect(asked).toBe(false)
   })
 })

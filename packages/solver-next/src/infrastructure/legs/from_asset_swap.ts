@@ -4,17 +4,17 @@ import type { Observation } from '../../domain/swap/leg.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import type { OfferDeposits, Offers } from '../../ports/arkade.js'
 import type { FromLeg, Transfer } from '../../ports/leg.js'
-import { FromOfferReader } from './from_offer_reader.js'
+import { FromAssetSwapReader } from './from_asset_swap_reader.js'
 
 /**
- * `FromOfferReader` as the leg of a swap that is advanced. It has nothing to send of its own: the fill takes the
+ * `FromAssetSwapReader` as the leg of a swap that is advanced. It has nothing to send of its own: the fill takes the
  * deposit in the transaction that pays, and only the client can take a deposit back from an offer.
  */
-export class FromOffer implements FromLeg {
-  private readonly reader: FromOfferReader
+export class FromAssetSwap implements FromLeg {
+  private readonly reader: FromAssetSwapReader
 
   constructor(offers: Offers, deposits: OfferDeposits) {
-    this.reader = new FromOfferReader(offers, deposits)
+    this.reader = new FromAssetSwapReader(offers, deposits)
   }
 
   observe(swap: Swap, now: Timestamp): Promise<Observation> {

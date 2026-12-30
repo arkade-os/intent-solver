@@ -12,8 +12,8 @@ import { Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
 import { AssetRfqRowState, swapFromAssetRfqRow } from '@arkade-os/solver-next/infrastructure/db/asset_rfq_row.js'
 import { AssetRfqFailure } from '@arkade-os/solver-next/infrastructure/db/asset_rfq_reasons.js'
 import { assetRfqStep, type AssetRfqStep } from '@arkade-os/solver-next/infrastructure/db/asset_rfq_step.js'
-import { FromOfferReader } from '@arkade-os/solver-next/infrastructure/legs/from_offer_reader.js'
-import { ToPaymentReader } from '@arkade-os/solver-next/infrastructure/legs/to_payment_reader.js'
+import { FromAssetSwapReader } from '@arkade-os/solver-next/infrastructure/legs/from_asset_swap_reader.js'
+import { ToAssetSwapPayoutReader } from '@arkade-os/solver-next/infrastructure/legs/to_asset_swap_payout_reader.js'
 import { FillPhase, type Offer, type Outpoint } from '@arkade-os/solver-next/ports/arkade.js'
 import { shadowReport } from './shadowReport.js'
 
@@ -84,14 +84,14 @@ export const createAssetRfqShadow = (deps: AssetRfqShadowDeps) => {
   const legsOver = (row: AssetRfqSwapRow, seen: AssetRfqReadsSeen) => {
     const offers = { offer: async () => offerOf(row) }
     return {
-      from: new FromOfferReader(offers, {
+      from: new FromAssetSwapReader(offers, {
         // Only what today's tick was handed: an output its own filter turned away cannot be offered here.
         at: async (_offer, accept) => {
           const deposit = seen.deposit === undefined ? notRead('the deposit') : seen.deposit
           return deposit !== null && accept(deposit) ? deposit : null
         },
       }),
-      to: new ToPaymentReader(offers, { available: async () => seen.available ?? notRead('the inventory') }),
+      to: new ToAssetSwapPayoutReader(offers, { available: async () => seen.available ?? notRead('the inventory') }),
     }
   }
 

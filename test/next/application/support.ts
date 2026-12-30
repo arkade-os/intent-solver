@@ -19,7 +19,7 @@ export const lockupContract = (paymentHash: string, payoutSats: number): LockupC
   refundWithoutReceiverDelay: 1_536,
   receiverPubkey: '02',
   receiverPkScript: '51',
-  serverPubkey: '04',
+  operatorPubkey: '04',
   emulatorPubkey: '05',
   clientRefundPubkey: '03',
   refundPkScript: '52',

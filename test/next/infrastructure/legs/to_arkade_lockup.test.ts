@@ -3,7 +3,7 @@ import { Reason, ReasonCode } from '@arkade-os/solver-next/domain/shared/reason.
 import { hex } from '@scure/base'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { FillDeferred, RefundBlocked } from '@arkade-os/solver-next/domain/shared/error.js'
-import { ToArkade } from '@arkade-os/solver-next/infrastructure/legs/to_arkade.js'
+import { ToArkadeLockup } from '@arkade-os/solver-next/infrastructure/legs/to_arkade_lockup.js'
 import { Hashlock } from '@arkade-os/solver-next/domain/swap/hashlock.js'
 import type { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
 import type { ArkadeLockups, LockupContract, LockupOutpoint } from '@arkade-os/solver-next/ports/arkade.js'
@@ -28,7 +28,7 @@ const CONTRACT: LockupContract = {
   refundWithoutReceiverDelay: 1_536,
   receiverPubkey: '02',
   receiverPkScript: '51',
-  serverPubkey: '04',
+  operatorPubkey: '04',
   emulatorPubkey: '05',
   clientRefundPubkey: '03',
   refundPkScript: '52',
@@ -51,7 +51,7 @@ interface World {
 }
 
 let world: World
-let lockup: ToArkade
+let lockup: ToArkadeLockup
 
 const output = (txid: string, value = PAYOUT, flags: Partial<LockupOutpoint> = {}): LockupOutpoint => ({
   txid,
@@ -117,7 +117,7 @@ beforeEach(() => {
     reads: [],
     searched: [],
   }
-  lockup = new ToArkade({ contract: async () => CONTRACT }, arkade())
+  lockup = new ToArkadeLockup({ contract: async () => CONTRACT }, arkade())
 })
 
 describe('our lockup on Arkade: its state', () => {
@@ -184,7 +184,7 @@ describe('our lockup on Arkade: its state', () => {
   it('is gone, not funded, when its batch expired: neither spent nor spendable', async () => {
     const arkadeWithExpiredBatch = { ...arkade(), spendable: async () => [] }
     world.history = [output('pay')]
-    const expired = new ToArkade({ contract: async () => CONTRACT }, arkadeWithExpiredBatch)
+    const expired = new ToArkadeLockup({ contract: async () => CONTRACT }, arkadeWithExpiredBatch)
     expect(await expired.read(toLocked())).toEqual(at('gone'))
   })
 
@@ -205,7 +205,10 @@ describe('our lockup on Arkade: its state', () => {
   })
 
   it('is not refunded by a refund on record alone: it may have swept only dust', async () => {
-    const expiredBatch = new ToArkade({ contract: async () => CONTRACT }, { ...arkade(), spendable: async () => [] })
+    const expiredBatch = new ToArkadeLockup(
+      { contract: async () => CONTRACT },
+      { ...arkade(), spendable: async () => [] },
+    )
     world.history = [output('pay'), output('dust', 330, { spent: true })]
     expect(await expiredBatch.read(refunding('dust-refund'))).toEqual(at('gone'))
     world.history = [output('dust', 330, { spent: true })]
@@ -228,7 +231,10 @@ describe('our lockup on Arkade: its state', () => {
     world.lostRefund = 'refund-tx'
     world.history = []
     expect(await lockup.read(refunding())).toEqual(at('refunded', 'pay:0', { refundTx: 'refund-tx' }))
-    const expiredBatch = new ToArkade({ contract: async () => CONTRACT }, { ...arkade(), spendable: async () => [] })
+    const expiredBatch = new ToArkadeLockup(
+      { contract: async () => CONTRACT },
+      { ...arkade(), spendable: async () => [] },
+    )
     world.history = [output('pay')]
     expect(await expiredBatch.read(refunding())).toEqual(at('gone'))
   })
@@ -243,7 +249,7 @@ describe('our lockup on Arkade: its state', () => {
     world.history = [spentAndUnrolledPayout()]
     world.claimedOn = 'pay:0'
     const unrolledSeen: (boolean | undefined)[] = []
-    const watching = new ToArkade(
+    const watching = new ToArkadeLockup(
       { contract: async () => CONTRACT },
       {
         ...arkade(),
@@ -270,7 +276,7 @@ describe('our lockup on Arkade: its state', () => {
   })
 
   it('judges an unrolled lockup like any other where it cannot be refunded on Bitcoin', async () => {
-    const cannot = new ToArkade({ contract: async () => CONTRACT }, { ...arkade(), canRefundUnrolled: false })
+    const cannot = new ToArkadeLockup({ contract: async () => CONTRACT }, { ...arkade(), canRefundUnrolled: false })
     world.history = [spentAndUnrolledPayout()]
     expect(await cannot.read(refunding())).toEqual(at('gone'))
     world.lostRefund = 'refund-tx'
@@ -287,7 +293,7 @@ describe('our lockup on Arkade: its state', () => {
   it('shows a claim even when it cannot learn whether the refund is open', async () => {
     world.history = [spentPayout()]
     world.claimedOn = 'pay:0'
-    const noChainTip = new ToArkade(
+    const noChainTip = new ToArkadeLockup(
       { contract: async () => CONTRACT },
       {
         ...arkade(),
@@ -430,7 +436,9 @@ describe('our lockup on Arkade: what it shows the swap', () => {
       wasNotSent: false,
       canResend: false,
     })
-    const lenient = new ToArkade({ contract: async () => CONTRACT }, arkade(), { isUnilateralRefundIgnored: true })
+    const lenient = new ToArkadeLockup({ contract: async () => CONTRACT }, arkade(), {
+      isUnilateralRefundIgnored: true,
+    })
     expect(await lenient.observe(armed(), t(2_000))).toEqual({
       state: 'pending',
       refundOpensAt: t(9_000),

@@ -3,8 +3,8 @@ import { describe, expect, it } from 'vitest'
 import { planReceive, type ReceivePlanRow, type ReceiveReads } from '@arkade-os/solver-core/core/receivePlan.js'
 import { rawDelaySeconds } from '@arkade-os/solver-core/core/timelocks.js'
 import { adoptFunding } from '@arkade-os/solver-corridors/legs/arkadeLockup.js'
-import { FromLightning } from '@arkade-os/solver-next/infrastructure/legs/from_lightning.js'
-import { ToArkade } from '@arkade-os/solver-next/infrastructure/legs/to_arkade.js'
+import { FromLightningHold } from '@arkade-os/solver-next/infrastructure/legs/from_lightning_hold.js'
+import { ToArkadeLockup } from '@arkade-os/solver-next/infrastructure/legs/to_arkade_lockup.js'
 import { LIGHTNING_RECEIVE_ENDS, LIGHTNING_RECEIVE_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
 import { Route } from '@arkade-os/solver-next/application/route.js'
 import { Hashlock } from '@arkade-os/solver-next/domain/swap/hashlock.js'
@@ -133,8 +133,8 @@ const READS: ReceiveReads = {
 }
 
 const legsWith = (isUnilateralRefundIgnored: boolean, canRefundUnrolled: boolean) => ({
-  from: new FromLightning({ getHoldState: async () => s.hold, settleHold: async () => undefined }),
-  to: new ToArkade(
+  from: new FromLightningHold({ getHoldState: async () => s.hold, settleHold: async () => undefined }),
+  to: new ToArkadeLockup(
     { contract: async () => CONTRACT },
     {
       canRefundUnrolled,

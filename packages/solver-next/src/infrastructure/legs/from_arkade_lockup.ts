@@ -19,14 +19,14 @@ import type {
   Outpoint,
 } from '../../ports/arkade.js'
 import { Transfer, type FromLeg } from '../../ports/leg.js'
-import { FromArkadeReader, type ClientLockupSettings } from './from_arkade_reader.js'
+import { FromArkadeLockupReader, type ClientLockupSettings } from './from_arkade_lockup_reader.js'
 
 const key = (output: Outpoint): string => `${output.txid}:${output.vout}`
 const total = (outputs: readonly { value: number }[]): number => outputs.reduce((sum, output) => sum + output.value, 0)
 
-/** `FromArkadeReader` as a leg that acts: it claims the lockup with the preimage, or hands it back to the client. */
-export class FromArkade implements FromLeg {
-  private readonly reader: FromArkadeReader
+/** `FromArkadeLockupReader` as a leg that acts: it claims the lockup with the preimage, or hands it back to the client. */
+export class FromArkadeLockup implements FromLeg {
+  private readonly reader: FromArkadeLockupReader
 
   constructor(
     private readonly contracts: ClientLockupContracts,
@@ -34,7 +34,7 @@ export class FromArkade implements FromLeg {
     settings: ClientLockupSettings,
     private readonly spends: ClientLockupSpends,
   ) {
-    this.reader = new FromArkadeReader(contracts, arkade, settings)
+    this.reader = new FromArkadeLockupReader(contracts, arkade, settings)
   }
 
   // A lockup that reads short is not a lockup claimed: a swept or lagging output reads the same. `settle` finds out.
@@ -66,7 +66,7 @@ export class FromArkade implements FromLeg {
     const outputs = claimableOf(contract, all)
     const heldSats = total(outputs)
 
-    // Our own claim may be the reason the lockup reads short: the server took it and its answer was lost.
+    // Our own claim may be the reason the lockup reads short: the operator took it and its answer was lost.
     if (heldSats < contract.amountSats) {
       const isSpent = await this.spends.isSpendProven(contract)
       if (!isSpent && !(await this.spends.isRefundOpen(contract))) {

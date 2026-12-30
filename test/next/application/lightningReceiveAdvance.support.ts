@@ -16,8 +16,8 @@ import { SwapService } from '@arkade-os/solver-next/application/swap_service.js'
 import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
 import { Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
 import { LightningReceiveRepository } from '@arkade-os/solver-next/infrastructure/db/lightning_receive_repository.js'
-import { FromLightning } from '@arkade-os/solver-next/infrastructure/legs/from_lightning.js'
-import { ToArkade } from '@arkade-os/solver-next/infrastructure/legs/to_arkade.js'
+import { FromLightningHold } from '@arkade-os/solver-next/infrastructure/legs/from_lightning_hold.js'
+import { ToArkadeLockup } from '@arkade-os/solver-next/infrastructure/legs/to_arkade_lockup.js'
 import type { ArkadeLockups, LockupContract } from '@arkade-os/solver-next/ports/arkade.js'
 import type { HoldInvoiceNode } from '@arkade-os/solver-next/ports/lightning.js'
 import { Side, seeded, sideAt, type Drive, type Tick, type Trace } from './advanceDifference.support.js'
@@ -90,7 +90,7 @@ const contractOf = (row: ReceiveSwapRow): LockupContract => ({
   refundWithoutReceiverDelay: row.refundWithoutReceiverDelay,
   receiverPubkey: row.payoutPubkey,
   receiverPkScript: row.payoutPkScript,
-  serverPubkey: row.serverPubkey,
+  operatorPubkey: row.serverPubkey,
   emulatorPubkey: row.emulatorPubkey,
   clientRefundPubkey: null,
   refundPkScript: row.solverRefundPkScript,
@@ -305,8 +305,8 @@ export const runScenario = async (seed: number, drive: Drive): Promise<ReceiveTr
     ...(ln.cancelHold ? { cancelHold: () => ln.cancelHold() } : {}),
   }
   const legs = {
-    from: new FromLightning(node),
-    to: new ToArkade({ contract: async () => contractOf(await store.get(id)) }, lockups, {
+    from: new FromLightningHold(node),
+    to: new ToArkadeLockup({ contract: async () => contractOf(await store.get(id)) }, lockups, {
       isUnilateralRefundIgnored: acceptUnilateralGap,
     }),
   }
