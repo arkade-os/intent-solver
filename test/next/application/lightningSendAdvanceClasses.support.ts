@@ -58,13 +58,13 @@ export const KNOWN: readonly DifferenceClass[] = [
     explains: (parting) => deniesItsPreimage(parting) && parting.today.loaded.claimArkTxid !== null,
   },
   {
-    name: 'a refused row that holds the preimage: nothing is handed back',
+    name: 'a refused row that holds the preimage: nothing is handed back, and no refund is written down',
     leans: Leans.Safer,
     isInRegister: false,
     explains: ({ today, model }) =>
       today.loaded.state === 'refused' &&
       today.loaded.preimage !== null &&
-      refunds(today.calls) &&
+      (refunds(today.calls) || today.row.refundOutcome !== today.loaded.refundOutcome) &&
       model.calls.length === 0,
   },
   {
@@ -267,6 +267,32 @@ export const KNOWN: readonly DifferenceClass[] = [
       parting.today.loaded.state === 'refused' &&
       parting.today.threw === null &&
       parting.model.threw !== null,
+  },
+  {
+    name: 'a lockup with no adopted set claimed in two transactions: the row names the later one, production the first',
+    leans: Leans.Same,
+    isInRegister: false,
+    explains: ({ today, model }) =>
+      today.loaded.lockupOutpoints === null &&
+      today.row.state === 'claimed' &&
+      model.row.state === 'claimed' &&
+      today.row.claimArkTxid !== model.row.claimArkTxid &&
+      today.row.claimArkTxid !== null &&
+      model.row.claimArkTxid !== null &&
+      JSON.stringify({ ...today.row, claimArkTxid: null }) === JSON.stringify({ ...model.row, claimArkTxid: null }) &&
+      today.calls.join() === model.calls.join(),
+  },
+  {
+    name: 'a read made to fail once stops production before a refusal the model makes without that read',
+    leans: Leans.Same,
+    isInRegister: false,
+    explains: ({ today, model }) =>
+      today.threw !== null &&
+      today.threw === model.threw &&
+      INJECTED.test(today.threw) &&
+      JSON.stringify(today.row) === JSON.stringify(today.loaded) &&
+      today.loaded.state === 'funded' &&
+      model.row.state === 'refused',
   },
   {
     name: 'a read made to fail once reached one side only: the tick cannot be compared',

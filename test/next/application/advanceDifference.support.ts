@@ -24,6 +24,8 @@ export interface Tick {
   /** The row the tick started from: an edit by hand lands between two ticks. */
   readonly loaded: Row
   readonly row: Row
+  /** What the rail held when the tick began, where the row alone does not say: two sides on one row can still differ. */
+  readonly world?: string
 }
 
 export interface Trace {
@@ -213,7 +215,7 @@ export const compareScenario = async <T extends Trace, S extends string>(
   for (const [at, own] of today.ticks.entries()) {
     const ours = model.ticks[at]!
     actedWhileHalted += standsHalted(own) && ours.calls.length > 0 ? 1 : 0
-    if (text(own.loaded) === text(ours.loaded)) {
+    if (text(own.loaded) === text(ours.loaded) && own.world === ours.world) {
       if (facts(own) !== facts(ours)) {
         judge(at, { index: at, today: own, model: ours, events: today.events })
       }
@@ -372,10 +374,7 @@ export const describeDifferential = <S extends string>(differential: Differentia
       if (differential.mustSkip !== null) {
         expect(tally.skipped[differential.mustSkip]).toBeGreaterThan(0)
       }
-      // A long run reports what it could not explain instead of failing on it: the count is the finding.
-      if (report === undefined) {
-        expect(tally.unexplained).toEqual([])
-      }
+      expect(tally.unexplained).toEqual([])
     })
   })
 }

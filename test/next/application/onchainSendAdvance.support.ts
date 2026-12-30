@@ -62,6 +62,7 @@ type Columns = Tick['row']
 
 const MOVES_MONEY = /^(chain\.signFunding|chain\.broadcastFunding|chain\.broadcastRefund|ark\.claim|ark\.refund)\b/
 const MAX_PASSES_A_TICK = 12
+const INJECTED_FAULT = /^(\w+ failed|indexer down|finalize refused)$/
 const STEPS = 45
 const MIN = 60
 const START = 1_800_000_000
@@ -347,6 +348,15 @@ export const runScenario = async (seed: number, drive: Drive): Promise<OnchainTr
       ? { approvalGate: async () => ((await approval()) ? { proceed: true } : { proceed: false, reason: 'held' }) }
       : {}),
   } as never)
+
+  // Production's sweep swallows what it throws. A fault this harness injected there is still that tick's throw.
+  let sweepFault: string | null = null
+  service.onTickError = (_id, error) => {
+    const text = error instanceof Error ? error.message : String(error)
+    if (INJECTED_FAULT.test(text)) {
+      sweepFault ??= text
+    }
+  }
 
   const quoted = await service.quote({
     paymentHash: PAYMENT_HASH,
@@ -661,11 +671,24 @@ export const runScenario = async (seed: number, drive: Drive): Promise<OnchainTr
       const isFundingOut =
         (await fundingsOut()) > 0 &&
         (await outcomeOfAny(realOnchain, trackedRefunds(await fresh()))).outcome !== 'confirmed'
+      const started = await fresh()
+      const named = [started.fundingTxid, ...trackedRefunds(started)].filter((txid) => txid !== null)
+      const world = (await Promise.all(named.map((txid) => realOnchain.transactionOutcome(txid)))).join(',')
       const message = (error: unknown) => clean(String(error instanceof Error ? error.message : error))
-      const threw = await tickOf[sideAt(drive, ticks.length)]().then(() => null, message)
+      sweepFault = null
+      const thrown = await tickOf[sideAt(drive, ticks.length)]().then(() => null, message)
+      const threw = thrown ?? (sweepFault === null ? null : clean(sweepFault))
       const moving = calls.filter((call) => MOVES_MONEY.test(call)).map(clean)
       maxFundingsOut = Math.max(maxFundingsOut, await fundingsOut())
-      ticks.push({ at: now - START, calls: moving, threw, loaded, row: cleaned(viewOf(await fresh())), isFundingOut })
+      ticks.push({
+        at: now - START,
+        calls: moving,
+        threw,
+        loaded,
+        row: cleaned(viewOf(await fresh())),
+        isFundingOut,
+        world,
+      })
     }
     return { quoted: true, events, ticks, maxFundingsOut }
   } finally {
