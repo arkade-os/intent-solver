@@ -142,6 +142,14 @@ describe('the onchain send shadow', () => {
     expect(it.counts()).toEqual({ compared: 4, same: 4, different: 0, skipped: 0, failed: 0, onPurpose: 0 })
   })
 
+  it('distinguishes an unavailable refund cosigner from a capability the planner never checked', async () => {
+    const swap = funded({ htlcRefundDelay: 17_408, fundingConfirmedAt: NOW - 2 * HOUR })
+    for (const canCosignRefund of [false, true]) {
+      expect((await planned(swap, { canCosignRefund })).seen.canCosignRefund).toBe(canCosignRefund)
+    }
+    expect((await planned(funded(), { canCosignRefund: true })).seen).not.toHaveProperty('canCosignRefund')
+  })
+
   it('agrees on early assistance only for an unspent fill and waits to replace until CSV', async () => {
     const model = shadow()
     const awaiting = funded({

@@ -251,6 +251,14 @@ describe('a funded HTLC whose refund waits for its confirmation', () => {
     expect(asked).toEqual(['spend', 'spend', 'spend'])
   })
 
+  it('waits for CSV before replacing our refund in the mempool', async () => {
+    const sent = { ...confirmed, isRefundSent: true }
+    const { leg, asked } = legOn(sent, { refund: { outcome: 'mempool', txid: 'refund-1' } })
+    expect(await leg.observe(refunding, t(OPENS_AT - 1))).toEqual({ state: 'locked', refundOpensAt: t(OPENS_AT) })
+    expect(await leg.observe(refunding, t(OPENS_AT))).toEqual({ state: 'refundable', refundOpensAt: t(OPENS_AT) })
+    expect(asked).toEqual(['refund', 'refund'])
+  })
+
   it('starts counting when the funding is first seen confirmed', async () => {
     expect(await see(awaiting, DELAYED, { spend: null, funding: 'confirmed' })).toEqual({
       state: 'locked',

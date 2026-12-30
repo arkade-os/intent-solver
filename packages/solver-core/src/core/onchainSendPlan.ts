@@ -236,9 +236,9 @@ const fundingLooksStuck = (
   row.fundStartedAt !== null && now - row.fundStartedAt >= FUNDING_STUCK_ALERT_SECONDS
 
 const canRequestRefund = (row: OnchainSendPlanRow, reads: OnchainSendReads): boolean =>
-  !!reads.canCosignRefund &&
   !!row.htlcRefundDelay &&
   row.fundingConfirmedAt != null &&
+  !!reads.canCosignRefund &&
   reads.now() >= latestClaimArrival(row.htlcLocktime)
 
 const waitForClaim = async (row: OnchainSendPlanRow, reads: OnchainSendReads): Promise<OnchainSendAction> => {

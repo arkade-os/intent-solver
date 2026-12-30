@@ -31,7 +31,7 @@ export const recordingOnchainReads = (
     reads: {
       ...reads,
       get canCosignRefund() {
-        return reads.canCosignRefund ? (seen.canCosignRefund = true) : false
+        return (seen.canCosignRefund = reads.canCosignRefund ?? false)
       },
       now: () => (seen.now = reads.now()),
       providerKeyCurrent: () => (seen.providerKeyCurrent = reads.providerKeyCurrent()),

@@ -1400,6 +1400,7 @@ export class OnchainSendSwapService {
     const vsize = assisted ? assisted.assistedRefundVsize() : estimateRefundTxVsize(sizingParams)
     const capRate = (row.payoutSats - ONCHAIN_DUST_SATS) / vsize
     const deadline = onchainRefundConfirmDeadline(row.refundLocktime, this.lockupExpiresAt(row))
+    // An assisted retry must reproduce the txid saved before the first cosign request.
     const feeRate =
       assisted && row.onchainRefundTxid !== null
         ? version.estimate
