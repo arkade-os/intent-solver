@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { setImmediate } from 'node:timers/promises'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { betterSqliteDriver, type SqlDriver } from '@arkade-os/solver-corridors/db/driver.js'
 import { AssetRfqSwapStore, type AssetRfqSwapRow } from '@arkade-os/solver-corridors/db/assetRfqSwaps.js'
 import { AssetRfqSwapService } from '@arkade-os/solver-corridors/asset/assetRfqOrchestrator.js'
@@ -50,18 +51,16 @@ interface Situation {
   namesAFill: boolean
 }
 
-const situations = function* (): Generator<Situation> {
-  for (const state of STATES) {
-    for (const phase of PHASES) {
-      for (const pair of PAIRS) {
-        for (const deposit of DEPOSITS) {
-          for (const recorded of RECORDED) {
-            for (const quoteEndsIn of QUOTE_ENDS_IN) {
-              for (const inventory of INVENTORY) {
-                for (const approval of APPROVALS) {
-                  for (const namesAFill of [false, true]) {
-                    yield { state, phase, pair, deposit, recorded, quoteEndsIn, inventory, approval, namesAFill }
-                  }
+const situations = function* (state: Situation['state']): Generator<Situation> {
+  for (const phase of PHASES) {
+    for (const pair of PAIRS) {
+      for (const deposit of DEPOSITS) {
+        for (const recorded of RECORDED) {
+          for (const quoteEndsIn of QUOTE_ENDS_IN) {
+            for (const inventory of INVENTORY) {
+              for (const approval of APPROVALS) {
+                for (const namesAFill of [false, true]) {
+                  yield { state, phase, pair, deposit, recorded, quoteEndsIn, inventory, approval, namesAFill }
                 }
               }
             }
@@ -72,7 +71,6 @@ const situations = function* (): Generator<Situation> {
   }
 }
 
-// Built once and pointed at one situation at a time.
 let s: Situation
 
 const held = (s: Situation): bigint =>
@@ -111,7 +109,7 @@ let store: AssetRfqSwapStore
 let service: AssetRfqSwapService
 let settledWith: AssetRfqSwapRow | null = null
 
-beforeAll(async () => {
+beforeEach(async () => {
   driver = betterSqliteDriver(':memory:')
   store = await AssetRfqSwapStore.open(driver, () => NOW)
   service = new AssetRfqSwapService({
@@ -119,6 +117,7 @@ beforeAll(async () => {
     markets: [],
     solverPubkey: 'e'.repeat(64),
     quoteValiditySeconds: 30,
+    carrierFundingWindowSeconds: 60,
     dustSats: CARRIER,
     now: () => NOW,
     fetchPrice: async () => ({ mantissa: 1n, scale: 0 }),
@@ -136,7 +135,7 @@ beforeAll(async () => {
   })
 })
 
-afterAll(() => store.close())
+afterEach(() => store.close())
 
 const SET = `UPDATE asset_rfq_swap SET state = ?, fill_phase = ?, deposit_txid = ?, deposit_vout = ?, fill_txid = ?,
   failure_reason = ?, updated_at = ? WHERE id = ?`
@@ -229,22 +228,52 @@ const intended = async (s: Situation, row: AssetRfqSwapRow, old: AssetRfqStep, o
 
 const REGISTER = readFileSync(new URL('../../../packages/solver-next/DIFFERENCES.md', import.meta.url), 'utf8')
 
-describe('the asset swap decision', () => {
-  it('is the one production makes today, in every situation a row can be found in', async () => {
+const outcomes = {
+  quoted: ['funded', 'nothing written', 'refused: quote expired before the deposit was observed'],
+  funded: [
+    'filling',
+    'nothing written',
+    'refused: not filled: deposit_short',
+    'refused: not filled: insufficient_inventory',
+    'refused: not filled: quote_expired',
+  ],
+  filling: ['funded', 'stuck: fill outcome unknown after restart; check the offer address'],
+  filled: ['nothing written'],
+  refused: ['nothing written'],
+  stuck: ['nothing written'],
+}
+
+const differences: Partial<Record<Situation['state'], Record<string, number>>> = {
+  quoted: {
+    'a short deposit is refused when it is first seen: today records it as funded and refuses it a pass later': 648,
+  },
+  funded: {
+    'the inventory is short and something else stops the fill too: named by the inventory, recorded first': 2232,
+  },
+  filling: { 'a fill not yet submitted on a row that names a fill transaction is parked, not walked back': 972 },
+}
+
+describe.each(STATES)('the asset swap decision for %s rows', (state) => {
+  it('matches production except for registered differences', async () => {
+    const perState = 34_992 / STATES.length
+    const offset = STATES.indexOf(state) * perState
     const said = new Set<string>()
     const onPurpose: Record<string, number> = {}
     let rows = 0
 
-    for (s of situations()) {
+    for (s of situations(state)) {
       rows += 1
-      const row = await rowOf(s, rows)
+      if (rows % 1_000 === 0) {
+        await setImmediate()
+      }
+      const row = await rowOf(s, offset + rows)
       const before = swapFromAssetRfqRow(row)
       const gates = { isApproved: async () => s.approval !== 'withheld', takeDeposit: async () => true }
       // Ours first: it changes nothing, and today's tick writes the row both read.
       const ours = assetRfqStep(before, await new SwapService(LEGS, ASSET_RFQ_WINDOWS, gates).decide(before, t(NOW)))
       const old = await today(row)
 
-      said.add(`${s.state} -> ${old.state ?? 'nothing written'}${old.reason === undefined ? '' : `: ${old.reason}`}`)
+      said.add(`${old.state ?? 'nothing written'}${old.reason === undefined ? '' : `: ${old.reason}`}`)
 
       if (JSON.stringify(ours) === JSON.stringify(old)) {
         continue
@@ -256,33 +285,11 @@ describe('the asset swap decision', () => {
       onPurpose[why] = (onPurpose[why] ?? 0) + 1
     }
 
-    expect(rows).toMatchInlineSnapshot(`34992`)
-    expect([...said].sort()).toMatchInlineSnapshot(`
-      [
-        "filled -> nothing written",
-        "filling -> funded",
-        "filling -> stuck: fill outcome unknown after restart; check the offer address",
-        "funded -> filling",
-        "funded -> nothing written",
-        "funded -> refused: not filled: deposit_short",
-        "funded -> refused: not filled: insufficient_inventory",
-        "funded -> refused: not filled: quote_expired",
-        "quoted -> funded",
-        "quoted -> nothing written",
-        "quoted -> refused: quote expired before the deposit was observed",
-        "refused -> nothing written",
-        "stuck -> nothing written",
-      ]
-    `)
+    expect(rows).toBe(perState)
+    expect([...said].sort()).toEqual(outcomes[state])
     for (const name of Object.keys(onPurpose)) {
       expect(REGISTER).toContain(`| ${name} `)
     }
-    expect(onPurpose).toMatchInlineSnapshot(`
-      {
-        "a fill not yet submitted on a row that names a fill transaction is parked, not walked back": 972,
-        "a short deposit is refused when it is first seen: today records it as funded and refuses it a pass later": 648,
-        "the inventory is short and something else stops the fill too: named by the inventory, recorded first": 2232,
-      }
-    `)
+    expect(onPurpose).toEqual(differences[state] ?? {})
   }, 120_000)
 })

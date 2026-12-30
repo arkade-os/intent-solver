@@ -1,6 +1,6 @@
 /** The paging loop the four indexer reads share, against a server that does not honour `pageIndex`. */
 import { describe, it, expect, vi } from 'vitest'
-import { IndexerPagingError } from '@arkade-os/solver-arkade/arkade/indexerPaging.js'
+import { boundedFillIndexer, fillIndexer, IndexerPagingError } from '@arkade-os/solver-arkade/arkade/indexerPaging.js'
 import { liveOfferOutpoints } from '@arkade-os/solver-arkade/arkade/offerOutpoints.js'
 import { offerOutputsAt } from '@arkade-os/solver-arkade/arkade/offerOutputs.js'
 import {
@@ -35,7 +35,7 @@ const READS: { name: string; read: (ctx: ArkadeContext) => Promise<readonly unkn
 ]
 
 /** A call budget, not a timeout: an unbounded loop has to fail as a breach, not as a slow suite. */
-const budgeted = (respond: (pageIndex: number) => unknown, budget = 25) => {
+const budgeted = <T>(respond: (pageIndex: number) => T, budget = 25) => {
   let calls = 0
   return vi.fn(async ({ pageIndex }: { pageIndex: number }) => {
     if (++calls > budget) throw new Error(`indexer called ${calls} times: the paging loop never stopped`)
@@ -44,7 +44,7 @@ const budgeted = (respond: (pageIndex: number) => unknown, budget = 25) => {
 }
 
 /** `arkd`'s own `paginate`: page numbers are 1-based, and a requested 0 is clamped up to 1. */
-const arkdPaging = (rows: readonly unknown[], pageSize: number) =>
+const arkdPaging = <T>(rows: readonly T[], pageSize: number) =>
   budgeted((pageIndex) => {
     const num = Math.max(pageIndex, 1)
     const total = Math.ceil(rows.length / pageSize)
@@ -90,6 +90,54 @@ describe('lockupSpendEvidence', () => {
     const rows = Array.from({ length: 250 }, (_, vout) => vtxo({ vout, isSpent: true }))
     await expect(lockupSpendEvidence(ctxWith(arkdPaging(rows, 100)), SCRIPT)).resolves.toBe('spent')
   })
+})
+
+it('bounds both fill lookups and reads every page of each batch', async () => {
+  const ids = Array.from({ length: 122 }, (_, i) => i.toString(16).padStart(64, '0'))
+  const outpoints = ids.slice(1).map((txid, vout) => ({ txid, vout }))
+  const coin = (point: { txid: string; vout: number }) => ({
+    ...vtxo(),
+    ...point,
+    createdAt: new Date(0),
+    status: { confirmed: true },
+    isUnrolled: false,
+  })
+  const chain = fillIndexer({
+    async getVtxos(query) {
+      const batch = query?.outpoints ?? []
+      expect(batch.length).toBeLessThanOrEqual(64)
+      return arkdPaging(batch.map(coin), 37)({ pageIndex: query?.pageIndex ?? 0 })
+    },
+    async getVirtualTxs(txids, options) {
+      expect(txids.length).toBeLessThanOrEqual(100)
+      const { vtxos: txs, page } = await arkdPaging(txids, 37)({ pageIndex: options?.pageIndex ?? 0 })
+      return { txs, page }
+    },
+  })
+  expect(await chain.getVtxos({ outpoints })).toEqual({ vtxos: outpoints.map(coin) })
+  expect(await chain.getVirtualTxs(ids)).toEqual({ txs: ids })
+})
+
+it('bounds each request and rejects the whole read if a later chunk fails', async () => {
+  const calls: string[] = []
+  const chain = boundedFillIndexer({
+    getVtxos: async () => ({ vtxos: [] }),
+    getVirtualTxs: async (ids) => ({ txs: ids }),
+  })(async (name, work) => {
+    calls.push(name)
+    if (calls.at(-2) === name) throw new Error('deadline')
+    return work
+  })
+  const ids = Array.from({ length: 101 }, (_, i) => i.toString(16).padStart(64, '0'))
+  const outpoints = ids.slice(0, 65).map((txid) => ({ txid, vout: 0 }))
+  await expect(chain.getVtxos({ outpoints })).rejects.toThrow('deadline')
+  await expect(chain.getVirtualTxs(ids)).rejects.toThrow('deadline')
+  expect(calls).toEqual([
+    'the indexer getVtxos',
+    'the indexer getVtxos',
+    'the indexer getVirtualTxs',
+    'the indexer getVirtualTxs',
+  ])
 })
 
 describe('vtxoPages', () => {

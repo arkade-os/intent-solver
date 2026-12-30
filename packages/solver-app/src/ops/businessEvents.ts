@@ -101,6 +101,8 @@ export interface SwapOutcomeReporterOptions {
   lightning: boolean
   /** The swap's amount line. Called only after the reporter has decided to post. */
   terms(id: string): Promise<string>
+  /** Whether a failed row carries durable proof it can never land. A throw pages, so silence needs the proof. */
+  resolved?(id: string): Promise<boolean>
   post(text: string): void
   now(): number
   onError?(error: unknown): void
@@ -156,6 +158,23 @@ const message = (
   return [`${status} · ${corridor.replace('->', ' → ')} · ${size ?? 'amount unread'}`, balances.join(' · ')].join('\n')
 }
 
+// Neither a throw nor a rejection from the reporter may cost the page.
+const reportBestEffort = (onError: SwapOutcomeReporterOptions['onError'], error: unknown): void => {
+  try {
+    void Promise.resolve(onError?.(error)).catch(() => {})
+  } catch {}
+}
+
+const provenResolved = async (options: SwapOutcomeReporterOptions, id: string): Promise<boolean> => {
+  if (!options.resolved) return false
+  try {
+    return await options.resolved(id)
+  } catch (error) {
+    reportBestEffort(options.onError, error)
+    return false
+  }
+}
+
 /** Never rejects: the store calls this from the money path. */
 export const createSwapOutcomeReporter = (
   options: SwapOutcomeReporterOptions,
@@ -173,6 +192,7 @@ export const createSwapOutcomeReporter = (
     queueMicrotask(() => {
       void (async () => {
         try {
+          if (outcome === 'failed' && (await provenResolved(options, id))) return
           let refreshed = true
           const balancesRead = within(() => balances.refresh(), BALANCE_REFRESH_TIMEOUT_MS)().then(
             (fresh) => {
@@ -180,19 +200,19 @@ export const createSwapOutcomeReporter = (
             },
             (error) => {
               refreshed = false
-              onError?.(error)
+              reportBestEffort(onError, error)
             },
           )
           let size: string | null = null
           try {
             size = await terms(id)
           } catch (error) {
-            onError?.(error)
+            reportBestEffort(onError, error)
           }
           await balancesRead
           post(message(options, id, outcome, size, balances.current(), refreshed))
         } catch (error) {
-          onError?.(error)
+          reportBestEffort(onError, error)
         }
       })()
     })

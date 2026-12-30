@@ -11,7 +11,7 @@
  * Service — which this solver has no key for and cannot perform.
  */
 
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect, onTestFinished, vi } from 'vitest'
 import { AssetRfqSwapStore, type AssetRfqQuoteRecord } from '@arkade-os/solver-corridors/db/assetRfqSwaps.js'
 import { betterSqliteDriver } from '@arkade-os/solver-corridors/db/driver.js'
 import { schnorr } from '@noble/curves/secp256k1.js'
@@ -555,6 +555,15 @@ describe('reads the sweep and the console depend on', () => {
     await store.transition('swap-1', 'quoted', 'funded')
     expect((await store.history('swap-1')).map((e) => e.to)).toEqual(['quoted', 'funded'])
     await store.close()
+  })
+
+  it('keeps the first fill mark when a replayed recovery records a second', async () => {
+    const store = await open()
+    onTestFinished(() => store.close())
+    await store.insertQuote(quote())
+    await store.recordFillMark('swap-1', { mantissa: 100_000n, scale: 0 })
+    await store.recordFillMark('swap-1', { mantissa: 90_000n, scale: 2 })
+    expect(await store.get('swap-1')).toMatchObject({ fillPriceMantissa: 100_000n, fillPriceScale: 0 })
   })
 
   it('throws on an id it does not hold, which is how fall-through reads it', async () => {

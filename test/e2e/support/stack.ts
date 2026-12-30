@@ -112,6 +112,9 @@ export const openArkade = async (): Promise<E2eArkade> => {
   loadE2eEnv()
   const network = e2eNetwork()
   const profile = NETWORKS[network]
+  // As for the service: no network profile ships an emulator, so whoever runs this suite supplies one.
+  const emulatorUrl = process.env.EMULATOR_URL
+  if (!emulatorUrl) throw new Error('EMULATOR_URL is not set')
   const ctx = await createArkadeContext({
     mnemonic: required('WALLET_MNEMONIC'),
     operatorUrl: required('ARKADE_OPERATOR_URL'),
@@ -123,11 +126,10 @@ export const openArkade = async (): Promise<E2eArkade> => {
     expectedArkdNetwork: profile.arkdNetwork,
     esploraUrl: process.env.ARKADE_ESPLORA_URL ?? process.env.ESPLORA_URL,
   })
-  // The same rule the service applies: no network profile ships an emulator, so
-  // whoever runs this suite supplies one.
-  const emulatorUrl = process.env.EMULATOR_URL
-  if (!emulatorUrl) throw new Error('EMULATOR_URL is not set')
-  const info = await new RestEmulatorProvider(emulatorUrl).getInfo()
+  const info = await new RestEmulatorProvider(emulatorUrl).getInfo().catch(async (error) => {
+    await ctx.close().catch((cleanup) => console.error('Arkade context did not close after a failed open:', cleanup))
+    throw error
+  })
   const limits = resolveLimits(network)
   return {
     ctx,
@@ -138,6 +140,32 @@ export const openArkade = async (): Promise<E2eArkade> => {
     maxExposedSats: limits.maxSats * 100,
     close: () => ctx.close(),
   }
+}
+
+// Vitest abandons a timed-out hook without stopping it, so a late context closes itself.
+export const openArkadeBefore = async (
+  deadline: AbortSignal,
+  open: () => Promise<E2eArkade> = openArkade,
+): Promise<E2eArkade> => {
+  const opened = await open()
+  if (!deadline.aborted) return opened
+  await opened.close().catch((error: unknown) => console.error('late Arkade context did not close:', error))
+  throw deadline.reason
+}
+
+// Recovery's detached read can outlive an empty journal, so the service drains before the store closes.
+export const shutdownHarness = async (parts: {
+  ingress: { stop(): Promise<void> }
+  service: { stop(): Promise<void> }
+  store: { close(): Promise<void> }
+}): Promise<void> => {
+  const [ingress] = await Promise.allSettled([parts.ingress.stop()])
+  try {
+    await parts.service.stop()
+  } finally {
+    await parts.store.close()
+  }
+  if (ingress.status === 'rejected') throw ingress.reason
 }
 
 /**

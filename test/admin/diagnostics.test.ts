@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { Hono } from 'hono'
 import { registerDiagnosticsRoutes } from '@arkade-os/solver-app/admin/routes/diagnostics.js'
 import { buildAdminApp } from '@arkade-os/solver-app/admin/server.js'
+import type { createDirectFillRecovery } from '@arkade-os/solver-app/ops/directFillRecovery.js'
 import type { SolverCard } from '@arkade-os/solver-core/core/registryCard.js'
 import { AdPublisher, type AdPublishMode } from '@arkade-os/solver-transport/relay/adPublisher.js'
 
@@ -48,10 +49,12 @@ const makeDeps = (
     relay?: { url: string; isConnected: () => boolean }
     nostrAdPublish?: AdPublishMode
     adPublisher?: AdPublisher
+    directFillDiagnostics?: ReturnType<typeof createDirectFillRecovery>['diagnostics']
   } = {},
 ) =>
   ({
     services: {
+      directFillRecovery: over.directFillDiagnostics ? { diagnostics: over.directFillDiagnostics } : undefined,
       config: {
         lnBackend: 'lnd',
         arkade: { operatorUrl: 'http://arkade' },
@@ -131,6 +134,44 @@ const corridorsOf = async (d: ReturnType<typeof makeDeps>): Promise<Record<strin
 }
 
 describe('GET /api/diagnostics', () => {
+  it('keeps other diagnostics available when the direct-fill journal cannot be read', async () => {
+    const { response, body } = await diagnose(
+      makeDeps({
+        directFillDiagnostics: async () => {
+          throw new Error('direct fill pinned journal row vanished')
+        },
+      }),
+    )
+    expect(response.status).toBe(200)
+    expect(body.directFills).toBeNull()
+    expect(body.directFillsError).toBe('direct fill pinned journal row vanished')
+    expect(body.backends).toHaveLength(4)
+    expect(body.corridors).toHaveLength(3)
+    expect(body.overridesError).toBeNull()
+  })
+
+  it('distinguishes an unavailable direct-fill service from an empty journal', async () => {
+    const unavailable = await diagnose(makeDeps())
+    expect(unavailable.body.directFills).toBeNull()
+    expect(unavailable.body.directFillsError).toBeNull()
+    const healthy = await diagnose(
+      makeDeps({ directFillDiagnostics: async () => ({ unresolved: 0, attempts: [], invalid: [] }) }),
+    )
+    expect(healthy.body.directFills).toEqual({ unresolved: 0, attempts: [], invalid: [] })
+    expect(healthy.body.directFillsError).toBeNull()
+  })
+
+  it('carries the journal rows recovery refused into the response', async () => {
+    const journal = {
+      unresolved: 1,
+      attempts: [],
+      invalid: [{ id: 'rfq:row', error: 'invalid direct fill journal row rfq:row' }],
+    }
+    const { body } = await diagnose(makeDeps({ directFillDiagnostics: async () => journal }))
+    expect(body.directFills).toEqual(journal)
+    expect(body.directFillsError).toBeNull()
+  })
+
   it('stamps every probe so a frozen one is distinguishable from a fresh one', async () => {
     const app = new Hono()
     registerDiagnosticsRoutes(app, deps)

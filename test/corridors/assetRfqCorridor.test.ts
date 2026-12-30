@@ -9,7 +9,11 @@
  * possible moment.
  */
 
-import { describe, it, expect } from 'vitest'
+import { randomUUID } from 'node:crypto'
+import { rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, it, expect, vi } from 'vitest'
 import { createCorridorSet } from '@arkade-os/solver-core/core/corridor.js'
 import {
   RFQ_ASSET_SWAP_DIRECTED,
@@ -17,7 +21,12 @@ import {
   RFQ_ASSET_SWAP_DIRECTED_NONCE_V2,
 } from '@arkade-os/solver-core/core/rfqContract.js'
 import { AssetRfqSwapStore } from '@arkade-os/solver-corridors/db/assetRfqSwaps.js'
-import { AssetRfqSwapService } from '@arkade-os/solver-corridors/asset/assetRfqOrchestrator.js'
+import {
+  AssetRfqSwapService,
+  CARRIER_FILL_MARGIN_SECONDS,
+  MAX_ASSET_QUOTE_VALIDITY_SECONDS,
+  type ReceiveCarrierQuote,
+} from '@arkade-os/solver-corridors/asset/assetRfqOrchestrator.js'
 import {
   assetRfqCorridor,
   assetRfqDescriptor,
@@ -48,16 +57,20 @@ const MARKET = {
 const BUY = assetRfqDescriptor(MARKET, 'sell_base')
 const SELL = assetRfqDescriptor(MARKET, 'buy_base')
 
-const harness = async (markets: (typeof MARKET)[] = [MARKET]) => {
+const harness = async (
+  markets: (typeof MARKET)[] = [MARKET],
+  options: { dustSats?: bigint; carrier?: Partial<ReceiveCarrierQuote>; path?: string } = {},
+) => {
   let clock = 1_000
   let sequence = 0
-  const store = await AssetRfqSwapStore.open(':memory:', () => clock)
+  const store = await AssetRfqSwapStore.open(options.path ?? ':memory:', () => clock)
   const service = new AssetRfqSwapService({
     store,
     markets,
     solverPubkey: 'e'.repeat(64),
     quoteValiditySeconds: 30,
-    dustSats: 0n,
+    carrierFundingWindowSeconds: 60,
+    dustSats: options.dustSats ?? 0n,
     now: () => clock,
     fetchPrice: async () => ({ mantissa: 100_000n, scale: 0 }),
     deriveOffer: (terms) => ({
@@ -72,6 +85,33 @@ const harness = async (markets: (typeof MARKET)[] = [MARKET]) => {
       ]),
     settle: async () => 'fa'.repeat(32),
     newId: () => `swap-${++sequence}`,
+    ...(options.carrier === undefined
+      ? {}
+      : {
+          receiveCarrierQuotes: (() => {
+            const quoted = (): ReceiveCarrierQuote => ({
+              quoteId: 'q-1',
+              makerPkScript: PK_SCRIPT,
+              makerPublicKey: XONLY,
+              assetId: ASSET_A,
+              physicalSats: 330n,
+              loanSats: 330n,
+              receiptSats: 0n,
+              serviceFareSats: 0n,
+              taxiKey: XONLY,
+              inputExpiryFloor: { kind: 'height' as const, value: 1_000_000n },
+              expiresAt: 1_600,
+              ...options.carrier,
+            })
+            return {
+              settle: vi.fn(),
+              reconcile: vi.fn(),
+              observeDelivery: vi.fn(),
+              resolve: async () => quoted(),
+              available: async () => ({ inventory: new Map([[ASSET_A, 10n ** 18n]]), verified: quoted() }),
+            }
+          })(),
+        }),
   })
   return { store, service, corridor: assetRfqCorridor(BUY, service, store), tick: (n: number) => (clock = n) }
 }
@@ -342,6 +382,136 @@ describe('park — the one lever that stops the sweep', () => {
     await corridor.quote(rfqRequest())
     await expect(corridor.park('swap-1', '   ')).rejects.toThrow(/reason is required/)
   })
+
+  it('names the delivered outcome when asked to park a proven fill whose script was reused', async () => {
+    const { corridor, store } = await harness()
+    await corridor.quote(rfqRequest())
+    const row = await store.get('swap-1')
+    vi.spyOn(store, 'get').mockResolvedValue({ ...row, state: 'stuck', fillTxid: 'cc'.repeat(32) })
+    const park = vi.spyOn(store, 'failByOperator')
+    await expect(corridor.park('swap-1', 'halt')).rejects.toThrow('already filled')
+    expect(park).not.toHaveBeenCalled()
+  })
+
+  it.for(['before', 'during'])('stops a direct fill stuck %s the park', async (when, { onTestFinished }) => {
+    const path = join(tmpdir(), `rfq-park-${randomUUID()}.sqlite`)
+    onTestFinished(() => rmSync(path, { force: true }))
+    const { corridor, store, service } = await harness(undefined, { path })
+    onTestFinished(() => store.close())
+    const id = 'swap-1'
+    const depositTxid = 'aa'.repeat(32)
+    await corridor.quote(rfqRequest())
+    await store.transition(id, 'quoted', 'funded', { deposit_txid: depositTxid, deposit_vout: 0 })
+    await store.transition(id, 'funded', 'filling', { fill_phase: 'selecting' })
+    expect(await store.markSubmitting(id)).toBe(true)
+    const proof = { id, depositTxid, depositVout: 0, offerPkScript: (await store.get(id)).offerPkScript }
+    const peer = await AssetRfqSwapStore.open(path, () => 1_001)
+    onTestFinished(() => peer.close())
+    const operator = assetRfqCorridor(BUY, service, peer)
+    if (when === 'before') {
+      await service.tick(id)
+      const stale = { ...(await store.get(id)), depositVout: 1 }
+      vi.spyOn(peer, 'get').mockResolvedValueOnce(stale)
+      await expect(operator.park(id, 'stale deposit')).rejects.toThrow('already stuck')
+      await expect(assetRfqCorridor(SELL, service, peer).park(id, 'other pair')).rejects.toThrow('no asset rfq swap')
+    } else {
+      const write = peer.failByOperator.bind(peer)
+      vi.spyOn(peer, 'failByOperator').mockImplementationOnce(async (...args) => {
+        await service.tick(id)
+        return write(...args)
+      })
+    }
+    const guard = await store.directFillGuard(proof)
+    expect(guard).not.toBeNull()
+    await expect(operator.park(id, '   ')).rejects.toThrow('reason is required')
+    expect(await operator.park(id, '  halt  ')).toEqual({ state: 'stuck' })
+    const send = vi.fn(async () => 'sent')
+    expect(await guard!(send)).toBeNull()
+    expect(send).not.toHaveBeenCalled()
+    await expect(operator.park(id, 'overwrite')).rejects.toThrow('already stuck')
+    await service.stop()
+    await peer.close()
+    await store.close()
+    const reopened = await AssetRfqSwapStore.open(path)
+    onTestFinished(() => reopened.close())
+    expect(await reopened.directFillGuard(proof)).toBeNull()
+    expect(await reopened.revertDirectFill(proof)).toBe('unneeded')
+    expect(await reopened.get(id)).toMatchObject({ state: 'stuck', failureReason: 'operator park: halt' })
+    expect((await reopened.history(id)).at(-1)).toMatchObject({
+      from: 'stuck',
+      to: 'stuck',
+      detail: 'operator park: halt',
+    })
+    const txid = 'cc'.repeat(32)
+    if (when === 'before') {
+      expect(await reopened.recoverDirectFill(proof, txid)).toBe(true)
+      expect(await reopened.get(id)).toMatchObject({ state: 'filled', fillTxid: txid })
+    } else {
+      expect(await reopened.cancelDirectFill(proof, txid)).toBe(true)
+      expect(await reopened.get(id)).toMatchObject({ state: 'refused', fillTxid: null })
+      const reader = assetRfqCorridor(BUY, service, reopened)
+      expect((await reader.detail(id))?.swap.state).toBe('refused')
+      expect(await reader.statusFor(RFQ_ID)).toMatchObject({ state: 'stuck', profile: { recovery: 'check_deposit' } })
+      await expect(reader.park(id, 'again')).rejects.toThrow('already refused')
+    }
+  })
+
+  it('refuses a sweep that went stuck before the direct submission latch', async () => {
+    const { corridor, store } = await harness()
+    await corridor.quote(rfqRequest())
+    await store.transition('swap-1', 'quoted', 'funded', { deposit_txid: 'aa'.repeat(32), deposit_vout: 0 })
+    await store.transition('swap-1', 'funded', 'filling', { fill_phase: 'selecting' })
+    const operatorWrite = store.failByOperator.bind(store)
+    vi.spyOn(store, 'failByOperator').mockImplementation(async (id, from, why) => {
+      await store.fail(id, from, 'lost reply')
+      return operatorWrite(id, from, why)
+    })
+    await expect(corridor.park('swap-1', 'operator halted the market')).rejects.toThrow(/not operator-parked/)
+    expect(await store.get('swap-1')).toMatchObject({ state: 'stuck', failureReason: 'lost reply' })
+  })
+
+  it('reports a park its own write recorded, even once recovery has rewritten the reason', async () => {
+    const { corridor, store } = await harness()
+    await corridor.quote(rfqRequest())
+    await store.transition('swap-1', 'quoted', 'funded', { deposit_txid: 'aa'.repeat(32), deposit_vout: 0 })
+    await store.transition('swap-1', 'funded', 'filling', { fill_phase: 'selecting' })
+    const operatorWrite = store.failByOperator.bind(store)
+    const read = store.get.bind(store)
+    let written = false
+    vi.spyOn(store, 'failByOperator').mockImplementation(async (id, from, why) => {
+      written = await operatorWrite(id, from, why)
+      return written
+    })
+    vi.spyOn(store, 'get').mockImplementation(async (id) => {
+      const row = await read(id)
+      return written ? { ...row, failureReason: 'direct fill recovered as bb after swap-2 took its offer script' } : row
+    })
+    await expect(corridor.park('swap-1', 'operator halted the market')).resolves.toEqual({ state: 'stuck' })
+  })
+
+  it('survives the no-send journal proof that repairs an automatic park', async () => {
+    const { corridor, store } = await harness()
+    await corridor.quote(rfqRequest())
+    const deposit = 'aa'.repeat(32)
+    await store.transition('swap-1', 'quoted', 'funded', { deposit_txid: deposit, deposit_vout: 0 })
+    await store.transition('swap-1', 'funded', 'filling', { fill_phase: 'selecting' })
+    expect(await store.markSubmitting('swap-1')).toBe(true)
+    const reason = 'operator halted the market'
+    expect(await corridor.park('swap-1', reason)).toEqual({ state: 'stuck' })
+
+    const { offerPkScript } = await store.get('swap-1')
+    const revert = await store.revertDirectFill({
+      id: 'swap-1',
+      depositTxid: deposit,
+      depositVout: 0,
+      offerPkScript,
+    })
+    // `unneeded`, not `blocked`, so the recovery still acknowledges the attempt and frees its pins.
+    expect(revert).toBe('unneeded')
+    const row = await store.findById('swap-1')
+    expect(row).toMatchObject({ state: 'stuck', fillTxid: null })
+    expect(row?.failureReason).toContain(reason)
+  })
 })
 
 describe('the read half', () => {
@@ -422,5 +592,141 @@ describe('the read half', () => {
     const { corridor } = await harness()
     await corridor.quote(rfqRequest())
     expect(await corridor.findRecoverable()).toEqual([{ id: 'swap-1', pkScript: `5120${XONLY}` }])
+  })
+})
+
+describe('profile.carrier through the corridor', () => {
+  const carrierRequest = (carrier: unknown) =>
+    rfqRequest({ profile: { maker_pk_script: PK_SCRIPT, maker_public_key: XONLY, carrier } })
+  const V2 = { contractVersion: RFQ_ASSET_SWAP_DIRECTED_NONCE_V2 }
+  const receiverRequest = carrierRequest({
+    mode: 'recycle_receiver',
+    quote_id: 'q-1',
+    taxi_url: 'https://taxi.example',
+    taxi_key: XONLY,
+  })
+  const carrierOf = (outcome: { kind: string; payload?: unknown }) =>
+    (outcome.payload as { profile: { carrier?: Record<string, unknown> } }).profile.carrier
+
+  const offered = [RFQ_ASSET_SWAP_DIRECTED_NONCE, RFQ_ASSET_SWAP_DIRECTED, RFQ_ASSET_SWAP_DIRECTED_NONCE_V2]
+
+  it.for([
+    ['receiver loan', receiverRequest, RFQ_ASSET_SWAP_DIRECTED_NONCE_V2],
+    ['purchase', carrierRequest({ mode: 'purchase' }), RFQ_ASSET_SWAP_DIRECTED_NONCE],
+    ['ordinary', rfqRequest(), RFQ_ASSET_SWAP_DIRECTED_NONCE],
+  ] as const)(
+    'picks the first usable contract for %s and stores that exact choice',
+    async ([, request, expected], { onTestFinished }) => {
+      const { corridor, store } = await harness(undefined, { dustSats: 330n, carrier: {} })
+      onTestFinished(() => store.close())
+      const serving = createCorridorSet([corridor]).get(BUY.pair)!
+      const outcome = await serving.quote({ ...request, contract_versions: offered })
+      expect(outcome).toMatchObject({ kind: 'quote', payload: { contract_version: expected } })
+      expect((await store.get('swap-1')).contractVersion).toBe(expected)
+    },
+  )
+
+  it.for([
+    { topic: 'only a legacy version is enabled', versions: offered, enabled: [RFQ_ASSET_SWAP_DIRECTED_NONCE] },
+    {
+      topic: 'the client offers only unsupported contracts',
+      versions: ['future-contract-v7', RFQ_ASSET_SWAP_DIRECTED],
+      enabled: offered,
+    },
+  ])('refuses before reading Taxi when $topic', async ({ versions, enabled }, { onTestFinished }) => {
+    const { corridor, store, service } = await harness(undefined, { dustSats: 330n, carrier: {} })
+    onTestFinished(() => store.close())
+    const quote = vi.spyOn(service, 'quote')
+    const serving = createCorridorSet([corridor], {
+      supportedContractVersions: new Set(enabled),
+    })
+    const outcome = await serving.get(BUY.pair)!.quote({ ...receiverRequest, contract_versions: versions })
+    expect(outcome).toMatchObject({ kind: 'refused', payload: { error_code: 'contract_version_unsupported' } })
+    expect(quote).not.toHaveBeenCalled()
+    expect(await store.findByRfqId(RFQ_ID)).toBeNull()
+  })
+
+  it('does not turn a stuck Taxi quote into an operator park', async ({ onTestFinished }) => {
+    const { corridor, store } = await harness(undefined, { dustSats: 330n, carrier: {} })
+    onTestFinished(() => store.close())
+    await corridor.quote(receiverRequest, V2)
+    await store.transition('swap-1', 'quoted', 'funded', { deposit_txid: 'aa'.repeat(32), deposit_vout: 0 })
+    await store.transition('swap-1', 'funded', 'filling', { fill_phase: 'submitting' })
+    await store.fail('swap-1', 'filling', 'unknown')
+    await expect(corridor.park('swap-1', 'halt')).rejects.toThrow('Taxi recovery already stopped')
+    expect((await store.get('swap-1')).failureReason).toBe('unknown')
+  })
+
+  it('echoes the pinned purchase terms, a zero loan included', async () => {
+    const { corridor } = await harness(undefined, { dustSats: 330n })
+    const outcome = await corridor.quote(carrierRequest({ mode: 'purchase' }))
+    expect(outcome.kind).toBe('quote')
+    expect(carrierOf(outcome)).toEqual({
+      mode: 'purchase',
+      physical_sats: '330',
+      loan_sats: '0',
+      receipt_sats: '0',
+      service_fare_sats: '0',
+      priced_sats: '330',
+      expires_at: 1_090,
+    })
+  })
+
+  it('echoes the pinned receiver-paid loan and holds the fill margin back from its expiry', async () => {
+    // 1_100 rather than the configured window, so the Taxi expiry is still what clamps.
+    const { corridor, store } = await harness(undefined, { dustSats: 330n, carrier: { expiresAt: 1_100 } })
+    const outcome = await corridor.quote(receiverRequest, V2)
+    expect(outcome.kind).toBe('quote')
+    expect(carrierOf(outcome)).toMatchObject({
+      mode: 'recycle_receiver',
+      quote_id: 'q-1',
+      loan_sats: '330',
+      priced_sats: '0',
+    })
+    const clamped = 1_100 - CARRIER_FILL_MARGIN_SECONDS
+    expect(outcome.payload).toMatchObject({ valid_until: clamped, profile: { carrier: { expires_at: clamped } } })
+    expect((await store.get('swap-1')).validUntil).toBe(clamped)
+  })
+
+  it.each([
+    ['no adapter is configured', undefined],
+    [
+      'the quote outlives the longest window this solver prices',
+      { expiresAt: 1_000 + MAX_ASSET_QUOTE_VALIDITY_SECONDS + 1 },
+    ],
+    ['the quote expires inside the fill margin', { expiresAt: 1_000 + CARRIER_FILL_MARGIN_SECONDS }],
+    ['the quote names another payout script', { makerPkScript: `5120${'d'.repeat(64)}` }],
+    ['the loan is not the whole dust', { loanSats: 300n }],
+  ])('refuses a carrier quote when %s, in the closed vocabulary', async (_why, carrier) => {
+    const { corridor, store } = await harness(undefined, { dustSats: 330n, carrier })
+    const outcome = await corridor.quote(receiverRequest, V2)
+    expect(outcome).toMatchObject({ kind: 'refused', payload: { reason: 'pricing_unavailable' } })
+    expect(await store.findByRfqId(RFQ_ID)).toBeNull()
+  })
+
+  it('admits a carrier whose quote lasts exactly as long as this solver prices', async () => {
+    const { corridor } = await harness(undefined, {
+      dustSats: 330n,
+      carrier: { expiresAt: 1_000 + MAX_ASSET_QUOTE_VALIDITY_SECONDS },
+    })
+    expect((await corridor.quote(receiverRequest, V2)).kind).toBe('quote')
+  })
+
+  it('answers an unknown mode as an unsupported payload', async () => {
+    const { corridor } = await harness()
+    const outcome = await corridor.quote(carrierRequest({ mode: 'fronted' }))
+    expect(outcome).toMatchObject({ kind: 'invalid', payload: { reason: 'unsupported_payload' } })
+  })
+
+  it('answers a mode on a BTC payout as an unsupported payload', async () => {
+    const { service, store } = await harness()
+    const outcome = await assetRfqCorridor(SELL, service, store).quote(
+      rfqRequest({
+        pair: SELL.pair,
+        amount: '1000000',
+        profile: { maker_pk_script: PK_SCRIPT, maker_public_key: XONLY, carrier: { mode: 'purchase' } },
+      }),
+    )
+    expect(outcome).toMatchObject({ kind: 'refused', payload: { reason: 'unsupported_payload' } })
   })
 })

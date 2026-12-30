@@ -33,13 +33,19 @@
 
 import { parkVia, type Corridor, type CorridorReader } from '@arkade-os/solver-core/core/corridor.js'
 import type { CorridorDescriptor } from '@arkade-os/solver-core/core/corridorDescriptor.js'
-import { RFQ_ASSET_SWAP_V2, assetRfqContractVersionsFor } from '@arkade-os/solver-core/core/rfqContract.js'
+import {
+  RFQ_ASSET_SWAP_V2,
+  SPONSORED_RFQ_CONTRACT_VERSIONS,
+  assetRfqContractVersionsFor,
+} from '@arkade-os/solver-core/core/rfqContract.js'
 import { diagnose, phaseOfStates, type AdminSwap } from '@arkade-os/solver-core/core/swapView.js'
 import type { CorridorRfqOutcome as RfqOutcome, QuoteOptions } from '@arkade-os/solver-core/core/corridor.js'
 import { rfqRefusalPayload } from '../wire/payloads.js'
 import { parseRfq } from './rfq.js'
 import {
   AssetRfqRequest,
+  assetRfqCarrierChoice,
+  assetRfqOutcome,
   assetRfqPairFor,
   assetRfqQuotePayload,
   assetRfqStatusPayload,
@@ -47,6 +53,7 @@ import {
 import {
   EXPOSED,
   NON_TERMINAL,
+  OPERATOR_PARK,
   type AssetRfqSwapRow,
   type AssetRfqSwapState,
   type AssetRfqSwapStore,
@@ -89,9 +96,6 @@ export type ReadableAssetRfqMarket = Pick<AssetRfqMarket, 'base' | 'quote' | 'sy
 const ASSET_RFQ_STATES: CorridorDescriptor<AssetRfqSwapState>['states'] = {
   live: NON_TERMINAL,
   exposed: EXPOSED,
-  // `filled` and nothing else. `refused` covers both a declined quote and
-  // one that lapsed — neither delivered anything, and neither left this
-  // solver out of pocket.
   delivered: ['filled'],
 }
 
@@ -124,20 +128,23 @@ export const assetRfqDescriptor = (
  * sats — a number labelled sats that is actually 10^18 units of a stablecoin is
  * worse than no number.
  */
-export const projectAssetRfq = (row: AssetRfqSwapRow): AdminSwap => ({
-  ...diagnose(row.state, row.failureReason),
-  id: row.id,
-  corridor: row.pair,
-  state: row.state,
-  phase: phaseOfStates(ASSET_RFQ_STATES, row.state),
-  amountSats: row.fromAssetId === null ? Number(row.fromAmount) : 0,
-  payoutSats: row.toAssetId === null ? Number(row.toAmount) : null,
-  // No hash lock anywhere in this class, so there is no payment hash to show.
-  paymentHash: null,
-  createdAt: row.createdAt,
-  updatedAt: row.updatedAt,
-  failureReason: row.failureReason,
-})
+export const projectAssetRfq = (row: AssetRfqSwapRow): AdminSwap => {
+  const state = assetRfqOutcome(row)
+  return {
+    ...diagnose(state, row.failureReason),
+    id: row.id,
+    corridor: row.pair,
+    state,
+    phase: phaseOfStates(ASSET_RFQ_STATES, state),
+    amountSats: row.fromAssetId === null ? Number(row.fromAmount) : 0,
+    payoutSats: row.toAssetId === null ? Number(row.toAmount) : null,
+    // No hash lock anywhere in this class, so there is no payment hash to show.
+    paymentHash: null,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+    failureReason: row.failureReason,
+  }
+}
 
 const jsonSafeBigints = (value: unknown): unknown => {
   if (typeof value === 'bigint') return value.toString()
@@ -202,10 +209,52 @@ export const assetRfqCorridor = (
   store: AssetRfqSwapStore,
 ): Corridor => ({
   ...assetRfqReader(descriptor, store),
+  contractVersionsFor: (payload) => {
+    const request = AssetRfqRequest.safeParse(payload)
+    return request.success && request.data.profile.carrier?.mode === 'recycle_receiver'
+      ? SPONSORED_RFQ_CONTRACT_VERSIONS
+      : undefined
+  },
   quote: (payload, options) => respondToAssetRfqRequest(service, descriptor.pair, payload, options),
   tick: (id) => service.tick(id),
   tickAll: async () => (await service.tickAll()).length,
-  park: (id, reason) => parkVia(store, { live: NON_TERMINAL, parked: ASSET_RFQ_PARKED }, id, reason),
+  // Wrapped rather than prefixed before the call, so `parkVia` still validates the operator's raw text.
+  park: async (id, reason) => {
+    let recorded = false
+    let observed: AssetRfqSwapRow
+    const parked = await parkVia(
+      {
+        get: async (swapId) => {
+          observed = await store.get(swapId)
+          if (observed.pair !== descriptor.pair) throw new Error(`no asset rfq swap ${swapId} for ${descriptor.pair}`)
+          return { state: assetRfqOutcome(observed) }
+        },
+        fail: async (swapId, from, why) => {
+          if (
+            from === 'stuck' &&
+            observed.carrierTerms?.mode === 'recycle_receiver' &&
+            !observed.failureReason?.startsWith(OPERATOR_PARK)
+          )
+            throw new Error(
+              `Taxi recovery already stopped for swap ${swapId}. Check the recorded failure before intervening.`,
+            )
+          recorded = from !== 'stuck' && (await store.failByOperator(swapId, from, why))
+          if (!recorded && (from === 'stuck' || from === 'filling'))
+            recorded = await store.parkStuckDirectFill(observed, why)
+          if (from === 'stuck' && !recorded) throw new Error(`swap ${swapId} is already stuck`)
+          return recorded
+        },
+      },
+      { live: [...NON_TERMINAL, 'stuck'], parked: ASSET_RFQ_PARKED },
+      id,
+      reason,
+    )
+    // A sweep that parked it first left no marker, so a no-send journal proof can still reopen the row.
+    if (parked.state === 'stuck' && !recorded && !(await store.get(id)).failureReason?.startsWith(OPERATOR_PARK)) {
+      throw new Error(`swap ${id} went stuck on its own before the park was recorded, so it is not operator-parked`)
+    }
+    return parked
+  },
 })
 
 /**
@@ -246,6 +295,7 @@ export const respondToAssetRfqRequest = async (
     emulatorPubkey: request.profile.emulator_pubkey,
     requesterKey: options?.requesterKey,
     contractVersion: options?.contractVersion,
+    ...(request.profile.carrier === undefined ? {} : { carrier: assetRfqCarrierChoice(request.profile) }),
   })
   if (outcome.accepted) {
     // Off the OUTCOME, not the service: the serialiser wraps `quote` alone, and nothing revalidates this

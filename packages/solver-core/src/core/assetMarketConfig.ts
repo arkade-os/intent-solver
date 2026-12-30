@@ -370,6 +370,31 @@ const rawQueryPairs = (feedUrl: string): Array<[string, string]> => {
     })
 }
 
+const credentialPathIndex = (url: URL): number =>
+  url.pathname
+    .split('/')
+    .filter(Boolean)
+    .findIndex((segment) => looksLikeCredentialValue(safeDecode(segment)))
+
+export const feedPathHint = (feedUrl: string): string => {
+  const url = URL.parse(feedUrl)
+  if (!url) return ''
+  const index = credentialPathIndex(url)
+  if (index < 0) return ''
+  // Let URL resolve dot segments again, with each configured segment numbered in place.
+  const raw = /^https?:\/+[^/?#]+(\/[^?#]*)/i.exec(feedUrl.trim().replaceAll('\\', '/'))?.[1]
+  if (!raw) return ''
+  let count = 0
+  url.pathname = raw.replace(/[^/]+/g, (part) => {
+    count++
+    const decoded = safeDecode(part)
+    return decoded === '.' || decoded === '..' ? decoded : String(count)
+  })
+  const position = url.pathname.split('/').filter(Boolean)[index]
+  if (!position) return ''
+  return `. URL path segment ${position} resembles a credential. Use a public URL without that segment. Declaring the feed public only permits custom query names.`
+}
+
 /** A public declaration permits custom query names for this URL. */
 export const feedCredential = (feedUrl: string, declaredPublic = false): boolean => {
   const url = URL.parse(feedUrl)
@@ -385,16 +410,15 @@ export const feedCredential = (feedUrl: string, declaredPublic = false): boolean
     url.username !== '' ||
     url.password !== '' ||
     [...url.searchParams].some(([name, value]) => hiddenQueryParam(name, value, declaredPublic)) ||
-    url.pathname
-      .split('/')
-      .filter(Boolean)
-      .some((segment) => looksLikeCredentialValue(safeDecode(segment)))
+    credentialPathIndex(url) >= 0
   )
 }
 
 export const validatePublicFeed = (feedUrl: string | undefined, field: string): void => {
   if (!feedUrl || feedCredential(feedUrl, true)) {
-    throw new Error(`${field} requires an HTTP(S) feed URL without credentials or a fragment`)
+    throw new Error(
+      `${field} requires an HTTP(S) feed URL without credentials or a fragment${feedUrl ? feedPathHint(feedUrl) : ''}`,
+    )
   }
 }
 

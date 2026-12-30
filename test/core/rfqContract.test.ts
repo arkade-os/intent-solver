@@ -13,9 +13,27 @@ import {
   RFQ_ONCHAIN_SEND_V2,
   RFQ_UNIFIED_HTLC_V1,
   rfqContractEnabled,
+  supportsSponsoredFill,
+  usesNativeFulfill,
 } from '@arkade-os/solver-core/core/rfqContract.js'
 
 describe('RFQ contract versions', () => {
+  it('only treats known native, nonce-bound offers as eligible for sponsorship', () => {
+    expect(supportsSponsoredFill(RFQ_ASSET_SWAP_DIRECTED_NONCE_V2)).toBe(true)
+    expect(usesNativeFulfill(RFQ_ASSET_SWAP_DIRECTED_NONCE_V2)).toBe(true)
+    for (const version of [
+      undefined,
+      RFQ_ASSET_SWAP_V2,
+      RFQ_ASSET_SWAP_DIRECTED,
+      RFQ_ASSET_SWAP_DIRECTED_NONCE,
+      'future-contract-v7',
+      'constructor',
+    ]) {
+      expect(supportsSponsoredFill(version)).toBe(false)
+      expect(usesNativeFulfill(version)).toBe(false)
+    }
+  })
+
   it('serves the three directed asset swap contracts and the other built-in methods', () => {
     expect(RFQ_CONTRACT_VERSIONS).toEqual([
       RFQ_LIGHTNING_SEND_V2,

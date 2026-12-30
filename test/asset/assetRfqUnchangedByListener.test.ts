@@ -89,6 +89,7 @@ const run = async (script: (world: World) => Promise<void>, listen: boolean) => 
     markets: [MARKET, TWO_ASSETS],
     solverPubkey: 'e'.repeat(64),
     quoteValiditySeconds: 30,
+    carrierFundingWindowSeconds: 60,
     dustSats: 330n,
     now: () => (calls.push(['now', world.clock]), world.clock),
     newId: () => `swap-${++ids}`,

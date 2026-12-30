@@ -18,6 +18,7 @@ const deposit = (sats = FROM_AMOUNT, vout = 0): ObservedDeposit => ({ txid: 'ff'
 
 let lines: string[]
 let clock: number
+let balanceSeconds: number
 let live: ObservedDeposit | null
 let inventory: bigint
 let approved: boolean
@@ -30,6 +31,7 @@ let told: [AssetRfqSwapRow, AssetRfqDecided, AssetRfqReadsSeen][]
 beforeEach(async () => {
   lines = []
   clock = NOW
+  balanceSeconds = 0
   live = null
   inventory = TO_AMOUNT
   approved = true
@@ -42,12 +44,16 @@ beforeEach(async () => {
     markets: [],
     solverPubkey: 'e'.repeat(64),
     quoteValiditySeconds: 30,
+    carrierFundingWindowSeconds: 60,
     dustSats: 330n,
     now: () => clock,
     fetchPrice: async () => ({ mantissa: 1n, scale: 0 }),
     deriveOffer: () => ({ pkScript: '', address: '' }),
     depositAt: async () => live,
-    balance: async () => new Map([[ASSET_A, inventory]]),
+    balance: async () => {
+      clock += balanceSeconds
+      return new Map([[ASSET_A, inventory]])
+    },
     settle: async () => FILL,
     approvalGate: async () => (approved ? { proceed: true } : { proceed: false, reason: 'held' }),
     onDriven: async (row, decided, seen) => {
@@ -105,14 +111,23 @@ describe('the asset RFQ shadow', () => {
     expect(shadow.counts()).toEqual({ ...NOTHING, compared: 3, same: 3 })
   })
 
+  it('leaves a funded quote that already expired out of comparisons that require inventory', async () => {
+    const id = await funded()
+    clock = NOW + 31
+    await service.tick(id)
+    expect(told.at(-1)?.slice(1)).toEqual([{ to: 'refused', reason: 'not filled: quote_expired' }, { now: clock }])
+    expect(shadow.counts()).toEqual({ ...NOTHING, compared: 1, same: 1, skipped: 1 })
+  })
+
   it('agrees on every refusal, on a held fill and after a restart in either phase', async () => {
     clock = NOW + 31
     await service.tick(await quoted('lapsed-unfunded'))
     clock = NOW
 
     const lapsed = await funded('lapsed')
-    clock = NOW + 31
+    balanceSeconds = 31
     await service.tick(lapsed)
+    balanceSeconds = 0
     clock = NOW
 
     const gone = await funded('gone')
@@ -171,12 +186,12 @@ describe('the asset RFQ shadow', () => {
   })
 
   it.each([
-    ['the quote lapsed', NOW + 31, FROM_AMOUNT],
+    ['the quote lapsed during the balance read', NOW + 31, FROM_AMOUNT],
     ['the deposit is short', NOW, FROM_AMOUNT - 1n],
   ])('counts a refusal named by the inventory under its name when %s too', async (_what, at, sats) => {
     const id = await funded()
     inventory = TO_AMOUNT - 1n
-    clock = at
+    balanceSeconds = at - NOW
     live = deposit(sats)
     await service.tick(id)
     expect(told.at(-1)?.[1].reason).toBe(at === NOW ? 'not filled: deposit_short' : 'not filled: quote_expired')

@@ -24,6 +24,7 @@ import { defaultPricePath } from './priceFeed.js'
 import {
   assetMarketFeedFor,
   feedCredential,
+  feedPathHint,
   marketFeedIsPublic,
   type AssetMarketDirection,
   type AssetMarketPricingView,
@@ -294,7 +295,9 @@ const assetMarketEntry = (
     throw new Error(`${pair} carries different assets, so it must publish a price_feed`)
   }
   if (feedCredential(market.feedUrl, market.feedPublic === true)) {
-    throw new Error(`${pair} price_feed carries a credential or uses an unrecognized query parameter`)
+    throw new Error(
+      `${pair} price_feed carries a credential or uses an unrecognized query parameter${feedPathHint(market.feedUrl)}`,
+    )
   }
   if (!market.pricePath) {
     throw new Error(`${pair} price_path must be resolved before publishing; "" reads as the whole feed document`)
@@ -495,7 +498,9 @@ const evmMarketEntry = (market: EvmCardMarket, network: SwapNetwork): Record<str
   if (!market.priceFeed.trim() || !(market.pricePath || defaultPricePath(market.priceFeed)))
     throw new Error('EVM price feed and resolved pointer are required')
   if (feedCredential(market.priceFeed, market.priceFeedPublic === true))
-    throw new Error('a private price-feed credential or an unrecognized query parameter cannot be published')
+    throw new Error(
+      `a private price-feed credential or an unrecognized query parameter cannot be published${feedPathHint(market.priceFeed)}`,
+    )
   for (const direction of [receive, send]) {
     if (!direction) continue
     if (

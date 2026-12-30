@@ -484,8 +484,9 @@ one.
   `asset-swap-v2`, or a content hash as hex or as `sha256:` followed by hex or
   unpadded base64url. These are the settlement contracts this client can
   derive for `pair`.
-  The solver quotes the first one it serves and names it in the quote's
-  `contract_version`; serving none, it refuses `unsupported_payload` with
+  The solver quotes the first one enabled for the pair and compatible with the
+  requested profile. It names that choice in the quote's `contract_version`.
+  Without a match, it refuses `unsupported_payload` with
   `error_code: "contract_version_unsupported"` (§ 10). Omitted, the solver
   quotes the pair's baseline contract and the quote carries no
   `contract_version`, byte for byte what a client predating the field
@@ -560,13 +561,68 @@ requires a new version identifier.
 ```
 
 - An Arkade asset rides on sats, and an asset-swap quote MAY carry
-  `carrier_sats` — the canonical decimal string of that dust. It is **not a fee**
-  and is already netted into the two amounts: returned inside `to_amount` when
-  the payout leg is BTC (the maker fronted it on their deposit), and charged out
-  of `from_amount` when the payout leg is an asset (the solver fronts it at
-  output 0). A client funding an asset deposit sends `from_amount` of the asset
-  plus `carrier_sats` in sats, and a client aiming at a target payout adds
-  `carrier_sats` to the input it asks to be quoted on. Absent means zero.
+  `carrier_sats` — the canonical decimal string of those sats. It is **not a
+  fee**. A client funding an asset deposit sends `from_amount` of the asset
+  plus `carrier_sats` in sats.
+- On a quote with one BTC leg, `carrier_sats` is the operator's dust, and what
+  the solver prices for it is already netted into the two amounts: returned
+  inside `to_amount` when the payout leg is BTC (the maker fronted it on their
+  deposit), and charged out of `from_amount` when the payout leg is an asset
+  (the solver fronts it at output 0). That priced amount is
+  `profile.carrier.priced_sats` when the quote echoes one (below) and
+  `carrier_sats` otherwise; on a `recycle_receiver` it is zero, since the
+  payee's Taxi fronts the dust. A client aiming at a target payout requests it
+  exact-out; exact-in from a BTC deposit, it adds the priced amount to the BTC
+  it asks to be quoted on. An asset deposit needs no adjustment, since the
+  priced amount comes back inside `to_amount`. Absent means nothing is netted, but an
+  asset deposit still needs its carrier: swap 0.1.23 then sends 330 sats. A
+  solver publishes the dust or nothing here, and swap 0.1.23 refuses an
+  asset-deposit quote whose `carrier_sats` exceeds the larger of the dust and
+  330 sats.
+- A two-asset quote MUST carry `carrier_sats`, equal to the larger of the
+  operator's dust and its minimum VTXO amount. It cancels across the two legs,
+  so it is netted into neither amount. Swap 0.1.23 refuses a two-asset quote
+  whose `carrier_sats` is absent or any other value.
+- An asset-payout `rfq_request` MAY name how that carrier is paid, in
+  `profile.carrier`; absent, the request and its quote are unchanged. The
+  modes are `{ "mode": "purchase" }` (the solver buys the dust, priced into
+  the amounts) and
+  `{ "mode": "recycle_receiver", "quote_id": "<Taxi quote id>", "taxi_url": "https://taxi.example.com", "taxi_key": "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798" }`
+  (the payee's own Taxi loans the whole dust at no price; `taxi_key` is that
+  Taxi's x-only operator key, 64 lowercase hex characters). Unknown modes and fields are `unsupported_payload`, as
+  is a mode on a BTC payout or on a two-asset pair. For `recycle_receiver` the solver
+  requires a nonce-bound offer whose `fulfill` arkd co-signs directly. Today
+  `asset-swap-directed-nonce-v2` qualifies. An earlier incompatible entry in the
+  client's list is skipped. Taxi checks the funded covenant and change independently
+  of the offer version. A `recycle_receiver` needs a solver with a Taxi configured.
+  If the solver has no Taxi or cannot read or verify its quote, the request is
+  refused as `pricing_unavailable`. The quote echoes the terms it was netted
+  against in `profile.carrier`: `mode`; `physical_sats`, `loan_sats`,
+  `receipt_sats`, `service_fare_sats` and `priced_sats` as decimal strings;
+  `quote_id`, `taxi_url` and `taxi_key` on
+  `recycle_receiver`; and `expires_at`, a number of unix seconds never later
+  than `valid_until`.
+  A `recycle_receiver` quote's `valid_until` also stops 30 seconds short of the
+  Taxi quote's expiry, the time a fill needs after the deposit lands.
+  A carrier quote binds for `offers.carrierFundingWindowSeconds` **plus 30
+  seconds**, not for `offers.quoteValiditySeconds`: `@arkade-os/swap` 0.1.23
+  funds one only until `min(valid_until, profile.carrier.expires_at, the
+receiver quote's expiry) - 30`, so the last 30 seconds are the client's and
+  the configured window is what it actually gets. A `recycle_receiver` therefore
+  needs the Taxi's `quoteTtlSeconds` to exceed that window plus 60 seconds
+  (both margins) plus latency; a Taxi leaving no window at all is refused as
+  `pricing_unavailable`. A Taxi that merely caps the window shorter than
+  configured is still quoted — clients carry their own `quoteTtlFloorSeconds`.
+- On `recycle_receiver`, `to_amount` is what the solver delivers into the
+  payee's Taxi receive covenant. The receiver fare in the payee's Taxi quote is
+  the payee's to pay its Taxi at claim and is not netted into this quote: an
+  asset fare comes out of the delivery, so the payee nets `to_amount` less that
+  fare. A client wanting an exact net payout requests exact-out with `amount`
+  raised by that fare. An asset fare not below `to_amount` is refused as
+  `pricing_unavailable`. The quote publishes no top-level `carrier_sats`, not
+  even the dust: the physical amount appears only as
+  `profile.carrier.physical_sats`, and swap 0.1.23 refuses a `recycle_receiver`
+  quote that carries `carrier_sats` at all.
 - The Arkade asset corridor serves `amount_side: "to"` as well as `"from"`.
   Exact-out resolves `from_amount` to the LEAST input whose exact-in payout
   reaches the requested `to_amount`, so the two sides share one rounding
@@ -1937,11 +1993,19 @@ The atomic class over RFQ (`packages/solver-corridors/src/db/assetRfqSwaps.ts`):
 | --------- | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `quoted`  | `quoted`        | terms issued; awaiting the client's deposit until `valid_until`                                                                                           |
 | `funded`  | `funded`        | a deposit matching the quoted terms sits at the offer's script. Funding is still how a client accepts here, so the word is exact despite § 8's HTLC gloss |
-| `filling` | `filling`       | `fulfill` submitted — the only state in which solver capital is committed                                                                                 |
+| `filling` | `filling`       | solver inputs can remain reserved after a submitted fill moves to `stuck`                                                                                 |
 | `settled` | `filled`        | NOT `filled`: `fulfill` pays the client and takes the deposit in ONE transaction, so there is no interval of "fill landed, solver still collecting"       |
 | `expired` | `refused`       | folded into `refused` and distinguished by the reason, as the send leg does                                                                               |
-| `refused` | `refused`       |                                                                                                                                                           |
-| `stuck`   | `stuck`         |                                                                                                                                                           |
+| `refused` | `refused`       | the solver has seen no deposit                                                                                                                            |
+| `stuck`   | `stuck`         | also used for a `refused` row with an observed deposit, as described below                                                                                |
+
+If the solver stops a fill after observing the client's deposit, the store
+closes its work as `refused`. The client sees `stuck` with
+`profile.recovery = "check_deposit"`. Check the offer on Arkade before using
+`cancelOffer` to reclaim an unspent deposit. The solver can prove its own
+cancellation without knowing whether the client has reclaimed the deposit.
+An unresolved fill has no recovery hint. Older clients can still recognize
+`stuck` using the existing state alone.
 
 There is deliberately **no `refunded`** state on this corridor. The refund is
 `cancel`, a 2-of-2 of the funder and the Arkade Service, which the solver cannot

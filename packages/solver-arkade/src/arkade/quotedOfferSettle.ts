@@ -14,10 +14,13 @@
  * no disagreement — so that one is typed. @see OfferNotSubmittedError
  */
 import type { ArkadeContext } from './wallet.js'
+import { supportsSponsoredFill } from '@arkade-os/solver-core/core/rfqContract.js'
 import { fulfillOffer, OfferNotSubmittedError, type FulfillOptions } from './offerFulfill.js'
 import { hasExactOfferAsset, heldOf } from './offerFill.js'
 import { liveOfferOutpoints, type OfferOutpoint } from './offerOutpoints.js'
 import { offerScriptFrom, type OfferDerivation, type QuotedOfferTerms } from './offerTerms.js'
+import { encodeOffer } from '@arkade-os/swap/protocol'
+import { hex } from '@scure/base'
 
 const assertSafeSats = (sats: bigint): number => {
   if (sats > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error(`deposit of ${sats} sats exceeds a safe integer`)
@@ -26,6 +29,7 @@ const assertSafeSats = (sats: bigint): number => {
 
 /** The negotiated row, structurally. `AssetRfqSwapRow` satisfies it. */
 export interface QuotedOfferIntent {
+  id: string
   rfqId: string
   offerPkScript: string
   fromAssetId: string | null
@@ -36,6 +40,7 @@ export interface QuotedOfferIntent {
   makerPublicKey: string
   depositTxid: string | null
   depositVout: number | null
+  carrierTerms?: { mode: 'purchase' | 'recycle_receiver' } | null
   /** The negotiated contract version; null is the baseline, asset-swap-v2. */
   contractVersion: string | null
   /** Null on a row quoted before the key was stored: it was derived with the deployment's own. */
@@ -61,6 +66,21 @@ const termsOf = (intent: QuotedOfferIntent): QuotedOfferTerms => ({
   emulatorPubkey: intent.emulatorPubkey,
 })
 
+/** The offer a row's deposit was derived from, taker and nonce included: what a Taxi fill rebuilds its spend from. */
+export const quotedOfferHexFor = (derivation: OfferDerivation): ((intent: QuotedOfferIntent) => string) => {
+  const derive = offerScriptFrom(derivation)
+  return (intent) => {
+    if (intent.carrierTerms?.mode === 'recycle_receiver' && !supportsSponsoredFill(intent.contractVersion)) {
+      throw new Error(`contract ${intent.contractVersion ?? 'baseline'} does not support a sponsored fill`)
+    }
+    const derived = derive(termsOf(intent), intent.contractVersion ?? undefined)
+    if (derived.pkScript.toLowerCase() !== intent.offerPkScript.toLowerCase()) {
+      throw new Error(`the recorded terms derive ${derived.pkScript}, not the offer script ${intent.offerPkScript}`)
+    }
+    return hex.encode(encodeOffer(derived.offer))
+  }
+}
+
 export const quotedOfferSettleFor = (
   deps: QuotedOfferSettleDeps,
 ): ((intent: QuotedOfferIntent, options?: FulfillOptions) => Promise<string>) => {
@@ -69,6 +89,9 @@ export const quotedOfferSettleFor = (
   const derive = offerScriptFrom(deps.derivation)
 
   return async (intent, options) => {
+    if (intent.carrierTerms?.mode === 'recycle_receiver') {
+      throw new Error(`${intent.carrierTerms.mode} settlement requires the dedicated receive-carrier adapter`)
+    }
     if (intent.depositTxid === null || intent.depositVout === null) {
       throw new Error(`the negotiation at ${intent.offerPkScript} records no deposit outpoint to spend`)
     }
@@ -126,12 +149,13 @@ export const quotedOfferSettleFor = (
         // an input that does not exist.
         assetAmount: intent.fromAssetId === null ? undefined : held,
       },
-      twoAssets
-        ? {
-            ...options,
-            minAssetOutputSats: deps.ctx.vtxoMinSats > deps.ctx.dustSats ? deps.ctx.vtxoMinSats : deps.ctx.dustSats,
-          }
-        : options,
+      {
+        ...options,
+        parent: { kind: 'rfq', id: intent.id },
+        ...(twoAssets
+          ? { minAssetOutputSats: deps.ctx.vtxoMinSats > deps.ctx.dustSats ? deps.ctx.vtxoMinSats : deps.ctx.dustSats }
+          : {}),
+      },
     )
   }
 }

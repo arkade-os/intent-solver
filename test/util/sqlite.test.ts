@@ -93,4 +93,20 @@ describe('sqliteExecutor', () => {
       executor.close()
     }
   })
+
+  it('reopens the wallet store with full synchronous commits', async () => {
+    const path = join(freshRoot(), 'ark.sqlite')
+    const first = sqliteExecutor(path)
+    try {
+      await first.run('CREATE TABLE t (id TEXT PRIMARY KEY)')
+    } finally {
+      first.close()
+    }
+    const reopened = sqliteExecutor(path)
+    try {
+      expect(await reopened.get('PRAGMA synchronous')).toEqual({ synchronous: 2 })
+    } finally {
+      reopened.close()
+    }
+  })
 })

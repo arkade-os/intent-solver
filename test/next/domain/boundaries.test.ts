@@ -8,10 +8,10 @@ const RELATIVE = /from ['"](\.\.?\/[^'"]+)['"]/g
 const PACKAGE = /from ['"]([^.'"][^'"]*)['"]/g
 
 /** Every source file of the domain, as `context/path/file.ts`. */
-const sources = (): string[] =>
-  (readdirSync(DOMAIN, { recursive: true, withFileTypes: true }) as import('node:fs').Dirent[])
+const sources = (root = DOMAIN): string[] =>
+  (readdirSync(root, { recursive: true, withFileTypes: true }) as import('node:fs').Dirent[])
     .filter((entry) => entry.isFile() && entry.name.endsWith('.ts'))
-    .map((entry) => `${entry.parentPath}/${entry.name}`.slice(DOMAIN.length))
+    .map((entry) => `${entry.parentPath}/${entry.name}`.slice(root.length).replaceAll('\\', '/'))
 
 const read = (file: string): string => readFileSync(`${DOMAIN}${file}`, 'utf8')
 const contextOf = (file: string): string => file.split('/')[0]!
@@ -49,7 +49,7 @@ describe('domain boundaries', () => {
   })
 })
 
-const SRC = DOMAIN.replace(/domain\/$/, '')
+const SRC = fileURLToPath(new URL('../../../packages/solver-next/src/', import.meta.url))
 // Inwards only, as arkd lays its core out: the domain knows nobody, ports know the domain, the application
 // knows both, and only infrastructure knows itself.
 const MAY_IMPORT: Record<string, readonly string[]> = {
@@ -68,10 +68,7 @@ const KNOWN = [
 
 describe('layer boundaries', () => {
   it('lets a layer import only the layers inside it', () => {
-    const files = (readdirSync(SRC, { recursive: true, withFileTypes: true }) as import('node:fs').Dirent[])
-      .filter((entry) => entry.isFile() && entry.name.endsWith('.ts'))
-      .map((entry) => `${entry.parentPath}/${entry.name}`.slice(SRC.length))
-    const offenders = files.flatMap((file) =>
+    const offenders = sources(SRC).flatMap((file) =>
       [...readFileSync(`${SRC}${file}`, 'utf8').matchAll(RELATIVE)]
         .map(([, specifier]) => contextOf(posix.join(posix.dirname(file), specifier!)))
         .filter((layer) => !MAY_IMPORT[contextOf(file)]!.includes(layer))

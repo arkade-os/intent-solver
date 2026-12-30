@@ -108,11 +108,13 @@ Drain a corridor before setting `enabled: false`. Darkening stops the sweep for 
 Built-in corridors implement the same `Corridor` interface as an injected corridor.
 
 ```ts
-const services = await createServices(config, { corridors: [mine] })
+const services = await createServices(config, { corridors: [mine], directFills: 'active' })
 const app = buildApp({ corridors: services.corridors, readers: services.readers, network: 'bitcoin' })
 ```
 
 A Lightning/onchain backend: `registerLightningRail('mine', module)` before `loadConfig`, then `rails.lightning.backend: "mine"`. A fund source: `registerFundSource(...)`. A deployment that serves only its own corridors can set `lnBackend: null`.
+
+Set `directFills: 'active'` only on the process that owns [direct-fill recovery](docs/runbook.md). Omit it on one-shot commands.
 
 The watch loop stays private to `cli.ts`. A hand-built app ticks corridors itself. See [`docs/authoring.md`](docs/authoring.md) § "The solver as a value".
 
@@ -167,6 +169,7 @@ These throw at `loadConfig` when the backend is `lnd`.
 | `network` | `regtest` | `bitcoin` \| `mutinynet` \| `signet` \| `regtest`. Selects limits, prefixes, arkd network name |
 | `name` | none | Card name. Without it the solver cannot publish a card or bid on open RFQ |
 | `rails.arkade.esploraUrl` | SDK per-network | Arkade wallet's chain view. Distinct from `rails.onchain.esploraUrl` |
+| `rails.arkade.taxiUrl` | none | Taxi operator URL. Enables `recycle_receiver` for BTC-to-asset quotes. Without it, `purchase` still works. [Drain outstanding quotes](docs/runbook.md) before removing it |
 | `rails.arkade.unilateralExitDelay` | believe the server | Seconds, or blocks if the value is below 512. Too low writes a script rejected at spend, after funding was accepted. Mainnet guidance: runbook § "The recourse window on mainnet" |
 | `rails.arkade.poolAutoMint` | `false` | Watch loop may reshape the float. Spends. Exact boolean |
 | `rails.arkade.contractRetentionDays` | `30` | Days a disabled contract row is kept before deletion |
@@ -215,7 +218,8 @@ These throw at `loadConfig` when the backend is `lnd`.
 | `sentry.release` | none | Optional release tag |
 | `diagnostics.latency` | `false` | Per-stage RFQ timings in `relay` mode |
 | `offers.carrierPricing` | `false` | Net the Arkade dust carrier out of RFQ quotes and publish `carrier_sats` |
-| `offers.quoteValiditySeconds` | `30` | Asset quote window, `[5, 900]` |
+| `offers.quoteValiditySeconds` | `30` | Plain asset quote window in seconds, `[5, 900]` |
+| `offers.carrierFundingWindowSeconds` | `60` | Wallet funding window in seconds for [carrier quotes](docs/rfq-protocol.md), `[10, 840]`. The quote reserves 30 more seconds for the client and a receiver recycle needs another 30 before Taxi expiry |
 
 ### Config — EVM corridors
 
@@ -262,6 +266,8 @@ EVM corridor keys look like `corridors["arkade:BTC->USDC@arbitrum"]`. Listing th
 
 Asset RFQ prices from the market row: `feeBps`, `sellBaseFeeFlat`, and `buyBaseFeeFlat`. An Arkade-asset corridor block accepts only `enabled`; `feeBps` or `feeFlatSats` there refuses at startup. Two-asset quotes need `asset-swap-directed-nonce` or `asset-swap-directed-nonce-v2`. Console rows with RFQ enabled are the live serve list; add, edit, or delete without a restart.
 
+For `recycle_receiver`, the payee names the Taxi and its operator key. The solver checks the quote against that key and its wallet’s Arkade server key. On Bitcoin the payee’s URL must use HTTPS on port 443 at a public DNS name. A configured loopback URL does not grant a payee the same access.
+
 ### Environment — test and tooling only
 
 | Var | Used by |
@@ -269,6 +275,7 @@ Asset RFQ prices from the market row: `feeBps`, `sellBaseFeeFlat`, and `buyBaseF
 | `PAYEE_MNEMONIC` | `cli invoice` on a non-`fake` backend |
 | `E2E_ENV_FILE` | e2e and regtest scripts. Default `.env.regtest.lnd` |
 | `MOCK_RELAY_PORT`, `PROBE_WAIT_MS`, `SOLVER_PUBKEY` | `scripts/mock-relay.mjs`, `scripts/probe-relay.mjs` |
+| `TAXI_RECEIVER_ALLOW_PRIVATE` | `1` permits private receiver Taxi endpoints for testing. Refused with Taxi enabled on Bitcoin |
 
 ## Known limits
 
