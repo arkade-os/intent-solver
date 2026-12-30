@@ -215,10 +215,9 @@ The notice shows the full BTC debit. The balance comparison uses the net
 decrease when the input was spent, counting BTC withdrawals and fees before
 asset carriers. If an incoming deposit offsets a payment, a later loss still
 raises a warning. A BTC withdrawal without a recorded input still requires
-the full source balance drop. Until it is reconciled it also reserves each
-new BTC decrease, so an asset withdrawal sent meanwhile can raise a false
-warning for its carrier. Only a withdrawal started before the upgrade can
-lack its input. The solver adjusts asset recovery targets once
+the full source balance drop. For these pre-upgrade withdrawals, the solver
+reserves at most the amount plus fees across all checkpoints combined.
+The solver adjusts asset recovery targets once
 for losses that predate the payment. A warning can arrive before
 confirmation. Older journals without input records use the recorded balance
 changes to estimate timing. If several changes could match, verify the
