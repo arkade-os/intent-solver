@@ -780,6 +780,67 @@ describe('operator withdrawal balance accounting', () => {
     expect(proof.decreases).toEqual([expect.objectContaining({ asset: 'BTC', decrease: '330' })])
   })
 
+  it.each([
+    { first: 330, next: 330, upgrade: false },
+    { first: 120, next: 540, upgrade: false },
+    { first: 330, next: 330, upgrade: true },
+  ])(
+    'reserves a legacy BTC debit once across drops of $first and $next sats (upgrade = $upgrade)',
+    async ({ first, next, upgrade }) => {
+      const f = await withdrawalFixture()
+      const store = f.services.adminStore
+      const held = f.arkade.assets[0]!
+      await f.sample()
+      await f.create('btc', 320)
+      await store.transitionOperatorWithdrawal('btc', 'preparing', 'sending', { feeSats: 10 })
+      if (upgrade) {
+        const insert = store.recordBalanceCheckpoint.bind(store)
+        const old = vi.spyOn(store, 'recordBalanceCheckpoint').mockImplementation((entry) => {
+          delete entry.operatorWithdrawals!.pending[0]!.reservedBtcSats
+          return insert(entry)
+        })
+        f.arkade.total -= 120
+        await f.sample()
+        f.arkade.total -= first - 120
+        await f.sample()
+        old.mockRestore()
+      } else {
+        f.arkade.total -= first
+        await f.sample()
+      }
+      await f.create('asset', 330, { assetId: held.assetId, amount: '51' })
+      await store.transitionOperatorWithdrawal('asset', 'preparing', 'sending', {
+        feeSats: 0,
+        assetInput: `${'de'.repeat(32)}:3`,
+      })
+      f.arkade.total -= next
+      held.amount -= 51n
+      const drop = await f.sample()
+      expect(drop.operatorWithdrawals?.pending.find((row) => row.id === 'asset')?.observedCarrierSats).toBe('330')
+      await f.settle('asset', 0)
+      f.history[0]!.assets = [{ assetId: held.assetId, amount: -51n }]
+      await f.settle('btc', 10, 'cd'.repeat(32))
+      const proof = await f.sample()
+      expect(proof.operatorWithdrawals?.explained).toHaveLength(2)
+      expect(proof.decreases).toEqual([])
+      f.arkade.total -= 7
+      expect((await f.sample()).decreases).toEqual([expect.objectContaining({ asset: 'BTC', decrease: '7' })])
+    },
+  )
+
+  it('still requires the full debit for a BTC withdrawal without a recorded input', async () => {
+    const f = await withdrawalFixture()
+    await f.sample()
+    await f.create('btc', 320)
+    await f.services.adminStore.transitionOperatorWithdrawal('btc', 'preparing', 'sending', { feeSats: 10 })
+    f.arkade.total -= 120
+    await f.sample()
+    await f.settle('btc')
+    expect((await f.sample()).operatorWithdrawals?.deferred).toBeDefined()
+    f.arkade.total -= 210
+    expect((await f.sample()).operatorWithdrawals?.explained?.[0]?.debitSats).toBe('330')
+  })
+
   it.each(['btc first', 'btc sent first', 'together', 'asset first'])('shares each drop once (%s)', async (order) => {
     const f = await withdrawalFixture()
     const held = f.arkade.assets[0]!
@@ -820,6 +881,31 @@ describe('operator withdrawal balance accounting', () => {
     const proof = await f.sample()
     expect(proof.operatorWithdrawals?.explained).toHaveLength(2)
     expect(proof.decreases).toEqual([])
+  })
+
+  it('accounts for the asset and carrier when the input leaves after the reference arrives', async () => {
+    const f = await withdrawalFixture()
+    const held = f.arkade.assets[0]!
+    const input = { txid: 'ef'.repeat(32), vout: 0 }
+    f.inputs.push(input)
+    await f.sample()
+    await f.create('asset', 330, { assetId: held.assetId, amount: '5' })
+    await f.services.adminStore.transitionOperatorWithdrawal('asset', 'preparing', 'sending', {
+      feeSats: 0,
+      assetInput: `${input.txid}:0`,
+    })
+    await f.settle('asset', 0)
+    f.history[0]!.assets = [{ assetId: held.assetId, amount: -5n }]
+    expect((await f.sample()).operatorWithdrawals?.deferred).toBeDefined()
+    f.inputs.pop()
+    f.arkade.total -= 337
+    held.amount -= 6n
+    const proof = await f.sample()
+    expect(proof.operatorWithdrawals?.explained).toHaveLength(1)
+    expect(proof.decreases.map(({ asset, decrease }) => [asset, decrease])).toEqual([
+      ['BTC', '7'],
+      [`arkade:${held.assetId}`, '1'],
+    ])
   })
 
   it('preserves the carrier adjustment while a separate BTC withdrawal is still pending', async () => {
