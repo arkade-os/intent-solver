@@ -67,14 +67,14 @@ appears only on the NIS hop.
       "pair": "arkade:BTC->arkade:<68 hex>",
       "receive_address": "tark1…treasury",
       "maker_public_key": "<user cancel key>",
-      "to_amount": "1046"
+      "to_amount": "1018"
     },
     {
       "kind": "bridge",
       "bridge_id": "mock-typhoon",
       "quote_id": "3f4c…",
       "deposit_target": "tark1…treasury",
-      "wrapped_amount": "1046",
+      "wrapped_amount": "1018",
       "recipient": "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
       "service_fee_bps": 30,
       "network_fee_amount": "15"
@@ -83,7 +83,7 @@ appears only on the NIS hop.
 }
 ```
 
-`1046` wrapped units pay 30 bps plus a 15-unit network fee and leave
+`1018` wrapped units pay 30 bps (`3`) plus a 15-unit network fee and leave
 `1000` net. Existing RFQ v1 messages are not extended; the envelope
 wraps the NIS hop.
 

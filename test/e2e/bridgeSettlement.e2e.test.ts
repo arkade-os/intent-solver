@@ -406,7 +406,8 @@ describe('e2e composable bridge settlement — Arkade BTC to external USDC', () 
           verify: await verifyInput(h, quote),
         }),
       ).rejects.toThrow(/expired/)
-      expect(h.routes.get(quote.route_id)).toBeUndefined()
+      expect(h.routes.get(quote.route_id)?.fundingTxid).toBeUndefined()
+      expect(h.routes.get(quote.route_id)?.state).not.toBe('funded')
       await h.store.close()
     },
     SWAP_TIMEOUT_MS,

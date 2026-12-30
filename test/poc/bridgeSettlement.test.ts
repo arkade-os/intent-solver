@@ -57,6 +57,8 @@ describe('bridge settlement binding', () => {
       network_fee_amount: '15',
       expiry: 1,
       wrapped_asset_id: 'aa'.repeat(34),
+      refunds_short_deposit: false,
+      refunds_excess_deposit: false,
       signature: signBinding(
         {
           id: 'q1',
@@ -70,6 +72,8 @@ describe('bridge settlement binding', () => {
           network_fee_amount: '15',
           expiry: 1,
           wrapped_asset_id: 'aa'.repeat(34),
+          refunds_short_deposit: false,
+          refunds_excess_deposit: false,
         },
         secret,
       ),
@@ -82,13 +86,14 @@ describe('bridge settlement binding', () => {
 
   it('persists a route before any funding identifier exists', () => {
     const store = new RouteStore(join(mkdtempSync(join(tmpdir(), 'bridge-poc-')), 'routes.json'))
+    const routeId = 'ab'.repeat(16)
     store.put({
-      routeId: 'r1',
+      routeId,
       state: 'quoted',
       quote: {
         v: 1,
         type: 'composed_bridge_quote',
-        route_id: 'r1',
+        route_id: routeId,
         amount_side: 'to',
         public_from: 'arkade:BTC',
         public_to: 'eip155:8453/erc20:0xabc',
@@ -133,7 +138,8 @@ describe('bridge settlement binding', () => {
         ],
       },
     })
-    expect(store.get('r1')?.fundingTxid).toBeUndefined()
-    expect(store.get('r1')?.quote.hops[1].deposit_target).toBe('tark1')
+    expect(store.get(routeId)?.fundingTxid).toBeUndefined()
+    expect(store.get(routeId)?.quote.hops[1].deposit_target).toBe('tark1')
+    expect(() => store.get('__proto__')).toThrow(/route id/)
   })
 })

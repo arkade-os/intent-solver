@@ -5,7 +5,7 @@ import { hex } from '@scure/base'
 import type { HdWalletHandle } from './wallet.js'
 import { depositForNet, payoutOf, serviceFeeOf } from './fees.js'
 import { pubkeyOf, signBinding } from './identity.js'
-import { deployTestUsdc, evmRpc, observeExternalReceipt, transferErc20, type EvmRpc } from './evm.js'
+import { broadcastErc20, deployTestUsdc, evmRpc, observeExternalReceipt, waitForReceipt, type EvmRpc } from './evm.js'
 import type { BridgeFees, BridgeQuote } from './types.js'
 
 export interface MockBridgeOptions {
@@ -25,6 +25,7 @@ export interface MockBridgeOptions {
 interface LiveQuote extends BridgeQuote {
   requiredDeposit: bigint
   treasuryScript: string
+  payoutPending?: boolean
 }
 
 const readBody = async (request: IncomingMessage): Promise<unknown> => {
@@ -57,6 +58,7 @@ export class MockTyphoonBridge {
   private server: Server | undefined
   private timer: ReturnType<typeof setInterval> | undefined
   private failPayouts = false
+  private tickChain: Promise<void> = Promise.resolve()
   url = ''
 
   constructor(private readonly options: MockBridgeOptions) {
@@ -100,50 +102,74 @@ export class MockTyphoonBridge {
     this.server = undefined
   }
 
-  async tick(): Promise<void> {
-    const now = Date.now()
+  tick(): Promise<void> {
+    const run = this.tickChain.then(() => this.tickInner())
+    this.tickChain = run.catch(() => undefined)
+    return run
+  }
+
+  private async tickInner(): Promise<void> {
     for (const quote of this.quotes.values()) {
-      if (quote.status === 'completed' || quote.status === 'failed') continue
-      const deposit = await this.depositAt(quote.treasuryScript)
-      if (deposit) {
-        quote.amount = deposit.amount.toString()
-        quote.deposit_tx_hash = deposit.txid
-        if (quote.status === 'pending' || quote.status === 'expired') quote.status = 'deposited'
+      try {
+        await this.driveQuote(quote)
+      } catch {
+        // One quote's payout must not stop the rest of the poll.
       }
-      if (!deposit) {
-        if (now > quote.expiry && quote.status === 'pending') quote.status = 'expired'
-        continue
-      }
-      if (deposit.assetId !== this.options.wrappedAssetId) {
-        quote.status = 'failed'
-        continue
-      }
-      if (deposit.amount < quote.requiredDeposit || deposit.amount < BigInt(quote.min_amount)) continue
-      if (now > quote.expiry) {
-        quote.status = 'expired'
-        continue
-      }
-      if (this.failPayouts) {
-        quote.status = 'failed'
-        continue
-      }
-      if (quote.payout_tx_hash) {
-        quote.status = 'completed'
-        continue
-      }
-      quote.status = 'processing'
-      const fee = serviceFeeOf(deposit.amount, BigInt(quote.service_fee_bps))
-      const payout = payoutOf(deposit.amount, BigInt(quote.service_fee_bps), BigInt(quote.network_fee_amount))
-      quote.fee_amount = fee.toString()
-      quote.payout_amount = payout.toString()
-      if (payout <= 0n) {
-        quote.status = 'failed'
-        continue
-      }
-      const hash = await transferErc20(this.rpc, this.options.evmPrivateKey, this.tokenAddress, quote.receiver, payout)
-      quote.payout_tx_hash = hash
-      quote.status = 'completed'
     }
+  }
+
+  private async driveQuote(quote: LiveQuote): Promise<void> {
+    if (quote.status === 'completed' || quote.status === 'failed') return
+    if (quote.payout_tx_hash) {
+      const receipt = await waitForReceipt(this.rpc, quote.payout_tx_hash)
+      if (!receipt) return
+      quote.status = receipt.status === '0x1' ? 'completed' : 'failed'
+      quote.payoutPending = false
+      return
+    }
+    const deposit = await this.depositAt(quote.treasuryScript)
+    const now = Date.now()
+    if (deposit) {
+      quote.amount = deposit.amount.toString()
+      quote.deposit_tx_hash = deposit.txid
+      if (quote.status === 'pending' || quote.status === 'expired') quote.status = 'deposited'
+    }
+    if (!deposit) {
+      if (now > quote.expiry && quote.status === 'pending') quote.status = 'expired'
+      return
+    }
+    if (deposit.assetId !== this.options.wrappedAssetId) {
+      quote.status = 'failed'
+      return
+    }
+    if (deposit.amount < quote.requiredDeposit || deposit.amount < BigInt(quote.min_amount)) {
+      if (now > quote.expiry) quote.status = 'expired'
+      return
+    }
+    if (now > quote.expiry) {
+      quote.status = 'expired'
+      return
+    }
+    if (this.failPayouts) {
+      quote.status = 'failed'
+      return
+    }
+    quote.status = 'processing'
+    const fee = serviceFeeOf(deposit.amount, BigInt(quote.service_fee_bps))
+    const payout = payoutOf(deposit.amount, BigInt(quote.service_fee_bps), BigInt(quote.network_fee_amount))
+    quote.fee_amount = fee.toString()
+    quote.payout_amount = payout.toString()
+    if (payout <= 0n) {
+      quote.status = 'failed'
+      return
+    }
+    const hash = await broadcastErc20(this.rpc, this.options.evmPrivateKey, this.tokenAddress, quote.receiver, payout)
+    quote.payout_tx_hash = hash
+    quote.payoutPending = true
+    const receipt = await waitForReceipt(this.rpc, hash)
+    if (!receipt) return
+    quote.status = receipt.status === '0x1' ? 'completed' : 'failed'
+    quote.payoutPending = false
   }
 
   private async depositAt(script: string): Promise<{ txid: string; assetId: string; amount: bigint } | null> {
@@ -162,7 +188,7 @@ export class MockTyphoonBridge {
   }
 
   private snapshot(quote: LiveQuote): BridgeQuote {
-    const { requiredDeposit: _required, treasuryScript: _script, ...rest } = quote
+    const { requiredDeposit: _required, treasuryScript: _script, payoutPending: _pending, ...rest } = quote
     return rest
   }
 

@@ -77,6 +77,9 @@ export class BridgeRouteSolver {
     if (!outcome.accepted) {
       throw new Error(`NIS quote refused: ${outcome.reason}${outcome.detail ? ` (${outcome.detail})` : ''}`)
     }
+    if (bridgeExpirySec < outcome.swap.validUntil + margin) {
+      throw new Error('bridge quote expires before the quoted NIS fill window plus safety margin')
+    }
 
     if (request.amountSide === 'from') {
       wrappedAmount = outcome.swap.toAmount
@@ -88,11 +91,11 @@ export class BridgeRouteSolver {
       throw new Error('NIS to_amount does not match the wrapped amount the bridge requires')
     }
 
-    const externalNet =
-      request.amountSide === 'to'
-        ? request.amount
-        : payoutOf(wrappedAmount, BigInt(hop.service_fee_bps), BigInt(hop.network_fee_amount))
+    const externalNet = payoutOf(wrappedAmount, BigInt(hop.service_fee_bps), BigInt(hop.network_fee_amount))
     if (externalNet <= 0n) throw new Error('bridge fees consume the external payout')
+    if (request.amountSide === 'to' && externalNet !== request.amount) {
+      throw new Error('bridge minimum prevents the requested exact output')
+    }
 
     const nis: NisHop = {
       kind: 'nis',

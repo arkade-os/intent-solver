@@ -3,8 +3,7 @@
  *
  * After the regtest stack, anvil, a funded solver wallet and a minted asset:
  *
- *   node --experimental-strip-types --experimental-eventsource --env-file=.env.regtest \
- *     poc/bridge-settlement/demo.ts
+ *   E2E_ENV_FILE=.env.regtest node scripts/bridge-settlement-demo.mjs
  */
 import { createServer } from 'node:http'
 import { join } from 'node:path'

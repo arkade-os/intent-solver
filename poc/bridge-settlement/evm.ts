@@ -99,7 +99,9 @@ const send = async (
     value: 0n,
     data,
   }
-  const hash = (await rpc('eth_sendRawTransaction', [hexOf(signTransaction(tx, key).raw)])) as string
+  const signed = signTransaction(tx, key)
+  const hash = hexOf(signed.hash)
+  await rpc('eth_sendRawTransaction', [hexOf(signed.raw)])
   for (let attempt = 0; attempt < 80; attempt++) {
     const receipt = (await rpc('eth_getTransactionReceipt', [hash])) as {
       status: string
@@ -116,7 +118,21 @@ const send = async (
     }
     await new Promise((resolve) => setTimeout(resolve, 50))
   }
-  throw new Error(`no receipt for ${hash}`)
+  const error = new Error(`no receipt for ${hash}`) as Error & { txHash: string }
+  error.txHash = hash
+  throw error
+}
+
+export const waitForReceipt = async (
+  rpc: EvmRpc,
+  hash: string,
+): Promise<{ status: string; blockNumber: bigint } | null> => {
+  const receipt = (await rpc('eth_getTransactionReceipt', [hash])) as {
+    status: string
+    blockNumber: string
+  } | null
+  if (!receipt) return null
+  return { status: receipt.status, blockNumber: BigInt(receipt.blockNumber) }
 }
 
 export const deployTestUsdc = async (rpc: EvmRpc, key: Uint8Array, supply: bigint): Promise<string> => {
@@ -143,6 +159,34 @@ export const transferErc20 = async (
   const sent = await send(rpc, key, hex.decode(token.replace(/^0x/, '')), data)
   if (sent.status !== '0x1') throw new Error(`ERC-20 transfer reverted: ${sent.hash}`)
   return sent.hash
+}
+
+export const broadcastErc20 = async (
+  rpc: EvmRpc,
+  key: Uint8Array,
+  token: string,
+  recipient: string,
+  amount: bigint,
+): Promise<string> => {
+  const data = new Uint8Array(4 + 64)
+  data.set(TRANSFER, 0)
+  data.set(addressWord(hex.decode(recipient.replace(/^0x/, ''))), 4)
+  data.set(word(amount), 36)
+  const from = addressFromPrivateKey(key)
+  const tx: Eip1559Fields = {
+    chainId: BigInt((await rpc('eth_chainId', [])) as string),
+    nonce: BigInt((await rpc('eth_getTransactionCount', [hexOf(from), 'pending'])) as string),
+    maxPriorityFeePerGas: 1_000_000_000n,
+    maxFeePerGas: 5_000_000_000n,
+    gas: 300_000n,
+    to: hex.decode(token.replace(/^0x/, '')),
+    value: 0n,
+    data,
+  }
+  const signed = signTransaction(tx, key)
+  const hash = hexOf(signed.hash)
+  await rpc('eth_sendRawTransaction', [hexOf(signed.raw)])
+  return hash
 }
 
 export const erc20Balance = async (rpc: EvmRpc, token: string, who: string): Promise<bigint> => {

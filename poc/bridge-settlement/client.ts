@@ -5,6 +5,7 @@ import { cancelOffer, createOffer } from '@arkade-os/swap/protocol'
 import type { BridgeAdapter } from './adapter.js'
 import { verifyBinding, type BridgeIdentity } from './identity.js'
 import { observeExternalReceipt, evmRpc } from './evm.js'
+import { payoutOf } from './fees.js'
 import { RouteStore } from './persist.js'
 import { bridgeHopOf, nisHopOf } from './solver.js'
 import type { ComposedQuote, RouteRecord, RouteState, SettlementObservation } from './types.js'
@@ -48,7 +49,18 @@ export const verifyComposedQuote = async (input: ClientVerifyInput): Promise<voi
     throw new Error('NIS cancellation key is not this wallet')
   }
   if (nis.to_amount !== hop.wrapped_amount) throw new Error('NIS payout amount is not the wrapped hop amount')
+  if (input.quote.from_amount !== nis.from_amount) throw new Error('composed funding amount is not the NIS amount')
+  if (nisHopAsset(nis.pair) !== input.expectedAssetId) {
+    throw new Error('NIS payout asset does not match the approved wrapped asset')
+  }
+  const wrapped = BigInt(hop.wrapped_amount)
+  if (wrapped < BigInt(hop.min_amount)) throw new Error('wrapped amount is below the bridge minimum')
+  const net = payoutOf(wrapped, BigInt(hop.service_fee_bps), BigInt(hop.network_fee_amount))
+  if (net !== BigInt(input.quote.to_amount)) {
+    throw new Error('wrapped deposit does not produce the approved external amount')
+  }
   if (hop.expiry_ms <= nowMs) throw new Error('bridge quote has expired')
+  if (nis.valid_until * 1000 <= nowMs) throw new Error('NIS quote has expired')
   const nisValidMs = nis.valid_until * 1000
   if (hop.expiry_ms < nisValidMs + input.fillMarginSeconds * 1000) {
     throw new Error('bridge quote does not remain valid through the NIS fill window')
@@ -68,6 +80,8 @@ export const verifyComposedQuote = async (input: ClientVerifyInput): Promise<voi
       network_fee_amount: hop.network_fee_amount,
       expiry: hop.expiry_ms,
       wrapped_asset_id: hop.wrapped_asset_id,
+      refunds_short_deposit: hop.refunds_short_deposit,
+      refunds_excess_deposit: hop.refunds_excess_deposit,
       signature: hop.signature,
       identity_pubkey: hop.identity_pubkey,
     },
@@ -77,6 +91,12 @@ export const verifyComposedQuote = async (input: ClientVerifyInput): Promise<voi
   if (live.receiver.toLowerCase() !== hop.recipient.toLowerCase()) throw new Error('bridge recipient was substituted')
   if (live.wrapped_asset_id !== hop.wrapped_asset_id) throw new Error('bridge wrapped asset was substituted')
   if (live.chain !== hop.chain) throw new Error('bridge chain was substituted')
+  if (live.refunds_short_deposit !== hop.refunds_short_deposit) {
+    throw new Error('bridge short-deposit refund policy was substituted')
+  }
+  if (live.refunds_excess_deposit !== hop.refunds_excess_deposit) {
+    throw new Error('bridge excess-deposit refund policy was substituted')
+  }
   if (live.status === 'expired' || live.expiry <= nowMs) throw new Error('bridge quote has expired')
 }
 
@@ -88,53 +108,82 @@ export interface AcceptDeps {
 }
 
 export const acceptAndFund = async (deps: AcceptDeps): Promise<RouteRecord> => {
-  const existing = deps.store.get(deps.verify.quote.route_id)
+  const routeId = deps.verify.quote.route_id
+  const existing = deps.store.get(routeId)
   if (existing?.fundingTxid || existing?.failureReason === 'funding' || existing?.state === 'funded') {
     throw new Error('route already funded')
   }
-  await verifyComposedQuote(deps.verify)
-
-  const nis = nisHopOf(deps.verify.quote)
-  const hop = bridgeHopOf(deps.verify.quote)
-  const makerAddress = await deps.wallet.getAddress()
-  const makerPublicKey = hex.encode(await deps.wallet.identity.xOnlyPublicKey())
-  if (makerPublicKey !== nis.maker_public_key) throw new Error('wallet key does not match the quoted cancellation key')
-
-  const offer = await createOffer(deps.wallet, {
-    receiveAddress: hop.deposit_target,
-    wantAmount: BigInt(nis.to_amount),
-    wantAsset: asset.AssetId.fromString(nisHopAsset(nis.pair)),
-    emulatorPubkey: deps.emulatorPubkey,
-    contractVersion: 'asset-swap-v2',
-    maker: {
-      pkScript: ArkAddress.decode(makerAddress).pkScript,
-      publicKey: hex.decode(makerPublicKey),
-    },
-  })
-  if (offer.address !== nis.offer_address) {
-    throw new Error('locally derived NIS address does not match the solver quote')
-  }
-
-  const record: RouteRecord = {
-    routeId: deps.verify.quote.route_id,
+  deps.store.put({
+    routeId,
     quote: deps.verify.quote,
     state: 'quoted',
-    offerHex: offer.offerHex,
-    offerAddress: offer.address,
     failureReason: 'funding',
-  }
-  deps.store.put(record)
-
-  const fundingTxid = await deps.wallet.send({
-    address: offer.address,
-    amount: Number(nis.from_amount),
-    extensions: [offer.extension],
   })
-  record.fundingTxid = fundingTxid
-  record.state = 'funded'
-  record.failureReason = undefined
-  deps.store.put(record)
-  return record
+  let submitted = false
+  try {
+    await verifyComposedQuote(deps.verify)
+
+    const nis = nisHopOf(deps.verify.quote)
+    const hop = bridgeHopOf(deps.verify.quote)
+    const makerAddress = await deps.wallet.getAddress()
+    const makerPublicKey = hex.encode(await deps.wallet.identity.xOnlyPublicKey())
+    if (makerPublicKey !== nis.maker_public_key) {
+      throw new Error('wallet key does not match the quoted cancellation key')
+    }
+
+    const offer = await createOffer(deps.wallet, {
+      receiveAddress: hop.deposit_target,
+      wantAmount: BigInt(nis.to_amount),
+      wantAsset: asset.AssetId.fromString(inputAsset(deps.verify)),
+      emulatorPubkey: deps.emulatorPubkey,
+      contractVersion: 'asset-swap-v2',
+      maker: {
+        pkScript: ArkAddress.decode(makerAddress).pkScript,
+        publicKey: hex.decode(makerPublicKey),
+      },
+    })
+    if (offer.address !== nis.offer_address) {
+      throw new Error('locally derived NIS address does not match the solver quote')
+    }
+
+    const record: RouteRecord = {
+      routeId,
+      quote: deps.verify.quote,
+      state: 'quoted',
+      offerHex: offer.offerHex,
+      offerAddress: offer.address,
+      failureReason: 'funding',
+    }
+    deps.store.put(record)
+
+    await verifyComposedQuote(deps.verify)
+    submitted = true
+    const fundingTxid = await deps.wallet.send({
+      address: offer.address,
+      amount: Number(nis.from_amount),
+      extensions: [offer.extension],
+    })
+    record.fundingTxid = fundingTxid
+    record.state = 'funded'
+    record.failureReason = undefined
+    deps.store.put(record)
+    return record
+  } catch (error) {
+    if (!submitted) {
+      const current = deps.store.get(routeId)
+      if (current && !current.fundingTxid) {
+        current.failureReason = undefined
+        deps.store.put(current)
+      }
+    }
+    throw error
+  }
+}
+
+const inputAsset = (verify: ClientVerifyInput): string => {
+  const assetId = nisHopAsset(nisHopOf(verify.quote).pair)
+  if (assetId !== verify.expectedAssetId) throw new Error('NIS payout asset does not match the approved wrapped asset')
+  return assetId
 }
 
 const nisHopAsset = (pair: string): string => {
@@ -149,12 +198,12 @@ export const cancelUnfilled = async (wallet: IWallet, store: RouteStore, routeId
   if (record.state === 'nis_filled' || record.state === 'settled' || record.state === 'unresolved') {
     throw new Error('a filled NIS cannot be rolled back')
   }
-  if (!record.offerHex || !record.fundingTxid || !record.offerAddress) {
+  if (!record.offerHex || !record.offerAddress) {
     throw new Error('route was never funded')
   }
   await cancelOffer(wallet, record.offerHex, {
     repository: new InMemoryAssetSwapRepository(),
-    fundingTxid: record.fundingTxid,
+    ...(record.fundingTxid ? { fundingTxid: record.fundingTxid } : {}),
     swapAddress: record.offerAddress,
   })
   record.state = 'cancelled'
@@ -189,12 +238,18 @@ export const trackRoute = async (deps: TrackDeps, routeId: string): Promise<Rout
     if (bridge.status === 'failed' || bridge.status === 'expired') {
       record.state = 'unresolved'
       record.failureReason = `bridge ${bridge.status} after NIS fill; BTC is not refunded`
+      const latest = deps.store.get(routeId)
+      if (latest?.state === 'cancelled' || latest?.state === 'settled') return latest
       deps.store.put(record)
       return record
     }
     if (bridge.payout_tx_hash) {
       if (record.payoutTxHash && record.payoutTxHash !== bridge.payout_tx_hash) {
         throw new Error('bridge reported a second payout hash')
+      }
+      const claimed = deps.store.list().find((row) => row.payoutTxHash === bridge.payout_tx_hash)
+      if (claimed && claimed.routeId !== record.routeId) {
+        throw new Error('payout receipt already settled another route')
       }
       record.payoutTxHash = bridge.payout_tx_hash
       const observation = await observeExternalReceipt(evmRpc(deps.evmRpcUrl), bridge.payout_tx_hash, {
@@ -209,6 +264,8 @@ export const trackRoute = async (deps: TrackDeps, routeId: string): Promise<Rout
       record.failureReason = 'NIS filled; external receipt not yet observed'
     }
   }
+  const latest = deps.store.get(routeId)
+  if (latest?.state === 'cancelled' || latest?.state === 'settled') return latest
   deps.store.put(record)
   return record
 }

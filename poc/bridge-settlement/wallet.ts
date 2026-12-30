@@ -21,24 +21,29 @@ export const createHdWallet = async (config: {
 }): Promise<HdWalletHandle> => {
   const identity = MnemonicIdentity.fromMnemonic(config.mnemonic, { isMainnet: config.isMainnet })
   const executor = sqliteExecutor(config.databasePath)
-  const wallet = await Wallet.create({
-    identity,
-    walletMode: 'hd',
-    arkProvider: new RestArkProvider(config.operatorUrl),
-    indexerProvider: new RestIndexerProvider(config.operatorUrl),
-    storage: {
-      walletRepository: new SQLiteWalletRepository(executor),
-      contractRepository: new SQLiteContractRepository(executor),
-      intentRepository: new SQLiteBatchRegistrationRepository(executor),
-    },
-    onchainProvider: config.esploraUrl === undefined ? undefined : new EsploraProvider(config.esploraUrl),
-    settlementConfig: false,
-  })
-  return {
-    wallet,
-    close: async () => {
-      await wallet.dispose()
-      executor.close()
-    },
+  try {
+    const wallet = await Wallet.create({
+      identity,
+      walletMode: 'hd',
+      arkProvider: new RestArkProvider(config.operatorUrl),
+      indexerProvider: new RestIndexerProvider(config.operatorUrl),
+      storage: {
+        walletRepository: new SQLiteWalletRepository(executor),
+        contractRepository: new SQLiteContractRepository(executor),
+        intentRepository: new SQLiteBatchRegistrationRepository(executor),
+      },
+      onchainProvider: config.esploraUrl === undefined ? undefined : new EsploraProvider(config.esploraUrl),
+      settlementConfig: false,
+    })
+    return {
+      wallet,
+      close: async () => {
+        await wallet.dispose()
+        executor.close()
+      },
+    }
+  } catch (error) {
+    executor.close()
+    throw error
   }
 }

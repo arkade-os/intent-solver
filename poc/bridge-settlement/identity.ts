@@ -20,6 +20,8 @@ const BINDING_KEYS = [
   'network_fee_amount',
   'expiry',
   'wrapped_asset_id',
+  'refunds_short_deposit',
+  'refunds_excess_deposit',
 ] as const
 
 export const bindingMessage = (quote: Pick<BridgeQuote, (typeof BINDING_KEYS)[number]>): Uint8Array => {
