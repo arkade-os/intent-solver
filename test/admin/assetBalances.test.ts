@@ -45,12 +45,16 @@ const { assetHoldings, walletAssetsPanel, walletAssets } = new Function(
   'legNode',
   'legName',
   'state',
+  'decimalsOf',
+  'toHuman',
   `${block}; return { assetHoldings, walletAssetsPanel, walletAssets }`,
 )(
   h,
   (leg: string) => h('legNode', leg),
   (leg: string) => h('legName', leg),
   { overview: { markets } },
+  decimalsOf,
+  toHuman,
 ) as {
   assetHoldings: (b: unknown, m: unknown) => { assetId: string; available: string; markets: { key: string }[] }[]
   walletAssetsPanel: (b: unknown, m: unknown) => Node | null
@@ -82,6 +86,14 @@ describe('the wallet shows its assets without opening anything', () => {
   it('draws no panel for a solver with no asset and no asset market', () => {
     expect(walletAssetsPanel({ assets: [], availableAssets: [] }, [market('BTC')])).toBeNull()
     expect(walletAssetsPanel(null, [])).toBeNull()
+  })
+
+  it('keeps spendable units stable before fund sources load, including an asset without a ticker', () => {
+    const unlabeled = asset(A, '1500', { decimals: 2 })
+    const panel = walletAssetsPanel({ ...balance, assets: [unlabeled] }, markets)
+    expect(texts(panel)).toEqual(expect.arrayContaining(['12.5', 'of 15 held']))
+    expect(texts(panel).filter((text) => text === unlabeled.shortId)).toHaveLength(2)
+    expect(nodes(panel).some((n) => n.spec === 'button.act')).toBe(false)
   })
 
   it('keeps the address and the BTC breakdown in Details, and the assets out of it', () => {

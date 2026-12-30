@@ -69,6 +69,7 @@ export interface BalanceCheckpoint {
       assetDebit?: 'applied' | { observedAt: 'current' | number }
       observedCarrierSats?: string
       observedBtcSats?: string
+      reservedBtcSats?: string
       inputSpent?: boolean
       feeSats: number | null
       reference: string | null
@@ -635,9 +636,11 @@ const allocateBtcDebits = (
     const spentHere = spent(row)
     // Without a recorded input, reserve the quote but keep the full source debit requirement.
     if (!(spentHere ?? (row.reference !== null || row.feeSats !== null))) continue
-    const net = minimum(available, withdrawalCost(row))
+    const reserved = spentHere ? 0n : BigInt(row.reservedBtcSats ?? 0)
+    const net = minimum(available, positive(withdrawalCost(row) - reserved))
     available -= net
     if (spentHere) observed.set(row.id, net)
+    else row.reservedBtcSats = String(reserved + net)
   }
   return { observed, available }
 }
@@ -707,6 +710,8 @@ const restoreWithdrawalDebits = async (
       .filter((row) => {
         if (row.state === 'preparing') return false
         if (row.asset) return prior.assetDebitVersion !== 3
+        if (!journal.get(row.id)?.btcInput)
+          return row.reservedBtcSats === undefined && row.reference === null && row.feeSats !== null
         return row.observedBtcSats === undefined && btcSpent(row)
       })
       .map((row) => [row.id, row]),
@@ -716,6 +721,7 @@ const restoreWithdrawalDebits = async (
   // A BTC-only writer recorded no net carrier. Replay preserves applied debits.
   const seen = new Set<string>()
   const observations = new Map<string, number>()
+  const reservations = new Map<string, string>()
   const decreases = new Map<string, string>()
   let source = 0n
   let reserved = 0n
@@ -727,6 +733,7 @@ const restoreWithdrawalDebits = async (
       .map((row) => ({
         ...row,
         asset: row.asset ?? journal.get(row.id)?.asset,
+        reservedBtcSats: reservations.get(row.id),
         assetDebit: observations.has(row.id) ? { observedAt: observations.get(row.id)! } : undefined,
       }))
     const drops = new Map(sample.decreases.map((d) => [d.asset, d.decrease]))
@@ -748,6 +755,10 @@ const restoreWithdrawalDebits = async (
     reserved = nextReserved
     for (const row of active) {
       const held = targets.get(row.id)
+      if (row.reservedBtcSats !== undefined) {
+        reservations.set(row.id, row.reservedBtcSats)
+        if (held) held.reservedBtcSats = row.reservedBtcSats
+      }
       if (row.inputSpent ?? !!row.reference) {
         seen.add(row.id)
         targets.delete(row.id)
@@ -793,9 +804,10 @@ const accountWithdrawalDebits = (
 ): AssetDebit[] => {
   if (!live.length) return []
   const held = new Map(previous?.operatorWithdrawals?.pending.map((row) => [row.id, row]))
-  const fresh = live.filter((row) =>
-    !row.asset && inputSpent.has(row.id) ? row.observedBtcSats === undefined : !held.get(row.id)?.reference,
-  )
+  const fresh = live.filter((row) => {
+    if (!inputSpent.has(row.id)) return !held.get(row.id)?.reference
+    return row.asset ? !row.inputSpent : row.observedBtcSats === undefined
+  })
   const btc = allocateBtcDebits(fresh, carrierSats, (row) => inputSpent.get(row.id))
   const observed = observedAssetDebits(
     fresh,
@@ -817,7 +829,7 @@ const accountWithdrawalDebits = (
     if (spent === false) {
       delete row.assetDebit
       delete row.observedCarrierSats
-      delete row.inputSpent
+      row.inputSpent = false
       continue
     }
     if (spent) row.inputSpent = true

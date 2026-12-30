@@ -1959,7 +1959,7 @@ describe('the wallet page’s funding panel', () => {
       body: { error: 'withdrawal_uncertain', withdrawalId: 'record-123' },
       status: 409,
     })
-    const { state, api, render, fail, load } = await runWithdrawalWithError(error)
+    const { state, api, render, fail, load, scrollIntoView } = await runWithdrawalWithError(error)
 
     expect(api).toHaveBeenCalledTimes(1)
     expect(state.dialog).toBeNull()
@@ -1967,21 +1967,23 @@ describe('the wallet page’s funding panel', () => {
     expect(state.withdrawing).toBeNull()
     expect(state.data.funds).toBeUndefined()
     expect(load).toHaveBeenCalledWith('wallet')
-    expect(state.banner).toContain('Check before retrying')
+    expect(state.result).toMatchObject({ warning: true, result: expect.stringContaining('Check before retrying') })
+    expect(scrollIntoView).toHaveBeenCalledOnce()
     expect(state.running).toBeNull()
     expect(fail).not.toHaveBeenCalled()
     expect(render).toHaveBeenCalled()
   })
 
   it('disarms a withdrawal when the browser loses its response', async () => {
-    const { state, api } = await runWithdrawalWithError(new TypeError('Failed to fetch'))
+    const { state, api, scrollIntoView } = await runWithdrawalWithError(new TypeError('Failed to fetch'))
 
     expect(api).toHaveBeenCalledTimes(1)
     expect(state.dialog).toBeNull()
     expect(state.data.withdrawDrafts.arkade).toBeUndefined()
     expect(state.withdrawing).toBeNull()
-    expect(state.banner).toContain('Check the wallet and chain before retrying')
-    expect(state.banner).toContain('Failed to fetch')
+    expect(state.result?.result).toContain('Check the wallet and chain before retrying')
+    expect(state.result?.result).toContain('Failed to fetch')
+    expect(scrollIntoView).toHaveBeenCalledOnce()
     expect(state.running).toBeNull()
   })
 
@@ -1991,8 +1993,8 @@ describe('the wallet page’s funding panel', () => {
 
     expect(state.dialog).toBeNull()
     expect(state.data.withdrawDrafts.arkade).toBeUndefined()
-    expect(state.banner).toContain('Check the wallet and chain before retrying')
-    expect(state.banner).toContain('502 Bad Gateway')
+    expect(state.result?.result).toContain('Check the wallet and chain before retrying')
+    expect(state.result?.result).toContain('502 Bad Gateway')
   })
 
   it('keeps a parsed pre-send failure in the confirmation for correction', async () => {

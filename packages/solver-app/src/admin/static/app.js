@@ -330,7 +330,7 @@ const walletAssetsPanel = (balance, markets) => {
             h('td', asset ? assetLabel(asset) : legNode(assetId)),
             h(
               'td',
-              source && asset && decimalsOf(asset.decimals) !== null
+              asset && decimalsOf(asset.decimals) !== null
                 ? h(
                     'div',
                     h('b', toHuman(available, asset.decimals)),
@@ -339,7 +339,14 @@ const walletAssetsPanel = (balance, markets) => {
                     available !== asset.amount
                       ? h('div.muted', `of ${toHuman(asset.amount, asset.decimals)} held`)
                       : null,
-                    asset.decimals > 0 ? h('div.faint', `${available} base units`) : null,
+                    asset.decimals > 0
+                      ? h(
+                          'div.faint',
+                          available === asset.amount
+                            ? `${available} base units`
+                            : ['Base units ', assetAmount(available, asset.amount, asset.decimals)],
+                        )
+                      : null,
                   )
                 : assetAmount(available, asset?.amount ?? null, asset?.decimals),
             ),
@@ -4593,19 +4600,21 @@ const runAction = async (name, body) => {
       state.dialog = null
       delete state.data.withdrawDrafts?.[body.source]
       state.withdrawing = null
-      state.result = null
-      const detail = error instanceof Error ? error.message : String(error)
       delete state.data.funds
-      // The reload clears the banner, so the warning has to be set after it.
+      const detail = error instanceof Error ? error.message : String(error)
+      state.result = {
+        name,
+        warning: true,
+        result:
+          error?.body?.error === 'withdrawal_uncertain'
+            ? detail
+            : `Withdrawal status is unknown. The payment may have gone out. Check the wallet and chain before retrying. Request error: ${detail}`,
+      }
       try {
         await load(state.view)
       } catch {
-        // The warning below matters more than why the refresh failed.
+        // Keep the payment warning even if the wallet refresh fails.
       }
-      state.banner =
-        error?.body?.error === 'withdrawal_uncertain'
-          ? detail
-          : `Withdrawal status is unknown. The payment may have gone out. Check the wallet and chain before retrying. Request error: ${detail}`
       return
     }
     // A failure belongs INSIDE the dialog that caused it. The page banner
