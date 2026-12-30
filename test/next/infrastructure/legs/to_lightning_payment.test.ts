@@ -292,6 +292,29 @@ describe('a payment from our node: what it shows the swap before it is sent', ()
     expect((await legWith().observe(funded(), t(1_880))).state).toBe('pending')
   })
 
+  it('is unusable when our own node issued the invoice, and pending when the node cannot say', async () => {
+    const issuedBy = (getOwnInvoiceState: PayingNode['getOwnInvoiceState']) =>
+      new ToLightningPayment(
+        { ...SILENT, payInvoice: cannotSay, getPayment: cannotSay, getOwnInvoiceState },
+        {
+          of: async () => ({
+            invoice: 'lnbcrt1invoice',
+            blocks: BLOCKS,
+            quotedRoutingFeeSats: null,
+            idempotencyKey: KEY,
+          }),
+        },
+      )
+    const ours = issuedBy(async () => ({ status: 'pending', expiresAt: null }))
+    expect(await ours.observe(funded(), t(1_500))).toEqual({
+      state: 'unusable',
+      reason: Reason.of(ReasonCode.OwnInvoice),
+      wasNotSent: false,
+    })
+    expect((await issuedBy(async () => null).observe(funded(), t(1_500))).state).toBe('pending')
+    expect((await issuedBy(cannotSay).observe(funded(), t(1_500))).state).toBe('pending')
+  })
+
   it('says nothing about a started payment until it is paid and its preimage is here', async () => {
     for (const payment of [{ status: 'pending' }, { status: 'succeeded' }] as const) {
       expect(await nodeSaying({ payment }).leg.observe(sent(), t(1_500)), payment.status).toEqual({ state: 'unknown' })

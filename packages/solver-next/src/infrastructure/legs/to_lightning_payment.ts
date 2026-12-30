@@ -114,7 +114,19 @@ export class ToLightningPayment implements ToLeg {
     if (isExpiringSoon) {
       return Observation.unusable(Reason.of(ReasonCode.InvoiceExpiresTooSoon))
     }
+    if (await this.isOurOwnInvoice(swap)) {
+      return Observation.unusable(Reason.of(ReasonCode.OwnInvoice))
+    }
     return Observation.pending(await this.fillTerms(swap, now))
+  }
+
+  // Paying it would make two swaps of one hash. A node that cannot say is taken as it is today: the invoice is paid.
+  private async isOurOwnInvoice(swap: Swap): Promise<boolean> {
+    try {
+      return (await this.node.getOwnInvoiceState(swap.hashlock)) !== null
+    } catch {
+      return false
+    }
   }
 
   private async fillTerms(swap: Swap, now: Timestamp): Promise<FillTerms> {

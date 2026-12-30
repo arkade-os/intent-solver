@@ -24,6 +24,8 @@ const FAILED = 'lightning payment failed terminally'
 const LEFT_AT_DEADLINE = /^lockup output\(s\) .* uncollected at the refund deadline$/
 const SHORT_UNPROVEN = /^lockup holds \d+ < amount \d+ while claiming; no claim txid recorded; needs review$/
 const UNRECORDED_FILL = 'deposit not handed back: the rail shows a fill the swap has no record of'
+const OWN_INVOICE = 'refused to pay: own_invoice'
+const UNROLLED = /^lockup output\(s\) .* unrolled to Bitcoin; /
 const INJECTED = /^(ark|ln|coupled)\.\w+ failed$|^approval failed$/
 const DENIES_ITS_PREIMAGE = ['quoted', 'funded', 'paying']
 
@@ -47,10 +49,28 @@ const deniesItsPreimage = ({ today }: Parting): boolean =>
 /** Narrow on purpose: one cause each. A tick none of these explains is counted as unexplained, not guessed at. */
 export const KNOWN: readonly DifferenceClass[] = [
   {
+    name: 'a lockup unrolled to Bitcoin is left to a person at once, in words of its own',
+    leans: Leans.Safer,
+    isInRegister: true,
+    explains: ({ model }) => UNROLLED.test(reasonOf(model.row)),
+  },
+  {
+    name: 'an invoice our own node issued is refused, not paid',
+    leans: Leans.Safer,
+    isInRegister: true,
+    explains: ({ model }) => reasonOf(model.row) === OWN_INVOICE,
+  },
+  {
     name: 'a deposit is not handed back while our node holds a payment on its hash that the row has no record of',
     leans: Leans.Safer,
     isInRegister: true,
-    explains: ({ model }) => (model.threw ?? '').endsWith(UNRECORDED_FILL),
+    explains: ({ today, model }) =>
+      (model.threw ?? '').endsWith(UNRECORDED_FILL) ||
+      (reasonOf(today.row) === `${FAILED}; client refunded` &&
+        refunds(today.calls) &&
+        model.row.state === 'stuck' &&
+        reasonOf(model.row) === `${FAILED}; ${NOT_LANDED}` &&
+        !refunds(model.calls)),
   },
   {
     name: 'a row that denies the preimage it holds is claimed, not paid or refused again',

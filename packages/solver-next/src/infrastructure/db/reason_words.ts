@@ -64,6 +64,10 @@ export const MODEL_WORDS = {
   [ReasonCode.OutputsUncollected]: ({ data }) =>
     `lockup output(s) ${data.outputs.join(', ')} uncollected at the refund deadline`,
 
+  [ReasonCode.LockupUnrolled]: ({ data }) =>
+    `lockup output(s) ${data.outputs.join(', ')} unrolled to Bitcoin; a claim within Arkade cannot reach them`,
+  [ReasonCode.LockupSwept]: ({ data }) =>
+    `lockup output(s) ${data.outputs.join(', ')} swept by the operator; a claim within Arkade cannot reach them`,
   [ReasonCode.NoIdempotencyKey]: 'paying state with no idempotency key',
   [ReasonCode.WrongPreimage]: 'preimage does not match the payment hash',
   [ReasonCode.PaymentFailed]: 'lightning payment failed terminally',
@@ -72,6 +76,7 @@ export const MODEL_WORDS = {
   [ReasonCode.OwnInvoiceMayCollect]:
     'lightning payment failed terminally; refund withheld — our own node may still collect against this hash',
   [ReasonCode.InvoiceExpiresTooSoon]: 'refused to pay: invoice_expires_too_soon',
+  [ReasonCode.OwnInvoice]: 'refused to pay: own_invoice',
   [ReasonCode.PaymentOnAnotherNode]: ({ data }) =>
     `refused to re-submit: payment attempted on ${data.startedOn}, now on ${data.answeringOn}; ` +
     'a payment there is invisible here — reconcile before retry',

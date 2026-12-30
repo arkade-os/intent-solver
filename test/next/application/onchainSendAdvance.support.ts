@@ -442,6 +442,7 @@ export const runScenario = async (seed: number, drive: Drive): Promise<OnchainTr
   const spends: ClientLockupSpends = {
     isRefundOpen: async () => now >= swap.refundLocktime,
     isSpendProven: async () => (await arkade.lockupSpendEvidence(swap.pkScript)) === 'spent',
+    displaced: async () => ({ unrolled: w.unrolled.map(({ txid, vout }) => `${txid}:${vout}`), swept: [] }),
     // The sweep's own test: a refund leaf with no timelock, or a locktime that has passed.
     canRefundNow: async () => swap.clientRefundPubkey !== null || swap.refundLocktime <= now,
     claim: async (_contract, outputs, preimage) => ({

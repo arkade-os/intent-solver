@@ -175,6 +175,7 @@ const adoptedLeft = async (): Promise<string[]> => {
 const lockupSpends: ClientLockupSpends = {
   isRefundOpen: async () => now >= DEPOSIT_REFUND_OPENS_AT,
   isSpendProven: async () => sent('claim').length + sent('refund ').length > 0,
+  displaced: async () => ({ unrolled: [], swept: [] }),
   claim: async (_contract, outputs) => spend('claim', outputs),
   uncollected: adoptedLeft,
   finalizePendingClaim: async () => null,

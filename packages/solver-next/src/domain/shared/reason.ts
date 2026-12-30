@@ -37,6 +37,8 @@ export const ReasonCode = {
   LockupInsufficient: 'lockup_insufficient',
   ClaimUnproven: 'claim_unproven',
   OutputsUncollected: 'outputs_uncollected',
+  LockupUnrolled: 'lockup_unrolled',
+  LockupSwept: 'lockup_swept',
 
   NoIdempotencyKey: 'no_idempotency_key',
   WrongPreimage: 'wrong_preimage',
@@ -45,6 +47,7 @@ export const ReasonCode = {
   OwnInvoiceNotAsked: 'own_invoice_not_asked',
   OwnInvoiceMayCollect: 'own_invoice_may_collect',
   InvoiceExpiresTooSoon: 'invoice_expires_too_soon',
+  OwnInvoice: 'own_invoice',
   PaymentOnAnotherNode: 'payment_on_another_node',
   OrphanedRegistration: 'orphaned_registration',
 
@@ -80,6 +83,8 @@ interface DataByCode {
   [ReasonCode.LockupExpiresTooSoon]: { readonly expiresAt: number; readonly neededUntil: number }
   [ReasonCode.ClaimUnproven]: { readonly heldSats: number; readonly amountSats: number }
   [ReasonCode.OutputsUncollected]: { readonly outputs: readonly string[] }
+  [ReasonCode.LockupUnrolled]: { readonly outputs: readonly string[] }
+  [ReasonCode.LockupSwept]: { readonly outputs: readonly string[] }
   [ReasonCode.PaymentOnAnotherNode]: { readonly startedOn: string; readonly answeringOn: string }
   [ReasonCode.OrphanedRegistration]: { readonly detail: string }
   [ReasonCode.ClaimWindowTooShort]: {
@@ -187,6 +192,14 @@ export class Reason<C extends ReasonCode = ReasonCode> {
 
   static outputsUncollected(outputs: readonly string[]) {
     return Reason.with(ReasonCode.OutputsUncollected, { outputs })
+  }
+
+  static lockupUnrolled(outputs: readonly string[]) {
+    return Reason.with(ReasonCode.LockupUnrolled, { outputs })
+  }
+
+  static lockupSwept(outputs: readonly string[]) {
+    return Reason.with(ReasonCode.LockupSwept, { outputs })
   }
 
   static paymentOnAnotherNode(data: DataByCode[typeof ReasonCode.PaymentOnAnotherNode]) {

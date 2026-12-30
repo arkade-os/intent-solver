@@ -86,6 +86,7 @@ const spend = (verb: string, outputs: readonly ClientLockupOutput[]) => {
 const lockupSpends: ClientLockupSpends = {
   isRefundOpen: async () => now >= QUOTED_AT + 90_000,
   isSpendProven: async () => spends.length > 0,
+  displaced: async () => ({ unrolled: [], swept: [] }),
   canRefundNow: async () => canRefundNow,
   claim: async (_contract, outputs) => spend('claim', outputs),
   uncollected: async () =>

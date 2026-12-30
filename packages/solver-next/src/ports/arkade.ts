@@ -109,6 +109,12 @@ export interface LockupSpend {
   readonly spent: readonly Outpoint[]
 }
 
+/** Adopted outputs a claim within Arkade can no longer reach, by where they went. */
+export interface DisplacedOutputs {
+  readonly unrolled: readonly string[]
+  readonly swept: readonly string[]
+}
+
 /** What claiming a client's lockup, or handing it back, takes beyond reading it. */
 export interface ClientLockupSpends {
   /** Whether the client can take the lockup back now, asked in the unit the contract counts in. */
@@ -120,6 +126,7 @@ export interface ClientLockupSpends {
   uncollected(contract: ClientLockupContract, spentNow: readonly Outpoint[]): Promise<readonly string[]>
   /** Our own claim that the operator took before its answer was lost, finished now. Null when there is none. */
   finalizePendingClaim(contract: ClientLockupContract, preimage: string): Promise<string | null>
+  displaced(contract: ClientLockupContract): Promise<DisplacedOutputs>
   /** True only when a spend of the lockup shows our preimage and no adopted output is left unclaimed by us. */
   isClaimedByUs(contract: ClientLockupContract): Promise<boolean>
   /** Whether a refund can be sent now: the contract lets one go before its locktime, or the locktime has passed. */

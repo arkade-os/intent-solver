@@ -72,10 +72,17 @@ const isReasonAlike = (parting: Parting): boolean =>
   isSameInOtherWords(parting) ||
   (GATES.includes(reasonOf(parting.model.row)) && !makes(parting.today.calls, 'chain.'))
 const SHORT_UNPROVEN = /^lockup holds \d+ < amount \d+ while claiming; no claim txid recorded; needs review$/
+const UNROLLED = /^lockup output\(s\) .* unrolled to Bitcoin; /
 const isInjected = (threw: string | null): boolean => threw !== null && INJECTED.test(threw)
 
 /** Narrow on purpose: one cause each. A tick none of these explains is counted as unexplained, not guessed at. */
 export const KNOWN: readonly DifferenceClass[] = [
+  {
+    name: 'a lockup unrolled to Bitcoin is left to a person at once, in words of its own',
+    leans: Leans.Safer,
+    isInRegister: true,
+    explains: ({ model }) => UNROLLED.test(reasonOf(model.row)),
+  },
   {
     name: 'a refused row that names a funding is still running: its HTLC is refunded, or its claim answered',
     leans: Leans.Bolder,

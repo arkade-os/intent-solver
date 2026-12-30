@@ -67,6 +67,14 @@ export class FromArkadeLockup implements FromLeg {
 
     // Our own claim may be the reason the lockup reads short: the operator took it and its answer was lost.
     if (heldSats < contract.amountSats) {
+      // Taking these is a spend on Bitcoin or a claim from the operator, which this leg does not make.
+      const { unrolled, swept } = await this.spends.displaced(contract)
+      if (unrolled.length > 0) {
+        return Transfer.blocked(Reason.lockupUnrolled(unrolled))
+      }
+      if (swept.length > 0) {
+        return Transfer.blocked(Reason.lockupSwept(swept))
+      }
       const isSpent = await this.spends.isSpendProven(contract)
       if (!isSpent && !(await this.spends.isRefundOpen(contract))) {
         throw new ShortLockupUnproven(contract.id, heldSats, contract.amountSats)

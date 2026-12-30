@@ -63,11 +63,13 @@ Not a class of the test, and deliberate all the same:
 Pinned by `test/next/application/lightningSendVsToday.test.ts` and, on live rows,
 by `packages/solver-app/src/ops/lightningSendShadow.ts`.
 
-| Difference                                                                                            | Why                                                                                                     | Leans  | Status |
-| ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- | ------ | ------ |
-| a row holding the preimage that opens its hash is claimed, whatever its state                         | The preimage is the proof of payment. Only a hand edit leaves such a row in another state.              | bolder | agreed |
-| a payment the node returned, found by its hash, ends as refused                                       | It ends the way the same payment found by its id ends.                                                  | bolder | agreed |
-| a deposit is not handed back while our node holds a payment on its hash that the row has no record of | Before a deposit goes back the node is asked by the hash. Today asks only by the payment the row names. | safer  | open   |
+| Difference                                                                                            | Why                                                                                                                                          | Leans  | Status |
+| ----------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ------ | ------ |
+| a row holding the preimage that opens its hash is claimed, whatever its state                         | The preimage is the proof of payment. Only a hand edit leaves such a row in another state.                                                   | bolder | agreed |
+| a payment the node returned, found by its hash, ends as refused                                       | It ends the way the same payment found by its id ends.                                                                                       | bolder | agreed |
+| a deposit is not handed back while our node holds a payment on its hash that the row has no record of | Before a deposit goes back the node is asked by the hash. Today asks only by the payment the row names.                                      | safer  | open   |
+| an invoice our own node issued is refused, not paid                                                   | A swap has two legs and one hash. Today pays it and couples two swaps; that route comes back as one swap before go-live.                     | safer  | open   |
+| a lockup unrolled to Bitcoin is left to a person at once, in words of its own                         | Taking it is a spend on Bitcoin, which the model does not make yet. Today waits, or halts later in other words. Met on the onchain send too. | safer  | open   |
 
 ## Onchain send
 

@@ -13,6 +13,7 @@ import type {
   ClientLockupOutput,
   ClientLockupSpends,
   Outpoint,
+  DisplacedOutputs,
 } from '@arkade-os/solver-next/ports/arkade.js'
 import { btc, quoted, ref, SECRET, t } from '../../domain/support.js'
 
@@ -49,6 +50,7 @@ interface World {
   contract?: ClientLockupContract
   isRefundOpen?: boolean
   isSpendProven?: boolean
+  displaced?: Partial<DisplacedOutputs>
   canRefundNow?: boolean
   isRefundFailing?: boolean
   pendingClaim?: string | null
@@ -68,6 +70,7 @@ const legOn = (world: World) => {
   const spends: ClientLockupSpends = {
     isRefundOpen: async () => world.isRefundOpen ?? false,
     isSpendProven: async () => world.isSpendProven ?? false,
+    displaced: async () => ({ unrolled: [], swept: [], ...world.displaced }),
     canRefundNow: async () => world.canRefundNow ?? true,
     claim: async (_contract, outputs) => spend('claim', outputs),
     uncollected: async (_contract, spentNow: readonly Outpoint[]) => {
@@ -207,6 +210,15 @@ describe('a claim that leaves an adopted output out', () => {
 describe('claiming a client lockup that reads short', () => {
   const UNPROVEN = Reason.claimUnproven({ heldSats: 0, amountSats: 10_000 })
   const settle = (world: World) => legOn(world).leg.settle(paid())
+
+  it('is left to a person at once when what is missing was unrolled to Bitcoin or swept by the operator', async () => {
+    expect(await settle({ at: [], displaced: { unrolled: ['a:0'] } })).toEqual(
+      Transfer.blocked(Reason.lockupUnrolled(['a:0'])),
+    )
+    expect(await settle({ at: [], displaced: { swept: ['a:0'] } })).toEqual(
+      Transfer.blocked(Reason.lockupSwept(['a:0'])),
+    )
+  })
 
   it('is left to a person once it is spent, or the client can take it back, and no claim of ours is found', async () => {
     for (const world of [{ isSpendProven: true }, { isRefundOpen: true }]) {
