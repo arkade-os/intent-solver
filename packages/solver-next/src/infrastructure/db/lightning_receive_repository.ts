@@ -1,7 +1,7 @@
-import { numberOrNull, textOrNull, type Column } from './column.js'
+import { isOneOf, stateAndReason, numberOrNull, textOrNull, type Column } from './column.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { SwapChangedDuringSave, SwapChangedSinceLoad, SwapNotFound, SwapStore } from '../../domain/shared/error.js'
-import { NoRowState } from '../../domain/swap/error.js'
+import { NoRowState, RowStateUnknown } from '../../domain/swap/error.js'
 import type { SwapId } from '../../domain/shared/ids.js'
 import type { Timestamp } from '../../domain/shared/time.js'
 import { FactKind, LegState } from '../../domain/swap/leg.js'
@@ -50,7 +50,7 @@ type Stored = Written & Readonly<Record<string, Column>>
 
 const recordOf = (row: Stored): LightningReceiveRecord => ({
   id: String(row.id),
-  state: oneOf(LightningReceiveRowState, 'receive_swap.state', row.state),
+  ...stateAndReason(LightningReceiveRowState, LightningReceiveRowState.Stuck, row),
   updatedAt: Number(row.updated_at),
   paymentHash: String(row.payment_hash),
   amountSats: Number(row.amount_sats),
@@ -64,7 +64,6 @@ const recordOf = (row: Stored): LightningReceiveRecord => ({
   settleAttemptedAt: numberOrNull(row.settle_attempted_at),
   preimage: textOrNull(row.preimage),
   refundArkTxid: textOrNull(row.refund_ark_txid),
-  failureReason: textOrNull(row.failure_reason),
   rfqId: textOrNull(row.rfq_id),
   contractVersion: textOrNull(row.contract_version),
 })
@@ -199,6 +198,9 @@ export class LightningReceiveRepository implements SwapRepository {
     const held = await this.sql.get<Stored>(SELECT, [swap.id])
     if (held === undefined || revisionOf(held) !== swap.version) {
       throw new SwapChangedSinceLoad(SwapStore.LightningReceive, swap.id)
+    }
+    if (!isOneOf(LightningReceiveRowState, held.state)) {
+      throw new RowStateUnknown('receive_swap', swap.id, held.state)
     }
     const next = written(swap, held, this.now().toUnixSeconds())
     if (next === held) {

@@ -1,7 +1,7 @@
-import { numberOrNull, textOrNull, type Column } from './column.js'
+import { isOneOf, stateAndReason, numberOrNull, textOrNull, type Column } from './column.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { SwapChangedDuringSave, SwapChangedSinceLoad, SwapNotFound, SwapStore } from '../../domain/shared/error.js'
-import { NoRowState } from '../../domain/swap/error.js'
+import { NoRowState, RowStateUnknown } from '../../domain/swap/error.js'
 import type { SwapId } from '../../domain/shared/ids.js'
 import type { Timestamp } from '../../domain/shared/time.js'
 import { FactKind, LegState } from '../../domain/swap/leg.js'
@@ -214,6 +214,9 @@ export class LightningSendRepository implements SwapRepository {
     if (held === undefined || revisionOf(held) !== swap.version) {
       throw new SwapChangedSinceLoad(SwapStore.LightningSend, swap.id)
     }
+    if (!isOneOf(LightningSendRowState, held.state)) {
+      throw new RowStateUnknown('send_swap', swap.id, held.state)
+    }
     // A payment is tied to its node in the write that starts it and in the one that names it: a pass that finds
     // another node answering must be able to tell, or it would ask the wrong one whether the payment left.
     const isTiedToItsNode = startsPaying(swap, held) || namesItsPayment(swap, held)
@@ -252,7 +255,7 @@ export class LightningSendRepository implements SwapRepository {
   private recordOf(row: Stored): LightningSendRecord {
     return {
       id: String(row.id),
-      state: oneOf(LightningSendRowState, 'send_swap.state', row.state),
+      ...stateAndReason(LightningSendRowState, LightningSendRowState.Stuck, row),
       updatedAt: Number(row.updated_at),
       paymentHash: String(row.payment_hash),
       amountSats: Number(row.amount_sats),
@@ -268,7 +271,6 @@ export class LightningSendRepository implements SwapRepository {
       claimArkTxid: textOrNull(row.claim_ark_txid),
       refundArkTxid: textOrNull(row.refund_ark_txid),
       refundOutcome: textOrNull(row.refund_outcome),
-      failureReason: textOrNull(row.failure_reason),
       rfqId: textOrNull(row.rfq_id),
       contractVersion: textOrNull(row.contract_version),
     }

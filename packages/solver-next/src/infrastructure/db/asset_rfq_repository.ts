@@ -1,7 +1,7 @@
-import { numberOrNull, textOrNull, type Column } from './column.js'
+import { isOneOf, stateAndReason, wordOrCareful, numberOrNull, textOrNull, type Column } from './column.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { SwapChangedDuringSave, SwapChangedSinceLoad, SwapNotFound, SwapStore } from '../../domain/shared/error.js'
-import { NoRowState } from '../../domain/swap/error.js'
+import { NoRowState, RowStateUnknown } from '../../domain/swap/error.js'
 import type { SwapId } from '../../domain/shared/ids.js'
 import type { Timestamp } from '../../domain/shared/time.js'
 import { FactKind, LegState } from '../../domain/swap/leg.js'
@@ -12,7 +12,6 @@ import type { SwapRepository } from '../../ports/swap_repository.js'
 import { assetRfqReasonOf, assetRfqWords } from './asset_rfq_reasons.js'
 import { AssetRfqRowState, swapFromAssetRfqRow, type AssetRfqSwapRecord } from './asset_rfq_row.js'
 import type { SqlConnection } from './sql_connection.js'
-import { oneOf } from '../../domain/shared/brand.js'
 
 /** Every column a save to `asset_rfq_swap` can change, as the table names them. */
 interface Written {
@@ -85,9 +84,8 @@ export class AssetRfqRepository implements SwapRepository {
     }
     const record: AssetRfqSwapRecord = {
       id: String(row.id),
-      state: oneOf(AssetRfqRowState, 'asset_rfq_swap.state', row.state),
-      fillPhase:
-        (row.fill_phase ?? null) === null ? null : oneOf(FillPhase, 'asset_rfq_swap.fill_phase', row.fill_phase),
+      ...stateAndReason(AssetRfqRowState, AssetRfqRowState.Stuck, row),
+      fillPhase: wordOrCareful(FillPhase, FillPhase.Submitting, row.fill_phase),
       updatedAt: Number(row.updated_at),
       rfqId: String(row.rfq_id),
       fromAssetId: textOrNull(row.from_asset_id),
@@ -99,7 +97,6 @@ export class AssetRfqRepository implements SwapRepository {
       depositTxid: textOrNull(row.deposit_txid),
       depositVout: numberOrNull(row.deposit_vout),
       fillTxid: textOrNull(row.fill_txid),
-      failureReason: textOrNull(row.failure_reason),
       contractVersion: textOrNull(row.contract_version),
     }
     return restamped(swapFromAssetRfqRow(record), row)
@@ -109,6 +106,9 @@ export class AssetRfqRepository implements SwapRepository {
     const held = await this.sql.get<Stored>(SELECT, [swap.id])
     if (held === undefined || revisionOf(held) !== swap.version) {
       throw new SwapChangedSinceLoad(SwapStore.AssetRfq, swap.id)
+    }
+    if (!isOneOf(AssetRfqRowState, held.state)) {
+      throw new RowStateUnknown('asset_rfq_swap', swap.id, held.state)
     }
     const next = this.written(swap, held)
     if (next === held) {

@@ -1,8 +1,8 @@
-import { numberOrNull, textOrNull, type Column } from './column.js'
+import { isOneOf, stateAndReason, numberOrNull, textOrNull, type Column } from './column.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { CSV_MARGIN } from '../../domain/contract/onchain_htlc.js'
 import { SwapChangedDuringSave, SwapChangedSinceLoad, SwapNotFound, SwapStore } from '../../domain/shared/error.js'
-import { NoRowState } from '../../domain/swap/error.js'
+import { NoRowState, RowStateUnknown } from '../../domain/swap/error.js'
 import type { SwapId } from '../../domain/shared/ids.js'
 import { Duration, type Timestamp } from '../../domain/shared/time.js'
 import { FactKind, LegState } from '../../domain/swap/leg.js'
@@ -78,7 +78,7 @@ const refundDelayOf = (row: Stored): number | null => {
 
 const recordOf = (row: Stored): OnchainSendSwapRecord => ({
   id: String(row.id),
-  state: oneOf(OnchainSendRowState, 'send_onchain_swap.state', row.state),
+  ...stateAndReason(OnchainSendRowState, OnchainSendRowState.Stuck, row),
   updatedAt: Number(row.updated_at),
   paymentHash: String(row.payment_hash),
   amountSats: Number(row.amount_sats),
@@ -100,7 +100,6 @@ const recordOf = (row: Stored): OnchainSendSwapRecord => ({
   onchainRefundPriorTxids: (textOrNull(row.onchain_refund_prior_txids) ?? '').split(' ').filter(Boolean),
   refundArkTxid: textOrNull(row.refund_ark_txid),
   refundOutcome: textOrNull(row.refund_outcome),
-  failureReason: textOrNull(row.failure_reason),
   rfqId: textOrNull(row.rfq_id),
   contractVersion: textOrNull(row.contract_version),
 })
@@ -244,6 +243,9 @@ export class OnchainSendRepository implements SwapRepository {
     const held = await this.sql.get<Stored>(SELECT, [swap.id])
     if (held === undefined || revisionOf(held) !== swap.version) {
       throw new SwapChangedSinceLoad(SwapStore.OnchainSend, swap.id)
+    }
+    if (!isOneOf(OnchainSendRowState, held.state)) {
+      throw new RowStateUnknown('send_onchain_swap', swap.id, held.state)
     }
     const next = written(swap, held, this.now().toUnixSeconds())
     if (next === held) {

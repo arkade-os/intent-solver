@@ -62,6 +62,7 @@ export const ErrorCode = {
   MoveBreaksLegs: 'move_breaks_legs',
   FillWithoutOutpoint: 'fill_without_outpoint',
   NoRowState: 'no_row_state',
+  RowStateUnknown: 'row_state_unknown',
   NoWordForLegState: 'no_word_for_leg_state',
   RefundUnaffordable: 'refund_unaffordable',
   PreimageMismatch: 'preimage_mismatch',

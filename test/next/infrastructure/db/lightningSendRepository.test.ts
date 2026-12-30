@@ -1,3 +1,4 @@
+import { RowStateUnknown } from '@arkade-os/solver-next/domain/swap/error.js'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { betterSqliteDriver, type SqlDriver } from '@arkade-os/solver-corridors/db/driver.js'
 import { SwapStore } from '@arkade-os/solver-corridors/db/swaps.js'
@@ -73,6 +74,13 @@ describe('swaps kept in the send_swap table', () => {
     const moved = (await broken.load(ID)).record('from', ADOPTED, t(now))
     await expect(broken.save(moved)).rejects.toThrow(HISTORY_FAILED)
     expect(await row()).toEqual(before)
+  })
+
+  it('loads a row in a state no code wrote as left to a person, and never writes over it', async () => {
+    await driver.exec(`UPDATE send_swap SET state = 'archived'`)
+    const swap = await swaps.load(ID)
+    expect([swap.state, swap.outcomeReason]).toEqual(['stuck', Reason.legacyUnmapped('unknown row state: archived')])
+    await expect(swaps.save(swap.halt(Reason.unexpectedError('touched')))).rejects.toBeInstanceOf(RowStateUnknown)
   })
 
   it('throws SwapNotFound for an id the table does not hold', async () => {

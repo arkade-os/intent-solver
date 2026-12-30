@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { AssetRfqSwapStore } from '@arkade-os/solver-corridors/db/assetRfqSwaps.js'
 import { betterSqliteDriver, type SqlDriver } from '@arkade-os/solver-corridors/db/driver.js'
-import { NotOneOf, StaleSwap, SwapNotFound } from '@arkade-os/solver-next/domain/shared/error.js'
+import { StaleSwap, SwapNotFound } from '@arkade-os/solver-next/domain/shared/error.js'
+import { RowStateUnknown } from '@arkade-os/solver-next/domain/swap/error.js'
 import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
 import { Reason, ReasonCode } from '@arkade-os/solver-next/domain/shared/reason.js'
 import { Observation } from '@arkade-os/solver-next/domain/swap/leg.js'
@@ -69,12 +70,16 @@ describe('swaps kept in the asset_rfq_swap table', () => {
     await expect(swaps.load(SwapId.of('nobody'))).rejects.toBeInstanceOf(SwapNotFound)
   })
 
-  it('throws NotOneOf for a state or a fill phase production never wrote', async () => {
+  it('loads a row in a state no code wrote as left to a person, and never writes over it', async () => {
     await set(`state = 'archived'`)
-    await expect(loaded()).rejects.toBeInstanceOf(NotOneOf)
+    const swap = await loaded()
+    expect([swap.state, swap.outcomeReason]).toEqual(['stuck', Reason.legacyUnmapped('unknown row state: archived')])
+    await expect(swaps.save(swap.halt(Reason.unexpectedError('touched')))).rejects.toBeInstanceOf(RowStateUnknown)
+  })
+
+  it('reads a fill phase no code wrote as the one where a send may be out', async () => {
     await set(`state = 'filling', fill_phase = 'sending'`)
-    await expect(loaded()).rejects.toBeInstanceOf(NotOneOf)
-    await expect(offers.of(ID)).rejects.toBeInstanceOf(NotOneOf)
+    expect((await offers.of(ID)).fillPhase).toBe('submitting')
   })
 
   it('loads a failed row whose reason no code wrote, and saves it back as it was', async () => {

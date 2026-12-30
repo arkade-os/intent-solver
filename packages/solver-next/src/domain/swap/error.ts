@@ -113,3 +113,12 @@ export class NoWordForLegState extends RuleViolated {
     super(`no word for a to leg recorded as ${state}`)
   }
 }
+
+/** A row in a state no code of ours wrote is read, and never written over. */
+export class RowStateUnknown extends RuleViolated {
+  readonly code = ErrorCode.RowStateUnknown
+
+  constructor(table: string, swapId: string, state: unknown) {
+    super(`${table} ${swapId}: the row is in state ${String(state)}, which is not written over`)
+  }
+}
