@@ -810,7 +810,7 @@ describe('withdrawing from the arkade float — both rails out, routed by the de
       amount: assetRequest.assetAmount,
       assetId,
       reference: 'ee'.repeat(32),
-      detail: { route: 'ark-asset', carrierSats: '400', feeSats: '0' },
+      detail: { route: 'arkade', carrierSats: '400', feeSats: '0' },
     })
     expect(wallet.send).toHaveBeenCalledWith({
       recipients: [{ address: assetRequest.address, amount: 400, assets: [{ assetId, amount: 9007199254740993n }] }],
