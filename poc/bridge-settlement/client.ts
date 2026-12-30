@@ -126,8 +126,13 @@ export const acceptAndFund = async (deps: AcceptDeps): Promise<RouteRecord> => {
 const fundReservedRoute = async (deps: AcceptDeps): Promise<RouteRecord> => {
   const routeId = deps.verify.quote.route_id
   const existing = deps.store.get(routeId)
-  if (existing?.fundingTxid || existing?.failureReason === 'funding' || existing?.state === 'funded') {
-    throw new Error('route already funded')
+  if (
+    existing?.fundingTxid ||
+    existing?.failureReason === 'funding' ||
+    existing?.state === 'funded' ||
+    existing?.state === 'cancelled'
+  ) {
+    throw new Error('route already funded or cancelled')
   }
   deps.store.put({
     routeId,
@@ -188,6 +193,7 @@ const fundReservedRoute = async (deps: AcceptDeps): Promise<RouteRecord> => {
     if (!submitted) {
       const current = deps.store.get(routeId)
       if (current && !current.fundingTxid) {
+        // The offer was never broadcast, so the next accept can rebuild it.
         deps.store.put({
           routeId,
           quote: current.quote,
