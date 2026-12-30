@@ -129,6 +129,7 @@ const stoppedShort = (parting: Parting, stopped: Parting['today'], other: Partin
       (column === 'state' && isOnTheWay(stopped.row, stopped.loaded, other.row)) ||
       (column === 'failureReason' && isSameInOtherWords(parting)),
   )
+const SENT_UNWITNESSED = ['ark.refund', 'chain.broadcastRefund']
 const NOT_OF_A_FUNDED_ROW = ['chain.signFunding', 'chain.broadcastFunding', 'ark.refund']
 const FUNDING_AND_LOCKUP_RETURN = ['fundingTx', 'fundStartedAt', ...LOCKUP_RETURN]
 // To production a refused row is over: its sweep hands the lockup back, or does nothing.
@@ -193,7 +194,19 @@ export const KNOWN: readonly DifferenceClass[] = [
     isInRegister: false,
     explains: (parting) =>
       parting.today.threw !== parting.model.threw &&
-      (stoppedShort(parting, parting.today, parting.model) || stoppedShort(parting, parting.model, parting.today)),
+      (stoppedShort(parting, parting.model, parting.today) ||
+        (stoppedShort(parting, parting.today, parting.model) &&
+          parting.model.calls.length === parting.today.calls.length)),
+  },
+  {
+    name: 'a read failed in production before it sent anything, and the model sent: the tick cannot be compared',
+    leans: Leans.Same,
+    isInRegister: false,
+    explains: (parting) =>
+      parting.today.threw !== parting.model.threw &&
+      stoppedShort(parting, parting.today, parting.model) &&
+      parting.today.calls.length === 0 &&
+      parting.model.calls.every((call) => SENT_UNWITNESSED.includes(verbOf(call))),
   },
   {
     name: "the same end in other words: the row keeps the model's word for the reason",
