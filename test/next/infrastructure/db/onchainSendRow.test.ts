@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest'
+import type { OnchainSendSwapRow } from '@arkade-os/solver-corridors/db/onchainSwaps.js'
+import { OnchainSendMachine } from '@arkade-os/solver-corridors/machines/onchainSend.js'
+import { Unhandled } from '@arkade-os/solver-next/domain/shared/error.js'
+import { Reason } from '@arkade-os/solver-next/domain/shared/reason.js'
+import { RefundOutcome } from '@arkade-os/solver-next/infrastructure/db/refund_outcome.js'
 import { modelWords } from '@arkade-os/solver-next/infrastructure/db/reason_words.js'
 import {
+  OnchainSendRowState,
   swapFromOnchainSendRow,
   type OnchainSendSwapRecord,
 } from '@arkade-os/solver-next/infrastructure/db/onchain_send_row.js'
@@ -8,6 +14,8 @@ import { Hashlock } from '@arkade-os/solver-next/domain/swap/hashlock.js'
 import { SECRET, t } from '../../domain/support.js'
 
 const HASH = Hashlock.ofPreimage(SECRET)
+const NEVER_WRITTEN = 'words nobody wrote'
+const UNMAPPED = Reason.legacyUnmapped(NEVER_WRITTEN)
 const MINUTE = 60
 const HTLC_LOCKTIME = 50_000
 const DELAY = 34 * 512
@@ -166,5 +174,41 @@ describe('an onchain send row read as a swap', () => {
     expect(refused(STARTED)).toEqual(['locked', 'pending', true])
     expect(refused({ ...STARTED, fundingTx: 'signed' })).toEqual(['locked', 'locking', false])
     expect(refused({ ...LOCKED, refundOutcome: 'pushed' })).toEqual(['refunded', 'pending', false])
+  })
+})
+
+// A word production adds does not compile here until it is given its own.
+const REFUND_OUTCOMES: Record<NonNullable<OnchainSendSwapRow['refundOutcome']>, string> = {
+  pushed: RefundOutcome.Pushed,
+  external: RefundOutcome.External,
+}
+
+describe('every send_onchain_swap row production can write', () => {
+  it('has a state the reader knows, and the reader knows no other', () => {
+    expect(Object.values(OnchainSendRowState).sort()).toEqual([...OnchainSendMachine.states].sort())
+    expect(Object.values(RefundOutcome).sort()).toEqual(Object.keys(REFUND_OUTCOMES).sort())
+  })
+
+  it.each(OnchainSendMachine.states)('loads in %s with nothing else on the row', (state) => {
+    expect(swapFromOnchainSendRow(row({ state })).id).toBe('swap-1')
+  })
+
+  it.each(OnchainSendMachine.states)('loads in %s with words no code wrote', (state) => {
+    const swap = swapFromOnchainSendRow(row({ state, failureReason: NEVER_WRITTEN, refundOutcome: NEVER_WRITTEN }))
+    expect(swap.outcomeReason ?? UNMAPPED).toEqual(UNMAPPED)
+  })
+
+  it('reads any refund outcome, known or not, as a lockup given back', () => {
+    for (const refundOutcome of [...Object.values(REFUND_OUTCOMES), NEVER_WRITTEN]) {
+      expect(read({ state: 'refused', ...LOCKED, refundOutcome }), refundOutcome).toEqual([
+        'refused',
+        'refunded',
+        'pending',
+      ])
+    }
+  })
+
+  it('throws on a state production never wrote', () => {
+    expect(() => swapFromOnchainSendRow(row({ state: NEVER_WRITTEN as never }))).toThrow(Unhandled)
   })
 })

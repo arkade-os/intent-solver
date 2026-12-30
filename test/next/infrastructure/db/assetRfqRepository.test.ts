@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { AssetRfqSwapStore } from '@arkade-os/solver-corridors/db/assetRfqSwaps.js'
 import { betterSqliteDriver, type SqlDriver } from '@arkade-os/solver-corridors/db/driver.js'
-import { StaleSwap, SwapNotFound } from '@arkade-os/solver-next/domain/shared/error.js'
+import { NotOneOf, StaleSwap, SwapNotFound } from '@arkade-os/solver-next/domain/shared/error.js'
 import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
 import { Reason, ReasonCode } from '@arkade-os/solver-next/domain/shared/reason.js'
 import { Observation } from '@arkade-os/solver-next/domain/swap/leg.js'
@@ -67,6 +67,23 @@ describe('swaps kept in the asset_rfq_swap table', () => {
 
   it('throws SwapNotFound for an id the table does not hold', async () => {
     await expect(swaps.load(SwapId.of('nobody'))).rejects.toBeInstanceOf(SwapNotFound)
+  })
+
+  it('throws NotOneOf for a state or a fill phase production never wrote', async () => {
+    await set(`state = 'archived'`)
+    await expect(loaded()).rejects.toBeInstanceOf(NotOneOf)
+    await set(`state = 'filling', fill_phase = 'sending'`)
+    await expect(loaded()).rejects.toBeInstanceOf(NotOneOf)
+    await expect(offers.of(ID)).rejects.toBeInstanceOf(NotOneOf)
+  })
+
+  it('loads a failed row whose reason no code wrote, and saves it back as it was', async () => {
+    await set(`state = 'stuck', deposit_txid = 'dep', deposit_vout = 1, failure_reason = 'typed in by a person'`)
+    const before = await row()
+    const swap = await loaded()
+    expect(swap.outcomeReason).toEqual(Reason.legacyUnmapped('typed in by a person'))
+    await swaps.save(swap)
+    expect(await row()).toEqual(before)
   })
 
   it('writes each step of a fill into the columns production reads it from', async () => {

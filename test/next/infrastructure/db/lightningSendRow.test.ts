@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest'
+import { LnSendMachine } from '@arkade-os/solver-corridors/machines/lnSend.js'
+import type { SendSwapRow } from '@arkade-os/solver-corridors/db/swaps.js'
+import { Unhandled } from '@arkade-os/solver-next/domain/shared/error.js'
+import { Reason } from '@arkade-os/solver-next/domain/shared/reason.js'
+import { RefundOutcome } from '@arkade-os/solver-next/infrastructure/db/refund_outcome.js'
 import { modelWords } from '@arkade-os/solver-next/infrastructure/db/reason_words.js'
 import {
+  LightningSendRowState,
   swapFromLightningSendRow,
   type LightningSendRecord,
 } from '@arkade-os/solver-next/infrastructure/db/lightning_send_row.js'
@@ -8,6 +14,8 @@ import { Hashlock } from '@arkade-os/solver-next/domain/swap/hashlock.js'
 import { SECRET, t } from '../../domain/support.js'
 
 const HASH = Hashlock.ofPreimage(SECRET)
+const NEVER_WRITTEN = 'words nobody wrote'
+const UNMAPPED = Reason.legacyUnmapped(NEVER_WRITTEN)
 
 const row = (override: Partial<LightningSendRecord> = {}): LightningSendRecord => ({
   id: 'swap-1',
@@ -140,5 +148,38 @@ describe('a send row read as a swap', () => {
   it('does not claim against a lockup that was never adopted, whatever the row holds', () => {
     const swap = swapFromLightningSendRow(row({ state: 'quoted', preimage: SECRET }))
     expect([swap.state, swap.preimage]).toEqual(['quoted', null])
+  })
+})
+
+// A word production adds does not compile here until it is given its own.
+const REFUND_OUTCOMES: Record<NonNullable<SendSwapRow['refundOutcome']>, string> = {
+  pushed: RefundOutcome.Pushed,
+  external: RefundOutcome.External,
+}
+
+describe('every send_swap row production can write', () => {
+  it('has a state the reader knows, and the reader knows no other', () => {
+    expect(Object.values(LightningSendRowState).sort()).toEqual([...LnSendMachine.states].sort())
+    expect(Object.values(RefundOutcome).sort()).toEqual(Object.keys(REFUND_OUTCOMES).sort())
+  })
+
+  it.each(LnSendMachine.states)('loads in %s with nothing else on the row', (state) => {
+    expect(swapFromLightningSendRow(row({ state })).id).toBe('swap-1')
+  })
+
+  it.each(LnSendMachine.states)('loads in %s with words no code wrote', (state) => {
+    const swap = swapFromLightningSendRow(row({ state, failureReason: NEVER_WRITTEN, refundOutcome: NEVER_WRITTEN }))
+    expect(swap.outcomeReason ?? UNMAPPED).toEqual(UNMAPPED)
+  })
+
+  it('reads any refund outcome, known or not, as a lockup given back', () => {
+    const given = { state: 'refused', lockupValue: 10_030 } as const
+    for (const refundOutcome of [...Object.values(REFUND_OUTCOMES), NEVER_WRITTEN]) {
+      expect(read({ ...given, refundOutcome }), refundOutcome).toEqual(['refused', 'refunded', 'pending'])
+    }
+  })
+
+  it('throws on a state production never wrote', () => {
+    expect(() => swapFromLightningSendRow(row({ state: NEVER_WRITTEN as never }))).toThrow(Unhandled)
   })
 })
