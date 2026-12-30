@@ -18,6 +18,8 @@ const quiet = ({ today, model }: Parting): boolean => today.threw === null && mo
 
 /** Every way the model parts from production on a Lightning receive. The first that explains a tick names it. */
 const REFUSED_HOLDING_PREIMAGE = 'refused, and the preimage of the payment is known; needs review'
+const CLAIMED_NO_PREIMAGE = 'claimed state with no preimage'
+const HOLD_COLLECTED_NO_PREIMAGE = 'the from leg was collected and no preimage is known'
 export const KNOWN: readonly DifferenceClass[] = [
   {
     name: 'an invoice that expired unpaid: cancelled only while the node calls it pending',
@@ -113,6 +115,22 @@ export const KNOWN: readonly DifferenceClass[] = [
       today.row.state === 'refused' &&
       model.row.state === 'stuck' &&
       model.row.failureReason === REFUSED_HOLDING_PREIMAGE,
+  },
+  {
+    name: 'a claimed row whose preimage a hand took off, on a hold that reads settled: halted in words that name the hold',
+    leans: Leans.Same,
+    isInRegister: false,
+    explains: (parting) =>
+      parting.today.loaded.state === 'claimed' &&
+      parting.today.loaded.preimage === null &&
+      parting.today.loaded.settleAttemptedAt !== null &&
+      parting.today.row.state === 'stuck' &&
+      parting.model.row.state === 'stuck' &&
+      parting.today.row.failureReason === CLAIMED_NO_PREIMAGE &&
+      parting.model.row.failureReason === HOLD_COLLECTED_NO_PREIMAGE &&
+      quiet(parting) &&
+      made(parting.today) &&
+      made(parting.model),
   },
   {
     name: 'a row put back before its funding by hand that still names its lockup: the one on record stays the funding',
