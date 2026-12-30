@@ -56,7 +56,6 @@ export const ErrorCode = {
   DepositWithoutDeadline: 'deposit_without_deadline',
   DepositEndsTooSoon: 'deposit_ends_too_soon',
   Unhandled: 'unhandled',
-  NotOneOf: 'not_one_of',
   LegsMakeNoSense: 'legs_make_no_sense',
   MoveBreaksLegs: 'move_breaks_legs',
   FillWithoutOutpoint: 'fill_without_outpoint',
@@ -421,18 +420,6 @@ export class Unhandled extends RuleViolated {
 
   constructor(readonly value: unknown) {
     super(`unhandled value: ${String(value)}`)
-  }
-}
-
-/** A stored value outside the closed set its column holds. */
-export class NotOneOf extends RuleViolated {
-  readonly code = ErrorCode.NotOneOf
-
-  constructor(
-    readonly what: string,
-    readonly value: unknown,
-  ) {
-    super(`${what} is not a known value: ${String(value)}`)
   }
 }
 

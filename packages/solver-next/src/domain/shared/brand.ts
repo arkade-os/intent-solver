@@ -1,4 +1,4 @@
-import { EmptyValue, NotOneOf } from './error.js'
+import { EmptyValue } from './error.js'
 
 declare const brand: unique symbol
 
@@ -11,12 +11,4 @@ export const nonEmpty = <B extends Brand<string, string>>(name: string, value: s
     throw new EmptyValue(name)
   }
   return value as B
-}
-
-export const oneOf = <T extends Record<string, string>>(set: T, what: string, value: unknown): ValueOf<T> => {
-  const known: readonly unknown[] = Object.values(set)
-  if (!known.includes(value)) {
-    throw new NotOneOf(what, value)
-  }
-  return value as ValueOf<T>
 }
