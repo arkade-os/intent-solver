@@ -171,3 +171,15 @@ Not a class of the test, and deliberate all the same:
 - Today takes one step a tick, so a deposit is seen on one tick and filled on
   the next. Whatever advances the model decides that pace; the test stops it
   where today stops.
+
+## Where production does not give one answer
+
+The model has to be deterministic: from one row and one reading of the rails it
+takes one step. These are the places where production takes different steps on
+its different paths, or leaves a row with no step at all. Each needs the owner's
+decision before its route is switched to the model.
+
+| Case                                                                                                           | Production                                                                                                                         | The model today                                         | Proposed                                                   | Status |
+| -------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- | ---------------------------------------------------------- | ------ |
+| a lockup claimed in two transactions (more outputs than one spend takes, or one left out as expiring too soon) | one column for the claim: the shared claim path writes the later transaction, the batch path of the Lightning send keeps the first | writes the later one, on every route                    | keep both, once the swap's facts have a table of their own | open   |
+| a refused Lightning send that holds the preimage                                                               | hands the lockup back, or writes it down as taken by someone else                                                                  | touches nothing, and the swap stays refused with no end | do not hand it back, and leave the swap to a person        | open   |
