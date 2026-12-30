@@ -86,7 +86,8 @@ const legsAt = (row: OnchainSendSwapRecord, state: Lived): readonly [from: LegSt
     case OnchainSendRowState.RefundingOnchain:
       return [LegState.Locked, LegState.Refunding]
     case OnchainSendRowState.Refunded: {
-      const isLockupRefunded = row.refundArkTxid !== null
+      // As the refund sweep reads it: a lockup handed back in part is still owed back.
+      const isLockupRefunded = row.refundOutcome !== null
       return [isLockupRefunded ? LegState.Refunded : LegState.Locked, LegState.Refunded]
     }
     default:

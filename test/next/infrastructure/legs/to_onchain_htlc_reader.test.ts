@@ -325,6 +325,47 @@ describe('a funded HTLC whose refund waits for its confirmation', () => {
   })
 })
 
+describe('an HTLC on Bitcoin we refunded, read again before the deposit is handed back', () => {
+  const REFUNDED_AT = NOW
+  const SETTLED_AT = REFUNDED_AT + HOUR
+  const sent = { ...FUNDED, isRefundSent: true }
+  const confirmed = { outcome: 'confirmed', txid: 'refund-1' } as const
+  const refunded = refunding.record('to', { state: 'refunded', reference: ref('refund-1') }, t(REFUNDED_AT))
+
+  it('says nothing for an hour, without asking the chain', async () => {
+    const { leg, asked } = legOn(sent)
+    expect(await leg.observe(refunded, t(SETTLED_AT - 1))).toEqual({ state: 'unknown' })
+    expect(asked).toEqual([])
+  })
+
+  it('is refunded from then on, while a confirmed refund still spends it', async () => {
+    const spend = { preimage: null }
+    expect(await see(refunded, sent, { spend, refund: confirmed }, SETTLED_AT)).toEqual({ state: 'refunded' })
+    const byAnyone = { preimage: null, refundToUs: { txid: 'other', confirmed: true } }
+    const unseen = { outcome: 'unknown', txid: null } as const
+    expect(await see(refunded, sent, { spend: byAnyone, refund: unseen }, SETTLED_AT)).toEqual({ state: 'refunded' })
+  })
+
+  it('is locked again when nothing spends it, or only a refund that is not confirmed', async () => {
+    expect(await see(refunded, sent, { spend: null }, SETTLED_AT)).toEqual({ state: 'locked' })
+    const inMempool = { outcome: 'mempool', txid: null } as const
+    expect(await see(refunded, sent, { spend: { preimage: null }, refund: inMempool }, SETTLED_AT)).toEqual({
+      state: 'locked',
+    })
+  })
+
+  it('is claimed when the spend shows the preimage', async () => {
+    expect(await see(refunded, sent, { spend: { preimage: P } }, SETTLED_AT)).toEqual({
+      state: 'claimed',
+      preimage: SECRET,
+    })
+  })
+
+  it('says nothing when the row names no funded output to read', async () => {
+    expect(await see(refunded, { ...sent, funding: null }, {}, SETTLED_AT)).toEqual({ state: 'unknown' })
+  })
+})
+
 describe('an HTLC on Bitcoin that is over', () => {
   it('says nothing', async () => {
     const claimed = awaiting.record('to', { state: 'claimed', preimage: SECRET }, t(1_005))

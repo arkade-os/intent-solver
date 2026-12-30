@@ -9,6 +9,8 @@ export const MAX_FEE_WINDOW = MIN_BUMP_INTERVAL.times(2)
 /** Further out than this a refund only keeps up with the estimate. */
 export const FEE_RAMP_WINDOW = MIN_BUMP_INTERVAL.times(6)
 const MIN_RELAY_FEE_RATE = 1
+/** About six blocks under our refund: before that a reorganisation could still undo it. */
+export const MIN_REFUND_AGE_TO_RELEASE = Duration.minutes(60)
 /** Of a Taproot output, which is where a refund pays. */
 export const DUST_SATS = 330
 
@@ -16,6 +18,10 @@ export const DUST_SATS = 330
 export const fundingFeeRate = (estimate: number): number => Math.round(Math.max(estimate, MIN_RELAY_FEE_RATE))
 
 export const isBumpDue = (sentAt: Timestamp, now: Timestamp): boolean => now.isAtOrAfter(sentAt.plus(MIN_BUMP_INTERVAL))
+
+/** Until then the deposit is kept: with our refund undone, the client could still claim the HTLC. */
+export const isRefundSettled = (refundedAt: Timestamp, now: Timestamp): boolean =>
+  now.isAtOrAfter(refundedAt.plus(MIN_REFUND_AGE_TO_RELEASE))
 
 export const RefundFeeKind = {
   Pay: 'pay',

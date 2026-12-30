@@ -66,7 +66,9 @@ describe('an onchain send row read as a swap', () => {
     expect(read({ state: 'claimed', ...CLAIMED, claimArkTxid: 'claim' })).toEqual(['settled', 'claimed', 'claimed'])
     expect(read({ state: 'refunding_onchain', ...FUNDED })).toEqual(['refunding', 'locked', 'refunding'])
     expect(read({ state: 'refunded', ...FUNDED })).toEqual(['refunded', 'locked', 'refunded'])
-    expect(read({ state: 'refunded', ...FUNDED, refundArkTxid: 'back' })).toEqual(['refunded', 'refunded', 'refunded'])
+    expect(read({ state: 'refunded', ...FUNDED, refundArkTxid: 'part' })).toEqual(['refunded', 'locked', 'refunded'])
+    const back = { refundArkTxid: 'back', refundOutcome: 'pushed' }
+    expect(read({ state: 'refunded', ...FUNDED, ...back })).toEqual(['refunded', 'refunded', 'refunded'])
   })
 
   it('is a lockup on Arkade against an HTLC on Bitcoin, with the fee between the two amounts', () => {

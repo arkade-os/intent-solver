@@ -76,6 +76,7 @@ const BOARDING_DELAY_NOT_MET = 'refused to fund: Bitcoin HTLC does not meet the 
 const LOCKUP_TAKEN = 'lockup already assigned to another swap'
 const wasRefundedByAnyone = ({ events, index }: Parting): boolean =>
   events.some((event) => event.startsWith('refundByAnyone@') && Number(event.split('@')[1]) <= index)
+const REFUND_NOW_CLAIMED = /the payout on record as refunded now reads as claimed/
 const SHORT_UNPROVEN = /^lockup holds \d+ < amount \d+ while claiming; no claim txid recorded; needs review$/
 const UNROLLED = /^lockup output\(s\) .* unrolled to Bitcoin; /
 const isInjected = (threw: string | null): boolean => threw !== null && INJECTED.test(threw)
@@ -474,12 +475,36 @@ export const KNOWN: readonly DifferenceClass[] = [
       parting.model.row.fundStartedAt === parting.model.loaded.fundStartedAt,
   },
   {
-    name: 'the lockup is not released after our refund confirmed: left for a later step',
-    leans: Leans.Safer,
+    name: 'a refund on record whose HTLC now shows the preimage: thrown on each pass, where production tells its error hook',
+    leans: Leans.Same,
     isInRegister: false,
     explains: (parting) =>
       parting.today.loaded.state === 'refunded' &&
-      parting.model.calls.length === 0 &&
-      differsOnlyIn(parting, 'refundArkTxid', 'refundOutcome'),
+      differing(parting).length === 0 &&
+      callsAlike(parting) &&
+      parting.today.threw === null &&
+      REFUND_NOW_CLAIMED.test(parting.model.threw ?? ''),
+  },
+  {
+    name: 'a refunded row production set aside for an hour after a lockup it could not read: read again on each pass',
+    leans: Leans.Same,
+    isInRegister: false,
+    explains: (parting) =>
+      parting.today.loaded.state === 'refunded' &&
+      isUntouched(parting.today) &&
+      parting.model.row.state === 'refunded' &&
+      differsOnlyIn(parting, 'refundArkTxid', 'refundOutcome') &&
+      verbs(parting.model.calls) === 'ark.refund',
+  },
+  {
+    name: 'the lockup goes back after our refund only while a confirmed refund spends the HTLC',
+    leans: Leans.Safer,
+    isInRegister: true,
+    explains: (parting) =>
+      parting.today.loaded.state === 'refunded' &&
+      parting.today.row.refundOutcome !== null &&
+      differsOnlyIn(parting, 'refundArkTxid', 'refundOutcome') &&
+      isUntouched(parting.model) &&
+      !String(parting.today.world).split('|')[0]!.split(',').slice(1).includes('confirmed'),
   },
 ]

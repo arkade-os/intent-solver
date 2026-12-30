@@ -6,7 +6,7 @@ import { betterSqliteDriver, type SqlDriver } from '@arkade-os/solver-corridors/
 import { OnchainSendSwapStore, type OnchainSendSwapRow } from '@arkade-os/solver-corridors/db/onchainSwaps.js'
 import { BoardingExitDelay } from '@arkade-os/solver-next/domain/contract/onchain_boarding_delay.js'
 import { SwapService, type Pass } from '@arkade-os/solver-next/application/swap_service.js'
-import { RuleViolated, StaleSwap } from '@arkade-os/solver-next/domain/shared/error.js'
+import { RefundedPayoutClaimed, RuleViolated, StaleSwap } from '@arkade-os/solver-next/domain/shared/error.js'
 import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
 import { Hashlock } from '@arkade-os/solver-next/domain/swap/hashlock.js'
 import { OnchainSendRepository } from '@arkade-os/solver-next/infrastructure/db/onchain_send_repository.js'
@@ -365,6 +365,57 @@ describe('an onchain send, advanced over the table production keeps it in', () =
       failureReason: 'onchain HTLC spent by something other than a matching claim',
     })
     expect(sent('claim')).toEqual([])
+  })
+})
+
+describe('the lockup of an onchain send whose HTLC we refunded', () => {
+  let releaseAt: number
+  const OUR_REFUND = { preimage: null }
+  const lockup = async () => [sent('refund '), atLockup.length, (await row()).refundOutcome]
+
+  beforeEach(async () => {
+    await refundSent()
+    confirm((await row()).onchainRefundTxid)
+    now = REFUND_OPENS_AT
+    await advanceOver()
+    const refunded = await row()
+    expect(refunded.state).toBe('refunded')
+    releaseAt = refunded.updatedAt + 3_600
+    htlcSpend = OUR_REFUND
+  })
+
+  it('is kept for an hour after the refund, then handed back once', async () => {
+    now = releaseAt - 1
+    await advanceOver()
+    expect(await lockup()).toEqual([[], 2, null])
+
+    now = releaseAt
+    await advanceOver()
+    await advanceOver()
+    expect(await lockup()).toEqual([['refund a+b'], 0, 'pushed'])
+    expect(await row()).toMatchObject({ state: 'refunded', refundArkTxid: 'refund-tx' })
+  })
+
+  it('is kept while the HTLC reads unspent: our refund is no longer on the chain', async () => {
+    htlcSpend = null
+    now = releaseAt
+    await advanceOver()
+    expect(await lockup()).toEqual([[], 2, null])
+  })
+
+  it('is kept, and the pass fails naming the preimage, when the HTLC reads as claimed after all', async () => {
+    htlcSpend = CLAIM
+    now = releaseAt
+    await expect(advanceOver()).rejects.toThrow(RefundedPayoutClaimed)
+    await expect(advanceOver()).rejects.toThrow(SECRET)
+    expect(await lockup()).toEqual([[], 2, null])
+  })
+
+  it('is kept while another swap holds it', async () => {
+    isDepositOurs = false
+    now = releaseAt
+    await advanceOver()
+    expect(await lockup()).toEqual([[], 2, null])
   })
 })
 

@@ -22,6 +22,7 @@ import {
   lateFundingDeadlines,
   minClaimTime,
 } from '../../domain/contract/onchain_htlc.js'
+import { isRefundSettled } from '../../domain/contract/onchain_refund.js'
 import { assertUnreachable } from '../../domain/shared/unreachable.js'
 
 export const HtlcWarning = {
@@ -72,6 +73,8 @@ export class ToOnchainHtlcReader implements LegReader {
       case LegState.Locked:
       case LegState.Refunding:
         return this.observeFunded(swap, htlc, now)
+      case LegState.Refunded:
+        return this.observeRefunded(swap, htlc, now)
       default:
         return Observation.unknown()
     }
@@ -146,6 +149,25 @@ export class ToOnchainHtlcReader implements LegReader {
     }
     // Until the refund confirms the client can still claim, so it is not refunded yet. In the mempool it counts as refundable.
     return outcome === TxOutcome.Mempool ? Observation.refundable() : null
+  }
+
+  // Read again before the deposit is let go: what spends the HTLC by then says whether our refund stood.
+  private async observeRefunded(swap: Swap, htlc: PayoutHtlc, now: Timestamp): Promise<Observation> {
+    const hasOutpoint = htlc.funding !== null && htlc.funding.vout !== null
+    if (!hasOutpoint || !isRefundSettled(swap.to.since, now)) {
+      return Observation.unknown()
+    }
+    const spend = await this.chain.spendOf(htlc)
+    if (spend === null) {
+      return Observation.locked()
+    }
+    const preimage = revealedPreimage(swap, spend)
+    if (preimage !== null) {
+      return Observation.claimed({ preimage })
+    }
+    // A spend that shows no preimage is a refund, and one still unconfirmed can be outbid by a claim.
+    const isOursConfirmed = htlc.isRefundSent && (await this.chain.refundOutcome(htlc)).outcome === TxOutcome.Confirmed
+    return isOursConfirmed || spend.refundToUs?.confirmed ? Observation.refunded() : Observation.locked()
   }
 
   private async observeSpent(swap: Swap, htlc: PayoutHtlc, spend: HtlcSpend, now: Timestamp): Promise<Observation> {

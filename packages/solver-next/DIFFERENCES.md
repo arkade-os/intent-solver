@@ -98,6 +98,7 @@ The model says in one place what today takes two.
 | the client refund opens under 4h after ours: the order of the timelocks is checked at funding too | safer | open   |
 | the batch of the lockup expires too soon: weighed at funding too, not only at adoption            | safer | open   |
 | the lockup is no longer the outputs adopted: nothing is funded against it                         | safer | open   |
+| the lockup goes back after our refund only while a confirmed refund spends the HTLC               | safer | open   |
 
 ### Rows only a hand edit produces
 

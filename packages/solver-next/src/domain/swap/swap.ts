@@ -345,6 +345,12 @@ export class Swap {
     return this.outcome === SwapOutcome.Refused && hasNothingOut && isOursToReturn
   }
 
+  /** Our payout came back to us with the deposit still locked: it goes back once that refund is final. */
+  get hasDepositLeftAfterRefund(): boolean {
+    const isPayoutBack = this.outcome === null && this.to.state === LegState.Refunded
+    return isPayoutBack && this.from.state === LegState.Locked && this.from.canMoveTo(LegState.Refunding)
+  }
+
   get canRearm(): boolean {
     return this.outcome === SwapOutcome.Stuck && this.isResolved && this.legsState !== null
   }

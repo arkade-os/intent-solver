@@ -784,9 +784,12 @@ export const runScenario = async (seed: number, drive: Drive): Promise<OnchainTr
       }
       calls = []
       const loaded = cleaned(viewOf(await fresh()))
-      const isFundingOut =
-        (await fundingsOut()) > 0 &&
-        (await outcomeOfAny(realOnchain, trackedRefunds(await fresh()))).outcome !== 'confirmed'
+      const refunds = trackedRefunds(await fresh())
+      // A node made to call every transaction confirmed shows a refund neither side can tell from a real one.
+      const isRefundShown =
+        (await outcomeOfAny(realOnchain, refunds)).outcome === 'confirmed' ||
+        (refunds.length > 0 && w.outcome === 'confirmed')
+      const isFundingOut = (await fundingsOut()) > 0 && !isRefundShown
       const started = await fresh()
       const named = [started.fundingTxid, ...trackedRefunds(started)].filter((txid) => txid !== null)
       const chain = (await Promise.all(named.map((txid) => realOnchain.transactionOutcome(txid)))).join(',')

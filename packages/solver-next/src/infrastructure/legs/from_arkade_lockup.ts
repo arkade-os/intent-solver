@@ -128,7 +128,7 @@ export class FromArkadeLockup implements FromLeg {
   }
 
   async refund(swap: Swap): Promise<Transfer> {
-    if (!swap.hasDepositToReturn) {
+    if (!swap.hasDepositToReturn && !swap.hasDepositLeftAfterRefund) {
       throw new RefundBeforeRefusal(swap.id)
     }
     const contract = await this.contracts.contract(swap.id)

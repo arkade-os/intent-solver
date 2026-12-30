@@ -4,6 +4,7 @@ import type { Timestamp } from '../domain/shared/time.js'
 import {
   causeOf,
   DepositSettledByFill,
+  RefundedPayoutClaimed,
   RouteRegisteredTwice,
   UnknownRoute,
   FillDeferred,
@@ -62,6 +63,10 @@ export class SwapService {
     // A swap refused on an earlier pass: this one is the sweep that hands its deposit back.
     if (loaded.hasDepositToReturn) {
       return moved(await this.returnDeposit(route, loaded, now))
+    }
+
+    if (loaded.hasDepositLeftAfterRefund) {
+      return moved(await this.releaseDeposit(route, loaded, now))
     }
 
     const isFillDead = loaded.isFilling && decision.swap.outcome === SwapOutcome.Refused
@@ -244,6 +249,27 @@ export class SwapService {
     }
     if (await route.legs.to.hasUnrecordedFill(swap)) {
       throw new UnrecordedFill(swap.id)
+    }
+    const transfer = await this.handBack(route.legs.from, swap)
+    return this.saveIfChanged(swap, this.withRefund(swap, Side.From, transfer, now))
+  }
+
+  /**
+   * The deposit of a swap whose payout came back to us goes back too, once the payout leg reads that refund as
+   * final. A payout that reads claimed instead keeps the deposit: handing it back would pay the client twice.
+   */
+  private async releaseDeposit(route: ActingRoute, swap: Swap, now: Timestamp): Promise<Swap> {
+    if (route.legs.from.depositReturn.kind !== DepositReturnKind.ByUs) {
+      return swap
+    }
+    const payout = await route.legs.to.observe(swap, now)
+    if (payout.state === ObservedState.Claimed) {
+      throw payout.preimage === undefined
+        ? new UnrecordedFill(swap.id)
+        : new RefundedPayoutClaimed(swap.id, payout.preimage)
+    }
+    if (payout.state !== ObservedState.Refunded || !(await route.gates.takeDeposit(swap))) {
+      return swap
     }
     const transfer = await this.handBack(route.legs.from, swap)
     return this.saveIfChanged(swap, this.withRefund(swap, Side.From, transfer, now))
