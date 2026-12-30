@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest'
 import { betterSqliteDriver } from '@arkade-os/solver-corridors/db/driver.js'
 import { amountSatsOf } from '@arkade-os/solver-core/invoice/decode.js'
 import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
+import { AssetRfqRepository } from '@arkade-os/solver-next/infrastructure/db/asset_rfq_repository.js'
 import { LightningReceiveRepository } from '@arkade-os/solver-next/infrastructure/db/lightning_receive_repository.js'
 import { LightningSendRepository } from '@arkade-os/solver-next/infrastructure/db/lightning_send_repository.js'
 import { OnchainSendRepository } from '@arkade-os/solver-next/infrastructure/db/onchain_send_repository.js'
@@ -15,6 +16,17 @@ import { t } from '../../domain/support.js'
 const DIR = process.env.PRODUCTION_ROWS_DIR
 const WORK = process.env.PRODUCTION_ROWS_WORK
 const bump = (tally: Record<string, number>, key: string) => (tally[key] = (tally[key] ?? 0) + 1)
+
+const SWAPS_FILE = 'swaps.sqlite'
+const ASSET_RFQ_TABLE = 'asset_rfq_swap'
+
+// The table is made when the asset route is first served: a copy from before that has none.
+const hasAssetRfqSwaps = (): boolean => {
+  const raw = new Database(join(DIR!, SWAPS_FILE), { readonly: true })
+  const found = raw.prepare('SELECT 1 FROM sqlite_master WHERE type = ? AND name = ?').get('table', ASSET_RFQ_TABLE)
+  raw.close()
+  return found !== undefined
+}
 
 const check = async (
   file: string,
@@ -75,12 +87,15 @@ describe.skipIf(!DIR || !WORK)('rows written by production', () => {
     }
     const report = {
       send: await check(
-        'swaps.sqlite',
+        SWAPS_FILE,
         'send_swap',
         (d) => new LightningSendRepository(d, now, invoiceSats, async () => ({ backend: null, wallet: null })),
       ),
       onchain: await check('swaps-onchain.sqlite', 'send_onchain_swap', (d) => new OnchainSendRepository(d, now)),
       receive: await check('swaps-receive.sqlite', 'receive_swap', (d) => new LightningReceiveRepository(d, now)),
+      ...(hasAssetRfqSwaps()
+        ? { assetRfq: await check(SWAPS_FILE, ASSET_RFQ_TABLE, (d) => new AssetRfqRepository(d, now)) }
+        : {}),
     }
     writeFileSync(join(WORK!, 'report.json'), JSON.stringify(report, null, 1))
     for (const { tally } of Object.values(report)) {
