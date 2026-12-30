@@ -136,6 +136,7 @@ const buildDeps = async (fundingVout = 0) => {
     emulatorPubkey,
     receiverPkScript: hex.encode(Uint8Array.from([0x51, 0x20, ...keyBytes(11)])),
     delays: { unilateralClaimDelay: 512, unilateralRefundDelay: 1024, unilateralRefundWithoutReceiverDelay: 1536 },
+    boardingExitDelay: 8192,
     hrp: 'tark',
     findLockups: async (pkScriptHex: string) => outputs.get(pkScriptHex) ?? [],
     lockupProvablySpent: async (pkScriptHex: string) => spent.has(pkScriptHex),
@@ -238,8 +239,11 @@ describe('OnchainSendSwapService', () => {
     expect(await deps.store.committedSats()).toBe(0)
   })
 
-  it('quotes unified-htlc-v1 on UnifiedHTLC for both legs', async () => {
-    const request = { paymentHash, amountSats: 50_000, payoutPubkey, refundAddress: REFUND_ADDRESS, clientRefundPubkey }
+  it('quotes both unified legs with the operator boarding floor and refuses an expiring lockup before funding', async () => {
+    deps.arkade.boardingExitDelay = 7_776_256
+    deps.arkade.delays = deriveUnilateralDelays(605_184)
+    const solver = gated()
+    const request = { paymentHash, amountSats: 20_898, payoutPubkey, refundAddress: REFUND_ADDRESS, clientRefundPubkey }
     const unifiedHtlc = { payoutPkScript: `5120${payoutPubkey}`, maxNetworkFeeSats: 300 }
     expect(await service.quote({ ...request, contractVersion: RFQ_UNIFIED_HTLC_V1 })).toEqual({
       accepted: false,
@@ -268,25 +272,30 @@ describe('OnchainSendSwapService', () => {
       reason: 'payout_below_dust',
     })
 
-    const outcome = await service.quote({ ...request, contractVersion: RFQ_UNIFIED_HTLC_V1, unifiedHtlc })
+    const outcome = await solver.quote({ ...request, contractVersion: RFQ_UNIFIED_HTLC_V1, unifiedHtlc })
     if (!outcome.accepted) throw new Error(`quote refused: ${outcome.reason}`)
     const row = await deps.store.get(outcome.swap.id)
     expect(row).toMatchObject({ contractVersion: RFQ_UNIFIED_HTLC_V1, emulatorPubkey: null, unifiedHtlc })
     expect(hex.encode(covenantScriptFromRow(covenantRowFor(row)).pkScript)).toBe(row.pkScript)
-    const { refundDelay, claimDelay } = row.unifiedHtlc!
-    expect(row.htlcRefundDelay).toBe(refundDelay)
-    expect(row.refundLocktime).toBeGreaterThan(row.htlcLocktime + refundDelay)
-    expect(row.refundWithoutReceiverDelay).toBeGreaterThanOrEqual(row.refundLocktime - now)
+    expect(row.unifiedHtlc).toMatchObject({ refundDelay: 7_776_256, claimDelay: 7_783_936 })
+    expect(row.htlcRefundDelay).toBe(7_776_256)
+    expect(row.htlcLocktime).toBe(now + 11_400)
+    expect(row.refundLocktime).toBe(now + 7_802_056)
+    expect(row.refundWithoutReceiverDelay).toBe(7_802_368)
     expect(onchainRfqQuotePayload(row, outcome.lockupDeadline, 'rfq-1').profile).toMatchObject({
-      amount: '50000',
+      amount: '20898',
       max_network_fee: '300',
-      htlc_refund_delay: refundDelay,
-      htlc_claim_delay: claimDelay,
+      htlc_refund_delay: 7_776_256,
+      htlc_claim_delay: 7_783_936,
       htlc_refund_pk_script: hex.encode(refundDestinationScript),
     })
 
-    await deps.store.transition(row.id, 'quoted', 'refused', { failure_reason: 'test' })
-    const baseline = await service.quote(request)
+    deps.outputs.set(row.pkScript, [{ txid: 'lockup', vout: 0, value: request.amountSats, expiresAt: now + 7_805_655 }])
+    const refused = await solver.tick(row.id)
+    expect(refused).toMatchObject({ state: 'refused', fundingTxid: null })
+    expect(refused.failureReason).toContain(`before ${now + 7_805_656}`)
+    expect(await solver.refundSweep()).toEqual([row.id])
+    const baseline = await solver.quote(request)
     if (!baseline.accepted) throw new Error(`baseline refused: ${baseline.reason}`)
     expect(baseline.swap.onchainAddress).not.toBe(row.onchainAddress)
   })
@@ -2165,7 +2174,7 @@ describe('OnchainSendSwapService', () => {
     expect((await service.tick(outcome.swap.id)).state).toBe('refunded')
   })
 
-  const unifiedAwaitingClaim = async () => {
+  const unifiedQuote = async () => {
     const outcome = await service.quote({
       paymentHash,
       amountSats: 50_000,
@@ -2177,13 +2186,31 @@ describe('OnchainSendSwapService', () => {
     })
     if (!outcome.accepted) throw new Error(`quote refused: ${outcome.reason}`)
     deps.outputs.set(outcome.swap.pkScript, [{ txid: 'lockup-tx', vout: 0, value: 50_000 }])
-    const row = await service.tick(outcome.swap.id)
+    return outcome.swap
+  }
+
+  it('returns the client lockup before signing a stale fill below the current boarding floor', async () => {
+    const swap = await unifiedQuote()
+    const sign = vi.spyOn(deps.onchain, 'signFunding')
+    deps.arkade.boardingExitDelay = 7_776_256
+    const refused = await service.tick(swap.id)
+    expect(refused).toMatchObject({ state: 'refused', fundingTxid: null })
+    expect(refused.failureReason).toMatch(/boarding/)
+    expect(sign).not.toHaveBeenCalled()
+    expect(await service.refundSweep()).toEqual([swap.id])
+  })
+
+  const unifiedAwaitingClaim = async () => {
+    const swap = await unifiedQuote()
+    const row = await service.tick(swap.id)
     expect(row.state).toBe('awaiting_claim')
     return row
   }
 
   it('refunds a unified HTLC through its solo CSV leaf, signed by the solver alone', async () => {
+    deps.arkade.boardingExitDelay = 7_776_256
     let row = await unifiedAwaitingClaim()
+    deps.arkade.boardingExitDelay = 8192
     const broadcast = vi.spyOn(deps.onchain, 'broadcastRaw')
     const refundDelay = row.htlcRefundDelay!
 
