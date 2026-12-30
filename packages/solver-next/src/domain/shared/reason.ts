@@ -11,6 +11,7 @@ export const ReasonCode = {
   FillNotSent: 'fill_not_sent',
 
   FillNeverSeen: 'fill_never_seen',
+  RefusedHoldingPreimage: 'refused_holding_preimage',
   ClaimedWithoutPreimage: 'claimed_without_preimage',
   SettleFailedRefundOpen: 'settle_failed_refund_open',
   DepositNotReturned: 'deposit_not_returned',

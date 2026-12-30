@@ -361,8 +361,12 @@ describe('any sequence of steps', () => {
         if (swap.from.state === 'claimed' && swap.outcome === null) {
           expect(swap.to.state).toBe('claimed')
         }
-        if (before.outcome === 'refused' || before.outcome === 'lost') {
+        const isRefusedAfterPaying = before.outcome === 'refused' && before.preimage !== null
+        if ((before.outcome === 'refused' && !isRefusedAfterPaying) || before.outcome === 'lost') {
           expect(swap.outcome).toBe(before.outcome)
+        }
+        if (isRefusedAfterPaying) {
+          expect(['refused', 'stuck']).toContain(swap.outcome)
         }
         if (move.name === 'refuse' && after !== before) {
           expect(['pending', 'refunded']).toContain(before.to.state)

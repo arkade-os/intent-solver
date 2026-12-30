@@ -71,8 +71,11 @@ const isSameMoment = (a: Timestamp | null, b: Timestamp | null): boolean =>
 const toRecordedState = (observation: Readable): OnRecord =>
   observation.state === ObservedState.Refundable ? { ...observation, state: ObservedState.Locked } : observation
 
-/** The payout rail did not give the terms a fill is checked against. */
-const TERMS_UNKNOWN = undefined
+type PendingPayout = Extract<Observation, { readonly state: typeof ObservedState.Pending }>
+
+/** Whether the payout rail gave the terms a fill is checked against. */
+const hasFillTerms = (payout: Observation): payout is PendingPayout & { readonly refundOpensAt: Timestamp } =>
+  payout.state === ObservedState.Pending && payout.refundOpensAt !== undefined
 
 const isOver = (state: LegState): boolean => state === LegState.Claimed || state === LegState.Refunded
 
@@ -438,6 +441,9 @@ export class Swap {
   /** The one decision, for every pair of rails. Record what the rails show first. */
   nextStep(observed: Observations, now: Timestamp, windows: FillWindows): Step {
     const { from, to } = this
+    if (this.isRefusedAfterPaying) {
+      return Step.halt(Reason.of(ReasonCode.RefusedHoldingPreimage))
+    }
     if (SwapState.isTerminal(this.state)) {
       return Step.wait()
     }
@@ -464,6 +470,11 @@ export class Swap {
     return waitingOn(observed)
   }
 
+  /** The client was paid, so the swap is not over, whatever refused it. Nothing says where the deposit is. */
+  private get isRefusedAfterPaying(): boolean {
+    return this.outcome === SwapOutcome.Refused && this.preimage !== null
+  }
+
   private get canClaimDeposit(): boolean {
     const { state } = this.from
     return this.preimage !== null && (state === LegState.Locked || state === LegState.Claiming)
@@ -474,20 +485,21 @@ export class Swap {
   }
 
   private stepBeforeFill(observed: Observations, now: Timestamp, windows: FillWindows): Step {
-    const refusal = this.fillRefusalNow(observed, now, windows)
-    if (refusal === TERMS_UNKNOWN) {
+    const payout = observed.to
+    if (!hasFillTerms(payout)) {
       return waitingOn(observed)
     }
+    const refusal = this.fillRefusal(observed.from, payout, now, windows)
     return refusal === null ? Step.fill() : Step.refuse(refusal)
   }
 
   private stepWhileFilling(observed: Observations, now: Timestamp, windows: FillWindows): Step {
     const payout = observed.to
-    const canResend = payout.state === ObservedState.Pending && payout.canResend
-    const isCertainNothingLeft = canResend && payout.wasNotSent
-    const refusal = this.fillRefusalNow(observed, now, windows, isCertainNothingLeft)
-    if (canResend && refusal !== TERMS_UNKNOWN) {
-      return this.stepToResend(refusal, isCertainNothingLeft)
+    if (hasFillTerms(payout) && payout.canResend) {
+      const refusal = payout.wasNotSent
+        ? this.resendRefusal(observed.from, payout, now, windows)
+        : this.fillRefusal(observed.from, payout, now, windows)
+      return this.stepToResend(refusal, payout.wasNotSent)
     }
     const { refundOpensAt } = this.to
     const isRefundDue = refundOpensAt !== null && now.isAtOrAfter(refundOpensAt)
@@ -508,28 +520,13 @@ export class Swap {
     return isCertainNothingLeft ? Step.refuse(refusal) : Step.halt(refusal)
   }
 
-  private fillRefusalNow(
-    observed: Observations,
-    now: Timestamp,
-    windows: FillWindows,
-    isResendOfUnsent = false,
-  ): Reason | null | typeof TERMS_UNKNOWN {
-    const payout = observed.to
-    if (payout.state !== ObservedState.Pending || payout.refundOpensAt === undefined) {
-      return TERMS_UNKNOWN
-    }
-    const terms = { ...payout, refundOpensAt: payout.refundOpensAt }
-    return isResendOfUnsent
-      ? this.resendRefusal(observed.from, terms, now, windows)
-      : this.fillRefusal(observed.from, terms, now, windows)
-  }
-
   private fail(outcome: SwapOutcome, reason: Reason): Swap {
     const current = this.outcome
     if (current === outcome) {
       return this
     }
-    const isFinal = current !== null && current !== SwapOutcome.Stuck
+    const isLeftToAPerson = outcome === SwapOutcome.Stuck && this.isRefusedAfterPaying
+    const isFinal = current !== null && current !== SwapOutcome.Stuck && !isLeftToAPerson
     if (isFinal) {
       throw new AlreadyEnded(this.id, current)
     }

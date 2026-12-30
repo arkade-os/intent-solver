@@ -31,6 +31,7 @@ export const MODEL_WORDS = {
   [ReasonCode.FillNotSent]: 'fill_not_sent',
 
   [ReasonCode.FillNeverSeen]: 'the fill was started and never seen on its rail',
+  [ReasonCode.RefusedHoldingPreimage]: 'refused, and the preimage of the payment is known; needs review',
   [ReasonCode.ClaimedWithoutPreimage]: 'the payout is claimed and no preimage is known',
   [ReasonCode.SettleFailedRefundOpen]: (reason) =>
     `the settle failed and the deposit can already be taken back: ${earlierWords(reason)}`,

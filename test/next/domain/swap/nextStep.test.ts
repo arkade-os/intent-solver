@@ -46,6 +46,15 @@ describe('the next step of a swap, whatever its rails', () => {
     expect(step(funded(), 1_200)).toEqual({ kind: 'fill' })
   })
 
+  it('leaves a refused swap to a person once it holds the preimage: the client was paid', () => {
+    const paid = funded()
+      .refuse(Reason.of(ReasonCode.QuoteExpired))
+      .record('to', Observation.claimed({ preimage: SECRET }), t(1_300))
+    const halt = step(paid, 1_400)
+    expect(halt).toEqual({ kind: 'halt', reason: Reason.of(ReasonCode.RefusedHoldingPreimage) })
+    expect(paid.halt(Reason.of(ReasonCode.RefusedHoldingPreimage)).outcome).toBe('stuck')
+  })
+
   it('never fills first', () => {
     expect(step(quoted().record('to', ourRefund(), t(1_100)), 1_200)).toEqual({ kind: 'wait' })
   })
