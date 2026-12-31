@@ -1,6 +1,6 @@
 name: Release
 
-# Two artifacts, one trigger, deliberately not two workflows: a tag must not be
+# Two artifacts, one trigger, deliberately not two workflows: a release must not be
 # able to publish an image whose packages failed to publish, or the reverse.
 #
 #   ghcr.io/arkade-os/intent-solver   the runnable solver, what a CD points at
@@ -10,8 +10,8 @@ name: Release
 # neither list of the second: it is `private: true`, which is what keeps the
 # deployable out of a publish matrix that globs `./packages/*`.
 on:
-  push:
-    tags: ['v*']
+  release:
+    types: [published]
   # Manual runs exist for a re-publish after a registry outage. `dry_run`
   # defaults ON so an accidental click cannot publish: an operator has to say no
   # to it, which is a decision rather than a slip.
@@ -24,7 +24,7 @@ on:
       publish_packages:
         description: >-
           Also publish the npm packages. OFF everywhere by default, including on
-          a tag: the package names are not yet claimed and the first publish is
+          a release: the package names are not yet claimed and the first publish is
           not undoable. The image ships without this.
         type: boolean
         default: false
@@ -38,6 +38,8 @@ jobs:
   # separate workflow's result would trust a run of a DIFFERENT tree — the tag
   # may point somewhere `main`'s CI never saw.
   verify:
+    # `on.release` cannot filter tags, so this keeps the old `tags: ['v*']`; every other job needs it.
+    if: github.event_name != 'release' || startsWith(github.ref, 'refs/tags/v')
     uses: ./.github/workflows/ci.yml
     # vendor-names reads FORBIDDEN_NAMES, and a called workflow sees no secret it is not handed.
     secrets: inherit
@@ -83,8 +85,8 @@ jobs:
 
       # Deliberately held. The names are unclaimed on npm and a first publish
       # cannot be undone — it is a decision to take on purpose, not a side
-      # effect of tagging. A tag never sets this input, so tags ship the image
-      # only; enabling it is a manual run with the box ticked.
+      # effect of a release. A release never sets this input, so it ships the
+      # image only; enabling it is a manual run with the box ticked.
       - name: Publish packages
         if: inputs.publish_packages == true && inputs.dry_run != true
         env:

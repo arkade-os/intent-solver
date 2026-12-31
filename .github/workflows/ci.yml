@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-  # Called by release.yml so a tag re-runs this whole gate on the EXACT commit
+  # Called by release.yml so a release re-runs this whole gate on the EXACT commit
   # being released. Depending on `main`'s last run instead would trust a result
   # from a different tree — a tag can point anywhere.
   workflow_call:
