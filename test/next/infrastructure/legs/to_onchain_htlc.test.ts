@@ -44,6 +44,7 @@ interface World {
   estimate?: number
   fundingOnRecord?: SignedFunding
   isAnotherFundingSaved?: boolean
+  isAnotherRefundSaved?: boolean
   isLeaseHeld?: boolean
   isSigningDown?: boolean
   refundOnRecord?: RefundSent
@@ -85,7 +86,10 @@ const legIn = (world: World = {}) => {
     signedFunding: async () => world.fundingOnRecord ?? null,
     saveSignedFunding: async (_id, { txid }) => (log.push(`save ${txid}`), !world.isAnotherFundingSaved),
     latestRefund: async () => world.refundOnRecord ?? null,
-    saveRefund: async (_id, { txid, feeRate, sentAt }) => void log.push(`save ${txid} at ${feeRate}, ${sentAt - NOW}`),
+    saveRefund: async (_id, { txid, feeRate, sentAt }) => {
+      log.push(`save ${txid} at ${feeRate}, ${sentAt - NOW}`)
+      return !world.isAnotherRefundSaved
+    },
   }
   const operator = { boardingExitDelay: async () => BoardingExitDelay.ofSeconds(512) }
   return { leg: new ToOnchainHtlc({ htlc: async () => htlc }, chain, wallet, sends, operator), log }
@@ -156,6 +160,12 @@ describe('our refund of an HTLC on Bitcoin', () => {
 
   it('is saved with its fee rate before it is sent', async () => {
     expect(await refund({})).toEqual(['refund', ['sign refund paying 200', 'save refund at 2, 0', 'send hex']])
+  })
+
+  it('is not sent when another came on record while it was signed', async () => {
+    const { leg, log } = legIn({ htlc: FUNDED, isAnotherRefundSaved: true })
+    await expect(leg.refund(refunding, t(NOW))).rejects.toBeInstanceOf(StaleSwap)
+    expect(log).toEqual(['sign refund paying 200', 'save refund at 2, 0'])
   })
 
   it('waits twenty minutes in the mempool before one that outbids it', async () => {

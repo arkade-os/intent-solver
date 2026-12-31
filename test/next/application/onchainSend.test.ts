@@ -155,14 +155,19 @@ const sends: PayoutSends = {
     const sentAt = held.onchainRefundBroadcastAt ?? held.updatedAt
     return { txid: held.onchainRefundTxid, feeRate: held.onchainRefundFeeRate, sentAt }
   },
-  saveRefund: async (id, refund) => {
-    const earlier = tracked(await row()).filter((txid) => txid !== refund.txid)
+  saveRefund: async (id, refund, replaced) => {
+    const held = await row()
+    if (held.onchainRefundTxid !== (replaced?.txid ?? null)) {
+      return false
+    }
+    const earlier = tracked(held).filter((txid) => txid !== refund.txid)
     await store.patch(id, {
       onchain_refund_txid: refund.txid,
       onchain_refund_prior_txids: [...new Set(earlier)].join(' '),
       onchain_refund_fee_rate: refund.feeRate,
       onchain_refund_broadcast_at: refund.sentAt,
     })
+    return true
   },
 }
 

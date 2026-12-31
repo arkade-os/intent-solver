@@ -84,6 +84,8 @@ export interface RefundSent {
   readonly sentAt: number
 }
 
+export type SignedRefundSent = RefundSent & { readonly txid: string; readonly feeRate: number }
+
 /** What is on record about sending the funding and our refund. Each is saved before it is sent. */
 export interface PayoutSends {
   /** The right to sign a funding, in one write. False while another pass has held it since after `staleBefore`. */
@@ -94,7 +96,8 @@ export interface PayoutSends {
   /** False when another funding is on record or the swap is no longer being funded: this one must not be sent. */
   saveSignedFunding(swapId: string, funding: SignedFunding): Promise<boolean>
   latestRefund(swapId: string): Promise<RefundSent | null>
-  saveRefund(swapId: string, refund: RefundSent & { readonly txid: string; readonly feeRate: number }): Promise<void>
+  /** False when `replaced` is no longer the latest on record: this one must not be sent. */
+  saveRefund(swapId: string, refund: SignedRefundSent, replaced: RefundSent | null): Promise<boolean>
 }
 
 /** The wallet the payout is funded from and refunded to. */

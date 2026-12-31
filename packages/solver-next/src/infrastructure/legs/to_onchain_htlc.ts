@@ -6,7 +6,12 @@ import {
   isBumpDue,
 } from '../../domain/contract/onchain_refund.js'
 import { FUND_LEASE_TIME } from '../../domain/contract/onchain_htlc.js'
-import { FundingBeingSigned, FundingSignedFirst, RefundUnaffordable } from '../../domain/shared/error.js'
+import {
+  FundingBeingSigned,
+  FundingSignedFirst,
+  RefundSignedFirst,
+  RefundUnaffordable,
+} from '../../domain/shared/error.js'
 import { Reason } from '../../domain/shared/reason.js'
 import { Timestamp } from '../../domain/shared/time.js'
 import { Observation, ObservedState, Reference } from '../../domain/swap/leg.js'
@@ -151,7 +156,10 @@ export class ToOnchainHtlc implements ToLeg {
     }
 
     const signed = await this.wallet.signRefund(htlc, fee.sats)
-    await this.sends.saveRefund(htlc.id, { txid: signed.txid, feeRate: fee.feeRate, sentAt: now.toUnixSeconds() })
+    const sent = { txid: signed.txid, feeRate: fee.feeRate, sentAt: now.toUnixSeconds() }
+    if (!(await this.sends.saveRefund(swap.id, sent, last))) {
+      throw new RefundSignedFirst(swap.id)
+    }
     await this.wallet.broadcast(signed.tx)
     return Transfer.partial(Reference.of(signed.txid))
   }

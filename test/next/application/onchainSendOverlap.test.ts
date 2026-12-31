@@ -41,6 +41,8 @@ let sending: HeldCall[]
 let isSigningDown: boolean
 let isAnswerLost: boolean
 let afterChainRead: () => Promise<void>
+/** Each refund waits here once its fee is chosen. */
+let signing: HeldCall[]
 let refundsSigned: number
 
 const row = () => store.get(ID)
@@ -89,7 +91,9 @@ const wallet: PayoutWallet = {
   refundVsize: async () => 100,
   signRefund: async () => {
     refundsSigned += 1
-    return { tx: `refund-${refundsSigned}`, txid: `refund-${refundsSigned}` }
+    const txid = `refund-${refundsSigned}`
+    await signing.shift()?.wait()
+    return { tx: txid, txid }
   },
   outcome: outcomeOf,
   broadcast: async (tx) => {
@@ -113,12 +117,15 @@ const sends: PayoutSends = {
     const { onchainRefundTxid: txid, onchainRefundFeeRate: feeRate, onchainRefundBroadcastAt: sentAt } = await row()
     return txid === null ? null : { txid, feeRate, sentAt: sentAt! }
   },
-  saveRefund: async (_id, { txid, feeRate, sentAt }) =>
-    store.patch(ID, {
-      onchain_refund_txid: txid,
-      onchain_refund_fee_rate: feeRate,
-      onchain_refund_broadcast_at: sentAt,
-    }),
+  saveRefund: async (_id, { txid, feeRate, sentAt }, replaced) => {
+    const saved = await driver.run(
+      `UPDATE send_onchain_swap
+       SET onchain_refund_txid = ?, onchain_refund_fee_rate = ?, onchain_refund_broadcast_at = ?
+       WHERE id = ? AND onchain_refund_txid IS ?`,
+      [txid, feeRate, sentAt, ID, replaced?.txid ?? null],
+    )
+    return saved.changes === 1
+  },
 }
 const deposit: FromLeg = {
   observe: async () =>
@@ -135,6 +142,7 @@ beforeEach(async () => {
   isSigningDown = false
   isAnswerLost = false
   afterChainRead = async () => {}
+  signing = []
   refundsSigned = 0
   driver = betterSqliteDriver(':memory:')
   store = await OnchainSendSwapStore.open(driver, () => now)
@@ -190,5 +198,27 @@ describe('a funding one pass is sending while another looks at the swap', () => 
 
     expect(await row()).toMatchObject({ state: 'awaiting_claim', ...FUNDED })
     expect(lost).toMatchObject({ status: 'rejected', reason: expect.any(StaleSwap) })
+  })
+})
+
+describe('a refund of our HTLC that two passes mean to send at once', () => {
+  it('is signed by both and sent by the one that got it on record', async () => {
+    await advanceAt(QUOTED_AT + 2)
+    await advanceAt(QUOTED_AT + 3)
+    await advanceAt(QUOTED_AT + 4)
+    const [one, other] = [new HeldCall(), new HeldCall()]
+    signing = [one, other]
+    const passes = [advanceAt(REFUND_OPENS_AT)]
+    await one.reached
+    passes.push(advanceAt(REFUND_OPENS_AT))
+    await other.reached
+
+    one.release()
+    other.release()
+    const outcomes = await Promise.allSettled(passes)
+
+    const { onchainRefundTxid } = await row()
+    expect(mempool).toEqual(['fund', onchainRefundTxid])
+    expect(outcomes.filter(({ status }) => status === 'rejected')).toMatchObject([{ reason: expect.any(StaleSwap) }])
   })
 })

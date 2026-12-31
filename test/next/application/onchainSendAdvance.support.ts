@@ -509,7 +509,10 @@ export const runScenario = async (seed: number, drive: Drive): Promise<OnchainTr
       const sentAt = row.onchainRefundBroadcastAt ?? row.updatedAt
       return { txid: row.onchainRefundTxid, feeRate: row.onchainRefundFeeRate, sentAt }
     },
-    saveRefund: async (_id, refund) => {
+    saveRefund: async (_id, refund, replaced) => {
+      if ((await fresh()).onchainRefundTxid !== (replaced?.txid ?? null)) {
+        return false
+      }
       const earlier = [...new Set(trackedRefunds(await fresh()))].filter((txid) => txid !== refund.txid)
       await store.patch(id, {
         onchain_refund_txid: refund.txid,
@@ -517,6 +520,7 @@ export const runScenario = async (seed: number, drive: Drive): Promise<OnchainTr
         onchain_refund_fee_rate: refund.feeRate,
         onchain_refund_broadcast_at: refund.sentAt,
       })
+      return true
     },
   }
   const lockups: ClientLockups = {

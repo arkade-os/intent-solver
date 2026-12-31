@@ -69,6 +69,7 @@ export const ErrorCode = {
   SwapChangedDuringSave: 'swap_changed_during_save',
   FundingBeingSigned: 'funding_being_signed',
   FundingSignedFirst: 'funding_signed_first',
+  RefundSignedFirst: 'refund_signed_first',
 
   SwapNotFound: 'swap_not_found',
   RowUnreadable: 'row_unreadable',
@@ -485,6 +486,14 @@ export class FundingSignedFirst extends StaleSwap {
 
   constructor(readonly swapId: SwapId) {
     super(`swap ${swapId}: another funding was signed first, so this one is not sent`)
+  }
+}
+
+export class RefundSignedFirst extends StaleSwap {
+  readonly code = ErrorCode.RefundSignedFirst
+
+  constructor(readonly swapId: SwapId) {
+    super(`swap ${swapId}: another refund was signed first, so this one is not sent`)
   }
 }
 
