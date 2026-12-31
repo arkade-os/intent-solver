@@ -11,7 +11,7 @@ This is not the production RFC implementation.
 The same public pair can be served by two compositions:
 
 1. Arkade BTC → NIS → USDC-CX → Typhoon unwrap → external USDC
-2. Arkade BTC → Lightning HTLC → Breez bridge → external USDC
+2. Arkade BTC → Lightning HTLC → Lightning bridge → external USDC
 
 The second route needs the solver's existing Lightning liquidity. It needs
 no wrapped asset, no stablecoin inventory, and no EVM wallet on the solver.
@@ -177,14 +177,14 @@ sequenceDiagram
     participant User
     participant Client
     participant Solver
-    participant Breez
+    participant Bridge
     participant Lightning
     participant Anvil
 
     User->>Client: quote BTC to external USDC, exact in
     Client->>Solver: composed quote request
-    Solver->>Breez: getRoutes, createBridge
-    Breez-->>Solver: BOLT11 invoice, order id, expected and minimum output
+    Solver->>Bridge: getRoutes, createBridge
+    Bridge-->>Solver: BOLT11 invoice, order id, expected and minimum output
     Solver->>Solver: existing Lightning-send RFQ for that invoice
     Solver-->>Client: composed quote
     Client->>Client: verify pinned payout binding and decode the invoice
@@ -192,7 +192,7 @@ sequenceDiagram
     Solver->>Lightning: pay the bridge invoice
     Lightning-->>Solver: preimage
     Solver->>Solver: claim the Arkade HTLC
-    Breez->>Anvil: deliver USDC
+    Bridge->>Anvil: deliver USDC
     Client->>Anvil: verify token, sender, recipient, amount
     Client-->>User: settled
 ```
@@ -215,8 +215,8 @@ Example Lightning-funded quote:
     {
       "kind": "bridge",
       "funding_kind": "lightning",
-      "bridge_id": "breez",
-      "execution_provider": "orchestra",
+      "bridge_id": "lightning-bridge",
+      "execution_provider": "swap-provider",
       "order_id": "…",
       "recipient": "0x90F7…"
     }
@@ -224,7 +224,7 @@ Example Lightning-funded quote:
 }
 ```
 
-Breez SDK 0.32 does not guarantee exact output. A destination amount is
+The Lightning bridge client does not guarantee exact output. A destination amount is
 converted to sats, given an overpayment buffer, and quoted exact-in. The
 adapter rejects `amountSide: "to"` instead of advertising an exact payout.
 The quote exposes input sats, expected output, minimum output, fees, the
@@ -237,11 +237,11 @@ and a failed bridge delivery stays `unresolved`. A bridge refund is
 
 The mock signs the payout binding with a pinned key. A BOLT11 signature
 alone does not authenticate the recipient, token, chain, or refund
-destination. Production Breez needs an equivalent independent binding, or
+destination. The production Lightning bridge needs an equivalent independent binding, or
 the client must read those fields from an authenticated status response
 before treating delivery as approved.
 
-|                                       | NIS + Typhoon                  | Lightning + Breez                 |
+|                                       | NIS + Typhoon                  | Lightning + invoice bridge        |
 | ------------------------------------- | ------------------------------ | --------------------------------- |
 | Solver liquidity                      | Arkade BTC and wrapped USDC-CX | Arkade BTC and Lightning outbound |
 | Solver EVM wallet                     | No                             | No                                |
@@ -253,12 +253,12 @@ before treating delivery as approved.
 
 Another bridge plugs in by implementing `BridgePreparation`: return a
 funding instruction, persist any private status token, and expose delivery
-status. The composition layer does not name Flashnet or Orchestra.
+status. The composition layer does not name a particular execution provider.
 
 The mock follows `getRoutes`, `createBridge`, and `getBridgeStatus`. It
-differs from Breez in these ways:
+differs from the production Lightning bridge in these ways:
 
-| Mock                                      | Breez                                |
+| Mock                                      | Lightning bridge                     |
 | ----------------------------------------- | ------------------------------------ |
 | Regtest BOLT11 from the counterparty node | Mainnet Lightning invoice            |
 | Signs the payout binding                  | Status token authorizes status reads |

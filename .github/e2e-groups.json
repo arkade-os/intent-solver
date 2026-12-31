@@ -136,7 +136,7 @@
   },
   {
     "name": "bridge-lightning",
-    "why": "Needs the lightning profile so the mock Breez bridge can issue a real counterparty invoice, and anvil for the ERC-20 delivery. No minted Arkade asset is involved.",
+    "why": "Needs the lightning profile so the mock Lightning bridge can issue a real counterparty invoice, and anvil for the ERC-20 delivery. No minted Arkade asset is involved.",
     "profiles": "emulator,lightning",
     "files": ["bridgeLightning.e2e.test.ts"],
     "mintAsset": false,

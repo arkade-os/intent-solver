@@ -4,7 +4,7 @@ import { CovenantSwapScript } from '@arkade-os/solver-arkade/arkade/covenant.js'
 import { scriptHashFromPaymentHash } from '@arkade-os/solver-core/core/preimage.js'
 import { decodeInvoice } from '@arkade-os/solver-core/invoice/decode.js'
 import type { SendSwapRow } from '@arkade-os/solver-corridors/db/swaps.js'
-import type { BreezBridgeAdapter } from './breezAdapter.js'
+import type { LightningBridgeAdapter } from './lightningBridgeAdapter.js'
 import { observeExternalReceipt, evmRpc } from './evm.js'
 import { verifyLightningBinding } from './lightningBinding.js'
 import { lightningBridgeHopOf, lightningHopOf } from './lightningSolver.js'
@@ -39,7 +39,7 @@ export const verifyLightningComposedQuote = (input: LightningVerifyInput): void 
     throw new Error('bridge refund destination does not match the approved route')
   }
   if (input.quote.output_guarantee === 'exact' || hop.output_guarantee === 'exact') {
-    throw new Error('Breez quote must not advertise exact output')
+    throw new Error('Lightning bridge quote must not advertise exact output')
   }
   if (hop.output_guarantee !== 'minimum' && hop.output_guarantee !== 'estimated') {
     throw new Error('bridge output guarantee is missing')
@@ -139,7 +139,7 @@ export const acceptAndFundLightning = async (deps: {
 export const trackLightningRoute = async (
   deps: {
     store: RouteStore
-    adapter: BreezBridgeAdapter
+    adapter: LightningBridgeAdapter
     evmRpcUrl: string
     token: string
     bridgeEvmAddress: string

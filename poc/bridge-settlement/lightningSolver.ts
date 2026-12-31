@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import type { SendSwapService } from '@arkade-os/solver-corridors/send/orchestrator.js'
-import type { BreezBridgeAdapter } from './breezAdapter.js'
+import type { LightningBridgeAdapter } from './lightningBridgeAdapter.js'
 import type { LightningComposedQuote, LightningHtlcHop } from './types.js'
 
 export interface LightningComposeRequest {
@@ -17,7 +17,7 @@ export interface LightningComposeRequest {
 export class LightningBridgeRouteSolver {
   constructor(
     private readonly deps: {
-      adapter: BreezBridgeAdapter
+      adapter: LightningBridgeAdapter
       lightning: SendSwapService
       fillMarginSeconds: number
       now?: () => number
@@ -25,7 +25,7 @@ export class LightningBridgeRouteSolver {
   ) {}
 
   async quote(request: LightningComposeRequest): Promise<LightningComposedQuote> {
-    if (request.amountSide === 'to') throw new Error('Breez does not guarantee exact output')
+    if (request.amountSide === 'to') throw new Error('Lightning bridge does not guarantee exact output')
     const prepared = await this.deps.adapter.prepare({
       recipient: request.recipient,
       chain: request.chain,

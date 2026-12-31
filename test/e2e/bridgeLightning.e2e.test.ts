@@ -1,7 +1,7 @@
 /**
  * E2E — Lightning-funded bridge settlement.
  *
- * Arkade BTC → HTLC → Lightning BTC → mock Breez bridge → USDC on Anvil.
+ * Arkade BTC → HTLC → Lightning BTC → mock Lightning bridge → USDC on Anvil.
  * The mock issues a real counterparty invoice and pays ERC-20 only after that
  * invoice settles. Needs arkd, the emulator, both LND nodes, and anvil.
  */
@@ -30,10 +30,10 @@ import {
 } from './support/stack.js'
 import { evmChainReady, evmRpc, evmRpcUrl, pinAnvilClock } from './support/evmChain.js'
 import {
-  BreezBridgeAdapter,
+  LightningBridgeAdapter,
   BridgeOrderStore,
   LightningBridgeRouteSolver,
-  MockBreezBridgingClient,
+  MockBridgingClient,
   RouteStore,
   acceptAndFundLightning,
   erc20Balance,
@@ -52,7 +52,7 @@ const AMOUNT_SATS = 5_000n
 let arkade: E2eArkade
 let store: SwapStore
 let ln: Awaited<ReturnType<typeof openSolverLightning>>
-let mock: MockBreezBridgingClient
+let mock: MockBridgingClient
 let token: string
 let recipient: string
 let dir: string
@@ -68,7 +68,7 @@ beforeAll(async () => {
   dir = tempStoreDir()
   store = await SwapStore.open(join(dir, 'swaps.sqlite'))
   ln = await openSolverLightning()
-  mock = new MockBreezBridgingClient({
+  mock = new MockBridgingClient({
     issueInvoice: (amountSats, expirySeconds) => counterpartyInvoice(amountSats, expirySeconds),
     invoiceState: async (paymentHash) => {
       const view = await counterpartyInvoiceState(paymentHash)
@@ -107,7 +107,7 @@ const lightningService = (): SendSwapService =>
 
 interface Harness {
   solver: LightningBridgeRouteSolver
-  adapter: BreezBridgeAdapter
+  adapter: LightningBridgeAdapter
   routes: RouteStore
   orders: BridgeOrderStore
 }
@@ -115,7 +115,7 @@ interface Harness {
 const harness = async (): Promise<Harness> => {
   if (!arkadeOps) arkadeOps = await arkadeOpsFromContext(arkade.ctx, arkade.emulator)
   const orders = new BridgeOrderStore(join(dir, `orders-${randomBytes(4).toString('hex')}.json`))
-  const adapter = new BreezBridgeAdapter({
+  const adapter = new LightningBridgeAdapter({
     client: mock,
     orders,
     identitySecret: BRIDGE_IDENTITY_SECRET,
@@ -192,7 +192,7 @@ const trackUntil = (h: Harness, routeId: string, state: string, driveBridge = tr
 
 describe('e2e Lightning-funded bridge settlement', () => {
   it(
-    'delivers USDC after the solver pays the Breez invoice and claims the HTLC',
+    'delivers USDC after the solver pays the Lightning bridge invoice and claims the HTLC',
     async () => {
       const h = await harness()
       const before = await erc20Balance(evmRpc(), token, recipient)
@@ -295,7 +295,7 @@ describe('e2e Lightning-funded bridge settlement', () => {
     expect(() => verifyLightningComposedQuote(expired)).toThrow(/price has expired/)
   })
 
-  it('rejects an exact-out request the Breez adapter cannot guarantee', async () => {
+  it('rejects an exact-out request the Lightning bridge adapter cannot guarantee', async () => {
     const h = await harness()
     await expect(
       h.solver.quote({

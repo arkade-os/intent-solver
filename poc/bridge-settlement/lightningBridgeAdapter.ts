@@ -1,34 +1,34 @@
 import { decodeInvoice } from '@arkade-os/solver-core/invoice/decode.js'
 import type { BridgePreparation, BridgePrepareRequest, PreparedBridge } from './adapter.js'
-import type { BreezBridgingClient } from './breezTypes.js'
+import type { BridgingClient } from './lightningBridgeTypes.js'
 import { pubkeyOf } from './identity.js'
 import { signLightningBinding } from './lightningBinding.js'
 import type { BridgeOrderStore } from './orderStore.js'
 import type { LightningFundedBridgeHop } from './types.js'
 
-export interface BreezBridgeAdapterOptions {
-  client: BreezBridgingClient
+export interface LightningBridgeAdapterOptions {
+  client: BridgingClient
   orders: BridgeOrderStore
   identitySecret: Uint8Array
   bridgeId?: string
 }
 
 /**
- * Maps a Breez bridging client onto a Lightning funding instruction.
+ * Maps a Lightning bridging client onto a Lightning funding instruction.
  * Exact-out is refused: SDK 0.32 turns a destination amount into an exact-in quote.
  */
-export class BreezBridgeAdapter implements BridgePreparation {
+export class LightningBridgeAdapter implements BridgePreparation {
   readonly bridgeId: string
   readonly identityPubkey: string
 
-  constructor(private readonly options: BreezBridgeAdapterOptions) {
-    this.bridgeId = options.bridgeId ?? 'breez'
+  constructor(private readonly options: LightningBridgeAdapterOptions) {
+    this.bridgeId = options.bridgeId ?? 'lightning-bridge'
     this.identityPubkey = pubkeyOf(options.identitySecret)
   }
 
   async prepare(input: BridgePrepareRequest): Promise<PreparedBridge & { hop: LightningFundedBridgeHop }> {
     if (input.amountSide === 'to') {
-      throw new Error('Breez does not guarantee exact output')
+      throw new Error('Lightning bridge does not guarantee exact output')
     }
     if (!input.refundDestination) throw new Error('lightning bridge refund destination is required')
     const { routes } = await this.options.client.getRoutes({ recipient: input.recipient })

@@ -6,9 +6,9 @@ import { RouteStore } from '../../poc/bridge-settlement/persist.js'
 import { observeExternalReceipt } from '../../poc/bridge-settlement/evm.js'
 import { bridgeHopOf, nisHopOf } from '../../poc/bridge-settlement/solver.js'
 import type { ComposedQuote } from '../../poc/bridge-settlement/types.js'
-import { BreezBridgeAdapter } from '../../poc/bridge-settlement/breezAdapter.js'
+import { LightningBridgeAdapter } from '../../poc/bridge-settlement/lightningBridgeAdapter.js'
 import { BridgeOrderStore } from '../../poc/bridge-settlement/orderStore.js'
-import type { BreezBridgingClient } from '../../poc/bridge-settlement/breezTypes.js'
+import type { BridgingClient } from '../../poc/bridge-settlement/lightningBridgeTypes.js'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -194,15 +194,15 @@ describe('bridge settlement binding', () => {
     expect(observation.kind).toBe('mismatch')
   })
 
-  it('refuses a Breez exact-out request', async () => {
-    const client: BreezBridgingClient = {
+  it('refuses a Lightning bridge exact-out request', async () => {
+    const client: BridgingClient = {
       getRoutes: async () => ({ routes: [] }),
       createBridge: async () => {
         throw new Error('createBridge should not run')
       },
       getBridgeStatus: async () => ({ status: 'created', amountOut: null, payoutTxHash: null }),
     }
-    const adapter = new BreezBridgeAdapter({
+    const adapter = new LightningBridgeAdapter({
       client,
       orders: new BridgeOrderStore(join(mkdtempSync(join(tmpdir(), 'bridge-poc-')), 'orders.json')),
       identitySecret: randomBytes(32),

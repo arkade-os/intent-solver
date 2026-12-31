@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { decodeInvoice } from '@arkade-os/solver-core/invoice/decode.js'
 import { broadcastErc20, deployTestUsdc, evmRpc, waitForReceipt, type EvmRpc } from './evm.js'
 import type {
-  BreezBridgingClient,
+  BridgingClient,
   BridgeRoutePair,
   CreateBridgeRequest,
   CreateBridgeResponse,
@@ -10,9 +10,9 @@ import type {
   GetBridgeRoutesResponse,
   GetBridgeStatusRequest,
   GetBridgeStatusResponse,
-} from './breezTypes.js'
+} from './lightningBridgeTypes.js'
 
-export interface MockBreezOptions {
+export interface MockBridgingOptions {
   issueInvoice: (amountSats: number, expirySeconds: number) => Promise<{ invoice: string; paymentHash: string }>
   invoiceState: (paymentHash: string) => Promise<{ settled: boolean; state: string }>
   evmRpcUrl: string
@@ -42,18 +42,18 @@ interface LiveOrder {
 }
 
 /**
- * Mock Breez bridging client. Issues a real regtest invoice through the
+ * Mock Lightning bridging client. Issues a real regtest invoice through the
  * injected issuer and pays a test ERC-20 only after that invoice settles.
  */
-export class MockBreezBridgingClient implements BreezBridgingClient {
-  readonly executionProvider = 'orchestra'
+export class MockBridgingClient implements BridgingClient {
+  readonly executionProvider = 'swap-provider'
   tokenAddress = ''
   private readonly orders = new Map<string, LiveOrder>()
   private readonly rpc: EvmRpc
   private failNextDelivery = false
   private tickChain: Promise<void> = Promise.resolve()
 
-  constructor(private readonly options: MockBreezOptions) {
+  constructor(private readonly options: MockBridgingOptions) {
     this.rpc = evmRpc(options.evmRpcUrl)
   }
 
@@ -85,13 +85,13 @@ export class MockBreezBridgingClient implements BreezBridgingClient {
 
   async createBridge(request: CreateBridgeRequest): Promise<CreateBridgeResponse> {
     if (request.route.source.chain !== 'lightning' || request.route.source.asset !== 'BTC') {
-      throw new Error('mock Breez only funds from Lightning BTC')
+      throw new Error('mock Lightning bridge only funds from Lightning BTC')
     }
     if (request.route.destination.asset !== 'USDC' || request.route.destination.chain !== 'base') {
-      throw new Error('mock Breez only delivers USDC on base')
+      throw new Error('mock Lightning bridge only delivers USDC on base')
     }
     if (request.amount === undefined || request.amount <= 0n) throw new Error('amount is required')
-    if (request.route.amountSide !== 'source') throw new Error('mock Breez quotes Lightning source amounts')
+    if (request.route.amountSide !== 'source') throw new Error('mock Lightning bridge quotes Lightning source amounts')
     const amountSats = request.amount
     const rate = this.options.satsPerUsdcUnit ?? 10n
     const feeBps = this.options.feeBps ?? 100n

@@ -1,4 +1,4 @@
-/** Shapes mirrored from the Breez Spark bridging client. No wallet is required. */
+/** Shapes mirrored from a standalone Lightning bridging client. No wallet is required. */
 
 export type BridgeAmountSide = 'source' | 'destination'
 
@@ -62,7 +62,7 @@ export interface GetBridgeStatusResponse {
   payoutTxHash: string | null
 }
 
-export interface BreezBridgingClient {
+export interface BridgingClient {
   getRoutes(request: GetBridgeRoutesRequest): Promise<GetBridgeRoutesResponse>
   createBridge(request: CreateBridgeRequest): Promise<CreateBridgeResponse>
   getBridgeStatus(request: GetBridgeStatusRequest): Promise<GetBridgeStatusResponse>

@@ -6,8 +6,8 @@ export {
   type BridgePreparation,
   type BridgePrepareRequest,
 } from './adapter.js'
-export { BreezBridgeAdapter } from './breezAdapter.js'
-export { MockBreezBridgingClient } from './mockBreez.js'
+export { LightningBridgeAdapter } from './lightningBridgeAdapter.js'
+export { MockBridgingClient } from './mockLightningBridge.js'
 export { BridgeOrderStore } from './orderStore.js'
 export { LightningBridgeRouteSolver, lightningHopOf, lightningBridgeHopOf } from './lightningSolver.js'
 export {
