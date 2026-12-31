@@ -125,9 +125,13 @@ describe('swaps kept in the asset_rfq_swap table', () => {
     }
   })
 
-  it('goes back to selecting when a fill is taken back', async () => {
+  it('takes a fill back only while it is selecting, and clears the phase', async () => {
     const started = await filling()
     await offers.startSubmitting(ID)
+    await expect(swaps.save(started.abortFill(t(now)))).rejects.toBeInstanceOf(StaleSwap)
+    expect(await row()).toMatchObject({ state: 'filling', fillPhase: 'submitting' })
+
+    await offers.backToSelecting(ID)
     await swaps.save(started.abortFill(t(now)))
     expect(await row()).toMatchObject({ state: 'funded', fillPhase: null })
     expect((await history()).at(-1)).toBe('filling -> funded')

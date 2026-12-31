@@ -34,27 +34,27 @@ export class ToAssetSwapPayout implements ToLeg {
   async fill(swap: Swap): Promise<Fill> {
     const contract = await this.contracts.of(swap.id)
     const isQuoteOver = (): boolean => swap.quote.expiredAt(this.clock())
+    let isSubmittedByUs = false
     // Choosing the coins takes time, so the quote is asked on both sides of the move to submitting.
     const beforeSending = async (): Promise<boolean> => {
-      if (isQuoteOver() || !(await this.phases.startSubmitting(swap.id))) {
+      if (isQuoteOver()) {
         return false
       }
-      if (!isQuoteOver()) {
-        return true
-      }
-      await this.phases.backToSelecting(swap.id)
-      return false
+      isSubmittedByUs = await this.phases.startSubmitting(swap.id)
+      return isSubmittedByUs && !isQuoteOver()
     }
 
     let txid: string
     try {
       txid = await this.fills.fill(contract, beforeSending)
     } catch (error) {
-      if (error instanceof SwapContractFillNotSent) {
-        return Fill.deferred(error.message)
-      }
-      if (error instanceof SwapContractDepositGone) {
-        return Fill.notSent(error.message)
+      const isNotSent = error instanceof SwapContractFillNotSent || error instanceof SwapContractDepositGone
+      if (isNotSent) {
+        // Only the pass that moved the phase knows that nothing left: another's fill may be on its way.
+        if (isSubmittedByUs) {
+          await this.phases.backToSelecting(swap.id)
+        }
+        return error instanceof SwapContractDepositGone ? Fill.notSent(error.message) : Fill.deferred(error.message)
       }
       // It may have left: the swap is not filled again, and a person finds out how it ended.
       return Fill.blocked(Reason.unexpectedError(causeOf(error)))

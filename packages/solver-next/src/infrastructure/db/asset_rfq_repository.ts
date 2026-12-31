@@ -41,7 +41,8 @@ const WRITTEN = [
   'failure_reason',
 ] as const satisfies readonly (keyof Written)[]
 
-// The phase of a fill is moved by the leg while the swap is out of the store: it is no change to the swap.
+// The phase of a fill is moved by the leg while the swap is out of the store: it is no change to the swap. It is
+// asked only where a fill is taken back.
 const SWAP_COLUMNS = ['state', 'deposit_txid', 'deposit_vout', 'fill_txid', 'failure_reason'] as const
 
 type Stored = Written & Readonly<Record<string, Column>>
@@ -161,6 +162,10 @@ export class AssetRfqRepository implements SwapRepository {
     if (state === AssetRfqRowState.Filling && !wasFilling) {
       fillPhase = FillPhase.Selecting
     } else if (wasFilling && NO_FILL_BEGUN.includes(state)) {
+      const isUnsent = held.fill_phase === FillPhase.Selecting
+      if (!isUnsent) {
+        throw new SwapChangedSinceLoad(SwapStore.AssetRfq, swap.id)
+      }
       fillPhase = null
     }
 
