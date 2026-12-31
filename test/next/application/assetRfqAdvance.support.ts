@@ -310,12 +310,13 @@ export const runScenario = async (seed: number, drive: Drive): Promise<AssetRfqT
     }
     calls = []
     const loaded = viewOf(await store.get(id))
+    const faults = [...w.throwOnce].sort().join()
     const threw = await tickOf[sideAt(drive, ticks.length)]().then(
       () => null,
       (error: unknown) => String(error instanceof Error ? error.message : error).replaceAll(id, 'ID'),
     )
     const moving = calls.filter((call) => MOVES_MONEY.test(call))
-    ticks.push({ at: now - START, calls: moving, threw, loaded, row: viewOf(await store.get(id)) })
+    ticks.push({ at: now - START, calls: moving, threw, loaded, row: viewOf(await store.get(id)), faults })
   }
   return closed(true)
 }

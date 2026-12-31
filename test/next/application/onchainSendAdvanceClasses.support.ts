@@ -422,8 +422,12 @@ export const KNOWN: readonly DifferenceClass[] = [
       today.loaded.fundingTx !== null &&
       today.row.state === FUNDING &&
       today.row.fundingTx === today.loaded.fundingTx &&
-      verbs(today.calls) === 'chain.signFunding' &&
-      model.calls.join() === `chain.broadcastFunding(${today.loaded.fundingTx})`,
+      (verbs(today.calls) === 'chain.signFunding' || (today.calls.length === 0 && isInjected(today.threw))) &&
+      model.row.fundingTx === today.loaded.fundingTx &&
+      model.calls[0] === `chain.broadcastFunding(${today.loaded.fundingTx})` &&
+      // The client may have spent it already: the same tick then goes on to the claim, with the preimage in hand.
+      onlyMakes(model.calls.slice(1), 'ark.claim') &&
+      (model.calls.length === 1 || model.row.preimage !== null),
   },
   {
     name: 'a payout already at the HTLC address of a row not yet funding: taken as the funding',

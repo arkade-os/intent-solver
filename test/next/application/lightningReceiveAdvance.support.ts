@@ -472,13 +472,14 @@ export const runScenario = async (seed: number, drive: Drive): Promise<ReceiveTr
     }
     calls = []
     const loaded = viewOf(await store.get(id))
+    const faults = [...w.throwOnce].sort().join()
     const world = JSON.stringify([now, w.hold, w.outputs, w.isLagging, w.claimedOn])
     const threw = await tickOf[sideAt(drive, ticks.length)]().then(
       () => null,
       (error: unknown) => String(error instanceof Error ? error.message : error).replaceAll(id, 'ID'),
     )
     const moving = calls.filter((call) => MOVES_MONEY.test(call))
-    ticks.push({ at: now - START, calls: moving, threw, loaded, row: viewOf(await store.get(id)), world })
+    ticks.push({ at: now - START, calls: moving, threw, loaded, row: viewOf(await store.get(id)), world, faults })
   }
   return closed({ quoted: true, coupled: w.metASendOfOurOwn })
 }

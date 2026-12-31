@@ -815,18 +815,19 @@ export const runScenario = async (seed: number, drive: Drive): Promise<OnchainTr
       }
       calls = []
       const loaded = cleaned(viewOf(await fresh()))
+      const faults = [...w.throwOnce].sort().join()
       const refunds = trackedRefunds(await fresh())
+      const shownToNode = await Promise.all(refunds.map(toNode))
+      const isRefundConfirmedToNode = shownToNode.includes('confirmed') || (await isRefundedByAnyone(toNode))
       // A node made to call every transaction confirmed shows a refund neither side can tell from a real one.
       const isRefundShown =
+        isRefundConfirmedToNode ||
         (await outcomeOfAny(realOnchain, refunds)).outcome === 'confirmed' ||
-        (refunds.length > 0 && w.outcome === 'confirmed') ||
         (await isRefundedByAnyone(onChain))
       const isFundingOut = (await fundingsOut()) > 0 && !isRefundShown
       const parked = (service as unknown as { unknownLockups: Map<string, { until: number }> }).unknownLockups.get(id)
       const isSetAside = parked !== undefined && parked.until > now
       const started = await fresh()
-      const shownToNode = await Promise.all(refunds.map(toNode))
-      const isRefundConfirmedToNode = shownToNode.includes('confirmed') || (await isRefundedByAnyone(toNode))
       const spentBy = (await htlcSpend())?.txid
       const isSpentByUnnamed = spentBy !== undefined && !refunds.includes(spentBy)
       const isFreshlyWritten = now - started.updatedAt < CLIENT_LOCKUP_RELEASE_DELAY_SECONDS
@@ -858,6 +859,7 @@ export const runScenario = async (seed: number, drive: Drive): Promise<OnchainTr
         isRefundConfirmedToNode,
         isSpentByUnnamed,
         world,
+        faults,
       })
     }
     return { quoted: true, events, ticks, maxFundingsOut }

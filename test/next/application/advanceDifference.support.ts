@@ -38,6 +38,8 @@ export interface Tick {
   readonly row: Row
   /** What the rail held when the tick began, where the row alone does not say: two sides on one row can still differ. */
   readonly world?: string
+  /** The injected read faults still waiting: the sides read in another order, so one can use a fault up sooner. */
+  readonly faults: string
 }
 
 export interface Trace {
@@ -179,7 +181,7 @@ const standsHalted = (tick: Tick): boolean =>
 /**
  * Every tick of the model is held against production from the same row: production's own run while the rows
  * agree, and after they part a second run that follows the model up to that tick and hands over to production.
- * The second run is made only for ticks on which the model moves money.
+ * The second run is made only for ticks on which the model moves money, or where only the waiting faults differ.
  */
 export const compareScenario = async <T extends Trace, S extends string>(
   seed: number,
@@ -227,13 +229,14 @@ export const compareScenario = async <T extends Trace, S extends string>(
   for (const [at, own] of today.ticks.entries()) {
     const ours = model.ticks[at]!
     actedWhileHalted += standsHalted(own) && ours.calls.length > 0 ? 1 : 0
-    if (text(own.loaded) === text(ours.loaded) && own.world === ours.world) {
+    const isSameStart = text(own.loaded) === text(ours.loaded) && own.world === ours.world
+    if (isSameStart && own.faults === ours.faults) {
       if (facts(own) !== facts(ours)) {
         judge(at, { index: at, today: own, model: ours, events: today.events })
       }
       continue
     }
-    if (ours.calls.length === 0) {
+    if (!isSameStart && ours.calls.length === 0) {
       drifted += facts(own) === facts(ours) ? 0 : 1
       continue
     }
