@@ -1,6 +1,6 @@
 import { PreimageDoesNotOpen, SettleWithoutPreimage } from '../../domain/shared/error.js'
 import { Reason, ReasonCode } from '../../domain/shared/reason.js'
-import { Timestamp } from '../../domain/shared/time.js'
+import type { Timestamp } from '../../domain/shared/time.js'
 import { Preimage } from '../../domain/swap/hashlock.js'
 import { LegState, Observation } from '../../domain/swap/leg.js'
 import type { Swap } from '../../domain/swap/swap.js'
@@ -21,11 +21,6 @@ export interface Hold {
 }
 
 const hold = (status: HoldStatus, htlcExpiresAt: Timestamp | null = null): Hold => ({ status, htlcExpiresAt })
-
-const toTimestamp = (seconds: number | null): Timestamp | null => {
-  const whole = seconds === null ? null : Math.floor(seconds)
-  return whole !== null && Number.isSafeInteger(whole) && whole >= 0 ? Timestamp.ofUnixSeconds(whole) : null
-}
 
 /** The `from` leg of a Lightning receive: our node holds the payer's payment until we settle it with the preimage. */
 export class FromLightningHold implements FromLeg {
@@ -78,7 +73,7 @@ export class FromLightningHold implements FromLeg {
     }
     switch (seen.status) {
       case HoldStatus.Armed:
-        return hold(HoldStatus.Armed, toTimestamp(seen.expiresAt))
+        return hold(HoldStatus.Armed, seen.expiresAt)
       case HoldStatus.Pending:
         // A hold we filled against was armed once. A node that now calls it pending has forgotten it.
         return hold(isFillStarted ? HoldStatus.Unknown : HoldStatus.Pending)

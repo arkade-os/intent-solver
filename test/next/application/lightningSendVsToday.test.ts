@@ -12,12 +12,14 @@ import {
   swapFromLightningSendRow,
   type LightningSendRecord,
 } from '@arkade-os/solver-next/infrastructure/db/lightning_send_row.js'
-import type { ClientLockupContract, ClientLockupOutput } from '@arkade-os/solver-next/ports/arkade.js'
+import type { ClientLockupContract } from '@arkade-os/solver-next/ports/arkade.js'
 import { forgeInvoiceWithPreimage } from '@arkade-os/solver-rails-fake/ln/fake/bolt11.js'
 import { hex } from '@scure/base'
 import type { HtlcBlocks } from '@arkade-os/solver-next/domain/contract/lightning_payment.js'
 import type { PayInvoiceParams } from '@arkade-os/solver-next/ports/lightning.js'
-import { t } from '../domain/support.js'
+import { t, d } from '../domain/support.js'
+import { Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
+import { fromToday, toToday, type TodaysOutput } from './support.js'
 
 const MINUTE = 60
 const HOUR = 60 * MINUTE
@@ -46,7 +48,7 @@ interface Situation {
   refundOpensAt: number
   quotedRefundDeadline: number | null
   rawRefundAloneDelay: number
-  outputs: ClientLockupOutput[]
+  outputs: TodaysOutput[]
   lockedSats: number | null
   adopted: { txid: string; vout: number; value: number }[] | null
   keyStillOurs: boolean
@@ -148,8 +150,8 @@ const contractOf = (s: Situation): ClientLockupContract => {
     amountSats: AMOUNT,
     lockedSats: row.lockupValue,
     adopted: row.lockupOutpoints === null ? null : s.adopted,
-    quotedAt: s.quotedAt,
-    quotedRefundOpensAt: s.quotedRefundDeadline,
+    quotedAt: t(s.quotedAt),
+    quotedRefundOpensAt: Timestamp.ofUnixSecondsOrNull(s.quotedRefundDeadline),
     refundLocktime: s.refundOpensAt,
     refundWithoutReceiverDelay: s.rawRefundAloneDelay,
   }
@@ -166,15 +168,15 @@ const LEGS = {
   from: new FromArkadeLockupReader(
     { contract: async () => contractOf(s) },
     {
-      available: async () => s.outputs,
+      available: async () => s.outputs.map(fromToday),
       isClaimKeyCurrent: () => s.keyStillOurs,
       canClaimExpiredBatch: (contract) => s.network === 'regtest' || (s.batchReady && contract.adopted !== null),
-      refundOpensAt: async () => s.refundOpensAt,
-      unilateralRefundDelay: () => rawDelaySeconds(s.rawRefundAloneDelay),
+      refundOpensAt: async () => t(s.refundOpensAt),
+      unilateralRefundDelay: () => d(rawDelaySeconds(s.rawRefundAloneDelay)),
     },
     {
       maxLockupOutputs: 4,
-      maxLockupWait: 15 * MINUTE,
+      maxLockupWait: d(15 * MINUTE),
       isExpiryRequired: true,
       cover: 'all_at_the_address',
       neededUntil: null,
@@ -261,7 +263,7 @@ describe('the Lightning send decision', () => {
       const { do: kind, ...details } = old
       expect(step, JSON.stringify({ ...s, invoice: s.invoice.minFinalCltvBlocks })).toEqual({ kind, ...details })
       if (step.kind === 'adopt_lockup') {
-        expect((await LEGS.from.read(before)).spendable).toEqual(outputs.filter((o) => !('assets' in o)))
+        expect((await LEGS.from.read(before)).spendable.map(toToday)).toEqual(outputs.filter((o) => !('assets' in o)))
       }
       reached.add(
         step.kind === 'fail'

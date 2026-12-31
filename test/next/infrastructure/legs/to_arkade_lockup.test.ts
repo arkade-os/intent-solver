@@ -9,7 +9,7 @@ import { Hashlock } from '@arkade-os/solver-next/domain/swap/hashlock.js'
 import type { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
 import type { ArkadeLockups, LockupContract, LockupOutpoint } from '@arkade-os/solver-next/ports/arkade.js'
 import { Duration } from '@arkade-os/solver-next/domain/shared/time.js'
-import { btc, quoted, ref, SECRET, t } from '../../domain/support.js'
+import { btc, d, quoted, ref, SECRET, t } from '../../domain/support.js'
 
 const PAYOUT = 4_950
 const HASH = Hashlock.ofPreimage(SECRET)
@@ -84,8 +84,8 @@ const arkade = (): ArkadeLockups => ({
   },
   finalizePendingRefund: async () => world.lostRefund,
   isRefundOpen: async () => world.refundOpen,
-  refundOpensAt: async () => CONTRACT.refundLocktime,
-  unilateralRefundDelay: () => 1_536,
+  refundOpensAt: async () => t(CONTRACT.refundLocktime),
+  unilateralRefundDelay: () => d(1_536),
 })
 
 const armed = (): Swap =>

@@ -2,8 +2,25 @@ import { SwapChangedSinceLoad, SwapNotFound, SwapStore } from '@arkade-os/solver
 import type { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
 import { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
 import type { OnchainQuoteRecord } from '@arkade-os/solver-corridors/db/onchainSwaps.js'
-import type { LockupContract } from '@arkade-os/solver-next/ports/arkade.js'
+import type { HoldState as TodaysHold } from '@arkade-os/solver-core/ports/lightning.js'
+import { Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
+import type { ClientLockupOutput, LockupContract } from '@arkade-os/solver-next/ports/arkade.js'
+import type { HoldState } from '@arkade-os/solver-next/ports/lightning.js'
 import type { SwapRepository } from '@arkade-os/solver-next/ports/swap_repository.js'
+
+/** A lockup output as production reads and spends it. */
+export type TodaysOutput = Omit<ClientLockupOutput, 'expiresAt'> & { readonly expiresAt?: number }
+
+export const fromToday = ({ expiresAt, ...output }: TodaysOutput): ClientLockupOutput =>
+  expiresAt === undefined ? output : { ...output, expiresAt: Timestamp.ofUnixSeconds(expiresAt) }
+
+export const toToday = ({ expiresAt, ...output }: ClientLockupOutput): TodaysOutput =>
+  expiresAt === undefined ? output : { ...output, expiresAt: expiresAt.toUnixSeconds() }
+
+export const holdFromToday = ({ status, expiresAt }: TodaysHold): HoldState => ({
+  status,
+  expiresAt: Timestamp.ofUntrustedSeconds(expiresAt),
+})
 
 export const lockupContract = (paymentHash: string, payoutSats: number): LockupContract => ({
   id: 'swap-1',

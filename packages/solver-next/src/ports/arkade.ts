@@ -1,4 +1,5 @@
 import type { ValueOf } from '../domain/shared/brand.js'
+import type { Duration, Timestamp } from '../domain/shared/time.js'
 
 /** The contract our fill is locked under within Arkade, as it was quoted. Nothing in it changes afterwards. */
 export interface LockupContract {
@@ -59,10 +60,10 @@ export interface ArkadeLockups {
   /** Our own refund that the operator accepted before its answer was lost, finished now. Null when there is none. */
   finalizePendingRefund(contract: LockupContract): Promise<string | null>
   isRefundOpen(contract: LockupContract): Promise<boolean>
-  /** Unix seconds. An estimate when the contract counts blocks. */
-  refundOpensAt(contract: LockupContract): Promise<number>
+  /** An estimate when the contract counts blocks. */
+  refundOpensAt(contract: LockupContract): Promise<Timestamp>
   /** After funding, with no help from the operator or the client. */
-  unilateralRefundDelay(contract: LockupContract): number
+  unilateralRefundDelay(contract: LockupContract): Duration
 }
 
 export interface LockupContracts {
@@ -72,8 +73,8 @@ export interface LockupContracts {
 /** An output at a client's lockup. `assets`: it carries more than sats, and a plain claim cannot spend it. */
 export interface ClientLockupOutput extends FundedOutput {
   readonly assets?: readonly unknown[]
-  /** Unix seconds: when the batch it sits in expires. Absent when that is unknown or does not apply. */
-  readonly expiresAt?: number
+  /** When the batch it sits in expires. Absent when that is unknown or does not apply. */
+  readonly expiresAt?: Timestamp
 }
 
 /** The contract a client's lockup is under, and what we took on when we adopted it. */
@@ -84,10 +85,9 @@ export interface ClientLockupContract {
   /** Null until the lockup is adopted. */
   readonly lockedSats: number | null
   readonly adopted: readonly FundedOutput[] | null
-  /** Unix seconds. */
-  readonly quotedAt: number
+  readonly quotedAt: Timestamp
   /** The refund deadline the quote was priced on. Null on swaps quoted before it was kept. */
-  readonly quotedRefundOpensAt: number | null
+  readonly quotedRefundOpensAt: Timestamp | null
   /** Seconds or a block height, in whichever unit the contract was built with. */
   readonly refundLocktime: number
   readonly refundWithoutReceiverDelay: number
@@ -99,9 +99,9 @@ export interface ClientLockups {
   isClaimKeyCurrent(contract: ClientLockupContract): boolean
   /** Whether a claim still works after the outputs' batch expired. Where it does not, the expiry is a deadline. */
   canClaimExpiredBatch(contract: ClientLockupContract): boolean
-  /** Unix seconds. An estimate when the contract counts blocks. */
-  refundOpensAt(contract: ClientLockupContract): Promise<number>
-  unilateralRefundDelay(contract: ClientLockupContract): number
+  /** An estimate when the contract counts blocks. */
+  refundOpensAt(contract: ClientLockupContract): Promise<Timestamp>
+  unilateralRefundDelay(contract: ClientLockupContract): Duration
 }
 
 export interface ClientLockupContracts {

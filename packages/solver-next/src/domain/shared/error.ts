@@ -21,6 +21,7 @@ export const ErrorCode = {
   AssetMismatch: 'asset_mismatch',
   InvalidDuration: 'invalid_duration',
   InvalidTimestamp: 'invalid_timestamp',
+  InvalidFeeRate: 'invalid_fee_rate',
   NotHex32: 'not_hex32',
   RouteRegisteredTwice: 'route_registered_twice',
   QuoteBindingMismatch: 'quote_binding_mismatch',
@@ -179,6 +180,14 @@ export class InvalidDuration extends InvalidValue {
 
   constructor(readonly value: number) {
     super(`not a duration in seconds: ${value}`)
+  }
+}
+
+export class InvalidFeeRate extends InvalidValue {
+  readonly code = ErrorCode.InvalidFeeRate
+
+  constructor(readonly value: number) {
+    super(`not a fee rate in sats per vbyte: ${value}`)
   }
 }
 

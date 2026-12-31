@@ -31,9 +31,11 @@ import {
   onchainSendStep,
   type OnchainSendStep,
 } from '@arkade-os/solver-next/infrastructure/db/onchain_send_step.js'
-import type { ClientLockupContract, ClientLockupOutput } from '@arkade-os/solver-next/ports/arkade.js'
+import type { ClientLockupContract } from '@arkade-os/solver-next/ports/arkade.js'
 import type { HtlcSpend, PayoutHtlc, TxOutcome } from '@arkade-os/solver-next/ports/onchain.js'
-import { t } from '../domain/support.js'
+import { t, d } from '../domain/support.js'
+import { Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
+import { fromToday, type TodaysOutput } from './support.js'
 
 const MINUTE = 60
 const HOUR = 60 * MINUTE
@@ -56,7 +58,7 @@ interface Situation {
   htlcLocktime: number
   refundCsvDelay: number | null
   refundLocktime: number
-  outputs: ClientLockupOutput[]
+  outputs: TodaysOutput[]
   /** Null on a row adopted before the outputs were kept. */
   adopted: Adopted[] | null
   lockedSats: number | null
@@ -80,7 +82,7 @@ interface Situation {
 let s: Situation
 
 const total = (outputs: readonly { value: number }[]): number => outputs.reduce((sum, o) => sum + o.value, 0)
-const plain = (outputs: readonly ClientLockupOutput[]) => outputs.filter((o) => !o.assets?.length)
+const plain = (outputs: readonly TodaysOutput[]) => outputs.filter((o) => !o.assets?.length)
 const funded = (s: Situation): boolean => s.state !== 'quoted' && s.state !== 'refused'
 
 const batchExpiry = (s: Situation): number | undefined => {
@@ -152,8 +154,8 @@ const contractOf = (s: Situation): ClientLockupContract => ({
   // A row adopted before the value was kept locked the amount: only that is ever adopted.
   lockedSats: funded(s) ? (s.lockedSats ?? AMOUNT) : null,
   adopted: funded(s) ? s.adopted : null,
-  quotedAt: s.createdAt,
-  quotedRefundOpensAt: s.refundLocktime,
+  quotedAt: t(s.createdAt),
+  quotedRefundOpensAt: t(s.refundLocktime),
   refundLocktime: s.refundLocktime,
   refundWithoutReceiverDelay: s.rawRefundAloneDelay,
 })
@@ -161,16 +163,16 @@ const contractOf = (s: Situation): ClientLockupContract => ({
 const htlcOf = (s: Situation): PayoutHtlc => ({
   id: 'swap-1',
   payoutSats: PAYOUT,
-  refundLocktime: s.htlcLocktime,
-  refundCsvDelay: s.refundCsvDelay,
+  refundLocktime: t(s.htlcLocktime),
+  refundCsvDelay: s.refundCsvDelay === null ? null : d(s.refundCsvDelay),
   minConfirmations: s.confirmations,
   funding: s.funding,
   isFundingSigned: s.fundingTx !== null,
-  fundingStartedAt: s.fundStartedAt,
-  fundingConfirmedAt: s.fundingConfirmedAt,
+  fundingStartedAt: Timestamp.ofUnixSecondsOrNull(s.fundStartedAt),
+  fundingConfirmedAt: Timestamp.ofUnixSecondsOrNull(s.fundingConfirmedAt),
   isRefundSent: s.refundTxids.length > 0,
-  depositRefundOpensAt: s.refundLocktime,
-  depositBatchExpiresAt: batchExpiry(s) ?? null,
+  depositRefundOpensAt: t(s.refundLocktime),
+  depositBatchExpiresAt: Timestamp.ofUnixSecondsOrNull(batchExpiry(s) ?? null),
 })
 
 const TO = new ToOnchainHtlcReader(
@@ -187,15 +189,15 @@ const TO = new ToOnchainHtlcReader(
 const FROM = new FromArkadeLockupReader(
   { contract: async () => contractOf(s) },
   {
-    available: async () => s.outputs,
+    available: async () => s.outputs.map(fromToday),
     isClaimKeyCurrent: () => s.keyStillOurs,
     canClaimExpiredBatch: () => s.network === 'regtest',
-    refundOpensAt: async () => s.refundLocktime,
-    unilateralRefundDelay: () => rawDelaySeconds(s.rawRefundAloneDelay),
+    refundOpensAt: async () => t(s.refundLocktime),
+    unilateralRefundDelay: () => d(rawDelaySeconds(s.rawRefundAloneDelay)),
   },
   {
     maxLockupOutputs: 4,
-    maxLockupWait: 15 * MINUTE,
+    maxLockupWait: d(15 * MINUTE),
     isExpiryRequired: false,
     cover: 'plain_outputs_still_there',
     neededUntil: (swap) => TO.depositNeededUntil(swap),
@@ -323,7 +325,7 @@ const situations = function* (seed: number, count: number): Generator<Situation>
     const expiry = () =>
       next() < 0.3 ? { expiresAt: pick([neededUntil - 1, neededUntil, NOW + 80 * MINUTE, NOW + 500 * HOUR]) } : {}
 
-    let outputs: ClientLockupOutput[]
+    let outputs: TodaysOutput[]
     let adopted: Adopted[] | null = null
     if (state === 'quoted' || state === 'refused') {
       const inFifths = next() < 0.05
@@ -346,7 +348,7 @@ const situations = function* (seed: number, count: number): Generator<Situation>
       outputs =
         next() < 0.75
           ? taken
-          : pick<ClientLockupOutput[]>([
+          : pick<TodaysOutput[]>([
               [],
               rest,
               [{ ...first!, value: first!.value - 1 }, ...rest],

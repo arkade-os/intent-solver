@@ -15,7 +15,7 @@ import type {
   Outpoint,
   DisplacedOutputs,
 } from '@arkade-os/solver-next/ports/arkade.js'
-import { btc, quoted, ref, SECRET, t } from '../../domain/support.js'
+import { btc, d, quoted, ref, SECRET, t } from '../../domain/support.js'
 
 const NOW = 1_800_000_000
 const out = (txid: string, value: number, more: Partial<ClientLockupOutput> = {}): ClientLockupOutput => ({
@@ -32,14 +32,14 @@ const CONTRACT: ClientLockupContract = {
   amountSats: 10_000,
   lockedSats: 10_000,
   adopted: [A, B],
-  quotedAt: NOW,
+  quotedAt: t(NOW),
   quotedRefundOpensAt: null,
   refundLocktime: NOW + 100_000,
   refundWithoutReceiverDelay: 4_096,
 }
 const SETTINGS = {
   maxLockupOutputs: 4,
-  maxLockupWait: 900,
+  maxLockupWait: d(900),
   isExpiryRequired: true,
   cover: Cover.AllOutputs,
   neededUntil: null,
@@ -92,8 +92,8 @@ const legOn = (world: World) => {
     available: async () => world.at,
     isClaimKeyCurrent: () => true,
     canClaimExpiredBatch: () => false,
-    refundOpensAt: async () => NOW + 100_000,
-    unilateralRefundDelay: () => 100_000,
+    refundOpensAt: async () => t(NOW + 100_000),
+    unilateralRefundDelay: () => d(100_000),
   }
   const contracts = { contract: async () => world.contract ?? CONTRACT }
   return { leg: new FromArkadeLockup(contracts, arkade, SETTINGS, spends), calls }

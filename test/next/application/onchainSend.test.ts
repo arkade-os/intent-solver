@@ -24,8 +24,9 @@ import {
   type PayoutWallet,
 } from '@arkade-os/solver-next/ports/onchain.js'
 import type { SwapRepository } from '@arkade-os/solver-next/ports/swap_repository.js'
-import { SECRET, t } from '../domain/support.js'
-import { onchainSendQuote } from './support.js'
+import { SECRET, t, d, rate } from '../domain/support.js'
+import { onchainSendQuote, type TodaysOutput } from './support.js'
+import { Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
 
 const QUOTED_AT = 1_800_000_000
 const ID = SwapId.of('swap-1')
@@ -78,22 +79,22 @@ const act = (call: string): void => {
 const htlcs = {
   htlc: async (): Promise<PayoutHtlc> => {
     const held = await row()
-    const expiries = (JSON.parse(held.lockupOutpoints ?? '[]') as ClientLockupOutput[]).flatMap(
+    const expiries = (JSON.parse(held.lockupOutpoints ?? '[]') as TodaysOutput[]).flatMap(
       ({ expiresAt }) => expiresAt ?? [],
     )
     return {
       id: held.id,
       payoutSats: held.payoutSats,
-      refundLocktime: held.htlcLocktime,
-      refundCsvDelay: held.htlcRefundDelay ?? null,
+      refundLocktime: t(held.htlcLocktime),
+      refundCsvDelay: held.htlcRefundDelay == null ? null : d(held.htlcRefundDelay),
       minConfirmations: held.minConfirmations,
       funding: held.fundingTxid === null ? null : { txid: held.fundingTxid, vout: held.fundingVout },
       isFundingSigned: held.fundingTx !== null,
-      fundingStartedAt: held.fundStartedAt,
-      fundingConfirmedAt: held.fundingConfirmedAt,
+      fundingStartedAt: Timestamp.ofUnixSecondsOrNull(held.fundStartedAt),
+      fundingConfirmedAt: Timestamp.ofUnixSecondsOrNull(held.fundingConfirmedAt ?? null),
       isRefundSent: tracked(held).length > 0,
-      depositRefundOpensAt: held.refundLocktime,
-      depositBatchExpiresAt: expiries.length > 0 ? Math.min(...expiries) : null,
+      depositRefundOpensAt: t(held.refundLocktime),
+      depositBatchExpiresAt: expiries.length > 0 ? t(Math.min(...expiries)) : null,
     }
   },
 }
@@ -119,7 +120,7 @@ const wallet: PayoutWallet = {
     if (!isFeeKnown) {
       throw new Error('fee estimate unavailable')
     }
-    return 2
+    return rate(2)
   },
   signFunding: async () => {
     act('sign funding')
@@ -152,8 +153,9 @@ const sends: PayoutSends = {
     if (tracked(held).length === 0) {
       return null
     }
+    const feeRate = held.onchainRefundFeeRate === null ? null : rate(held.onchainRefundFeeRate)
     const sentAt = held.onchainRefundBroadcastAt ?? held.updatedAt
-    return { txid: held.onchainRefundTxid, feeRate: held.onchainRefundFeeRate, sentAt }
+    return { txid: held.onchainRefundTxid, feeRate, sentAt: t(sentAt) }
   },
   saveRefund: async (id, refund, replaced) => {
     const held = await row()
@@ -164,8 +166,8 @@ const sends: PayoutSends = {
     await store.patch(id, {
       onchain_refund_txid: refund.txid,
       onchain_refund_prior_txids: [...new Set(earlier)].join(' '),
-      onchain_refund_fee_rate: refund.feeRate,
-      onchain_refund_broadcast_at: refund.sentAt,
+      onchain_refund_fee_rate: refund.feeRate.toSatsPerVbyte(),
+      onchain_refund_broadcast_at: refund.sentAt.toUnixSeconds(),
     })
     return true
   },
@@ -202,7 +204,7 @@ const serviceOver = (swaps: SwapRepository): SwapService => {
         amountSats: held.amountSats,
         lockedSats: held.onchainLockupValue,
         adopted: held.lockupOutpoints === null ? null : JSON.parse(held.lockupOutpoints),
-        quotedAt: held.createdAt,
+        quotedAt: t(held.createdAt),
         quotedRefundOpensAt: null,
         refundLocktime: held.refundLocktime,
         refundWithoutReceiverDelay: held.refundWithoutReceiverDelay,
@@ -213,14 +215,14 @@ const serviceOver = (swaps: SwapRepository): SwapService => {
     available: async () => atLockup,
     isClaimKeyCurrent: () => isKeyCurrent,
     canClaimExpiredBatch: () => false,
-    refundOpensAt: async () => DEPOSIT_REFUND_OPENS_AT,
-    unilateralRefundDelay: () => 100_000,
+    refundOpensAt: async () => t(DEPOSIT_REFUND_OPENS_AT),
+    unilateralRefundDelay: () => d(100_000),
   }
   const operator = { boardingExitDelay: async () => boardingExitDelay }
   const to = new ToOnchainHtlc(htlcs, chain, wallet, sends, operator)
   const settings = {
     maxLockupOutputs: 16,
-    maxLockupWait: 900,
+    maxLockupWait: d(900),
     isExpiryRequired: false,
     cover: Cover.PlainOutputs,
     neededUntil: (swap: Parameters<typeof to.depositNeededUntil>[0]) => to.depositNeededUntil(swap),

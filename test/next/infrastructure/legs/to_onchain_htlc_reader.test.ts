@@ -5,7 +5,7 @@ import { ToOnchainHtlcReader } from '@arkade-os/solver-next/infrastructure/legs/
 import { hex } from '@scure/base'
 import type { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
 import type { HtlcSpend, PayoutChain, PayoutHtlc, TxOutcome } from '@arkade-os/solver-next/ports/onchain.js'
-import { quoted, ref, SECRET, t } from '../../domain/support.js'
+import { d, quoted, ref, SECRET, t } from '../../domain/support.js'
 
 const MINUTE = 60
 const HOUR = 60 * MINUTE
@@ -18,7 +18,7 @@ const P = hex.decode(SECRET)
 const HTLC: PayoutHtlc = {
   id: 'swap-1',
   payoutSats: 9_990,
-  refundLocktime: REFUND_NOT_BEFORE,
+  refundLocktime: t(REFUND_NOT_BEFORE),
   refundCsvDelay: null,
   minConfirmations: 1,
   funding: null,
@@ -26,11 +26,11 @@ const HTLC: PayoutHtlc = {
   fundingStartedAt: null,
   fundingConfirmedAt: null,
   isRefundSent: false,
-  depositRefundOpensAt: DEPOSIT_REFUND,
+  depositRefundOpensAt: t(DEPOSIT_REFUND),
   depositBatchExpiresAt: null,
 }
-const FUNDED: PayoutHtlc = { ...HTLC, funding: { txid: 'fund', vout: 0 }, fundingStartedAt: NOW - MINUTE }
-const DELAYED: PayoutHtlc = { ...FUNDED, refundCsvDelay: DELAY }
+const FUNDED: PayoutHtlc = { ...HTLC, funding: { txid: 'fund', vout: 0 }, fundingStartedAt: t(NOW - MINUTE) }
+const DELAYED: PayoutHtlc = { ...FUNDED, refundCsvDelay: d(DELAY) }
 
 interface Chain {
   boardingExitDelay?: BoardingExitDelay
@@ -75,7 +75,7 @@ describe('an HTLC on Bitcoin before it is funded', () => {
       resend: 'unsafe',
     })
     const asksNoMore = { boardingExitDelay: BoardingExitDelay.ofSeconds(DELAY) }
-    expect(await see(locked, { ...HTLC, refundCsvDelay: DELAY }, asksNoMore)).toEqual({
+    expect(await see(locked, { ...HTLC, refundCsvDelay: d(DELAY) }, asksNoMore)).toEqual({
       state: 'pending',
       refundOpensAt: t(REFUND_NOT_BEFORE + DELAY),
       sent: 'maybe',
@@ -88,7 +88,7 @@ describe('an HTLC on Bitcoin before it is funded', () => {
     ['asks a delay no timelock can hold', BoardingExitDelay.ofSeconds(DELAY + 1)],
     ['gives no delay', BoardingExitDelay.unusable()],
   ])('is unusable with a delayed refund once the operator %s', async (_, boardingExitDelay) => {
-    expect(await see(locked, { ...HTLC, refundCsvDelay: DELAY }, { boardingExitDelay })).toEqual({
+    expect(await see(locked, { ...HTLC, refundCsvDelay: d(DELAY) }, { boardingExitDelay })).toEqual({
       state: 'unusable',
       reason: Reason.of(ReasonCode.BoardingExitDelayNotMet),
       sent: 'maybe',
@@ -155,10 +155,10 @@ describe('an HTLC on Bitcoin while its funding is being sent', () => {
 
   it('is not sent again while the pass that may be signing it holds its lease, even past its window', async () => {
     const LEASE = 10 * MINUTE
-    const leased = { ...HTLC, fundingStartedAt: NOW - LEASE + 1 }
-    const late = await see(funding, { ...leased, refundLocktime: NOW + HOUR }, { outputs: [] })
+    const leased = { ...HTLC, fundingStartedAt: t(NOW - LEASE + 1) }
+    const late = await see(funding, { ...leased, refundLocktime: t(NOW + HOUR) }, { outputs: [] })
     expect(late).toEqual({ state: 'pending', resend: 'unsafe', sent: 'maybe' })
-    const stale = { ...leased, fundingStartedAt: NOW - LEASE }
+    const stale = { ...leased, fundingStartedAt: t(NOW - LEASE) }
     expect(await see(funding, stale, { outputs: [] })).toMatchObject({ resend: 'safe' })
     expect(await see(funding, { ...leased, isFundingSigned: true })).toMatchObject({ resend: 'safe' })
   })
@@ -186,7 +186,7 @@ describe('a funded HTLC on Bitcoin', () => {
   })
 
   it('warns about a funding still unconfirmed after 20 minutes, and only then asks', async () => {
-    const stuck = { ...FUNDED, fundingStartedAt: NOW - 20 * MINUTE }
+    const stuck = { ...FUNDED, fundingStartedAt: t(NOW - 20 * MINUTE) }
     expect(await see(awaiting, stuck, { spend: null, funding: 'confirmed' })).toEqual({
       state: 'locked',
       refundOpensAt: t(OPENS_AT),
@@ -271,7 +271,7 @@ describe('a funded HTLC on Bitcoin', () => {
 describe('a funded HTLC whose refund waits for its confirmation', () => {
   const CONFIRMED_AT = NOW - HOUR
   const OPENS_AT = CONFIRMED_AT + DELAY + 20 * MINUTE
-  const confirmed = { ...DELAYED, fundingConfirmedAt: CONFIRMED_AT }
+  const confirmed = { ...DELAYED, fundingConfirmedAt: t(CONFIRMED_AT) }
 
   it('counts from the confirmation on record, without asking again', async () => {
     const { leg, asked } = legOn(confirmed, { spend: null })
@@ -294,7 +294,7 @@ describe('a funded HTLC whose refund waits for its confirmation', () => {
   })
 
   it('warns that a late funding must confirm soon, by the batch of the deposit where that ends first', async () => {
-    const stuck = { ...DELAYED, fundingStartedAt: NOW - HOUR }
+    const stuck = { ...DELAYED, fundingStartedAt: t(NOW - HOUR) }
     const noReturn = DEPOSIT_REFUND - DELAY
     const warning = async (htlc: PayoutHtlc, now = NOW) => {
       const seen = await see(awaiting, htlc, { spend: null, funding: 'mempool' }, now)
@@ -306,10 +306,10 @@ describe('a funded HTLC whose refund waits for its confirmation', () => {
       figures: { ...common, confirmBy: noReturn - 90 * MINUTE - 30 * MINUTE },
     })
     const batchEnds = DEPOSIT_REFUND - HOUR
-    expect(await warning({ ...stuck, depositBatchExpiresAt: batchEnds })).toMatchObject({
+    expect(await warning({ ...stuck, depositBatchExpiresAt: t(batchEnds) })).toMatchObject({
       figures: { confirmBy: batchEnds - DELAY - 90 * MINUTE - 30 * MINUTE },
     })
-    expect(await warning({ ...stuck, fundingStartedAt: noReturn - HOUR }, noReturn)).toEqual({
+    expect(await warning({ ...stuck, fundingStartedAt: t(noReturn - HOUR) }, noReturn)).toEqual({
       code: 'funding_confirms_too_late',
       figures: common,
     })

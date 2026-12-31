@@ -1,4 +1,5 @@
 import type { ValueOf } from '../shared/brand.js'
+import { FeeRate } from '../shared/fee_rate.js'
 import { Duration, Timestamp } from '../shared/time.js'
 import { DEPOSIT_CLAIM_TIME } from './onchain_htlc.js'
 
@@ -8,14 +9,13 @@ export const MIN_BUMP_INTERVAL = Duration.minutes(20)
 export const MAX_FEE_WINDOW = MIN_BUMP_INTERVAL.times(2)
 /** Further out than this a refund only keeps up with the estimate. */
 export const FEE_RAMP_WINDOW = MIN_BUMP_INTERVAL.times(6)
-const MIN_RELAY_FEE_RATE = 1
 /** About six blocks under our refund: before that a reorganisation could still undo it. */
 export const MIN_REFUND_AGE_TO_RELEASE = Duration.minutes(60)
 /** Of a Taproot output, which is where a refund pays. */
 export const DUST_SATS = 330
 
 /** A wallet funds at a whole number of sats per vbyte. */
-export const fundingFeeRate = (estimate: number): number => Math.round(Math.max(estimate, MIN_RELAY_FEE_RATE))
+export const fundingFeeRate = (estimate: FeeRate): FeeRate => FeeRate.highest(estimate, FeeRate.MIN_RELAY).rounded()
 
 export const isBumpDue = (sentAt: Timestamp, now: Timestamp): boolean => now.isAtOrAfter(sentAt.plus(MIN_BUMP_INTERVAL))
 
@@ -33,7 +33,7 @@ export const RefundFeeKind = {
 export type RefundFeeKind = ValueOf<typeof RefundFeeKind>
 
 export type RefundFee =
-  | { readonly kind: typeof RefundFeeKind.Pay; readonly sats: number; readonly feeRate: number }
+  | { readonly kind: typeof RefundFeeKind.Pay; readonly sats: number; readonly feeRate: FeeRate }
   | { readonly kind: typeof RefundFeeKind.Unaffordable }
   | { readonly kind: typeof RefundFeeKind.Stands; readonly sats: number }
 
@@ -63,14 +63,14 @@ export class OnchainRefund {
   }
 
   get canPayForItself(): boolean {
-    return this.maxFeeSats >= Math.ceil(this.vsize * MIN_RELAY_FEE_RATE)
+    return this.maxFeeSats >= FeeRate.MIN_RELAY.feeSats(this.vsize)
   }
 
   /** The estimate far from the deadline, everything above dust at it, and a geometric climb between the two. */
-  feeRate(estimate: number, now: Timestamp): number {
-    const min = Math.max(estimate, MIN_RELAY_FEE_RATE)
-    const max = this.maxFeeSats / this.vsize
-    if (max <= min || now.isAtOrAfter(this.deadline.minus(MAX_FEE_WINDOW))) {
+  private feeRate(estimate: FeeRate, now: Timestamp): FeeRate {
+    const min = FeeRate.highest(estimate, FeeRate.MIN_RELAY)
+    const max = FeeRate.satsPerVbyte(this.maxFeeSats / this.vsize)
+    if (max.isAtMost(min) || now.isAtOrAfter(this.deadline.minus(MAX_FEE_WINDOW))) {
       return max
     }
     const left = now.until(this.deadline)
@@ -79,11 +79,11 @@ export class OnchainRefund {
     }
     const ramp = FEE_RAMP_WINDOW.minus(MAX_FEE_WINDOW).toSeconds()
     const progress = FEE_RAMP_WINDOW.minus(left).toSeconds() / ramp
-    return min * (max / min) ** progress
+    return min.climbTo(max, progress)
   }
 
   /** `lastFeeRate`: what the refund it replaces was built at. Null when the mempool holds none. */
-  fee(estimate: number, lastFeeRate: number | null, now: Timestamp): RefundFee {
+  fee(estimate: FeeRate, lastFeeRate: FeeRate | null, now: Timestamp): RefundFee {
     if (!this.canPayForItself) {
       return { kind: RefundFeeKind.Unaffordable }
     }
@@ -97,7 +97,7 @@ export class OnchainRefund {
     return { kind: RefundFeeKind.Pay, sats, feeRate }
   }
 
-  private feeAt(feeRate: number): number {
-    return Math.min(Math.ceil(this.vsize * feeRate), this.maxFeeSats)
+  private feeAt(feeRate: FeeRate): number {
+    return Math.min(feeRate.feeSats(this.vsize), this.maxFeeSats)
   }
 }

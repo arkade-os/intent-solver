@@ -8,7 +8,8 @@ import {
 } from '@arkade-os/solver-next/infrastructure/legs/from_arkade_lockup_reader.js'
 import { Quote } from '@arkade-os/solver-next/domain/swap/quote.js'
 import type { ClientLockupContract, ClientLockupOutput, ClientLockups } from '@arkade-os/solver-next/ports/arkade.js'
-import { btc, quoted, SECRET, t } from '../../domain/support.js'
+import { fromToday, toToday, type TodaysOutput } from '../../application/support.js'
+import { btc, d, quoted, SECRET, t } from '../../domain/support.js'
 
 const NOW = 1_800_000_000
 const REFUND_OPENS_AT = NOW + 100_000
@@ -20,7 +21,7 @@ const CONTRACT: ClientLockupContract = {
   amountSats: 10_000,
   lockedSats: null,
   adopted: null,
-  quotedAt: NOW,
+  quotedAt: t(NOW),
   quotedRefundOpensAt: null,
   refundLocktime: REFUND_OPENS_AT,
   refundWithoutReceiverDelay: 4_096,
@@ -36,12 +37,12 @@ const ARKADE: ClientLockups = {
   available: async () => [],
   isClaimKeyCurrent: () => true,
   canClaimExpiredBatch: () => false,
-  refundOpensAt: async () => REFUND_OPENS_AT,
-  unilateralRefundDelay: () => 4_096,
+  refundOpensAt: async () => t(REFUND_OPENS_AT),
+  unilateralRefundDelay: () => d(4_096),
 }
 const LIGHTNING: ClientLockupSettings = {
   maxLockupOutputs: 1,
-  maxLockupWait: 900,
+  maxLockupWait: d(900),
   isExpiryRequired: true,
   cover: Cover.AllOutputs,
   neededUntil: null,
@@ -93,16 +94,16 @@ describe('the moment a payment against the lockup must be over by', () => {
   })
 
   it('is the batch expiry of the outputs that cover the amount, where that comes first', async () => {
-    const soon = output('a', 10_000, { expiresAt: NOW + 5_000 })
+    const soon = output('a', 10_000, { expiresAt: t(NOW + 5_000) })
     expect(await legOn([soon], adopted(soon)).payDeadline(SWAP, t(REFUND_OPENS_AT), t(NOW))).toEqual(t(NOW + 5_000))
-    const later = output('b', 10_000, { expiresAt: NOW + 9_000 })
+    const later = output('b', 10_000, { expiresAt: t(NOW + 9_000) })
     expect(
       await legOn([soon, later], { ...CONTRACT, lockedSats: 10_000 }).payDeadline(SWAP, t(REFUND_OPENS_AT), t(NOW)),
     ).toEqual(t(NOW + 9_000))
   })
 
   it('ignores the batch expiry where a claim still works after it', async () => {
-    const soon = output('a', 10_000, { expiresAt: NOW + 5_000 })
+    const soon = output('a', 10_000, { expiresAt: t(NOW + 5_000) })
     expect(await legOn([soon], adopted(soon), true).payDeadline(SWAP, t(REFUND_OPENS_AT), t(NOW))).toEqual(
       t(REFUND_OPENS_AT),
     )
@@ -124,7 +125,7 @@ describe('a client lockup: what it shows the swap', () => {
   const funded = fresh.record('from', { state: 'locked', units: 10_000n }, t(NOW))
   const whole = output('a', 10_000)
   // Refunding alone takes 4,096 s, so the refund we quoted has to open sooner than that.
-  const taken = { ...adopted(whole), quotedRefundOpensAt: NOW + 4_000 }
+  const taken = { ...adopted(whole), quotedRefundOpensAt: t(NOW + 4_000) }
 
   it('is pending until exactly the amount is there, then locked', async () => {
     expect(await legOn([]).observe(fresh, t(NOW))).toEqual(PENDING)
@@ -211,8 +212,12 @@ describe('a client lockup: what it shows the swap', () => {
         { ...ARKADE, available: async () => outputs, canClaimExpiredBatch: () => canClaimExpiredBatch },
         { ...PLAIN, maxLockupOutputs: 4, neededUntil: async () => t(until) },
       )
-    const lasting = output('a', 6_000, { expiresAt: until })
-    const early = [lasting, output('b', 3_000, { expiresAt: until - 1 }), output('c', 1_000, { expiresAt: until - 9 })]
+    const lasting = output('a', 6_000, { expiresAt: t(until) })
+    const early = [
+      lasting,
+      output('b', 3_000, { expiresAt: t(until - 1) }),
+      output('c', 1_000, { expiresAt: t(until - 9) }),
+    ]
     expect(await leg([lasting, output('b', 4_000)]).observe(fresh, t(NOW))).toEqual({
       state: 'locked',
       units: 10_000n,
@@ -253,12 +258,13 @@ describe('the pay deadline against production', () => {
     const reached = new Set<string>()
 
     for (let i = 0; i < 5_000; i++) {
-      const outputs = Array.from({ length: pick([0, 1, 1, 2, 3]) }, (_, n) =>
-        output(`tx${n}`, pick([10_000, 10_000, 6_000, 4_000, 9_999]), {
-          ...(next() < 0.1 ? { assets: [{}] } : {}),
-          ...(next() < 0.6 ? { expiresAt: NOW + pick([1_000, 5_000, 200_000]) } : {}),
-        }),
-      )
+      const outputs = Array.from({ length: pick([0, 1, 1, 2, 3]) }, (_, n): TodaysOutput => ({
+        txid: `tx${n}`,
+        vout: 0,
+        value: pick([10_000, 10_000, 6_000, 4_000, 9_999]),
+        ...(next() < 0.1 ? { assets: [{}] } : {}),
+        ...(next() < 0.6 ? { expiresAt: NOW + pick([1_000, 5_000, 200_000]) } : {}),
+      }))
       const taken = next() < 0.6 ? outputs.filter(() => next() < 0.8) : null
       const lockupOutpoints =
         taken === null || taken.length === 0
@@ -266,7 +272,8 @@ describe('the pay deadline against production', () => {
           : taken.map(({ txid, vout, value }) => ({ txid, vout, value: next() < 0.95 ? value : value + 1 }))
       const lockedSats = pick([null, 10_000, 10_000, 10_000, 9_999])
       const batchReady = next() < 0.4
-      const swept = next() < 0.3 ? [output('tx0', 10_000), output('swept', pick([10_000, 4_000]))] : []
+      const swept: TodaysOutput[] =
+        next() < 0.3 ? [output('tx0', 10_000), output('swept', pick([10_000, 4_000]))].map(toToday) : []
       const network = pick(['regtest', 'mutinynet', 'bitcoin'])
 
       const row = {
@@ -289,7 +296,7 @@ describe('the pay deadline against production', () => {
         batchReady && lockupOutpoints !== null
           ? [...outputs, ...swept.filter((late) => !outputs.some((seen) => seen.txid === late.txid))]
           : outputs
-      const deadline = await legOn(reachable, contract, canClaimExpiredBatch).payDeadline(
+      const deadline = await legOn(reachable.map(fromToday), contract, canClaimExpiredBatch).payDeadline(
         SWAP,
         t(REFUND_OPENS_AT),
         t(NOW),

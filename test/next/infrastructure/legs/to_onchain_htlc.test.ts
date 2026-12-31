@@ -1,6 +1,7 @@
 import { BoardingExitDelay } from '@arkade-os/solver-next/domain/contract/onchain_boarding_delay.js'
 import { Fill, TransferKind } from '@arkade-os/solver-next/ports/leg.js'
 import { describe, expect, it } from 'vitest'
+import { Duration, type Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
 import { Reason } from '@arkade-os/solver-next/domain/shared/reason.js'
 import { StaleSwap } from '@arkade-os/solver-next/domain/shared/error.js'
 import { Observation } from '@arkade-os/solver-next/domain/swap/leg.js'
@@ -14,7 +15,7 @@ import {
   type RefundSent,
   type SignedFunding,
 } from '@arkade-os/solver-next/ports/onchain.js'
-import { quoted, ref, t } from '../../domain/support.js'
+import { quoted, rate, ref, t } from '../../domain/support.js'
 
 const MINUTE = 60
 const HOUR = 60 * MINUTE
@@ -22,7 +23,7 @@ const NOW = 1_800_000_000
 const HTLC: PayoutHtlc = {
   id: 'swap-1',
   payoutSats: 9_990,
-  refundLocktime: NOW - 2 * HOUR,
+  refundLocktime: t(NOW - 2 * HOUR),
   refundCsvDelay: null,
   minConfirmations: 1,
   funding: null,
@@ -30,12 +31,12 @@ const HTLC: PayoutHtlc = {
   fundingStartedAt: null,
   fundingConfirmedAt: null,
   isRefundSent: false,
-  depositRefundOpensAt: NOW + 12 * HOUR,
+  depositRefundOpensAt: t(NOW + 12 * HOUR),
   depositBatchExpiresAt: null,
 }
-const FUNDED: PayoutHtlc = { ...HTLC, funding: { txid: 'fund', vout: 1 }, fundingStartedAt: NOW - 3 * HOUR }
+const FUNDED: PayoutHtlc = { ...HTLC, funding: { txid: 'fund', vout: 1 }, fundingStartedAt: t(NOW - 3 * HOUR) }
 const SIGNED: SignedFunding = { tx: 'fund-hex', txid: 'fund', vout: 1 }
-const SENT: RefundSent = { txid: 'refund-2', feeRate: 2, sentAt: NOW - 20 * MINUTE }
+const SENT: RefundSent = { txid: 'refund-2', feeRate: rate(2), sentAt: t(NOW - 20 * MINUTE) }
 const IN_MEMPOOL = { refundOnChain: TxOutcome.Mempool, seenByWallet: ['refund-2'], refundOnRecord: SENT }
 
 interface World {
@@ -64,12 +65,12 @@ const legIn = (world: World = {}) => {
     refundOutcome: async () => ({ outcome: world.refundOnChain ?? TxOutcome.Unknown, txid: null }),
   }
   const wallet: PayoutWallet = {
-    feeRate: async () => world.estimate ?? 2,
+    feeRate: async () => rate(world.estimate ?? 2),
     signFunding: async (_htlc, feeRate) => {
       if (world.isSigningDown) {
         throw new Error('wallet down')
       }
-      log.push(`sign funding at ${feeRate}`)
+      log.push(`sign funding at ${feeRate.toSatsPerVbyte()}`)
       return SIGNED
     },
     refundVsize: async () => 100,
@@ -87,7 +88,7 @@ const legIn = (world: World = {}) => {
     saveSignedFunding: async (_id, { txid }) => (log.push(`save ${txid}`), !world.isAnotherFundingSaved),
     latestRefund: async () => world.refundOnRecord ?? null,
     saveRefund: async (_id, { txid, feeRate, sentAt }) => {
-      log.push(`save ${txid} at ${feeRate}, ${sentAt - NOW}`)
+      log.push(`save ${txid} at ${feeRate.toSatsPerVbyte()}, ${sentAt.toUnixSeconds() - NOW}`)
       return !world.isAnotherRefundSaved
     },
   }
@@ -137,7 +138,10 @@ describe('funding an HTLC on Bitcoin', () => {
   })
 
   it('is seen as funded once the wallet has the transaction on record, whoever sent it', async () => {
-    const signed = { htlc: { ...HTLC, refundLocktime: NOW + 6 * HOUR, isFundingSigned: true }, fundingOnRecord: SIGNED }
+    const signed = {
+      htlc: { ...HTLC, refundLocktime: t(NOW + 6 * HOUR), isFundingSigned: true },
+      fundingOnRecord: SIGNED,
+    }
     expect((await legIn(signed).leg.observe(filling, t(NOW))).state).toBe('pending')
     expect(await legIn({ ...signed, seenByWallet: ['fund'] }).leg.observe(filling, t(NOW))).toEqual(
       Observation.locked({ reference: ref('fund:1') }),
@@ -169,7 +173,7 @@ describe('our refund of an HTLC on Bitcoin', () => {
   })
 
   it('waits twenty minutes in the mempool before one that outbids it', async () => {
-    const justSent = { ...SENT, sentAt: NOW - 20 * MINUTE + 1 }
+    const justSent = { ...SENT, sentAt: t(NOW - 20 * MINUTE + 1) }
     expect(await refund({ ...IN_MEMPOOL, estimate: 5, refundOnRecord: justSent })).toEqual([null, []])
     expect(await refund({ ...IN_MEMPOOL, estimate: 5 })).toEqual([
       'refund',
@@ -186,7 +190,7 @@ describe('our refund of an HTLC on Bitcoin', () => {
   })
 
   it('is sent again at once when no node has any refund of ours', async () => {
-    const lost = { refundOnChain: TxOutcome.Unknown, refundOnRecord: { ...SENT, sentAt: NOW - 5 } }
+    const lost = { refundOnChain: TxOutcome.Unknown, refundOnRecord: { ...SENT, sentAt: t(NOW - 5) } }
     expect(await refund(lost)).toMatchObject(['refund', { length: 3 }])
   })
 
@@ -195,7 +199,7 @@ describe('our refund of an HTLC on Bitcoin', () => {
   })
 
   it('pays more the closer the client is to taking the deposit back', async () => {
-    const [, log] = await refund({ now: FUNDED.depositRefundOpensAt - 90 * MINUTE - 40 * MINUTE })
+    const [, log] = await refund({ now: FUNDED.depositRefundOpensAt.toUnixSeconds() - 90 * MINUTE - 40 * MINUTE })
     expect(log).toEqual(['sign refund paying 9660', 'save refund at 96.6, 35400', 'send hex'])
   })
 })
@@ -222,7 +226,7 @@ describe('a fill the swap has no record of', () => {
 describe('a refund the HTLC cannot pay for', () => {
   const small = { ...FUNDED, payoutSats: 400 }
   const WORDS = 'a 400 sat HTLC cannot pay for its own 100 vB refund and still clear the 330 sat dust limit'
-  const seenAt = (now: number, world: World = {}) => legIn({ htlc: small, ...world }).leg.observe(refunding, t(now))
+  const seenAt = (now: Timestamp, world: World = {}) => legIn({ htlc: small, ...world }).leg.observe(refunding, now)
 
   it('throws, so that it is tried again, unless a refund is already out', async () => {
     await expect(legIn({ htlc: small }).leg.refund(refunding, t(NOW))).rejects.toThrow(WORDS)
@@ -231,7 +235,7 @@ describe('a refund the HTLC cannot pay for', () => {
   })
 
   it('is left to a person only once the client can take the deposit back', async () => {
-    expect((await seenAt(small.depositRefundOpensAt - 1)).state).toBe('refundable')
+    expect((await seenAt(small.depositRefundOpensAt.minus(Duration.seconds(1)))).state).toBe('refundable')
     expect(await seenAt(small.depositRefundOpensAt)).toEqual(
       Observation.unusable(Reason.refundUnaffordable({ payoutSats: 400, vsize: 100 })),
     )

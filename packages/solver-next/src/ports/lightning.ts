@@ -1,5 +1,6 @@
 import type { HtlcBlocks } from '../domain/contract/lightning_payment.js'
 import type { ValueOf } from '../domain/shared/brand.js'
+import type { Timestamp } from '../domain/shared/time.js'
 import type { Swap } from '../domain/swap/swap.js'
 
 export const HoldStatus = {
@@ -14,8 +15,8 @@ export type HoldStatus = ValueOf<typeof HoldStatus>
 
 export interface HoldState {
   readonly status: HoldStatus
-  /** Unix seconds. A node may leave it out even while it holds a payment. */
-  readonly expiresAt: number | null
+  /** Null when the node gives no usable time, which it may do even while it holds a payment. */
+  readonly expiresAt: Timestamp | null
 }
 
 // The method names are the ones the node adapters already have.

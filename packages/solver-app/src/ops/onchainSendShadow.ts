@@ -19,7 +19,7 @@ import { FUND_LEASE_TTL_SECONDS, type OnchainSendSwapRow } from '@arkade-os/solv
 import { providerKeyCurrent } from '@arkade-os/solver-corridors/legs/arkadeLockup.js'
 import type { OnchainSendReadsSeen } from '@arkade-os/solver-corridors/send/onchainReadsSeen.js'
 import { ReasonCode } from '@arkade-os/solver-next/domain/shared/reason.js'
-import { Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
+import { Duration, Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
 import {
   OnchainSendRowState,
   swapFromOnchainSendRow,
@@ -38,6 +38,7 @@ import { Cover, FromArkadeLockupReader } from '@arkade-os/solver-next/infrastruc
 import { ToOnchainHtlcReader } from '@arkade-os/solver-next/infrastructure/legs/to_onchain_htlc_reader.js'
 import type { ClientLockupContract, FundedOutput } from '@arkade-os/solver-next/ports/arkade.js'
 import type { HtlcSpend, PayoutHtlc } from '@arkade-os/solver-next/ports/onchain.js'
+import { clientLockupOutput } from './shadowReads.js'
 import { shadowReport } from './shadowReport.js'
 
 export interface OnchainSendShadowDeps {
@@ -79,8 +80,8 @@ const contractOf = (row: OnchainSendSwapRow): ClientLockupContract => ({
   // A row adopted before the value was kept locked the amount: only that is ever adopted.
   lockedSats: adopted(row) ? (row.onchainLockupValue ?? row.amountSats) : null,
   adopted: adopted(row) && row.lockupOutpoints !== null ? (JSON.parse(row.lockupOutpoints) as FundedOutput[]) : null,
-  quotedAt: row.createdAt,
-  quotedRefundOpensAt: row.refundLocktime,
+  quotedAt: Timestamp.ofUnixSeconds(row.createdAt),
+  quotedRefundOpensAt: Timestamp.ofUnixSeconds(row.refundLocktime),
   refundLocktime: row.refundLocktime,
   refundWithoutReceiverDelay: row.refundWithoutReceiverDelay,
 })
@@ -99,16 +100,16 @@ const refundSent = (row: OnchainSendSwapRow): boolean =>
 const htlcOf = (row: OnchainSendSwapRow, network: SwapNetwork): PayoutHtlc => ({
   id: row.id,
   payoutSats: row.payoutSats,
-  refundLocktime: row.htlcLocktime,
-  refundCsvDelay: row.htlcRefundDelay ?? null,
+  refundLocktime: Timestamp.ofUnixSeconds(row.htlcLocktime),
+  refundCsvDelay: row.htlcRefundDelay == null ? null : Duration.seconds(row.htlcRefundDelay),
   minConfirmations: row.minConfirmations,
   funding: row.fundingTxid === null ? null : { txid: row.fundingTxid, vout: row.fundingVout },
   isFundingSigned: row.fundingTx !== null,
-  fundingStartedAt: row.fundStartedAt,
-  fundingConfirmedAt: row.fundingConfirmedAt ?? null,
+  fundingStartedAt: Timestamp.ofUnixSecondsOrNull(row.fundStartedAt),
+  fundingConfirmedAt: Timestamp.ofUnixSecondsOrNull(row.fundingConfirmedAt ?? null),
   isRefundSent: refundSent(row),
-  depositRefundOpensAt: row.refundLocktime,
-  depositBatchExpiresAt: batchExpiry(row, network),
+  depositRefundOpensAt: Timestamp.ofUnixSeconds(row.refundLocktime),
+  depositBatchExpiresAt: Timestamp.ofUnixSecondsOrNull(batchExpiry(row, network)),
 })
 
 type Spend = NonNullable<OnchainSendReadsSeen['spend']>
@@ -174,15 +175,15 @@ export const createOnchainSendShadow = (deps: OnchainSendShadowDeps) => {
     const from = new FromArkadeLockupReader(
       { contract: async () => contractOf(row) },
       {
-        available: async () => [...(seen.available ?? notRead('the lockup'))],
+        available: async () => (seen.available ?? notRead('the lockup')).map(clientLockupOutput),
         isClaimKeyCurrent: () => keyStillOurs(row, seen),
         canClaimExpiredBatch: () => deps.network === NO_BATCH_DEADLINES,
-        refundOpensAt: async () => row.refundLocktime,
-        unilateralRefundDelay: () => rawDelaySeconds(row.refundWithoutReceiverDelay),
+        refundOpensAt: async () => Timestamp.ofUnixSeconds(row.refundLocktime),
+        unilateralRefundDelay: () => Duration.seconds(rawDelaySeconds(row.refundWithoutReceiverDelay)),
       },
       {
         maxLockupOutputs: deps.maxLockupOutputs,
-        maxLockupWait: DEFAULT_ONCHAIN_LOCKUP_TIMEOUT,
+        maxLockupWait: Duration.seconds(DEFAULT_ONCHAIN_LOCKUP_TIMEOUT),
         isExpiryRequired: false,
         cover: Cover.PlainOutputs,
         neededUntil: (swap) => to.depositNeededUntil(swap),

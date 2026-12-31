@@ -1,10 +1,12 @@
+import { Timestamp } from '../shared/time.js'
+
 /** An output as it stood when it was taken on. */
 export interface AdoptedOutput {
   readonly txid: string
   readonly vout: number
   readonly value: number
-  /** Unix seconds: when the batch it sat in expires, where that is known. */
-  readonly expiresAt?: number
+  /** When the batch it sat in expires, where that is known. */
+  readonly expiresAt?: Timestamp
 }
 
 const OUTPUT = '[^:,]+:\\d+:\\d+(:\\d+)?'
@@ -13,12 +15,12 @@ const PACKED = new RegExp(`^${OUTPUT}(,${OUTPUT})*$`)
 const unpack = (packed: string): AdoptedOutput => {
   const [txid = '', vout, value, expiresAt] = packed.split(':')
   const output = { txid, vout: Number(vout), value: Number(value) }
-  return expiresAt === undefined ? output : { ...output, expiresAt: Number(expiresAt) }
+  return expiresAt === undefined ? output : { ...output, expiresAt: Timestamp.ofUnixSeconds(Number(expiresAt)) }
 }
 
 const pack = ({ txid, vout, value, expiresAt }: AdoptedOutput): string => {
   const packed = `${txid}:${vout}:${value}`
-  return expiresAt === undefined ? packed : `${packed}:${expiresAt}`
+  return expiresAt === undefined ? packed : `${packed}:${expiresAt.toUnixSeconds()}`
 }
 
 /** Every output of a lockup taken on at funding, packed into one string: `txid:vout:value[:expiresAt]`, comma-separated. */

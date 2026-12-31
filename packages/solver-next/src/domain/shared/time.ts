@@ -79,6 +79,12 @@ export class Timestamp {
     return value === null ? null : Timestamp.ofUnixSeconds(value)
   }
 
+  /** A figure from outside: a fraction is cut off, and null where it names no moment. */
+  static ofUntrustedSeconds(value: number | null): Timestamp | null {
+    const whole = value === null ? null : Math.floor(value)
+    return whole !== null && isValidSeconds(whole) ? new Timestamp(whole) : null
+  }
+
   static earliest(...moments: Timestamp[]): Timestamp {
     return new Timestamp(Math.min(...moments.map((moment) => moment.value)))
   }

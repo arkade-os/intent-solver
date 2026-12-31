@@ -12,7 +12,7 @@ import type { ReceiveSwapRow } from '@arkade-os/solver-corridors/db/receiveSwaps
 import type { ReceiveReadsSeen } from '@arkade-os/solver-corridors/receive/readsSeen.js'
 import { FromLightningHold } from '@arkade-os/solver-next/infrastructure/legs/from_lightning_hold.js'
 import { ToArkadeLockup } from '@arkade-os/solver-next/infrastructure/legs/to_arkade_lockup.js'
-import { Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
+import { Duration, Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
 import { swapFromLightningReceiveRow } from '@arkade-os/solver-next/infrastructure/db/lightning_receive_row.js'
 import {
   collapseRefunds,
@@ -21,6 +21,7 @@ import {
 } from '@arkade-os/solver-next/infrastructure/db/lightning_receive_step.js'
 import type { FundedOutput, LockupContract, LockupOutpoint } from '@arkade-os/solver-next/ports/arkade.js'
 import type { ChainTipProvider } from '@arkade-os/solver-rails/onchain/chainTip.js'
+import { holdState } from './shadowReads.js'
 import { shadowReport, type ShadowCounts } from './shadowReport.js'
 
 export type { ShadowCounts }
@@ -81,7 +82,7 @@ export const createLightningReceiveShadow = (deps: ReceiveShadowDeps) => {
   const ourStep = async (row: ReceiveSwapRow, seen: ReceiveReadsSeen): Promise<LightningReceiveStep> => {
     const legs = {
       from: new FromLightningHold({
-        getHoldState: async (hash) => seen.hold ?? deps.ln.getHoldState(hash),
+        getHoldState: async (hash) => holdState(seen.hold ?? (await deps.ln.getHoldState(hash))),
         settleHold: readOnly,
         cancelHold: readOnly,
       }),
@@ -104,9 +105,16 @@ export const createLightningReceiveShadow = (deps: ReceiveShadowDeps) => {
           isRefundOpen: async () =>
             seen.refundOpen ?? refundDeadlineReached(row.refundLocktime, deps.now, deps.chainTip),
           refundOpensAt: async () =>
-            seen.refundDeadline ??
-            refundDeadlineSeconds(row.refundLocktime, deps.now, deps.chainTip, 'compare with the new model'),
-          unilateralRefundDelay: () => rawDelaySeconds(row.refundWithoutReceiverDelay),
+            Timestamp.ofUnixSeconds(
+              seen.refundDeadline ??
+                (await refundDeadlineSeconds(
+                  row.refundLocktime,
+                  deps.now,
+                  deps.chainTip,
+                  'compare with the new model',
+                )),
+            ),
+          unilateralRefundDelay: () => Duration.seconds(rawDelaySeconds(row.refundWithoutReceiverDelay)),
         },
         { isUnilateralRefundIgnored: deps.acceptUnilateralGap },
       ),

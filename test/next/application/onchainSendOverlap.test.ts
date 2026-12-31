@@ -19,9 +19,10 @@ import {
   type PayoutSends,
   type PayoutWallet,
 } from '@arkade-os/solver-next/ports/onchain.js'
-import { ref, SECRET, t } from '../domain/support.js'
+import { ref, SECRET, t, rate } from '../domain/support.js'
 import { HeldCall } from './heldCall.support.js'
 import { onchainSendQuote } from './support.js'
+import { Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
 
 const QUOTED_AT = 1_800_000_000
 const QUOTE = onchainSendQuote('swap-1', Hashlock.ofPreimage(SECRET), QUOTED_AT)
@@ -56,15 +57,15 @@ const htlc = async (): Promise<PayoutHtlc> => {
   return {
     id: held.id,
     payoutSats: held.payoutSats,
-    refundLocktime: held.htlcLocktime,
+    refundLocktime: t(held.htlcLocktime),
     refundCsvDelay: null,
     minConfirmations: held.minConfirmations,
     funding: held.fundingTxid === null ? null : { txid: held.fundingTxid, vout: held.fundingVout },
     isFundingSigned: held.fundingTx !== null,
-    fundingStartedAt: held.fundStartedAt,
+    fundingStartedAt: Timestamp.ofUnixSecondsOrNull(held.fundStartedAt),
     fundingConfirmedAt: null,
     isRefundSent: held.onchainRefundTxid !== null,
-    depositRefundOpensAt: held.refundLocktime,
+    depositRefundOpensAt: t(held.refundLocktime),
     depositBatchExpiresAt: null,
   }
 }
@@ -80,7 +81,7 @@ const chain: PayoutChain = {
   },
 }
 const wallet: PayoutWallet = {
-  feeRate: async () => 2,
+  feeRate: async () => rate(2),
   signFunding: async () => {
     if (isSigningDown) {
       isSigningDown = false
@@ -115,14 +116,14 @@ const sends: PayoutSends = {
   saveSignedFunding: (_id, { tx }) => store.recordFundingTx(ID, tx),
   latestRefund: async () => {
     const { onchainRefundTxid: txid, onchainRefundFeeRate: feeRate, onchainRefundBroadcastAt: sentAt } = await row()
-    return txid === null ? null : { txid, feeRate, sentAt: sentAt! }
+    return txid === null ? null : { txid, feeRate: feeRate === null ? null : rate(feeRate), sentAt: t(sentAt!) }
   },
   saveRefund: async (_id, { txid, feeRate, sentAt }, replaced) => {
     const saved = await driver.run(
       `UPDATE send_onchain_swap
        SET onchain_refund_txid = ?, onchain_refund_fee_rate = ?, onchain_refund_broadcast_at = ?
        WHERE id = ? AND onchain_refund_txid IS ?`,
-      [txid, feeRate, sentAt, ID, replaced?.txid ?? null],
+      [txid, feeRate.toSatsPerVbyte(), sentAt.toUnixSeconds(), ID, replaced?.txid ?? null],
     )
     return saved.changes === 1
   },

@@ -15,13 +15,14 @@ import { ReceiveSwapService, receiveCovenantRowFor } from '@arkade-os/solver-cor
 import { covenantScriptFromRow } from '@arkade-os/solver-corridors/send/arkadeOps.js'
 import { SwapService } from '@arkade-os/solver-next/application/swap_service.js'
 import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
-import { Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
+import { Duration, Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
 import { LightningReceiveRepository } from '@arkade-os/solver-next/infrastructure/db/lightning_receive_repository.js'
 import { FromLightningHold } from '@arkade-os/solver-next/infrastructure/legs/from_lightning_hold.js'
 import { ToArkadeLockup } from '@arkade-os/solver-next/infrastructure/legs/to_arkade_lockup.js'
 import type { ArkadeLockups, LockupContract } from '@arkade-os/solver-next/ports/arkade.js'
 import type { HoldInvoiceNode } from '@arkade-os/solver-next/ports/lightning.js'
 import { Side, seeded, sideAt, type Drive, type Tick, type Trace } from './advanceDifference.support.js'
+import { holdFromToday } from './support.js'
 
 export interface ReceiveTrace extends Trace {
   readonly quoted: boolean
@@ -304,11 +305,12 @@ export const runScenario = async (seed: number, drive: Drive): Promise<ReceiveTr
     refund: async (_contract, outputs) => ({ txid: await arkade.refund(covenant, outputs), spent: outputs }),
     finalizePendingRefund: async () => (arkade.finalizePendingRefund ? arkade.finalizePendingRefund(covenant) : null),
     isRefundOpen: () => refundDeadlineReached(swap.refundLocktime, clock, undefined),
-    refundOpensAt: () => refundDeadlineSeconds(swap.refundLocktime, clock, undefined, 'compare with today'),
-    unilateralRefundDelay: () => rawDelaySeconds(swap.refundWithoutReceiverDelay),
+    refundOpensAt: async () =>
+      Timestamp.ofUnixSeconds(await refundDeadlineSeconds(swap.refundLocktime, clock, undefined, 'compare with today')),
+    unilateralRefundDelay: () => Duration.seconds(rawDelaySeconds(swap.refundWithoutReceiverDelay)),
   }
   const node: HoldInvoiceNode = {
-    getHoldState: () => ln.getHoldState(),
+    getHoldState: async () => holdFromToday(await ln.getHoldState()),
     settleHold: () => ln.settleHold(),
     cancelHold: async () => (ln.cancelHold ? ln.cancelHold() : cannotSay()),
   }

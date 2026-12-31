@@ -13,7 +13,7 @@ import {
   RefundUnaffordable,
 } from '../../domain/shared/error.js'
 import { Reason } from '../../domain/shared/reason.js'
-import { Timestamp } from '../../domain/shared/time.js'
+import type { Timestamp } from '../../domain/shared/time.js'
 import { Observation, ObservedState, Reference } from '../../domain/swap/leg.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import { Fill, Transfer, type ToLeg } from '../../ports/leg.js'
@@ -67,7 +67,7 @@ export class ToOnchainHtlc implements ToLeg {
     const seen = await this.reader.observe(swap, now)
     const isRefundDue = swap.isRefunding && seen.state === ObservedState.Refundable
     // Until the client can take the deposit back a later pass may still find a claim, so the swap is kept alive.
-    if (!isRefundDue || now.isBefore(Timestamp.ofUnixSeconds(htlc.depositRefundOpensAt))) {
+    if (!isRefundDue || now.isBefore(htlc.depositRefundOpensAt)) {
       return seen
     }
     const isInMempool = htlc.isRefundSent && (await this.chain.refundOutcome(htlc)).outcome === TxOutcome.Mempool
@@ -136,7 +136,7 @@ export class ToOnchainHtlc implements ToLeg {
       return Transfer.notSent('our refund is confirmed')
     }
     const waiting = outcome === TxOutcome.Mempool ? last : null
-    if (waiting !== null && !isBumpDue(Timestamp.ofUnixSeconds(waiting.sentAt), now)) {
+    if (waiting !== null && !isBumpDue(waiting.sentAt, now)) {
       return Transfer.notSent('the refund in the mempool has not waited long enough to be outbid')
     }
 
@@ -155,7 +155,7 @@ export class ToOnchainHtlc implements ToLeg {
     }
 
     const signed = await this.wallet.signRefund(htlc, fee.sats)
-    const sent = { txid: signed.txid, feeRate: fee.feeRate, sentAt: now.toUnixSeconds() }
+    const sent = { txid: signed.txid, feeRate: fee.feeRate, sentAt: now }
     if (!(await this.sends.saveRefund(swap.id, sent, last))) {
       throw new RefundSignedFirst(swap.id)
     }
@@ -167,8 +167,8 @@ export class ToOnchainHtlc implements ToLeg {
     return OnchainRefund.of({
       vsize,
       valueSats: htlc.payoutSats,
-      depositRefundOpensAt: Timestamp.ofUnixSeconds(htlc.depositRefundOpensAt),
-      depositBatchExpiresAt: Timestamp.ofUnixSecondsOrNull(htlc.depositBatchExpiresAt),
+      depositRefundOpensAt: htlc.depositRefundOpensAt,
+      depositBatchExpiresAt: htlc.depositBatchExpiresAt,
     })
   }
 }

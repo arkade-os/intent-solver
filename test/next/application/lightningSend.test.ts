@@ -20,7 +20,8 @@ import {
   type SendHtlcState,
 } from '@arkade-os/solver-next/ports/lightning.js'
 import type { SwapRepository } from '@arkade-os/solver-next/ports/swap_repository.js'
-import { SECRET, t } from '../domain/support.js'
+import { SECRET, t, d } from '../domain/support.js'
+import { Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
 
 const QUOTED_AT = 1_800_000_000
 const ID = SwapId.of('swap-1')
@@ -106,8 +107,8 @@ const serviceOver = (swaps: SwapRepository): SwapService => {
         amountSats: held.amountSats,
         lockedSats: held.lockupValue,
         adopted: held.lockupOutpoints === null ? null : JSON.parse(held.lockupOutpoints),
-        quotedAt: held.createdAt,
-        quotedRefundOpensAt: held.quotedRefundDeadline,
+        quotedAt: t(held.createdAt),
+        quotedRefundOpensAt: Timestamp.ofUnixSecondsOrNull(held.quotedRefundDeadline),
         refundLocktime: held.refundLocktime,
         refundWithoutReceiverDelay: held.refundWithoutReceiverDelay,
       }
@@ -117,12 +118,12 @@ const serviceOver = (swaps: SwapRepository): SwapService => {
     available: async () => atLockup,
     isClaimKeyCurrent: () => true,
     canClaimExpiredBatch: () => false,
-    refundOpensAt: async () => QUOTED_AT + 90_000,
-    unilateralRefundDelay: () => 100_000,
+    refundOpensAt: async () => t(QUOTED_AT + 90_000),
+    unilateralRefundDelay: () => d(100_000),
   }
   const settings = {
     maxLockupOutputs: 4,
-    maxLockupWait: 900,
+    maxLockupWait: d(900),
     isExpiryRequired: true,
     cover: Cover.AllOutputs,
     neededUntil: null,

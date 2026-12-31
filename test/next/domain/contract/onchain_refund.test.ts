@@ -10,7 +10,7 @@ import {
   fundingFeeRate,
   isBumpDue,
 } from '@arkade-os/solver-next/domain/contract/onchain_refund.js'
-import { t } from '../support.js'
+import { rate, t } from '../support.js'
 
 const MINUTE = 60
 const DEPOSIT_REFUND = 1_800_000_000
@@ -35,42 +35,42 @@ describe('the fee of our refund of an HTLC on Bitcoin', () => {
   })
 
   it('is the estimate far from the deadline, everything above dust near it, and climbs between', () => {
-    expect(refund().fee(2, null, minutesLeft(120))).toEqual({ kind: 'pay', sats: 200, feeRate: 2 })
-    expect(refund().fee(2, null, minutesLeft(40))).toEqual({ kind: 'pay', sats: 10_000, feeRate: 100 })
-    expect(refund().fee(2, null, minutesLeft(80))).toMatchObject({ kind: 'pay', sats: 1_415 })
-    expect(refund().fee(2, null, minutesLeft(-5))).toMatchObject({ kind: 'pay', sats: 10_000 })
+    expect(refund().fee(rate(2), null, minutesLeft(120))).toEqual({ kind: 'pay', sats: 200, feeRate: rate(2) })
+    expect(refund().fee(rate(2), null, minutesLeft(40))).toEqual({ kind: 'pay', sats: 10_000, feeRate: rate(100) })
+    expect(refund().fee(rate(2), null, minutesLeft(80))).toMatchObject({ kind: 'pay', sats: 1_415 })
+    expect(refund().fee(rate(2), null, minutesLeft(-5))).toMatchObject({ kind: 'pay', sats: 10_000 })
   })
 
   it('is what production pays, at every distance from the deadline', () => {
     for (const estimate of [0.1, 1, 2.5, 40, 150]) {
       for (const minutes of [-30, 0, 39, 40, 41, 60, 119, 120, 121, 600]) {
         const now = DEADLINE - minutes * MINUTE
-        const rate = today.urgencyFeeRate(estimate, (10_330 - ONCHAIN_DUST_SATS) / VSIZE, DEADLINE, now)
-        expect(refund().fee(estimate, null, t(now)), `${estimate} sat/vB, ${minutes} min left`).toEqual({
+        const todaysRate = today.urgencyFeeRate(estimate, (10_330 - ONCHAIN_DUST_SATS) / VSIZE, DEADLINE, now)
+        expect(refund().fee(rate(estimate), null, t(now)), `${estimate} sat/vB, ${minutes} min left`).toEqual({
           kind: 'pay',
-          sats: today.affordableFee(VSIZE, rate, 10_330, ONCHAIN_DUST_SATS),
-          feeRate: rate,
+          sats: today.affordableFee(VSIZE, todaysRate, 10_330, ONCHAIN_DUST_SATS),
+          feeRate: rate(todaysRate),
         })
       }
     }
   })
 
   it('is never below what a node relays', () => {
-    expect(refund().fee(0.1, null, minutesLeft(120))).toEqual({ kind: 'pay', sats: 100, feeRate: 1 })
+    expect(refund().fee(rate(0.1), null, minutesLeft(120))).toEqual({ kind: 'pay', sats: 100, feeRate: rate(1) })
   })
 
   it('replaces a refund only by one sat per vbyte more', () => {
-    expect(refund().fee(2.99, 2, minutesLeft(120))).toEqual({ kind: 'stands', sats: 200 })
-    expect(refund().fee(3, 2, minutesLeft(120))).toEqual({ kind: 'pay', sats: 300, feeRate: 3 })
-    expect(refund().fee(2, 100, minutesLeft(10)).kind).toBe('stands')
+    expect(refund().fee(rate(2.99), rate(2), minutesLeft(120))).toEqual({ kind: 'stands', sats: 200 })
+    expect(refund().fee(rate(3), rate(2), minutesLeft(120))).toEqual({ kind: 'pay', sats: 300, feeRate: rate(3) })
+    expect(refund().fee(rate(2), rate(100), minutesLeft(10)).kind).toBe('stands')
   })
 
   it('cannot be paid by an HTLC worth less than dust and one sat per vbyte', () => {
-    expect([refund(429).canPayForItself, refund(429).fee(2, null, minutesLeft(120))]).toEqual([
+    expect([refund(429).canPayForItself, refund(429).fee(rate(2), null, minutesLeft(120))]).toEqual([
       false,
       { kind: 'unaffordable' },
     ])
-    expect([refund(430).canPayForItself, refund(430).fee(2, null, minutesLeft(120)).kind]).toEqual([true, 'pay'])
+    expect([refund(430).canPayForItself, refund(430).fee(rate(2), null, minutesLeft(120)).kind]).toEqual([true, 'pay'])
     expect(today.affordableFee(VSIZE, 2, 429, ONCHAIN_DUST_SATS)).toBeNull()
   })
 })
@@ -94,6 +94,6 @@ describe('the timing of our refund', () => {
   })
 
   it('funds at a whole fee rate, never below what a node relays', () => {
-    expect([0.2, 2.4, 2.5].map(fundingFeeRate)).toEqual([1, 2, 3])
+    expect([0.2, 2.4, 2.5].map((estimate) => fundingFeeRate(rate(estimate)))).toEqual([1, 2, 3].map(rate))
   })
 })

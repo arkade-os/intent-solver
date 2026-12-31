@@ -7,7 +7,7 @@ import type { SendSwapRow } from '@arkade-os/solver-corridors/db/swaps.js'
 import { THREW, type SendReadsSeen, type SendStepSeen } from '@arkade-os/solver-corridors/send/readsSeen.js'
 import { Cover, FromArkadeLockupReader } from '@arkade-os/solver-next/infrastructure/legs/from_arkade_lockup_reader.js'
 import { ToLightningPayment } from '@arkade-os/solver-next/infrastructure/legs/to_lightning_payment.js'
-import { Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
+import { Duration, Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
 import { StepKind } from '@arkade-os/solver-next/domain/swap/next_step.js'
 import { LightningReceiveRowState } from '@arkade-os/solver-next/infrastructure/db/lightning_receive_row.js'
 import {
@@ -21,6 +21,7 @@ import {
 import type { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
 import type { ClientLockupContract } from '@arkade-os/solver-next/ports/arkade.js'
 import type { PayingNode } from '@arkade-os/solver-next/ports/lightning.js'
+import { clientLockupOutput, holdState } from './shadowReads.js'
 import { shadowReport } from './shadowReport.js'
 
 export interface SendShadowDeps {
@@ -50,8 +51,8 @@ const contractOf = (row: SendSwapRow): ClientLockupContract => ({
   amountSats: row.amountSats,
   lockedSats: row.lockupValue,
   adopted: row.lockupOutpoints === null ? null : JSON.parse(row.lockupOutpoints),
-  quotedAt: row.createdAt,
-  quotedRefundOpensAt: row.quotedRefundDeadline,
+  quotedAt: Timestamp.ofUnixSeconds(row.createdAt),
+  quotedRefundOpensAt: Timestamp.ofUnixSecondsOrNull(row.quotedRefundDeadline),
   refundLocktime: row.refundLocktime,
   refundWithoutReceiverDelay: row.refundWithoutReceiverDelay,
 })
@@ -127,15 +128,15 @@ export const createLightningSendShadow = (deps: SendShadowDeps) => {
     new FromArkadeLockupReader(
       { contract: async () => contractOf(row) },
       {
-        available: async () => [...(seen.available ?? notRead('the lockup')())],
+        available: async () => (seen.available ?? notRead('the lockup')()).map(clientLockupOutput),
         isClaimKeyCurrent: () => row.receiverPubkey === deps.providerPubkey(),
         canClaimExpiredBatch: () => seen.claimsOutlastTheBatch ?? notRead('the batch')(),
-        refundOpensAt: async () => seen.refundDeadline ?? notRead('the refund deadline')(),
-        unilateralRefundDelay: () => rawDelaySeconds(row.refundWithoutReceiverDelay),
+        refundOpensAt: async () => Timestamp.ofUnixSeconds(seen.refundDeadline ?? notRead('the refund deadline')()),
+        unilateralRefundDelay: () => Duration.seconds(rawDelaySeconds(row.refundWithoutReceiverDelay)),
       },
       {
         maxLockupOutputs: deps.maxLockupOutputs,
-        maxLockupWait: deps.lockupTimeout,
+        maxLockupWait: Duration.seconds(deps.lockupTimeout),
         isExpiryRequired: true,
         cover: Cover.AllOutputs,
         neededUntil: null,
@@ -183,7 +184,8 @@ export const createLightningSendShadow = (deps: SendShadowDeps) => {
       walletFingerprint: async () => (typeof seen.wallet === 'string' ? seen.wallet : notRead('the wallet')()),
       getOwnInvoiceState: async () => {
         if (seen.ownInvoice === THREW) throw new Error('the node could not be asked about its own invoice')
-        return seen.canAskOwnInvoice && seen.ownInvoice !== undefined ? seen.ownInvoice : notRead('our own invoice')()
+        if (!seen.canAskOwnInvoice || seen.ownInvoice === undefined) return notRead('our own invoice')()
+        return seen.ownInvoice && holdState(seen.ownInvoice)
       },
     }
     const legs = { from: lockup(row, seen), to: new ToLightningPayment(node, toPay, deps.backendName) }

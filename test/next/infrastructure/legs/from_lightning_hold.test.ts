@@ -1,3 +1,4 @@
+import { Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
 import { Transfer } from '@arkade-os/solver-next/ports/leg.js'
 import { Binding } from '@arkade-os/solver-next/domain/swap/binding.js'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -11,6 +12,7 @@ import { Quote } from '@arkade-os/solver-next/domain/swap/quote.js'
 import type { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
 import type { HoldState, HoldStatus, HoldInvoiceNode } from '@arkade-os/solver-next/ports/lightning.js'
 import { FakeLightningBackend } from '@arkade-os/solver-rails-fake/ln/fake/backend.js'
+import { holdFromToday } from '../../application/support.js'
 import { btc, quoted, ref, SECRET, t } from '../../domain/support.js'
 
 const HASH = Hashlock.ofPreimage(SECRET)
@@ -50,7 +52,8 @@ const nodeSaying = (answer: HoldState | Error, cancel?: () => Promise<void>) => 
   }
   return { invoice: new FromLightningHold(node), closed }
 }
-const saying = (status: HoldStatus, expiresAt: number | null = null) => nodeSaying({ status, expiresAt })
+const saying = (status: HoldStatus, expiresAt: number | null = null) =>
+  nodeSaying({ status, expiresAt: Timestamp.ofUnixSecondsOrNull(expiresAt) })
 const DOWN = new Error('node unreachable')
 const cancelHold = async (): Promise<void> => undefined
 
@@ -62,7 +65,11 @@ describe('a hold invoice on our Lightning node', () => {
   beforeEach(async () => {
     dir = mkdtempSync(join(tmpdir(), 'hold-invoice-'))
     node = new FakeLightningBackend(join(dir, 'ln.json'), 'bcrt', () => 1_000)
-    invoice = new FromLightningHold(node)
+    invoice = new FromLightningHold({
+      getHoldState: async (hash) => holdFromToday(await node.getHoldState(hash)),
+      settleHold: (preimage) => node.settleHold(preimage),
+      cancelHold: (hash) => node.cancelHold(hash),
+    })
     await node.createHoldInvoice({
       amountSats: 5_000,
       paymentHash: HASH,
@@ -107,7 +114,7 @@ describe('the state of a hold', () => {
   it('passes on the words of a node that refuses to settle', async () => {
     const refusing = new FromLightningHold({
       cancelHold,
-      getHoldState: async () => ({ status: 'armed', expiresAt: HTLC_EXPIRES_AT }),
+      getHoldState: async () => ({ status: 'armed', expiresAt: t(HTLC_EXPIRES_AT) }),
       settleHold: async () => {
         throw new Error('permission denied')
       },
@@ -115,18 +122,9 @@ describe('the state of a hold', () => {
     await expect(refusing.settle(filled())).rejects.toThrow('permission denied')
   })
 
-  it('gives the expiry only for an armed hold, and none when the node gives no usable one', async () => {
+  it('gives the expiry only for an armed hold, and none when the node gives none', async () => {
     expect(await saying('armed', null).invoice.read(unfilled())).toEqual({ status: 'armed', htlcExpiresAt: null })
-    expect(await saying('armed', 9_000.9).invoice.read(unfilled())).toEqual({
-      status: 'armed',
-      htlcExpiresAt: t(9_000),
-    })
-    for (const unusable of [-1, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1, 1e300]) {
-      expect(await saying('armed', unusable).invoice.read(unfilled())).toEqual({
-        status: 'armed',
-        htlcExpiresAt: null,
-      })
-    }
+    expect(await saying('armed', 9_000).invoice.read(unfilled())).toEqual({ status: 'armed', htlcExpiresAt: t(9_000) })
     for (const status of ['pending', 'settled', 'cancelled', 'unknown'] as const) {
       expect((await saying(status, HTLC_EXPIRES_AT).invoice.read(unfilled())).htlcExpiresAt).toBeNull()
     }

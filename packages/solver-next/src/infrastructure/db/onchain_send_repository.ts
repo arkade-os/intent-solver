@@ -16,7 +16,7 @@ import { FactKind, LegState } from '../../domain/swap/leg.js'
 import { Swap } from '../../domain/swap/swap.js'
 import { SwapOutcome } from '../../domain/swap/swap_state.js'
 import type { SwapRepository } from '../../ports/swap_repository.js'
-import { AdoptedOutputs } from '../../domain/contract/adopted_outputs.js'
+import { AdoptedOutputs, type AdoptedOutput } from '../../domain/contract/adopted_outputs.js'
 import { OnchainSendRowState, swapFromOnchainSendRow, type OnchainSendSwapRecord } from './onchain_send_row.js'
 import { ONCHAIN_SEND_ROW_WORDS } from './onchain_send_reasons.js'
 import { wordsOf } from './reason_words.js'
@@ -154,6 +154,9 @@ const fundingOf = (swap: Swap): Funding | null => {
   return { funding_txid: txid, funding_vout: vout === undefined ? null : Number(vout) }
 }
 
+const outputColumn = ({ expiresAt, ...output }: AdoptedOutput) =>
+  expiresAt === undefined ? output : { ...output, expiresAt: expiresAt.toUnixSeconds() }
+
 type Adoption = Pick<
   Written,
   'onchain_lockup_txid' | 'onchain_lockup_vout' | 'onchain_lockup_value' | 'lockup_outpoints'
@@ -174,7 +177,7 @@ const adoptionOf = (swap: Swap, held: Written): Partial<Adoption> | null => {
     onchain_lockup_txid: first.txid,
     onchain_lockup_vout: first.vout,
     onchain_lockup_value: adopted.totalSats,
-    lockup_outpoints: JSON.stringify(adopted.outputs),
+    lockup_outpoints: JSON.stringify(adopted.outputs.map(outputColumn)),
   }
 }
 

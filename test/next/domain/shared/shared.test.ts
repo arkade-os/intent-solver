@@ -9,10 +9,12 @@ import {
   ErrorCode,
   ErrorKind,
   InvalidDuration,
+  InvalidFeeRate,
   InvalidTimestamp,
   InvalidValue,
   NegativeAmount,
 } from '@arkade-os/solver-next/domain/shared/error.js'
+import { FeeRate } from '@arkade-os/solver-next/domain/shared/fee_rate.js'
 import { RfqId, SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
 import { Duration, Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
 
@@ -77,12 +79,33 @@ describe('checkBps', () => {
   })
 })
 
+describe('FeeRate', () => {
+  it('is any finite number of sats per vbyte that is not negative', () => {
+    expect([0, 0.1, 96.6].map((value) => FeeRate.satsPerVbyte(value).toSatsPerVbyte())).toEqual([0, 0.1, 96.6])
+    for (const bad of [-0.1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() => FeeRate.satsPerVbyte(bad)).toThrow(InvalidFeeRate)
+    }
+  })
+
+  it('pays whole sats, rounded up', () => {
+    expect(FeeRate.satsPerVbyte(1.01).feeSats(100)).toBe(101)
+    expect(FeeRate.satsPerVbyte(1.001).feeSats(100)).toBe(101)
+  })
+})
+
 describe('Timestamp and Duration', () => {
   it('are whole, non-negative, safe numbers of seconds', () => {
     expect(Timestamp.ofUnixSeconds(1_800_000_000).toUnixSeconds()).toBe(1_800_000_000)
     for (const bad of [-1, 1.5, Number.NaN, Number.MAX_SAFE_INTEGER + 1]) {
       expect(() => Timestamp.ofUnixSeconds(bad)).toThrow(InvalidTimestamp)
       expect(() => Duration.seconds(bad)).toThrow(InvalidDuration)
+    }
+  })
+
+  it('cut a moment from outside to whole seconds, and take none that is unusable', () => {
+    expect(Timestamp.ofUntrustedSeconds(9_000.9)).toEqual(Timestamp.ofUnixSeconds(9_000))
+    for (const bad of [null, -1, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1, 1e300]) {
+      expect(Timestamp.ofUntrustedSeconds(bad)).toBeNull()
     }
   })
 

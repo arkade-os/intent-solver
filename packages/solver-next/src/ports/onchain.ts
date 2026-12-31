@@ -1,6 +1,7 @@
 import type { BoardingExitDelay } from '../domain/contract/onchain_boarding_delay.js'
 import type { ValueOf } from '../domain/shared/brand.js'
-import type { Timestamp } from '../domain/shared/time.js'
+import type { FeeRate } from '../domain/shared/fee_rate.js'
+import type { Duration, Timestamp } from '../domain/shared/time.js'
 import type { Outpoint } from './arkade.js'
 
 export const TxOutcome = {
@@ -15,24 +16,24 @@ export type TxOutcome = ValueOf<typeof TxOutcome>
 export interface PayoutHtlc {
   readonly id: string
   readonly payoutSats: number
-  /** Unix seconds. The client claims before it; our refund is not valid before it. */
-  readonly refundLocktime: number
-  /** Seconds our refund also waits after the funding confirms. Null where `refundLocktime` alone decides. */
-  readonly refundCsvDelay: number | null
+  /** The client claims before it; our refund is not valid before it. */
+  readonly refundLocktime: Timestamp
+  /** How long our refund also waits after the funding confirms. Null where `refundLocktime` alone decides. */
+  readonly refundCsvDelay: Duration | null
   readonly minConfirmations: number
   /** Null until a funding is on record. `vout` can be missing on a funding recorded by its transaction alone. */
   readonly funding: { readonly txid: string; readonly vout: number | null } | null
   /** A signed funding is on record: it is sent again as it is, never signed anew. */
   readonly isFundingSigned: boolean
   /** When a pass last took the right to sign the funding. Null when none holds it. */
-  readonly fundingStartedAt: number | null
+  readonly fundingStartedAt: Timestamp | null
   /** When the funding was first seen confirmed. Kept only where `refundCsvDelay` counts from it. */
-  readonly fundingConfirmedAt: number | null
+  readonly fundingConfirmedAt: Timestamp | null
   readonly isRefundSent: boolean
-  /** Unix seconds: when the client can take the deposit back. */
-  readonly depositRefundOpensAt: number
-  /** Unix seconds: the earliest batch expiry of the deposit we adopted. Null when none is known or none applies. */
-  readonly depositBatchExpiresAt: number | null
+  /** When the client can take the deposit back. */
+  readonly depositRefundOpensAt: Timestamp
+  /** The earliest batch expiry of the deposit we adopted. Null when none is known or none applies. */
+  readonly depositBatchExpiresAt: Timestamp | null
 }
 
 export interface PayoutHtlcs {
@@ -78,13 +79,12 @@ export interface SignedRefund {
 export interface RefundSent {
   /** Null when only the refunds before it are still on record. */
   readonly txid: string | null
-  /** Sats per vbyte. Null on a refund sent before its fee rate was kept. */
-  readonly feeRate: number | null
-  /** Unix seconds. */
-  readonly sentAt: number
+  /** Null on a refund sent before its fee rate was kept. */
+  readonly feeRate: FeeRate | null
+  readonly sentAt: Timestamp
 }
 
-export type SignedRefundSent = RefundSent & { readonly txid: string; readonly feeRate: number }
+export type SignedRefundSent = RefundSent & { readonly txid: string; readonly feeRate: FeeRate }
 
 /** What is on record about sending the funding and our refund. Each is saved before it is sent. */
 export interface PayoutSends {
@@ -101,9 +101,9 @@ export interface PayoutSends {
 }
 
 export interface PayoutWallet {
-  /** Sats per vbyte, as estimated now. */
-  feeRate(): Promise<number>
-  signFunding(htlc: PayoutHtlc, feeRate: number): Promise<SignedFunding>
+  /** As estimated now. */
+  feeRate(): Promise<FeeRate>
+  signFunding(htlc: PayoutHtlc, feeRate: FeeRate): Promise<SignedFunding>
   refundVsize(htlc: PayoutHtlc): Promise<number>
   /** Our refund of the funded output, paying `feeSats` out of it. */
   signRefund(htlc: PayoutHtlc, feeSats: number): Promise<SignedRefund>

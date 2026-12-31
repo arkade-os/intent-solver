@@ -19,7 +19,7 @@ import { SendSwapService } from '@arkade-os/solver-corridors/send/orchestrator.j
 import { lockupLeftover } from '@arkade-os/solver-corridors/unrolledSpendStep.js'
 import { SwapService } from '@arkade-os/solver-next/application/swap_service.js'
 import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
-import { Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
+import { Duration, Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
 import { LightningSendRepository } from '@arkade-os/solver-next/infrastructure/db/lightning_send_repository.js'
 import { FromArkadeLockup } from '@arkade-os/solver-next/infrastructure/legs/from_arkade_lockup.js'
 import { Cover } from '@arkade-os/solver-next/infrastructure/legs/from_arkade_lockup_reader.js'
@@ -29,6 +29,7 @@ import type { FillGates } from '@arkade-os/solver-next/ports/gates.js'
 import { PaymentHashRegistered, PaymentNotStarted, type PayingNode } from '@arkade-os/solver-next/ports/lightning.js'
 import { forgeInvoice } from '@arkade-os/solver-rails-fake/ln/fake/bolt11.js'
 import { Side, seeded, sideAt, type Drive, type Tick, type Trace } from './advanceDifference.support.js'
+import { fromToday, holdFromToday, toToday } from './support.js'
 
 export interface LightningTick extends Tick {
   /** The first send is over a minute old and the row was written since: the payment was sent again just now. */
@@ -359,17 +360,18 @@ export const runScenario = async (seed: number, drive: Drive): Promise<Lightning
     amountSats: row.amountSats,
     lockedSats: row.lockupValue,
     adopted: row.lockupOutpoints === null ? null : JSON.parse(row.lockupOutpoints),
-    quotedAt: row.createdAt,
-    quotedRefundOpensAt: row.quotedRefundDeadline,
+    quotedAt: Timestamp.ofUnixSeconds(row.createdAt),
+    quotedRefundOpensAt: Timestamp.ofUnixSecondsOrNull(row.quotedRefundDeadline),
     refundLocktime: row.refundLocktime,
     refundWithoutReceiverDelay: row.refundWithoutReceiverDelay,
   })
   const lockups: ClientLockups = {
-    available: () => arkade.findLockups(swap.pkScript),
+    available: async () => (await arkade.findLockups(swap.pkScript)).map(fromToday),
     isClaimKeyCurrent: () => swap.receiverPubkey === arkade.providerPubkey,
     canClaimExpiredBatch: () => false,
-    refundOpensAt: () => refundDeadlineSeconds(swap.refundLocktime, clock, undefined, 'compare with today'),
-    unilateralRefundDelay: () => rawDelaySeconds(swap.refundWithoutReceiverDelay),
+    refundOpensAt: async () =>
+      Timestamp.ofUnixSeconds(await refundDeadlineSeconds(swap.refundLocktime, clock, undefined, 'compare with today')),
+    unilateralRefundDelay: () => Duration.seconds(rawDelaySeconds(swap.refundWithoutReceiverDelay)),
   }
   const spends: ClientLockupSpends = {
     isRefundOpen: () => refundDeadlineReached(swap.refundLocktime, clock, undefined),
@@ -378,8 +380,8 @@ export const runScenario = async (seed: number, drive: Drive): Promise<Lightning
     // The sweep's own test: a refund leaf with no timelock, or a locktime that has passed.
     canRefundNow: async () => swap.clientRefundPubkey !== null || swap.refundLocktime <= now,
     claim: async (_contract, outputs, preimage) => ({
-      txid: await arkade.claim(await store.get(id), outputs, preimage),
-      spent: boundedSpendInputs(outputs as never, clock()),
+      txid: await arkade.claim(await store.get(id), outputs.map(toToday), preimage),
+      spent: boundedSpendInputs(outputs.map(toToday) as never, clock()),
     }),
     uncollected: async (_contract, spentNow) => lockupLeftover(arkade, await store.get(id), spentNow, null),
     finalizePendingClaim: async (_contract, preimage) =>
@@ -387,8 +389,8 @@ export const runScenario = async (seed: number, drive: Drive): Promise<Lightning
     // As today: a Lightning send does not take a spend that shows its preimage for its own claim.
     isClaimedByUs: async () => false,
     refund: async (_contract, outputs) => ({
-      txid: await arkade.refund(await store.get(id), outputs),
-      spent: boundedSpendInputs(outputs as never, clock()),
+      txid: await arkade.refund(await store.get(id), outputs.map(toToday)),
+      spent: boundedSpendInputs(outputs.map(toToday) as never, clock()),
     }),
   }
   const gates: FillGates = {
@@ -400,7 +402,10 @@ export const runScenario = async (seed: number, drive: Drive): Promise<Lightning
     getPayment: (paymentId) => ln.getPayment(paymentId),
     getSendHtlcState: () => ln.getSendHtlcState(),
     walletFingerprint: async () => (ln.walletFingerprint ? ln.walletFingerprint() : cannotSay()),
-    getOwnInvoiceState: async () => (ln.getOwnInvoiceState ? ln.getOwnInvoiceState() : cannotSay()),
+    getOwnInvoiceState: async () => {
+      const own = ln.getOwnInvoiceState ? await ln.getOwnInvoiceState() : await cannotSay()
+      return own && holdFromToday(own)
+    },
   }
   const invoices = {
     of: async () => {
@@ -422,7 +427,7 @@ export const runScenario = async (seed: number, drive: Drive): Promise<Lightning
   }
   const settings = {
     maxLockupOutputs: MAX_LOCKUP_SPEND_INPUTS,
-    maxLockupWait: service.lockupTimeout,
+    maxLockupWait: Duration.seconds(service.lockupTimeout),
     isExpiryRequired: true,
     cover: Cover.AllOutputs,
     neededUntil: null,

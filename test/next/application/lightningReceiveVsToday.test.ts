@@ -18,9 +18,9 @@ import {
   type LightningReceiveStep,
 } from '@arkade-os/solver-next/infrastructure/db/lightning_receive_step.js'
 import type { LockupOutpoint } from '@arkade-os/solver-next/ports/arkade.js'
-import type { HoldState } from '@arkade-os/solver-next/ports/lightning.js'
-import { SECRET, t } from '../domain/support.js'
-import { lockupContract } from './support.js'
+import type { HoldState } from '@arkade-os/solver-core/ports/lightning.js'
+import { SECRET, t, d } from '../domain/support.js'
+import { lockupContract, holdFromToday } from './support.js'
 
 const MINUTE = 60
 const PAYOUT = 4_950
@@ -134,7 +134,7 @@ const READS: ReceiveReads = {
 
 const legsWith = (isUnilateralRefundIgnored: boolean, canRefundUnrolled: boolean) => ({
   from: new FromLightningHold({
-    getHoldState: async () => s.hold,
+    getHoldState: async () => holdFromToday(s.hold),
     settleHold: async () => undefined,
     cancelHold: async () => undefined,
   }),
@@ -149,8 +149,8 @@ const legsWith = (isUnilateralRefundIgnored: boolean, canRefundUnrolled: boolean
       refund: async (_contract, outputs) => ({ txid: 'refund-tx', spent: outputs }),
       finalizePendingRefund: async () => s.pendingRefund,
       isRefundOpen: async () => s.now >= REFUND_OPENS_AT,
-      refundOpensAt: async () => REFUND_OPENS_AT,
-      unilateralRefundDelay: () => rawDelaySeconds(s.rawRefundAloneDelay),
+      refundOpensAt: async () => t(REFUND_OPENS_AT),
+      unilateralRefundDelay: () => d(rawDelaySeconds(s.rawRefundAloneDelay)),
     },
     { isUnilateralRefundIgnored },
   ),

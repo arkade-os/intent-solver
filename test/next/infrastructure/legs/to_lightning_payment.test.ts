@@ -1,3 +1,4 @@
+import { holdFromToday } from '../../application/support.js'
 import { Fill, FillKind, TransferKind } from '@arkade-os/solver-next/ports/leg.js'
 import { Binding } from '@arkade-os/solver-next/domain/swap/binding.js'
 import { Reason, ReasonCode } from '@arkade-os/solver-next/domain/shared/reason.js'
@@ -99,7 +100,10 @@ const asked = (node: FakeLightningBackend): PayingNode => ({
   ...SILENT,
   payInvoice: (order) => node.payInvoice(order),
   getPayment: (id) => node.getPayment(id),
-  getOwnInvoiceState: (hash) => node.getOwnInvoiceState(hash),
+  getOwnInvoiceState: async (hash) => {
+    const own = await node.getOwnInvoiceState(hash)
+    return own && holdFromToday(own)
+  },
 })
 
 const sentBy = async (leg: ToLightningPayment, swap: Swap): Promise<Reference> => {

@@ -1,6 +1,6 @@
 import { QuoteWithoutExpiry } from '../../domain/shared/error.js'
 import { Reason, ReasonCode } from '../../domain/shared/reason.js'
-import { Duration, Timestamp } from '../../domain/shared/time.js'
+import { Timestamp, type Duration } from '../../domain/shared/time.js'
 import type { ValueOf } from '../../domain/shared/brand.js'
 import { Observation, Reference } from '../../domain/swap/leg.js'
 import {
@@ -39,7 +39,7 @@ export type Cover = ValueOf<typeof Cover>
 /** Every route states each of these: none has a default. */
 export interface ClientLockupSettings {
   readonly maxLockupOutputs: number
-  readonly maxLockupWait: number
+  readonly maxLockupWait: Duration
   /** True where the quote lives no longer than an invoice. */
   readonly isExpiryRequired: boolean
   readonly cover: Cover
@@ -53,6 +53,8 @@ export const key = (output: Outpoint): string => `${output.txid}:${output.vout}`
 
 const referenceOf = ({ all }: ClientLockup): Reference | null =>
   all.length === 0 ? null : Reference.of(AdoptedOutputs.of(all).packed)
+
+const expiryOrder = ({ expiresAt }: ClientLockupOutput): number => expiresAt?.toUnixSeconds() ?? Infinity
 
 const isLockupUnchanged = (contract: ClientLockupContract, outputs: readonly ClientLockupOutput[]): boolean => {
   const { adopted, amountSats } = contract
@@ -94,10 +96,10 @@ export class FromArkadeLockupReader implements LegReader {
     if (!this.arkade.isClaimKeyCurrent(contract)) {
       return Observation.unusable(Reason.of(ReasonCode.KeyRotated))
     }
-    const refundOpensAt = Timestamp.ofUnixSeconds(await this.arkade.refundOpensAt(contract))
-    const quotedRefund = Timestamp.ofUnixSeconds(contract.quotedRefundOpensAt ?? refundOpensAt.toUnixSeconds())
-    const aloneAfter = Duration.seconds(this.arkade.unilateralRefundDelay(contract))
-    if (canClientRefundUnilaterally(aloneAfter, quotedRefund, Timestamp.ofUnixSeconds(contract.quotedAt))) {
+    const refundOpensAt = await this.arkade.refundOpensAt(contract)
+    const quotedRefund = contract.quotedRefundOpensAt ?? refundOpensAt
+    const aloneAfter = this.arkade.unilateralRefundDelay(contract)
+    if (canClientRefundUnilaterally(aloneAfter, quotedRefund, contract.quotedAt)) {
       return Observation.unusable(Reason.of(ReasonCode.UnilateralRefundTooEarly))
     }
     const locked = contract.lockedSats ?? 0
@@ -119,9 +121,9 @@ export class FromArkadeLockupReader implements LegReader {
     const quoted = ArkadeLockup.of({
       amountSats: contract.amountSats,
       maxOutputs: this.settings.maxLockupOutputs,
-      quotedAt: Timestamp.ofUnixSeconds(contract.quotedAt),
+      quotedAt: contract.quotedAt,
       invoiceExpiresAt: validUntil,
-      maxWait: Duration.seconds(this.settings.maxLockupWait),
+      maxWait: this.settings.maxLockupWait,
     })
     const step = quoted.step(lockup, now)
     if (step.kind === LockupStepKind.Adopt) {
@@ -150,14 +152,17 @@ export class FromArkadeLockupReader implements LegReader {
     if (neededUntil === null || this.arkade.canClaimExpiredBatch(contract)) {
       return null
     }
-    const until = (await neededUntil(swap)).toUnixSeconds()
+    const until = await neededUntil(swap)
     const early = lockup.spendable.flatMap(({ expiresAt }) =>
-      expiresAt !== undefined && expiresAt < until ? [expiresAt] : [],
+      expiresAt !== undefined && expiresAt.isBefore(until) ? [expiresAt] : [],
     )
     if (early.length === 0) {
       return null
     }
-    const reason = Reason.lockupExpiresTooSoon({ expiresAt: Math.min(...early), neededUntil: until })
+    const reason = Reason.lockupExpiresTooSoon({
+      expiresAt: Timestamp.earliest(...early).toUnixSeconds(),
+      neededUntil: until.toUnixSeconds(),
+    })
     return Observation.unusableHolding(reason, { units: BigInt(lockup.heldSats), reference: referenceOf(lockup) })
   }
 
@@ -188,8 +193,8 @@ export class FromArkadeLockupReader implements LegReader {
     }
 
     const locked = contract.lockedSats ?? total(outputs)
-    const byExpiryDesc = [...outputs].sort((a, b) => (b.expiresAt ?? Infinity) - (a.expiresAt ?? Infinity))
-    let earliestExpiry = refundOpensAt.toUnixSeconds()
+    const byExpiryDesc = [...outputs].sort((a, b) => expiryOrder(b) - expiryOrder(a))
+    let earliestExpiry = refundOpensAt
     let covered = 0
     for (const output of byExpiryDesc) {
       if (covered >= locked) {
@@ -197,10 +202,10 @@ export class FromArkadeLockupReader implements LegReader {
       }
       covered += output.value
       if (output.expiresAt !== undefined) {
-        earliestExpiry = Math.min(earliestExpiry, output.expiresAt)
+        earliestExpiry = Timestamp.earliest(earliestExpiry, output.expiresAt)
       }
     }
-    return Timestamp.ofUnixSeconds(earliestExpiry)
+    return earliestExpiry
   }
 
   private async coverOutputs(contract: ClientLockupContract): Promise<ClientLockupOutput[]> {

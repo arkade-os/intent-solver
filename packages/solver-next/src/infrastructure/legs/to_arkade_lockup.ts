@@ -133,8 +133,8 @@ export class ToArkadeLockup implements ToLeg {
     const contract = await this.contracts.contract(swap.id)
     return {
       isRefundOpen: await this.arkade.isRefundOpen(contract),
-      refundOpensAt: Timestamp.ofUnixSeconds(await this.arkade.refundOpensAt(contract)),
-      unilateralRefundDelay: Duration.seconds(this.arkade.unilateralRefundDelay(contract)),
+      refundOpensAt: await this.arkade.refundOpensAt(contract),
+      unilateralRefundDelay: this.arkade.unilateralRefundDelay(contract),
     }
   }
 

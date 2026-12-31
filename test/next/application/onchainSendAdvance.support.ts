@@ -1,3 +1,4 @@
+import { FeeRate } from '@arkade-os/solver-next/domain/shared/fee_rate.js'
 import { ONCHAIN_SEND } from '@arkade-os/solver-next/domain/swap/routes.js'
 import { RouteLegs } from '@arkade-os/solver-next/application/route_legs.js'
 import { schnorr } from '@noble/curves/secp256k1.js'
@@ -23,7 +24,7 @@ import { lockupLeftover } from '@arkade-os/solver-corridors/unrolledSpendStep.js
 import { SwapService } from '@arkade-os/solver-next/application/swap_service.js'
 import { BoardingExitDelay } from '@arkade-os/solver-next/domain/contract/onchain_boarding_delay.js'
 import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
-import { Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
+import { Duration, Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
 import { OnchainSendRepository } from '@arkade-os/solver-next/infrastructure/db/onchain_send_repository.js'
 import { FromArkadeLockup } from '@arkade-os/solver-next/infrastructure/legs/from_arkade_lockup.js'
 import { Cover } from '@arkade-os/solver-next/infrastructure/legs/from_arkade_lockup_reader.js'
@@ -48,6 +49,7 @@ import {
   estimateRefundTxVsize,
   signOnchainRefundTx,
 } from '@arkade-os/solver-rails/onchain/refund.js'
+import { fromToday, toToday } from './support.js'
 
 export interface OnchainTick extends Tick {
   /** A funding of ours was out when the tick began, and no refund of ours had confirmed. */
@@ -150,7 +152,7 @@ const contractOf = (row: OnchainSendSwapRow): ClientLockupContract => ({
   amountSats: row.amountSats,
   lockedSats: row.onchainLockupValue,
   adopted: row.lockupOutpoints === null ? null : JSON.parse(row.lockupOutpoints),
-  quotedAt: row.createdAt,
+  quotedAt: Timestamp.ofUnixSeconds(row.createdAt),
   quotedRefundOpensAt: null,
   refundLocktime: row.refundLocktime,
   refundWithoutReceiverDelay: row.refundWithoutReceiverDelay,
@@ -159,16 +161,16 @@ const contractOf = (row: OnchainSendSwapRow): ClientLockupContract => ({
 const htlcOf = (row: OnchainSendSwapRow, network: Network): PayoutHtlc => ({
   id: row.id,
   payoutSats: row.payoutSats,
-  refundLocktime: row.htlcLocktime,
-  refundCsvDelay: row.htlcRefundDelay ?? null,
+  refundLocktime: Timestamp.ofUnixSeconds(row.htlcLocktime),
+  refundCsvDelay: row.htlcRefundDelay == null ? null : Duration.seconds(row.htlcRefundDelay),
   minConfirmations: row.minConfirmations,
   funding: row.fundingTxid === null ? null : { txid: row.fundingTxid, vout: row.fundingVout },
   isFundingSigned: row.fundingTx !== null,
-  fundingStartedAt: row.fundStartedAt,
-  fundingConfirmedAt: row.fundingConfirmedAt ?? null,
+  fundingStartedAt: Timestamp.ofUnixSecondsOrNull(row.fundStartedAt),
+  fundingConfirmedAt: Timestamp.ofUnixSecondsOrNull(row.fundingConfirmedAt ?? null),
   isRefundSent: trackedRefunds(row).length > 0,
-  depositRefundOpensAt: row.refundLocktime,
-  depositBatchExpiresAt: batchExpiry(row, network),
+  depositRefundOpensAt: Timestamp.ofUnixSeconds(row.refundLocktime),
+  depositBatchExpiresAt: Timestamp.ofUnixSecondsOrNull(batchExpiry(row, network)),
 })
 
 const fundingOutputOf = (tx: string, row: OnchainSendSwapRow): SignedFunding => {
@@ -480,9 +482,13 @@ export const runScenario = async (seed: number, drive: Drive): Promise<OnchainTr
     refundOutcome: async () => outcomeOfAny(onchain, trackedRefunds(await fresh())),
   }
   const wallet: PayoutWallet = {
-    feeRate: () => onchain.estimateFeeRate(),
-    signFunding: async (htlc, feeRateSatPerVbyte) => {
-      const request = { address: swap.onchainAddress, amountSats: htlc.payoutSats, feeRateSatPerVbyte }
+    feeRate: async () => FeeRate.satsPerVbyte(await onchain.estimateFeeRate()),
+    signFunding: async (htlc, feeRate) => {
+      const request = {
+        address: swap.onchainAddress,
+        amountSats: htlc.payoutSats,
+        feeRateSatPerVbyte: feeRate.toSatsPerVbyte(),
+      }
       return fundingOutputOf((await onchain.signFunding(request)).tx, swap)
     },
     refundVsize: async () => estimateRefundTxVsize(refundOf(await fresh(), network, 0)),
@@ -506,8 +512,9 @@ export const runScenario = async (seed: number, drive: Drive): Promise<OnchainTr
       if (trackedRefunds(row).length === 0) {
         return null
       }
-      const sentAt = row.onchainRefundBroadcastAt ?? row.updatedAt
-      return { txid: row.onchainRefundTxid, feeRate: row.onchainRefundFeeRate, sentAt }
+      const feeRate = row.onchainRefundFeeRate === null ? null : FeeRate.satsPerVbyte(row.onchainRefundFeeRate)
+      const sentAt = Timestamp.ofUnixSeconds(row.onchainRefundBroadcastAt ?? row.updatedAt)
+      return { txid: row.onchainRefundTxid, feeRate, sentAt }
     },
     saveRefund: async (_id, refund, replaced) => {
       if ((await fresh()).onchainRefundTxid !== (replaced?.txid ?? null)) {
@@ -517,18 +524,18 @@ export const runScenario = async (seed: number, drive: Drive): Promise<OnchainTr
       await store.patch(id, {
         onchain_refund_txid: refund.txid,
         onchain_refund_prior_txids: earlier.join(' '),
-        onchain_refund_fee_rate: refund.feeRate,
-        onchain_refund_broadcast_at: refund.sentAt,
+        onchain_refund_fee_rate: refund.feeRate.toSatsPerVbyte(),
+        onchain_refund_broadcast_at: refund.sentAt.toUnixSeconds(),
       })
       return true
     },
   }
   const lockups: ClientLockups = {
-    available: () => arkade.findLockups(swap.pkScript),
+    available: async () => (await arkade.findLockups(swap.pkScript)).map(fromToday),
     isClaimKeyCurrent: () => providerKeyCurrent(swap.providerPubkey, arkade.providerPubkey),
     canClaimExpiredBatch: () => network === 'regtest',
-    refundOpensAt: async () => swap.refundLocktime,
-    unilateralRefundDelay: () => rawDelaySeconds(swap.refundWithoutReceiverDelay),
+    refundOpensAt: async () => Timestamp.ofUnixSeconds(swap.refundLocktime),
+    unilateralRefundDelay: () => Duration.seconds(rawDelaySeconds(swap.refundWithoutReceiverDelay)),
   }
   const spends: ClientLockupSpends = {
     isRefundOpen: async () => now >= swap.refundLocktime,
@@ -537,8 +544,8 @@ export const runScenario = async (seed: number, drive: Drive): Promise<OnchainTr
     // The sweep's own test: a refund leaf with no timelock, or a locktime that has passed.
     canRefundNow: async () => swap.clientRefundPubkey !== null || swap.refundLocktime <= now,
     claim: async (_contract, outputs, preimage) => ({
-      txid: await arkade.claim(covenantRowFor(await fresh()), [...outputs], preimage),
-      spent: boundedSpendInputs(outputs as never, now),
+      txid: await arkade.claim(covenantRowFor(await fresh()), outputs.map(toToday), preimage),
+      spent: boundedSpendInputs(outputs.map(toToday) as never, now),
     }),
     uncollected: async (_contract, spentNow) => lockupLeftover(arkade, await fresh(), spentNow, null),
     finalizePendingClaim: async (_contract, preimage) =>
@@ -550,8 +557,8 @@ export const runScenario = async (seed: number, drive: Drive): Promise<OnchainTr
       return Boolean(ours) && row.lockupOutpoints !== null && (await lockupLeftover(arkade, row, [], null)).length === 0
     },
     refund: async (_contract, outputs) => ({
-      txid: await arkade.refund(covenantRowFor(await fresh()), [...outputs]),
-      spent: boundedSpendInputs(outputs as never, now),
+      txid: await arkade.refund(covenantRowFor(await fresh()), outputs.map(toToday)),
+      spent: boundedSpendInputs(outputs.map(toToday) as never, now),
     }),
   }
   const gates: FillGates = {
@@ -567,7 +574,7 @@ export const runScenario = async (seed: number, drive: Drive): Promise<OnchainTr
   const to = new ToOnchainHtlc({ htlc: async () => htlcOf(await fresh(), network) }, chain, wallet, sends, operator)
   const settings = {
     maxLockupOutputs: MAX_LOCKUP_SPEND_INPUTS,
-    maxLockupWait: DEFAULT_ONCHAIN_LOCKUP_TIMEOUT,
+    maxLockupWait: Duration.seconds(DEFAULT_ONCHAIN_LOCKUP_TIMEOUT),
     isExpiryRequired: false,
     cover: Cover.PlainOutputs,
     neededUntil: (it: Parameters<typeof to.depositNeededUntil>[0]) => to.depositNeededUntil(it),
