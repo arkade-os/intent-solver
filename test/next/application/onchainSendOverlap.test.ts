@@ -37,6 +37,10 @@ let service: SwapService
 let mempool: string[]
 /** The next broadcast waits here before it is sent. */
 let sending: HeldCall[]
+/** The next signing fails, or the next broadcast is sent and its answer lost. */
+let isSigningDown: boolean
+let isAnswerLost: boolean
+let afterChainRead: () => Promise<void>
 let refundsSigned: number
 
 const row = () => store.get(ID)
@@ -65,7 +69,7 @@ const htlc = async (): Promise<PayoutHtlc> => {
 const outcomeOf = async (txid: string | null) =>
   txid !== null && mempool.includes(txid) ? TxOutcome.Mempool : TxOutcome.Unknown
 const chain: PayoutChain = {
-  outputsAt: async () => [],
+  outputsAt: async () => (await afterChainRead(), []),
   spendOf: async () => null,
   fundingOutcome: async () => TxOutcome.Mempool,
   refundOutcome: async () => {
@@ -75,7 +79,13 @@ const chain: PayoutChain = {
 }
 const wallet: PayoutWallet = {
   feeRate: async () => 2,
-  signFunding: async () => ({ tx: 'fund', txid: 'fund', vout: 0 }),
+  signFunding: async () => {
+    if (isSigningDown) {
+      isSigningDown = false
+      throw new Error('wallet down')
+    }
+    return { tx: 'fund', txid: 'fund', vout: 0 }
+  },
   refundVsize: async () => 100,
   signRefund: async () => {
     refundsSigned += 1
@@ -85,6 +95,10 @@ const wallet: PayoutWallet = {
   broadcast: async (tx) => {
     await sending.shift()?.wait()
     mempool.push(tx)
+    if (isAnswerLost) {
+      isAnswerLost = false
+      throw new Error('the answer was lost')
+    }
   },
 }
 const sends: PayoutSends = {
@@ -118,6 +132,9 @@ beforeEach(async () => {
   now = QUOTED_AT
   mempool = []
   sending = []
+  isSigningDown = false
+  isAnswerLost = false
+  afterChainRead = async () => {}
   refundsSigned = 0
   driver = betterSqliteDriver(':memory:')
   store = await OnchainSendSwapStore.open(driver, () => now)
@@ -152,6 +169,26 @@ describe('a funding one pass is sending while another looks at the swap', () => 
 
     expect(mempool).toEqual(['fund'])
     expect(await row()).toMatchObject(FUNDED)
+    expect(lost).toMatchObject({ status: 'rejected', reason: expect.any(StaleSwap) })
+  })
+
+  it('is found by the pass after, when it was signed and sent since the other pass read the swap', async () => {
+    isSigningDown = true
+    await expect(advanceAt(QUOTED_AT + 2)).rejects.toThrow('wallet down')
+    const read = new HeldCall()
+    afterChainRead = () => read.wait()
+    const late = advanceAt(FUNDING_CLOSES_AT)
+    await read.reached
+    afterChainRead = async () => {}
+
+    await advanceAt(FUNDING_CLOSES_AT - 2)
+    isAnswerLost = true
+    await expect(advanceAt(FUNDING_CLOSES_AT - 1)).rejects.toThrow('the answer was lost')
+    read.release()
+    const [lost] = await Promise.allSettled([late])
+    await advanceAt(FUNDING_CLOSES_AT + 1)
+
+    expect(await row()).toMatchObject({ state: 'awaiting_claim', ...FUNDED })
     expect(lost).toMatchObject({ status: 'rejected', reason: expect.any(StaleSwap) })
   })
 })

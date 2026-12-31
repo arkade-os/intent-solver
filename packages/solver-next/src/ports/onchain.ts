@@ -91,7 +91,7 @@ export interface PayoutSends {
   /** Given back when nothing was signed, so the next pass need not wait. */
   releaseFundLease(swapId: string): Promise<void>
   signedFunding(swapId: string): Promise<SignedFunding | null>
-  /** False when another funding is already on record: this one must not be sent. */
+  /** False when another funding is on record or the swap is no longer being funded: this one must not be sent. */
   saveSignedFunding(swapId: string, funding: SignedFunding): Promise<boolean>
   latestRefund(swapId: string): Promise<RefundSent | null>
   saveRefund(swapId: string, refund: RefundSent & { readonly txid: string; readonly feeRate: number }): Promise<void>

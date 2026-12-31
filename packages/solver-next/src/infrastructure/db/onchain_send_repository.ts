@@ -33,6 +33,7 @@ interface Written {
   readonly lockup_outpoints: string | null
   readonly funding_txid: string | null
   readonly funding_vout: number | null
+  readonly funding_tx: string | null
   readonly funding_confirmed_at: number | null
   readonly preimage: string | null
   readonly claim_ark_txid: string | null
@@ -44,8 +45,8 @@ interface Written {
 
 /**
  * The columns a swap's version is made of. Left out: `updated_at` and the refund's txid, which the payout leg
- * saves on its own before it sends, between a load and the save that follows. The fund lease and the signed
- * funding are the leg's alone, and are not written here at all.
+ * saves on its own before it sends, between a load and the save that follows, and the fund lease, which is the
+ * leg's alone. The signed funding is the leg's too, but a pass that read the swap before it cannot end the swap.
  */
 const VERSIONED = [
   'state',
@@ -55,6 +56,7 @@ const VERSIONED = [
   'lockup_outpoints',
   'funding_txid',
   'funding_vout',
+  'funding_tx',
   'funding_confirmed_at',
   'preimage',
   'claim_ark_txid',

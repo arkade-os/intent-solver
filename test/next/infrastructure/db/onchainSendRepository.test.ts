@@ -136,10 +136,11 @@ describe('swaps kept in the send_onchain_swap table', () => {
     expect(halted.version).toBe((await loaded()).version)
   })
 
-  it('is not made stale by the funding the payout leg saved before sending it', async () => {
+  it('is made stale by the funding the payout leg signed: only a pass that read it can go on', async () => {
     const started = await funding()
     expect(await store.recordFundingTx(ID, 'signed-hex')).toBe(true)
-    await swaps.save(started.recordFact('to', 'funding', ref('fund:1')))
+    await expect(swaps.save(started.halt(Reason.unexpectedError('too late')))).rejects.toBeInstanceOf(StaleSwap)
+    await swaps.save((await loaded()).recordFact('to', 'funding', ref('fund:1')))
     expect(await row()).toMatchObject({ fundingTx: 'signed-hex', fundingTxid: 'fund', fundingVout: 1 })
   })
 
