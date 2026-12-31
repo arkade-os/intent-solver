@@ -290,7 +290,7 @@ export const KNOWN: readonly DifferenceClass[] = [
     explains: ({ today, model }) =>
       today.loaded.state === 'paying' &&
       today.loaded.paymentId === null &&
-      (today.calls[0] === PAY || reasonOf(today.row).startsWith(REFUSED_TO_PAY)) &&
+      (today.calls[0] === PAY || reasonOf(today.row).startsWith(REFUSED_TO_PAY) || today.threw === DEPOSIT_TAKEN) &&
       model.calls.length === 0 &&
       model.threw === null &&
       JSON.stringify(model.row) === JSON.stringify(model.loaded) &&

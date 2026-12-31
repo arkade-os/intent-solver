@@ -320,7 +320,7 @@ export const runScenario = async (seed: number, drive: Drive): Promise<OnchainTr
         const sent = prop === 'broadcastRaw' ? (w.fundings.has(args[0]) ? 'Funding' : 'Refund') : null
         calls.push(sent === null ? `chain.${prop}` : `chain.broadcast${sent}(${args[0]})`)
         if (w.throwOnce.delete(prop)) {
-          throw new Error(`${prop} failed`)
+          return Promise.reject(new Error(`${prop} failed`))
         }
         if (prop === 'transactionOutcome' && w.outcome !== 'real') {
           return Promise.resolve(w.outcome)
