@@ -175,7 +175,7 @@ export class ToOnchainHtlcReader implements LegReader {
       return this.observeUnclaimed(swap, htlc, now)
     }
     const reason = refundedOffchain
-      ? Reason.refundedOffchain(refundedOffchain.pkScript)
+      ? Reason.refundedOffchain(refundedOffchain.outputScript)
       : Reason.of(ReasonCode.SpentByAnother)
     return Observation.unusable(reason)
   }

@@ -11,6 +11,9 @@ import { FromAssetSwapReader } from '@arkade-os/solver-next/infrastructure/legs/
 import { ToAssetSwapPayoutReader } from '@arkade-os/solver-next/infrastructure/legs/to_asset_swap_payout_reader.js'
 import type { SwapContract, SwapContractDeposit } from '@arkade-os/solver-next/ports/arkade.js'
 import { t } from '../domain/support.js'
+import { Txid } from '@arkade-os/solver-next/domain/shared/txid.js'
+import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
+import { OutputScript } from '@arkade-os/solver-next/domain/shared/output_script.js'
 
 const NOW = 1_800_000_000
 const ASSET_A = `${'aa'.repeat(32)}0100`
@@ -19,8 +22,8 @@ const ASSET_C = `${'ac'.repeat(32)}0100`
 const FROM_AMOUNT = 100_000n
 const TO_AMOUNT = 250_000n
 const CARRIER = 330n
-const SEEN = { txid: 'ff'.repeat(32), vout: 0 }
-const ELSEWHERE = { txid: 'ee'.repeat(32), vout: 1 }
+const SEEN = { txid: Txid.of('ff'.repeat(32)), vout: 0 }
+const ELSEWHERE = { txid: Txid.of('ee'.repeat(32)), vout: 1 }
 const FILL = 'fa'.repeat(32)
 
 const STATES = ['quoted', 'funded', 'filling', 'filled', 'refused', 'stuck'] as const
@@ -95,14 +98,16 @@ const depositOf = (s: Situation): SwapContractDeposit | null => {
 const inventoryOf = (s: Situation) => new Map([[s.pair.to, s.inventory === 'enough' ? TO_AMOUNT : TO_AMOUNT - 1n]])
 
 const offerOf = (row: AssetRfqSwapRow): SwapContract => ({
-  id: row.id,
-  pkScript: row.offerPkScript,
+  id: SwapId.of(row.id),
+  outputScript: OutputScript.of(row.offerPkScript),
   depositAssetId: row.fromAssetId,
   depositAmount: row.fromAmount,
   payoutAssetId: row.toAssetId,
   payoutAmount: row.toAmount,
   deposit:
-    row.depositTxid === null || row.depositVout === null ? null : { txid: row.depositTxid, vout: row.depositVout },
+    row.depositTxid === null || row.depositVout === null
+      ? null
+      : { txid: Txid.of(row.depositTxid), vout: row.depositVout },
   fillPhase: row.fillPhase,
 })
 

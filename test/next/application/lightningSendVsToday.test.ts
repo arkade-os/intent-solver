@@ -19,7 +19,9 @@ import type { HtlcBlocks } from '@arkade-os/solver-next/domain/contract/lightnin
 import type { PayInvoiceParams } from '@arkade-os/solver-next/ports/lightning.js'
 import { t, d } from '../domain/support.js'
 import { Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
-import { fromToday, toToday, type TodaysOutput } from './support.js'
+import { fromToday, toToday, type TodaysOutput, withTxid } from './support.js'
+import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
+import { OutputScript } from '@arkade-os/solver-next/domain/shared/output_script.js'
 
 const MINUTE = 60
 const HOUR = 60 * MINUTE
@@ -145,11 +147,11 @@ const READS = {
 const contractOf = (s: Situation): ClientLockupContract => {
   const row = rowOf(s)
   return {
-    id: row.id,
-    pkScript: row.pkScript,
+    id: SwapId.of(row.id),
+    outputScript: OutputScript.of(row.pkScript),
     amountSats: AMOUNT,
     lockedSats: row.lockupValue,
-    adopted: row.lockupOutpoints === null ? null : s.adopted,
+    adopted: row.lockupOutpoints === null ? null : (s.adopted?.map(withTxid) ?? null),
     quotedAt: t(s.quotedAt),
     quotedRefundOpensAt: Timestamp.ofUnixSecondsOrNull(s.quotedRefundDeadline),
     refundLocktime: s.refundOpensAt,

@@ -16,6 +16,8 @@ import {
 } from '@arkade-os/solver-next/domain/shared/error.js'
 import { FeeRate } from '@arkade-os/solver-next/domain/shared/fee_rate.js'
 import { RfqId, SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
+import { OutputScript } from '@arkade-os/solver-next/domain/shared/output_script.js'
+import { Txid } from '@arkade-os/solver-next/domain/shared/txid.js'
 import { Duration, Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
 
 const BTC = Asset.BTC
@@ -53,7 +55,7 @@ describe('Amount', () => {
 
 describe('Asset and ids', () => {
   it('refuse an empty string and keep the spelling they were given', () => {
-    for (const make of [Asset.of, SwapId.of, RfqId.of]) {
+    for (const make of [Asset.of, SwapId.of, RfqId.of, Txid.of, OutputScript.of]) {
       expect(() => make('')).toThrow(EmptyValue)
     }
     expect(Asset.of('BTC')).not.toBe(Asset.of('btc'))

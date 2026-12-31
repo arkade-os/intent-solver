@@ -4,6 +4,9 @@ import { FromAssetSwapReader } from '@arkade-os/solver-next/infrastructure/legs/
 import { swapFromAssetRfqRow } from '@arkade-os/solver-next/infrastructure/db/asset_rfq_row.js'
 import type { SwapContract, SwapContractDeposit } from '@arkade-os/solver-next/ports/arkade.js'
 import { t } from '../../domain/support.js'
+import { Txid } from '@arkade-os/solver-next/domain/shared/txid.js'
+import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
+import { OutputScript } from '@arkade-os/solver-next/domain/shared/output_script.js'
 
 const NOW = 1_800_000_000
 const ASSET = `${'aa'.repeat(32)}0100`
@@ -11,8 +14,8 @@ const OTHER = `${'ab'.repeat(32)}0100`
 const AMOUNT = 10_000n
 
 const OFFER: SwapContract = {
-  id: 'swap-1',
-  pkScript: '5120dd',
+  id: SwapId.of('swap-1'),
+  outputScript: OutputScript.of('5120dd'),
   depositAssetId: null,
   depositAmount: AMOUNT,
   payoutAssetId: ASSET,
@@ -24,7 +27,7 @@ const FOR_SATS: SwapContract = { ...OFFER, depositAssetId: ASSET, payoutAssetId:
 const BETWEEN_ASSETS: SwapContract = { ...OFFER, depositAssetId: ASSET, payoutAssetId: OTHER }
 
 const sats = (amount: bigint, more: Partial<SwapContractDeposit> = {}): SwapContractDeposit => ({
-  txid: 'dep',
+  txid: Txid.of('dep'),
   vout: 1,
   sats: amount,
   assets: [],
@@ -131,7 +134,7 @@ describe('a deposit awaited at an offer', () => {
 })
 
 describe('a deposit already on record', () => {
-  const RECORDED = { txid: 'dep', vout: 1 }
+  const RECORDED = { txid: Txid.of('dep'), vout: 1 }
 
   it('is locked with what is there now, short or not: whether that is enough is for the decision', async () => {
     const offer = { ...OFFER, deposit: RECORDED }
@@ -147,7 +150,7 @@ describe('a deposit already on record', () => {
 
   it('follows a deposit of one asset to another output', async () => {
     const offer = { ...OFFER, deposit: RECORDED }
-    const moved = sats(AMOUNT, { txid: 'other', vout: 0 })
+    const moved = sats(AMOUNT, { txid: Txid.of('other'), vout: 0 })
     expect((await see('funded', offer, moved)).seen).toEqual({ ...locked(AMOUNT), reference: 'other:0' })
   })
 

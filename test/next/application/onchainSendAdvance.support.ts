@@ -49,7 +49,9 @@ import {
   estimateRefundTxVsize,
   signOnchainRefundTx,
 } from '@arkade-os/solver-rails/onchain/refund.js'
-import { fromToday, toToday } from './support.js'
+import { fromToday, toToday, withTxid } from './support.js'
+import { Txid } from '@arkade-os/solver-next/domain/shared/txid.js'
+import { OutputScript } from '@arkade-os/solver-next/domain/shared/output_script.js'
 
 export interface OnchainTick extends Tick {
   /** A funding of ours was out when the tick began, and no refund of ours had confirmed. */
@@ -147,8 +149,8 @@ const batchExpiry = (row: OnchainSendSwapRow, network: Network): number | null =
 }
 
 const contractOf = (row: OnchainSendSwapRow): ClientLockupContract => ({
-  id: row.id,
-  pkScript: row.pkScript,
+  id: SwapId.of(row.id),
+  outputScript: OutputScript.of(row.pkScript),
   amountSats: row.amountSats,
   lockedSats: row.onchainLockupValue,
   adopted: row.lockupOutpoints === null ? null : JSON.parse(row.lockupOutpoints),
@@ -159,12 +161,12 @@ const contractOf = (row: OnchainSendSwapRow): ClientLockupContract => ({
 })
 
 const htlcOf = (row: OnchainSendSwapRow, network: Network): PayoutHtlc => ({
-  id: row.id,
+  id: SwapId.of(row.id),
   payoutSats: row.payoutSats,
   refundLocktime: Timestamp.ofUnixSeconds(row.htlcLocktime),
   refundCsvDelay: row.htlcRefundDelay == null ? null : Duration.seconds(row.htlcRefundDelay),
   minConfirmations: row.minConfirmations,
-  funding: row.fundingTxid === null ? null : { txid: row.fundingTxid, vout: row.fundingVout },
+  funding: row.fundingTxid === null ? null : { txid: Txid.of(row.fundingTxid), vout: row.fundingVout },
   isFundingSigned: row.fundingTx !== null,
   fundingStartedAt: Timestamp.ofUnixSecondsOrNull(row.fundStartedAt),
   fundingConfirmedAt: Timestamp.ofUnixSecondsOrNull(row.fundingConfirmedAt ?? null),
@@ -185,7 +187,7 @@ const fundingOutputOf = (tx: string, row: OnchainSendSwapRow): SignedFunding => 
   if (vouts.length !== 1) {
     throw new Error(`recorded funding ${parsed.id} pays this HTLC ${vouts.length} times`)
   }
-  return { tx, txid: parsed.id, vout: vouts[0]! }
+  return { tx, txid: Txid.of(parsed.id), vout: vouts[0]! }
 }
 
 const onchainHtlcOf = (row: OnchainSendSwapRow, network: Network) => {
@@ -233,12 +235,12 @@ const htlcSpendOf = async (
   const paysUs = (output: ChainSpend['outputs'][number]) =>
     hex.encode(output.pkScript) === unified.refundPkScript && output.valueSats >= row.payoutSats
   if (spend.outputs.some(paysUs)) {
-    return { preimage, refundToUs: { txid: spend.txid, confirmed: await isConfirmed(spend.txid) } }
+    return { preimage, refundToUs: { txid: Txid.of(spend.txid), confirmed: await isConfirmed(spend.txid) } }
   }
   const leaf = spend.witness.at(-2)
   const refundLeaves = onchainHtlcOf(row, network).covenantRefundScripts.map((script) => hex.encode(script))
   return leaf !== undefined && refundLeaves.includes(hex.encode(leaf))
-    ? { preimage, refundedOffchain: { pkScript: unified.refundPkScript } }
+    ? { preimage, refundedOffchain: { outputScript: OutputScript.of(unified.refundPkScript) } }
     : { preimage }
 }
 
@@ -467,7 +469,7 @@ export const runScenario = async (seed: number, drive: Drive): Promise<OnchainTr
 
   const swaps = new OnchainSendRepository(driver, () => Timestamp.ofUnixSeconds(now))
   const chain: PayoutChain = {
-    outputsAt: async () => onchain.findOutputs({ address: swap.onchainAddress }),
+    outputsAt: async () => (await onchain.findOutputs({ address: swap.onchainAddress })).map(withTxid),
     spendOf: async () => {
       const row = await fresh()
       const spend = await onchain.findSpend({
@@ -479,7 +481,10 @@ export const runScenario = async (seed: number, drive: Drive): Promise<OnchainTr
       return spend === null ? null : htlcSpendOf(row, network, spend, isConfirmed)
     },
     fundingOutcome: async () => onchain.transactionOutcome((await fresh()).fundingTxid!),
-    refundOutcome: async () => outcomeOfAny(onchain, trackedRefunds(await fresh())),
+    refundOutcome: async () => {
+      const { outcome, txid } = await outcomeOfAny(onchain, trackedRefunds(await fresh()))
+      return { outcome, txid: txid === null ? null : Txid.of(txid) }
+    },
   }
   const wallet: PayoutWallet = {
     feeRate: async () => FeeRate.satsPerVbyte(await onchain.estimateFeeRate()),
@@ -494,7 +499,7 @@ export const runScenario = async (seed: number, drive: Drive): Promise<OnchainTr
     refundVsize: async () => estimateRefundTxVsize(refundOf(await fresh(), network, 0)),
     signRefund: async (_htlc, feeSats) => {
       const signed = await signOnchainRefundTx(buildOnchainRefundTx(refundOf(await fresh(), network, feeSats)), signer)
-      return { tx: hex.encode(signed.extract()), txid: signed.id }
+      return { tx: hex.encode(signed.extract()), txid: Txid.of(signed.id) }
     },
     outcome: (txid) => onchain.transactionOutcome(txid),
     broadcast: async (tx) => void (await onchain.broadcastRaw(tx)),
@@ -514,7 +519,8 @@ export const runScenario = async (seed: number, drive: Drive): Promise<OnchainTr
       }
       const feeRate = row.onchainRefundFeeRate === null ? null : FeeRate.satsPerVbyte(row.onchainRefundFeeRate)
       const sentAt = Timestamp.ofUnixSeconds(row.onchainRefundBroadcastAt ?? row.updatedAt)
-      return { txid: row.onchainRefundTxid, feeRate, sentAt }
+      const txid = row.onchainRefundTxid === null ? null : Txid.of(row.onchainRefundTxid)
+      return { txid, feeRate, sentAt }
     },
     saveRefund: async (_id, refund, replaced) => {
       if ((await fresh()).onchainRefundTxid !== (replaced?.txid ?? null)) {
@@ -544,8 +550,8 @@ export const runScenario = async (seed: number, drive: Drive): Promise<OnchainTr
     // The sweep's own test: a refund leaf with no timelock, or a locktime that has passed.
     canRefundNow: async () => swap.clientRefundPubkey !== null || swap.refundLocktime <= now,
     claim: async (_contract, outputs, preimage) => ({
-      txid: await arkade.claim(covenantRowFor(await fresh()), outputs.map(toToday), preimage),
-      spent: boundedSpendInputs(outputs.map(toToday) as never, now),
+      txid: Txid.of(await arkade.claim(covenantRowFor(await fresh()), outputs.map(toToday), preimage)),
+      spent: boundedSpendInputs(outputs.map(toToday) as never, now).map(withTxid),
     }),
     uncollected: async (_contract, spentNow) => lockupLeftover(arkade, await fresh(), spentNow, null),
     finalizePendingClaim: async (_contract, preimage) =>
@@ -557,8 +563,8 @@ export const runScenario = async (seed: number, drive: Drive): Promise<OnchainTr
       return Boolean(ours) && row.lockupOutpoints !== null && (await lockupLeftover(arkade, row, [], null)).length === 0
     },
     refund: async (_contract, outputs) => ({
-      txid: await arkade.refund(covenantRowFor(await fresh()), outputs.map(toToday)),
-      spent: boundedSpendInputs(outputs.map(toToday) as never, now),
+      txid: Txid.of(await arkade.refund(covenantRowFor(await fresh()), outputs.map(toToday))),
+      spent: boundedSpendInputs(outputs.map(toToday) as never, now).map(withTxid),
     }),
   }
   const gates: FillGates = {

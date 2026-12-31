@@ -1,3 +1,4 @@
+import type { OutputScript } from './output_script.js'
 import type { ValueOf } from './brand.js'
 
 /** Stable: a code is kept in rows and shown to clients, so it is never renamed. */
@@ -218,8 +219,8 @@ export class Reason<C extends ReasonCode = ReasonCode> {
     return Reason.with(ReasonCode.ClaimWindowTooShort, data)
   }
 
-  static refundedOffchain(pkScript: string) {
-    return Reason.with(ReasonCode.RefundedOffchain, { pkScript })
+  static refundedOffchain(outputScript: OutputScript) {
+    return Reason.with(ReasonCode.RefundedOffchain, { pkScript: outputScript })
   }
 
   static refundUnaffordable(data: DataByCode[typeof ReasonCode.RefundUnaffordable]) {

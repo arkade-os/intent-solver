@@ -215,7 +215,7 @@ describe('the offers of the asset route', () => {
     await filling()
     expect(await offers.of(ID)).toEqual({
       id: ID,
-      pkScript: `5120${'d'.repeat(64)}`,
+      outputScript: `5120${'d'.repeat(64)}`,
       depositAssetId: null,
       depositAmount: 10_000n,
       payoutAssetId: ASSET,
@@ -223,7 +223,7 @@ describe('the offers of the asset route', () => {
       deposit: { txid: 'dep', vout: 1 },
       fillPhase: 'selecting',
     })
-    await expect(offers.of('nobody')).rejects.toBeInstanceOf(SwapNotFound)
+    await expect(offers.of(SwapId.of('nobody'))).rejects.toBeInstanceOf(SwapNotFound)
   })
 
   it('moves a fill to submitting once, and only while the fill is started', async () => {

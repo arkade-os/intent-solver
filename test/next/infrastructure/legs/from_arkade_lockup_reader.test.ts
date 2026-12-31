@@ -10,6 +10,8 @@ import { Quote } from '@arkade-os/solver-next/domain/swap/quote.js'
 import type { ClientLockupContract, ClientLockupOutput, ClientLockups } from '@arkade-os/solver-next/ports/arkade.js'
 import { fromToday, toToday, type TodaysOutput } from '../../application/support.js'
 import { btc, d, quoted, SECRET, t } from '../../domain/support.js'
+import { Txid } from '@arkade-os/solver-next/domain/shared/txid.js'
+import { OutputScript } from '@arkade-os/solver-next/domain/shared/output_script.js'
 
 const NOW = 1_800_000_000
 const REFUND_OPENS_AT = NOW + 100_000
@@ -17,7 +19,7 @@ const SWAP = quoted()
 
 const CONTRACT: ClientLockupContract = {
   id: SWAP.id,
-  pkScript: 'pk',
+  outputScript: OutputScript.of('pk'),
   amountSats: 10_000,
   lockedSats: null,
   adopted: null,
@@ -27,7 +29,7 @@ const CONTRACT: ClientLockupContract = {
   refundWithoutReceiverDelay: 4_096,
 }
 const output = (txid: string, value: number, more: Partial<ClientLockupOutput> = {}): ClientLockupOutput => ({
-  txid,
+  txid: Txid.of(txid),
   vout: 0,
   value,
   ...more,
@@ -269,7 +271,11 @@ describe('the pay deadline against production', () => {
       const lockupOutpoints =
         taken === null || taken.length === 0
           ? null
-          : taken.map(({ txid, vout, value }) => ({ txid, vout, value: next() < 0.95 ? value : value + 1 }))
+          : taken.map(({ txid, vout, value }) => ({
+              txid: Txid.of(txid),
+              vout,
+              value: next() < 0.95 ? value : value + 1,
+            }))
       const lockedSats = pick([null, 10_000, 10_000, 10_000, 9_999])
       const batchReady = next() < 0.4
       const swept: TodaysOutput[] =

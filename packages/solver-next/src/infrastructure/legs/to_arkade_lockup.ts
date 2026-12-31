@@ -4,6 +4,7 @@ import { causeOf, ClaimRevealedWrongPreimage, NoOutpointToRefund, NotAnOutpoint 
 import { FillWithoutOutpoint } from '../../domain/swap/error.js'
 import { Reason, ReasonCode } from '../../domain/shared/reason.js'
 import { Duration, Timestamp } from '../../domain/shared/time.js'
+import { Txid } from '../../domain/shared/txid.js'
 import { Preimage } from '../../domain/swap/hashlock.js'
 import { FactKind, LegState, Reference, Observation } from '../../domain/swap/leg.js'
 import type { Swap } from '../../domain/swap/swap.js'
@@ -59,7 +60,7 @@ const outpointOf = (reference: string | null): Outpoint | null => {
   if (txid === undefined) {
     throw new NotAnOutpoint(reference)
   }
-  return { txid, vout: Number(vout) }
+  return { txid: Txid.of(txid), vout: Number(vout) }
 }
 
 // The address is public, so anyone can pay dust to it. A spent output still counts: a claimed fill must be found.
@@ -158,7 +159,9 @@ export class ToArkadeLockup implements ToLeg {
 
     const history = await arkade.history(contract)
     const ours =
-      recorded ?? history.find((output) => output.txid === fundTxid) ?? adoptFunding(history, contract.payoutSats)
+      recorded ??
+      history.find((output) => Reference.of(output.txid) === fundTxid) ??
+      adoptFunding(history, contract.payoutSats)
     if (ours === null) {
       return NOT_FUNDED
     }

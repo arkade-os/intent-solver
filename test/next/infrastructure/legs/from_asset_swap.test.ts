@@ -4,12 +4,15 @@ import { swapFromAssetRfqRow } from '@arkade-os/solver-next/infrastructure/db/as
 import { FromAssetSwap } from '@arkade-os/solver-next/infrastructure/legs/from_asset_swap.js'
 import type { SwapContract, SwapContractDeposit } from '@arkade-os/solver-next/ports/arkade.js'
 import { t } from '../../domain/support.js'
+import { Txid } from '@arkade-os/solver-next/domain/shared/txid.js'
+import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
+import { OutputScript } from '@arkade-os/solver-next/domain/shared/output_script.js'
 
 const NOW = 1_800_000_000
 
 const OFFER: SwapContract = {
-  id: 'swap-1',
-  pkScript: '5120dd',
+  id: SwapId.of('swap-1'),
+  outputScript: OutputScript.of('5120dd'),
   depositAssetId: null,
   depositAmount: 10_000n,
   payoutAssetId: `${'aa'.repeat(32)}0100`,
@@ -17,7 +20,7 @@ const OFFER: SwapContract = {
   deposit: null,
   fillPhase: null,
 }
-const DEPOSIT: SwapContractDeposit = { txid: 'dep', vout: 1, sats: 10_000n, assets: [] }
+const DEPOSIT: SwapContractDeposit = { txid: Txid.of('dep'), vout: 1, sats: 10_000n, assets: [] }
 
 const quoted = swapFromAssetRfqRow({
   id: OFFER.id,

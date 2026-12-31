@@ -1,11 +1,15 @@
 import type { ValueOf } from '../domain/shared/brand.js'
+import type { SwapId } from '../domain/shared/ids.js'
+import type { OutputScript } from '../domain/shared/output_script.js'
 import type { Duration, Timestamp } from '../domain/shared/time.js'
+import type { Txid } from '../domain/shared/txid.js'
+import type { Hashlock, Preimage } from '../domain/swap/hashlock.js'
 
 /** The contract our fill is locked under within Arkade, as it was quoted. Nothing in it changes afterwards. */
 export interface LockupContract {
-  readonly id: string
-  readonly paymentHash: string
-  readonly pkScript: string
+  readonly id: SwapId
+  readonly paymentHash: Hashlock
+  readonly outputScript: OutputScript
   readonly lockupAddress: string
   readonly payoutSats: number
   readonly payoutAddress: string
@@ -16,16 +20,16 @@ export interface LockupContract {
   readonly refundDelay: number
   readonly refundWithoutReceiverDelay: number
   readonly receiverPubkey: string
-  readonly receiverPkScript: string | null
+  readonly receiverScript: OutputScript | null
   readonly operatorPubkey: string
   readonly emulatorPubkey: string | null
   readonly clientRefundPubkey: string | null
-  readonly refundPkScript: string | null
+  readonly refundScript: OutputScript | null
   readonly nonInteractiveParameters: boolean | null
 }
 
 export interface Outpoint {
-  readonly txid: string
+  readonly txid: Txid
   readonly vout: number
 }
 
@@ -54,11 +58,11 @@ export interface ArkadeLockups {
     outpoints: readonly (Outpoint & { unrolled?: boolean })[],
   ): Promise<Uint8Array | null>
   /** Null only when it is certain nothing left our wallet; any other failure throws. */
-  fund(contract: LockupContract): Promise<string | null>
+  fund(contract: LockupContract): Promise<Txid | null>
   /** The spend names the outputs it took: an adapter may leave out one that is about to expire. */
   refund(contract: LockupContract, outputs: readonly FundedOutput[]): Promise<LockupSpend>
   /** Our own refund that the operator accepted before its answer was lost, finished now. Null when there is none. */
-  finalizePendingRefund(contract: LockupContract): Promise<string | null>
+  finalizePendingRefund(contract: LockupContract): Promise<Txid | null>
   isRefundOpen(contract: LockupContract): Promise<boolean>
   /** An estimate when the contract counts blocks. */
   refundOpensAt(contract: LockupContract): Promise<Timestamp>
@@ -67,7 +71,7 @@ export interface ArkadeLockups {
 }
 
 export interface LockupContracts {
-  contract(swapId: string): Promise<LockupContract>
+  contract(swapId: SwapId): Promise<LockupContract>
 }
 
 /** An output at a client's lockup. `assets`: it carries more than sats, and a plain claim cannot spend it. */
@@ -79,8 +83,8 @@ export interface ClientLockupOutput extends FundedOutput {
 
 /** The contract a client's lockup is under, and what we took on when we adopted it. */
 export interface ClientLockupContract {
-  readonly id: string
-  readonly pkScript: string
+  readonly id: SwapId
+  readonly outputScript: OutputScript
   readonly amountSats: number
   /** Null until the lockup is adopted. */
   readonly lockedSats: number | null
@@ -105,12 +109,12 @@ export interface ClientLockups {
 }
 
 export interface ClientLockupContracts {
-  contract(swapId: string): Promise<ClientLockupContract>
+  contract(swapId: SwapId): Promise<ClientLockupContract>
 }
 
 /** A transaction that spent outputs of a lockup. An adapter leaves out an output that is about to expire. */
 export interface LockupSpend {
-  readonly txid: string
+  readonly txid: Txid
   readonly spent: readonly Outpoint[]
 }
 
@@ -127,11 +131,15 @@ export interface ClientLockupSpends {
   /** True only when it is certain the lockup was spent. A read that shows nothing there proves nothing. */
   isSpendProven(contract: ClientLockupContract): Promise<boolean>
   /** Tried again with the same outputs, it makes the same transaction. Every asset on an output is carried along. */
-  claim(contract: ClientLockupContract, outputs: readonly ClientLockupOutput[], preimage: string): Promise<LockupSpend>
+  claim(
+    contract: ClientLockupContract,
+    outputs: readonly ClientLockupOutput[],
+    preimage: Preimage,
+  ): Promise<LockupSpend>
   /** Adopted outputs nothing shows claimed by us, `spentNow` counted as claimed. None where no record tells. */
   uncollected(contract: ClientLockupContract, spentNow: readonly Outpoint[]): Promise<readonly string[]>
   /** Our own claim that the operator took before its answer was lost, finished now. Null when there is none. */
-  finalizePendingClaim(contract: ClientLockupContract, preimage: string): Promise<string | null>
+  finalizePendingClaim(contract: ClientLockupContract, preimage: Preimage): Promise<Txid | null>
   /** Never an output a claim of ours spent: only what left the lockup some other way. */
   displaced(contract: ClientLockupContract): Promise<DisplacedOutputs>
   /** True only when a spend of the lockup shows our preimage and no adopted output is left unclaimed by us. */
@@ -152,8 +160,8 @@ export type FillPhase = ValueOf<typeof FillPhase>
 
 /** The contract a client deposits at, as it was quoted, and what is on record about its deposit and its fill. */
 export interface SwapContract {
-  readonly id: string
-  readonly pkScript: string
+  readonly id: SwapId
+  readonly outputScript: OutputScript
   /** Null where the client deposits sats. */
   readonly depositAssetId: string | null
   readonly depositAmount: bigint
@@ -165,7 +173,7 @@ export interface SwapContract {
 }
 
 export interface SwapContracts {
-  of(swapId: string): Promise<SwapContract>
+  of(swapId: SwapId): Promise<SwapContract>
 }
 
 export interface SwapContractDeposit extends Outpoint {
@@ -184,14 +192,14 @@ export interface SwapContractFills {
    * once the coins are chosen: on false nothing is sent. Throws `SwapContractFillNotSent` when nothing was sent and a later
    * try may be, `SwapContractDepositGone` when the deposit is gone. After any other throw nobody knows whether it left.
    */
-  fill(contract: SwapContract, beforeSending: () => Promise<boolean>): Promise<string>
+  fill(contract: SwapContract, beforeSending: () => Promise<boolean>): Promise<Txid>
 }
 
 /** Once a fill is submitting, only the rail can say whether it was sent: a pass that finds it so must not send again. */
 export interface FillPhases {
   /** False when another pass is submitting or the swap moved on: nothing may be sent. */
-  startSubmitting(swapId: string): Promise<boolean>
-  backToSelecting(swapId: string): Promise<void>
+  startSubmitting(swapId: SwapId): Promise<boolean>
+  backToSelecting(swapId: SwapId): Promise<void>
 }
 
 export interface Inventory {

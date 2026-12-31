@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { Reason, ReasonCode } from '@arkade-os/solver-next/domain/shared/reason.js'
+import { OutputScript } from '@arkade-os/solver-next/domain/shared/output_script.js'
 
 describe('a reason', () => {
   const failed = Reason.of(ReasonCode.PaymentFailed)
@@ -26,7 +27,7 @@ describe('a reason', () => {
   })
 
   it('narrows to the data of the code it is asked about', () => {
-    const reason: Reason = Reason.refundedOffchain('5120ab')
+    const reason: Reason = Reason.refundedOffchain(OutputScript.of('5120ab'))
     expect(reason.is(ReasonCode.RefundedOffchain) && reason.data.pkScript).toBe('5120ab')
   })
 

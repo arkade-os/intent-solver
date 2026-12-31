@@ -25,8 +25,10 @@ import {
 } from '@arkade-os/solver-next/ports/onchain.js'
 import type { SwapRepository } from '@arkade-os/solver-next/ports/swap_repository.js'
 import { SECRET, t, d, rate } from '../domain/support.js'
-import { onchainSendQuote, type TodaysOutput } from './support.js'
+import { onchainSendQuote, type TodaysOutput, withTxid } from './support.js'
 import { Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
+import { Txid } from '@arkade-os/solver-next/domain/shared/txid.js'
+import { OutputScript } from '@arkade-os/solver-next/domain/shared/output_script.js'
 
 const QUOTED_AT = 1_800_000_000
 const ID = SwapId.of('swap-1')
@@ -36,8 +38,8 @@ const QUOTE = onchainSendQuote(ID, HASH, QUOTED_AT)
 const REFUND_OPENS_AT = QUOTE.htlcLocktime + 5_400
 const DEPOSIT_REFUND_OPENS_AT = QUOTE.refundLocktime
 const LOCKUP: ClientLockupOutput[] = [
-  { txid: 'a', vout: 0, value: 6_030 },
-  { txid: 'b', vout: 1, value: 4_000 },
+  { txid: Txid.of('a'), vout: 0, value: 6_030 },
+  { txid: Txid.of('b'), vout: 1, value: 4_000 },
 ]
 const CLAIM: HtlcSpend = { preimage: hex.decode(SECRET) }
 const MAX_PASSES = 8
@@ -83,12 +85,12 @@ const htlcs = {
       ({ expiresAt }) => expiresAt ?? [],
     )
     return {
-      id: held.id,
+      id: SwapId.of(held.id),
       payoutSats: held.payoutSats,
       refundLocktime: t(held.htlcLocktime),
       refundCsvDelay: held.htlcRefundDelay == null ? null : d(held.htlcRefundDelay),
       minConfirmations: held.minConfirmations,
-      funding: held.fundingTxid === null ? null : { txid: held.fundingTxid, vout: held.fundingVout },
+      funding: held.fundingTxid === null ? null : { txid: Txid.of(held.fundingTxid), vout: held.fundingVout },
       isFundingSigned: held.fundingTx !== null,
       fundingStartedAt: Timestamp.ofUnixSecondsOrNull(held.fundStartedAt),
       fundingConfirmedAt: Timestamp.ofUnixSecondsOrNull(held.fundingConfirmedAt ?? null),
@@ -100,14 +102,14 @@ const htlcs = {
 }
 
 const chain: PayoutChain = {
-  outputsAt: async () => atAddress,
+  outputsAt: async () => atAddress.map(withTxid),
   spendOf: async () => htlcSpend,
   fundingOutcome: async () => onChain.get((await row()).fundingTxid ?? '') ?? TxOutcome.Unknown,
   refundOutcome: async () => {
     const refunds = tracked(await row())
     const confirmed = refunds.find((txid) => onChain.get(txid) === TxOutcome.Confirmed)
     if (confirmed !== undefined) {
-      return { outcome: TxOutcome.Confirmed, txid: confirmed }
+      return { outcome: TxOutcome.Confirmed, txid: Txid.of(confirmed) }
     }
     const isInMempool = refunds.some((txid) => onChain.get(txid) === TxOutcome.Mempool)
     return { outcome: isInMempool ? TxOutcome.Mempool : TxOutcome.Unknown, txid: null }
@@ -125,12 +127,13 @@ const wallet: PayoutWallet = {
   signFunding: async () => {
     act('sign funding')
     now += signingTime
-    return { tx: `fund-${sent('sign funding').length}|1`, txid: `fund-${sent('sign funding').length}`, vout: 1 }
+    const txid = Txid.of(`fund-${sent('sign funding').length}`)
+    return { tx: `${txid}|1`, txid, vout: 1 }
   },
   refundVsize: async () => 100,
   signRefund: async (_htlc, feeSats) => {
     act('sign refund')
-    return { tx: `refund@${feeSats}|0`, txid: `refund@${feeSats}` }
+    return { tx: `refund@${feeSats}|0`, txid: Txid.of(`refund@${feeSats}`) }
   },
   outcome: async (txid) => onChain.get(txid) ?? TxOutcome.Unknown,
   broadcast: async (tx) => {
@@ -145,7 +148,7 @@ const sends: PayoutSends = {
   releaseFundLease: () => store.releaseFundLease(ID),
   signedFunding: async () => {
     const [txid = '', vout] = (await row()).fundingTx?.split('|') ?? []
-    return vout === undefined ? null : { tx: `${txid}|${vout}`, txid, vout: Number(vout) }
+    return vout === undefined ? null : { tx: `${txid}|${vout}`, txid: Txid.of(txid), vout: Number(vout) }
   },
   saveSignedFunding: (id, { tx }) => store.recordFundingTx(id, tx),
   latestRefund: async () => {
@@ -154,8 +157,9 @@ const sends: PayoutSends = {
       return null
     }
     const feeRate = held.onchainRefundFeeRate === null ? null : rate(held.onchainRefundFeeRate)
+    const txid = held.onchainRefundTxid === null ? null : Txid.of(held.onchainRefundTxid)
     const sentAt = held.onchainRefundBroadcastAt ?? held.updatedAt
-    return { txid: held.onchainRefundTxid, feeRate, sentAt: t(sentAt) }
+    return { txid, feeRate, sentAt: t(sentAt) }
   },
   saveRefund: async (id, refund, replaced) => {
     const held = await row()
@@ -176,7 +180,7 @@ const sends: PayoutSends = {
 const spend = (verb: string, outputs: readonly ClientLockupOutput[]) => {
   act(`${verb} ${outputs.map(({ txid }) => txid).join('+')}`)
   atLockup = atLockup.filter((held) => !outputs.some(({ txid }) => txid === held.txid))
-  return { txid: `${verb}-tx`, spent: [...outputs] }
+  return { txid: Txid.of(`${verb}-tx`), spent: [...outputs] }
 }
 const adoptedLeft = async (): Promise<string[]> => {
   const adopted = JSON.parse((await row()).lockupOutpoints ?? '[]') as ClientLockupOutput[]
@@ -199,8 +203,8 @@ const serviceOver = (swaps: SwapRepository): SwapService => {
     contract: async () => {
       const held = await row()
       return {
-        id: held.id,
-        pkScript: held.pkScript,
+        id: SwapId.of(held.id),
+        outputScript: OutputScript.of(held.pkScript),
         amountSats: held.amountSats,
         lockedSats: held.onchainLockupValue,
         adopted: held.lockupOutpoints === null ? null : JSON.parse(held.lockupOutpoints),
@@ -264,7 +268,7 @@ const dyingAt = (dies: (row: OnchainSendSwapRow) => boolean): SwapRepository => 
 const quoteOf = async (amounts: { amountSats: number; payoutSats: number }): Promise<void> => {
   await driver.exec('DELETE FROM send_onchain_swap_event; DELETE FROM send_onchain_swap')
   await store.insertQuote({ ...QUOTE, ...amounts })
-  atLockup = [{ txid: 'a', vout: 0, value: amounts.amountSats }]
+  atLockup = [{ txid: Txid.of('a'), vout: 0, value: amounts.amountSats }]
 }
 const funded = async (): Promise<void> => {
   await advanceOver()
@@ -768,7 +772,7 @@ describe('an onchain send whose state a hand set back to funded after the HTLC w
 
 describe('a lockup refused before it was adopted', () => {
   it('is written with all it holds, and is not funded against when a hand sets the row to funded', async () => {
-    atLockup = [{ txid: 'a', vout: 0, value: 10_030, assets: [{}] }]
+    atLockup = [{ txid: Txid.of('a'), vout: 0, value: 10_030, assets: [{}] }]
     await advanceOver()
     expect(await row()).toMatchObject({
       state: 'refused',
@@ -858,7 +862,7 @@ describe('an onchain send set back by hand to before its funding, with the fundi
     await driver.exec(
       `UPDATE send_onchain_swap SET state = 'funded', funding_txid = NULL, funding_vout = NULL, funding_tx = NULL`,
     )
-    atAddress = [{ txid: 'fund-1', vout: 0, valueSats: payoutSats }]
+    atAddress = [{ txid: Txid.of('fund-1'), vout: 0, valueSats: payoutSats }]
     calls = []
     await advanceOver()
     expect([await row(), calls]).toEqual([
@@ -905,7 +909,7 @@ describe('an onchain send refused by hand after its HTLC went out', () => {
   it('is not handed its lockup back when the row lost the funding and the chain still shows it', async () => {
     const { payoutSats } = await row()
     await driver.exec(`UPDATE send_onchain_swap SET funding_txid = NULL, funding_vout = NULL, funding_tx = NULL`)
-    atAddress = [{ txid: 'fund-1', vout: 0, valueSats: payoutSats }]
+    atAddress = [{ txid: Txid.of('fund-1'), vout: 0, valueSats: payoutSats }]
     await expect(advanceOver()).rejects.toBeInstanceOf(RuleViolated)
     expect([(await row()).state, calls]).toEqual(['refused', []])
 

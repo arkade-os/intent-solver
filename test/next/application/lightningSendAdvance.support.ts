@@ -29,7 +29,9 @@ import type { FillGates } from '@arkade-os/solver-next/ports/gates.js'
 import { PaymentHashRegistered, PaymentNotStarted, type PayingNode } from '@arkade-os/solver-next/ports/lightning.js'
 import { forgeInvoice } from '@arkade-os/solver-rails-fake/ln/fake/bolt11.js'
 import { Side, seeded, sideAt, type Drive, type Tick, type Trace } from './advanceDifference.support.js'
-import { fromToday, holdFromToday, toToday } from './support.js'
+import { fromToday, holdFromToday, toToday, withTxid } from './support.js'
+import { Txid } from '@arkade-os/solver-next/domain/shared/txid.js'
+import { OutputScript } from '@arkade-os/solver-next/domain/shared/output_script.js'
 
 export interface LightningTick extends Tick {
   /** The first send is over a minute old and the row was written since: the payment was sent again just now. */
@@ -355,8 +357,8 @@ export const runScenario = async (seed: number, drive: Drive): Promise<Lightning
     }),
   )
   const contractOf = (row: SendSwapRow): ClientLockupContract => ({
-    id: row.id,
-    pkScript: row.pkScript,
+    id: SwapId.of(row.id),
+    outputScript: OutputScript.of(row.pkScript),
     amountSats: row.amountSats,
     lockedSats: row.lockupValue,
     adopted: row.lockupOutpoints === null ? null : JSON.parse(row.lockupOutpoints),
@@ -380,8 +382,8 @@ export const runScenario = async (seed: number, drive: Drive): Promise<Lightning
     // The sweep's own test: a refund leaf with no timelock, or a locktime that has passed.
     canRefundNow: async () => swap.clientRefundPubkey !== null || swap.refundLocktime <= now,
     claim: async (_contract, outputs, preimage) => ({
-      txid: await arkade.claim(await store.get(id), outputs.map(toToday), preimage),
-      spent: boundedSpendInputs(outputs.map(toToday) as never, clock()),
+      txid: Txid.of(await arkade.claim(await store.get(id), outputs.map(toToday), preimage)),
+      spent: boundedSpendInputs(outputs.map(toToday) as never, clock()).map(withTxid),
     }),
     uncollected: async (_contract, spentNow) => lockupLeftover(arkade, await store.get(id), spentNow, null),
     finalizePendingClaim: async (_contract, preimage) =>
@@ -389,8 +391,8 @@ export const runScenario = async (seed: number, drive: Drive): Promise<Lightning
     // As today: a Lightning send does not take a spend that shows its preimage for its own claim.
     isClaimedByUs: async () => false,
     refund: async (_contract, outputs) => ({
-      txid: await arkade.refund(await store.get(id), outputs.map(toToday)),
-      spent: boundedSpendInputs(outputs.map(toToday) as never, clock()),
+      txid: Txid.of(await arkade.refund(await store.get(id), outputs.map(toToday))),
+      spent: boundedSpendInputs(outputs.map(toToday) as never, clock()).map(withTxid),
     }),
   }
   const gates: FillGates = {

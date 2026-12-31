@@ -21,6 +21,7 @@ import type { LockupOutpoint } from '@arkade-os/solver-next/ports/arkade.js'
 import type { HoldState } from '@arkade-os/solver-core/ports/lightning.js'
 import { SECRET, t, d } from '../domain/support.js'
 import { lockupContract, holdFromToday } from './support.js'
+import { Txid } from '@arkade-os/solver-next/domain/shared/txid.js'
 
 const MINUTE = 60
 const PAYOUT = 4_950
@@ -73,7 +74,7 @@ interface Situation {
   enteredStateAt: number
 }
 
-const RECORDED = { txid: 'pay', vout: 0 }
+const RECORDED = { txid: Txid.of('pay'), vout: 0 }
 const isRecorded = (o: { txid: string; vout: number }) => o.txid === RECORDED.txid && o.vout === RECORDED.vout
 const spendableOf = (s: Situation) =>
   s.history.filter((o) => !o.spent && !o.unrolled && !(s.batchExpired && isRecorded(o)))
@@ -146,8 +147,8 @@ const legsWith = (isUnilateralRefundIgnored: boolean, canRefundUnrolled: boolean
       history: async () => s.history,
       claimPreimage: async (_contract, outpoints) => (preimageOn(s, outpoints) ? SECRET_BYTES : null),
       fund: async () => null,
-      refund: async (_contract, outputs) => ({ txid: 'refund-tx', spent: outputs }),
-      finalizePendingRefund: async () => s.pendingRefund,
+      refund: async (_contract, outputs) => ({ txid: Txid.of('refund-tx'), spent: outputs }),
+      finalizePendingRefund: async () => (s.pendingRefund === null ? null : Txid.of(s.pendingRefund)),
       isRefundOpen: async () => s.now >= REFUND_OPENS_AT,
       refundOpensAt: async () => t(REFUND_OPENS_AT),
       unilateralRefundDelay: () => d(rawDelaySeconds(s.rawRefundAloneDelay)),
@@ -185,13 +186,13 @@ const rows = function* (seed: number, count: number): Generator<LightningReceive
   const lockup = (): LockupOutpoint[] => {
     const outputs: LockupOutpoint[] = []
     if (next() < 0.7) {
-      outputs.push({ txid: 'pay', vout: 0, value: PAYOUT, spent: next() < 0.5, unrolled: next() < 0.15 })
+      outputs.push({ txid: Txid.of('pay'), vout: 0, value: PAYOUT, spent: next() < 0.5, unrolled: next() < 0.15 })
     }
     if (next() < 0.3) {
-      outputs.push({ txid: 'dust', vout: 0, value: 330, spent: next() < 0.3, unrolled: false })
+      outputs.push({ txid: Txid.of('dust'), vout: 0, value: 330, spent: next() < 0.3, unrolled: false })
     }
     if (next() < 0.15) {
-      outputs.push({ txid: 'twin', vout: 1, value: PAYOUT, spent: next() < 0.5, unrolled: false })
+      outputs.push({ txid: Txid.of('twin'), vout: 1, value: PAYOUT, spent: next() < 0.5, unrolled: false })
     }
     return outputs
   }

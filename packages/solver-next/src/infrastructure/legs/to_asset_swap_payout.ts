@@ -1,6 +1,7 @@
 import { causeOf, SwapContractDepositGone, SwapContractFillNotSent } from '../../domain/shared/error.js'
 import { Reason } from '../../domain/shared/reason.js'
 import type { Timestamp } from '../../domain/shared/time.js'
+import type { Txid } from '../../domain/shared/txid.js'
 import { FactKind, type Observation, Reference } from '../../domain/swap/leg.js'
 import type { Swap } from '../../domain/swap/swap.js'
 import {
@@ -43,7 +44,7 @@ export class ToAssetSwapPayout implements ToLeg {
       return isSubmittedByUs && !isQuoteOver()
     }
 
-    let txid: string
+    let txid: Txid
     try {
       txid = await this.fills.fill(contract, beforeSending)
     } catch (error) {

@@ -23,6 +23,8 @@ import type { ArkadeLockups, LockupContract } from '@arkade-os/solver-next/ports
 import type { HoldInvoiceNode } from '@arkade-os/solver-next/ports/lightning.js'
 import { Side, seeded, sideAt, type Drive, type Tick, type Trace } from './advanceDifference.support.js'
 import { holdFromToday } from './support.js'
+import { OutputScript } from '@arkade-os/solver-next/domain/shared/output_script.js'
+import { Hashlock } from '@arkade-os/solver-next/domain/swap/hashlock.js'
 
 export interface ReceiveTrace extends Trace {
   readonly quoted: boolean
@@ -84,9 +86,9 @@ const viewOf = (row: ReceiveSwapRow): Tick['row'] => ({
 })
 
 const contractOf = (row: ReceiveSwapRow): LockupContract => ({
-  id: row.id,
-  paymentHash: row.paymentHash,
-  pkScript: row.pkScript,
+  id: SwapId.of(row.id),
+  paymentHash: Hashlock.of(row.paymentHash),
+  outputScript: OutputScript.of(row.pkScript),
   lockupAddress: row.lockupAddress,
   payoutSats: row.payoutSats,
   payoutAddress: row.payoutAddress,
@@ -96,11 +98,11 @@ const contractOf = (row: ReceiveSwapRow): LockupContract => ({
   refundDelay: row.refundDelay,
   refundWithoutReceiverDelay: row.refundWithoutReceiverDelay,
   receiverPubkey: row.payoutPubkey,
-  receiverPkScript: row.payoutPkScript,
+  receiverScript: row.payoutPkScript === null ? null : OutputScript.of(row.payoutPkScript),
   operatorPubkey: row.serverPubkey,
   emulatorPubkey: row.emulatorPubkey,
   clientRefundPubkey: null,
-  refundPkScript: row.solverRefundPkScript,
+  refundScript: row.solverRefundPkScript === null ? null : OutputScript.of(row.solverRefundPkScript),
   nonInteractiveParameters: row.nonInteractiveParameters,
 })
 

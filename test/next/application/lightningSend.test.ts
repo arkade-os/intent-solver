@@ -22,14 +22,16 @@ import {
 import type { SwapRepository } from '@arkade-os/solver-next/ports/swap_repository.js'
 import { SECRET, t, d } from '../domain/support.js'
 import { Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
+import { Txid } from '@arkade-os/solver-next/domain/shared/txid.js'
+import { OutputScript } from '@arkade-os/solver-next/domain/shared/output_script.js'
 
 const QUOTED_AT = 1_800_000_000
 const ID = SwapId.of('swap-1')
 const HASH = Hashlock.ofPreimage(SECRET)
 const GIVE = 10_030
 const LOCKUP: ClientLockupOutput[] = [
-  { txid: 'a', vout: 0, value: 6_030 },
-  { txid: 'b', vout: 1, value: 4_000 },
+  { txid: Txid.of('a'), vout: 0, value: 6_030 },
+  { txid: Txid.of('b'), vout: 1, value: 4_000 },
 ]
 const MAX_PASSES = 8
 
@@ -82,7 +84,7 @@ const node: PayingNode = {
 const spend = (verb: string, outputs: readonly ClientLockupOutput[]) => {
   spends.push(`${verb} ${outputs.map(({ txid }) => txid).join('+')}`)
   atLockup = atLockup.filter((held) => !outputs.some(({ txid }) => txid === held.txid))
-  return { txid: `${verb}-tx`, spent: [...outputs] }
+  return { txid: Txid.of(`${verb}-tx`), spent: [...outputs] }
 }
 const lockupSpends: ClientLockupSpends = {
   isRefundOpen: async () => now >= QUOTED_AT + 90_000,
@@ -92,7 +94,7 @@ const lockupSpends: ClientLockupSpends = {
   claim: async (_contract, outputs) => spend('claim', outputs),
   uncollected: async () =>
     lost.left ?? atLockup.filter(({ txid }) => LOCKUP.some((o) => o.txid === txid)).map(({ txid }) => txid),
-  finalizePendingClaim: async () => lost.claim,
+  finalizePendingClaim: async () => (lost.claim === null ? null : Txid.of(lost.claim)),
   isClaimedByUs: async () => false,
   refund: async (_contract, outputs) => spend('refund', outputs),
 }
@@ -102,8 +104,8 @@ const serviceOver = (swaps: SwapRepository): SwapService => {
     contract: async () => {
       const held = await row()
       return {
-        id: held.id,
-        pkScript: held.pkScript,
+        id: SwapId.of(held.id),
+        outputScript: OutputScript.of(held.pkScript),
         amountSats: held.amountSats,
         lockedSats: held.lockupValue,
         adopted: held.lockupOutpoints === null ? null : JSON.parse(held.lockupOutpoints),
@@ -283,7 +285,7 @@ describe('a Lightning send, advanced over the table production keeps it in', () 
   })
 
   it('hands back everything at a lockup it refused to adopt, on a pass after that one', async () => {
-    atLockup = [{ txid: 'a', vout: 0, value: GIVE + 1 }]
+    atLockup = [{ txid: Txid.of('a'), vout: 0, value: GIVE + 1 }]
     const service = serviceOver(repository)
     await service.advance(ID, t(now))
     expect(await row()).toMatchObject({ state: 'refused', lockupValue: GIVE + 1, lockupTxid: null })

@@ -6,6 +6,9 @@ import { hex } from '@scure/base'
 import type { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
 import type { HtlcSpend, PayoutChain, PayoutHtlc, TxOutcome } from '@arkade-os/solver-next/ports/onchain.js'
 import { d, quoted, ref, SECRET, t } from '../../domain/support.js'
+import { Txid } from '@arkade-os/solver-next/domain/shared/txid.js'
+import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
+import { OutputScript } from '@arkade-os/solver-next/domain/shared/output_script.js'
 
 const MINUTE = 60
 const HOUR = 60 * MINUTE
@@ -16,7 +19,7 @@ const DEPOSIT_REFUND = REFUND_NOT_BEFORE + 4 * HOUR
 const P = hex.decode(SECRET)
 
 const HTLC: PayoutHtlc = {
-  id: 'swap-1',
+  id: SwapId.of('swap-1'),
   payoutSats: 9_990,
   refundLocktime: t(REFUND_NOT_BEFORE),
   refundCsvDelay: null,
@@ -29,15 +32,15 @@ const HTLC: PayoutHtlc = {
   depositRefundOpensAt: t(DEPOSIT_REFUND),
   depositBatchExpiresAt: null,
 }
-const FUNDED: PayoutHtlc = { ...HTLC, funding: { txid: 'fund', vout: 0 }, fundingStartedAt: t(NOW - MINUTE) }
+const FUNDED: PayoutHtlc = { ...HTLC, funding: { txid: Txid.of('fund'), vout: 0 }, fundingStartedAt: t(NOW - MINUTE) }
 const DELAYED: PayoutHtlc = { ...FUNDED, refundCsvDelay: d(DELAY) }
 
 interface Chain {
   boardingExitDelay?: BoardingExitDelay
-  outputs?: { txid: string; vout: number; valueSats: number }[]
+  outputs?: { txid: Txid; vout: number; valueSats: number }[]
   spend?: HtlcSpend | null
   funding?: TxOutcome
-  refund?: { outcome: TxOutcome; txid: string | null }
+  refund?: { outcome: TxOutcome; txid: Txid | null }
 }
 
 /** A chain that answers what it is told to and remembers what it was asked. */
@@ -129,15 +132,15 @@ describe('an HTLC on Bitcoin while its funding is being sent', () => {
   it('is locked as soon as a funding is on record, without asking the chain', async () => {
     const { leg, asked } = legOn(FUNDED)
     expect(await leg.observe(funding, t(NOW))).toEqual({ state: 'locked', reference: 'fund:0' })
-    expect(await see(funding, { ...FUNDED, funding: { txid: 'fund', vout: null } })).toMatchObject({
+    expect(await see(funding, { ...FUNDED, funding: { txid: Txid.of('fund'), vout: null } })).toMatchObject({
       reference: 'fund',
     })
     expect(asked).toEqual([])
   })
 
   it('takes an output of exactly the payout at its address for the funding, and no other', async () => {
-    const dust = { txid: 'dust', vout: 0, valueSats: 330 }
-    const ours = { txid: 'found', vout: 1, valueSats: 9_990 }
+    const dust = { txid: Txid.of('dust'), vout: 0, valueSats: 330 }
+    const ours = { txid: Txid.of('found'), vout: 1, valueSats: 9_990 }
     expect(await see(funding, HTLC, { outputs: [dust, ours] })).toEqual({ state: 'locked', reference: 'found:1' })
     expect(await see(funding, HTLC, { outputs: [dust] })).toEqual({
       state: 'pending',
@@ -175,7 +178,7 @@ describe('a funded HTLC on Bitcoin', () => {
   it('is unusable with no funded output on record', async () => {
     const lost = { state: 'unusable', reason: Reason.of(ReasonCode.NoFundingOutpoint), sent: 'maybe' }
     expect(await see(awaiting, HTLC)).toEqual(lost)
-    expect(await see(refunding, { ...FUNDED, funding: { txid: 'fund', vout: null } })).toEqual(lost)
+    expect(await see(refunding, { ...FUNDED, funding: { txid: Txid.of('fund'), vout: null } })).toEqual(lost)
   })
 
   it('is locked until our refund opens, a lag after its timelock, and refundable from then', async () => {
@@ -237,19 +240,19 @@ describe('a funded HTLC on Bitcoin', () => {
         sent: 'maybe',
       })
     }
-    const offchain = { preimage: null, refundedOffchain: { pkScript: '5120ab' } }
+    const offchain = { preimage: null, refundedOffchain: { outputScript: OutputScript.of('5120ab') } }
     expect(await see(refunding, DELAYED, { spend: offchain })).toEqual({
       state: 'unusable',
-      reason: Reason.refundedOffchain('5120ab'),
+      reason: Reason.refundedOffchain(OutputScript.of('5120ab')),
       sent: 'maybe',
     })
   })
 
   it('believes a refund of ours only once we sent one, and only confirmed', async () => {
     const sent = { ...FUNDED, isRefundSent: true }
-    const confirmed = { outcome: 'confirmed', txid: 'refund-1' } as const
+    const confirmed = { outcome: 'confirmed', txid: Txid.of('refund-1') } as const
     expect(await see(refunding, sent, { refund: confirmed })).toEqual({ state: 'refunded', reference: 'refund-1' })
-    expect(await see(refunding, sent, { refund: { outcome: 'mempool', txid: 'refund-1' } })).toEqual({
+    expect(await see(refunding, sent, { refund: { outcome: 'mempool', txid: Txid.of('refund-1') } })).toEqual({
       state: 'refundable',
     })
     const unseen = { refund: { outcome: 'unknown', txid: null }, spend: { preimage: P } } as const
@@ -316,7 +319,10 @@ describe('a funded HTLC whose refund waits for its confirmation', () => {
   })
 
   it('treats an unconfirmed refund that anyone may send as nothing settled, and a confirmed one as our refund', async () => {
-    const byAnyone = (isConfirmed: boolean) => ({ preimage: null, refundToUs: { txid: 'cov', confirmed: isConfirmed } })
+    const byAnyone = (isConfirmed: boolean) => ({
+      preimage: null,
+      refundToUs: { txid: Txid.of('cov'), confirmed: isConfirmed },
+    })
     expect(await see(awaiting, confirmed, { spend: byAnyone(false) }, OPENS_AT - 1)).toEqual({
       state: 'locked',
       refundOpensAt: t(OPENS_AT),
@@ -329,7 +335,7 @@ describe('an HTLC on Bitcoin we refunded, read again before the deposit is hande
   const REFUNDED_AT = NOW
   const SETTLED_AT = REFUNDED_AT + HOUR
   const sent = { ...FUNDED, isRefundSent: true }
-  const confirmed = { outcome: 'confirmed', txid: 'refund-1' } as const
+  const confirmed = { outcome: 'confirmed', txid: Txid.of('refund-1') } as const
   const refunded = refunding.record('to', { state: 'refunded', reference: ref('refund-1') }, t(REFUNDED_AT))
 
   it('says nothing for an hour, without asking the chain', async () => {
@@ -341,7 +347,7 @@ describe('an HTLC on Bitcoin we refunded, read again before the deposit is hande
   it('is refunded from then on, while a confirmed refund still spends it', async () => {
     const spend = { preimage: null }
     expect(await see(refunded, sent, { spend, refund: confirmed }, SETTLED_AT)).toEqual({ state: 'refunded' })
-    const byAnyone = { preimage: null, refundToUs: { txid: 'other', confirmed: true } }
+    const byAnyone = { preimage: null, refundToUs: { txid: Txid.of('other'), confirmed: true } }
     const unseen = { outcome: 'unknown', txid: null } as const
     expect(await see(refunded, sent, { spend: byAnyone, refund: unseen }, SETTLED_AT)).toEqual({ state: 'refunded' })
   })

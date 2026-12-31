@@ -19,7 +19,10 @@ import { FUND_LEASE_TTL_SECONDS, type OnchainSendSwapRow } from '@arkade-os/solv
 import { providerKeyCurrent } from '@arkade-os/solver-corridors/legs/arkadeLockup.js'
 import type { OnchainSendReadsSeen } from '@arkade-os/solver-corridors/send/onchainReadsSeen.js'
 import { ReasonCode } from '@arkade-os/solver-next/domain/shared/reason.js'
+import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
+import { OutputScript } from '@arkade-os/solver-next/domain/shared/output_script.js'
 import { Duration, Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
+import { Txid } from '@arkade-os/solver-next/domain/shared/txid.js'
 import {
   OnchainSendRowState,
   swapFromOnchainSendRow,
@@ -38,7 +41,7 @@ import { Cover, FromArkadeLockupReader } from '@arkade-os/solver-next/infrastruc
 import { ToOnchainHtlcReader } from '@arkade-os/solver-next/infrastructure/legs/to_onchain_htlc_reader.js'
 import type { ClientLockupContract, FundedOutput } from '@arkade-os/solver-next/ports/arkade.js'
 import type { HtlcSpend, PayoutHtlc } from '@arkade-os/solver-next/ports/onchain.js'
-import { clientLockupOutput } from './shadowReads.js'
+import { clientLockupOutput, withTxid } from './shadowReads.js'
 import { shadowReport } from './shadowReport.js'
 
 export interface OnchainSendShadowDeps {
@@ -74,8 +77,8 @@ const adopted = (row: OnchainSendSwapRow): boolean =>
   row.state !== OnchainSendRowState.Quoted && row.state !== OnchainSendRowState.Refused
 
 const contractOf = (row: OnchainSendSwapRow): ClientLockupContract => ({
-  id: row.id,
-  pkScript: row.pkScript,
+  id: SwapId.of(row.id),
+  outputScript: OutputScript.of(row.pkScript),
   amountSats: row.amountSats,
   // A row adopted before the value was kept locked the amount: only that is ever adopted.
   lockedSats: adopted(row) ? (row.onchainLockupValue ?? row.amountSats) : null,
@@ -98,12 +101,12 @@ const refundSent = (row: OnchainSendSwapRow): boolean =>
   row.onchainRefundTxid !== null || row.onchainRefundPriorTxids.length > 0
 
 const htlcOf = (row: OnchainSendSwapRow, network: SwapNetwork): PayoutHtlc => ({
-  id: row.id,
+  id: SwapId.of(row.id),
   payoutSats: row.payoutSats,
   refundLocktime: Timestamp.ofUnixSeconds(row.htlcLocktime),
   refundCsvDelay: row.htlcRefundDelay == null ? null : Duration.seconds(row.htlcRefundDelay),
   minConfirmations: row.minConfirmations,
-  funding: row.fundingTxid === null ? null : { txid: row.fundingTxid, vout: row.fundingVout },
+  funding: row.fundingTxid === null ? null : { txid: Txid.of(row.fundingTxid), vout: row.fundingVout },
   isFundingSigned: row.fundingTx !== null,
   fundingStartedAt: Timestamp.ofUnixSecondsOrNull(row.fundStartedAt),
   fundingConfirmedAt: Timestamp.ofUnixSecondsOrNull(row.fundingConfirmedAt ?? null),
@@ -115,8 +118,8 @@ const htlcOf = (row: OnchainSendSwapRow, network: SwapNetwork): PayoutHtlc => ({
 type Spend = NonNullable<OnchainSendReadsSeen['spend']>
 const spendOf = ({ preimage, covenantRefund, registeredRefund }: Spend): HtlcSpend => ({
   preimage,
-  ...(covenantRefund ? { refundToUs: covenantRefund } : {}),
-  ...(registeredRefund ? { refundedOffchain: registeredRefund } : {}),
+  ...(covenantRefund ? { refundToUs: withTxid(covenantRefund) } : {}),
+  ...(registeredRefund ? { refundedOffchain: { outputScript: OutputScript.of(registeredRefund.pkScript) } } : {}),
 })
 
 const plainSats = (outputs: readonly { value: number; assets?: readonly unknown[] }[]): number =>
@@ -162,13 +165,16 @@ export const createOnchainSendShadow = (deps: OnchainSendShadowDeps) => {
     const to = new ToOnchainHtlcReader(
       { htlc: async () => htlcOf(row, deps.network) },
       {
-        outputsAt: async () => seen.payoutOutputs ?? notRead('the payout address'),
+        outputsAt: async () => (seen.payoutOutputs ?? notRead('the payout address')).map(withTxid),
         spendOf: async () => {
           if (seen.spend === undefined) return notRead('the spend of the HTLC')
           return seen.spend === null ? null : spendOf(seen.spend)
         },
         fundingOutcome: async () => seen.fundingOutcome ?? notRead('the funding'),
-        refundOutcome: async () => seen.refundOutcome ?? notRead('our refunds'),
+        refundOutcome: async () => {
+          const { outcome, txid } = seen.refundOutcome ?? notRead('our refunds')
+          return { outcome, txid: txid === null ? null : Txid.of(txid) }
+        },
       },
       { boardingExitDelay: async () => notRead('the boarding exit delay') },
     )

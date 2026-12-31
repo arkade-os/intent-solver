@@ -6,19 +6,22 @@ import { swapFromAssetRfqRow } from '@arkade-os/solver-next/infrastructure/db/as
 import { ToAssetSwapPayout } from '@arkade-os/solver-next/infrastructure/legs/to_asset_swap_payout.js'
 import type { FillPhase, SwapContract } from '@arkade-os/solver-next/ports/arkade.js'
 import { ref, t } from '../../domain/support.js'
+import { Txid } from '@arkade-os/solver-next/domain/shared/txid.js'
+import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
+import { OutputScript } from '@arkade-os/solver-next/domain/shared/output_script.js'
 
 const NOW = 1_800_000_000
 const VALID_UNTIL = NOW + 30
 const ASSET = `${'aa'.repeat(32)}0100`
 
 const OFFER: SwapContract = {
-  id: 'swap-1',
-  pkScript: '5120dd',
+  id: SwapId.of('swap-1'),
+  outputScript: OutputScript.of('5120dd'),
   depositAssetId: null,
   depositAmount: 10_000n,
   payoutAssetId: ASSET,
   payoutAmount: 25_000n,
-  deposit: { txid: 'dep', vout: 1 },
+  deposit: { txid: Txid.of('dep'), vout: 1 },
   fillPhase: 'selecting',
 }
 
@@ -65,7 +68,7 @@ const legIn = (world: World = {}) => {
           throw new SwapContractFillNotSent('stopped before sending')
         }
         said.push(`sent for ${offer.id}`)
-        return 'fill-tx'
+        return Txid.of('fill-tx')
       },
     },
     {

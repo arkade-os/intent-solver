@@ -8,13 +8,17 @@ import {
   type AssetRfqReadsSeen,
 } from '@arkade-os/solver-corridors/asset/assetRfqReadsSeen.js'
 import type { AssetRfqSwapRow } from '@arkade-os/solver-corridors/db/assetRfqSwaps.js'
+import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
+import { OutputScript } from '@arkade-os/solver-next/domain/shared/output_script.js'
 import { Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
+import { Txid } from '@arkade-os/solver-next/domain/shared/txid.js'
 import { AssetRfqRowState, swapFromAssetRfqRow } from '@arkade-os/solver-next/infrastructure/db/asset_rfq_row.js'
 import { AssetRfqFailure } from '@arkade-os/solver-next/infrastructure/db/asset_rfq_reasons.js'
 import { assetRfqStep, type AssetRfqStep } from '@arkade-os/solver-next/infrastructure/db/asset_rfq_step.js'
 import { FromAssetSwapReader } from '@arkade-os/solver-next/infrastructure/legs/from_asset_swap_reader.js'
 import { ToAssetSwapPayoutReader } from '@arkade-os/solver-next/infrastructure/legs/to_asset_swap_payout_reader.js'
 import { FillPhase, type SwapContract, type Outpoint } from '@arkade-os/solver-next/ports/arkade.js'
+import { withTxid } from './shadowReads.js'
 import { shadowReport } from './shadowReport.js'
 
 export interface AssetRfqShadowDeps {
@@ -51,11 +55,13 @@ const SHORT_REMEMBERED = 10_000
 const depositIsAtTheSwapsOwnScript = async (): Promise<boolean> => true
 
 const recordedDeposit = (row: AssetRfqSwapRow): Outpoint | null =>
-  row.depositTxid === null || row.depositVout === null ? null : { txid: row.depositTxid, vout: row.depositVout }
+  row.depositTxid === null || row.depositVout === null
+    ? null
+    : { txid: Txid.of(row.depositTxid), vout: row.depositVout }
 
 const offerOf = (row: AssetRfqSwapRow): SwapContract => ({
-  id: row.id,
-  pkScript: row.offerPkScript,
+  id: SwapId.of(row.id),
+  outputScript: OutputScript.of(row.offerPkScript),
   depositAssetId: row.fromAssetId,
   depositAmount: row.fromAmount,
   payoutAssetId: row.toAssetId,
@@ -87,7 +93,8 @@ export const createAssetRfqShadow = (deps: AssetRfqShadowDeps) => {
       from: new FromAssetSwapReader(offers, {
         // Only what today's tick was handed: an output its own filter turned away cannot be offered here.
         at: async (_offer, accept) => {
-          const deposit = seen.deposit === undefined ? notRead('the deposit') : seen.deposit
+          const read = seen.deposit === undefined ? notRead('the deposit') : seen.deposit
+          const deposit = read && withTxid(read)
           return deposit !== null && accept(deposit) ? deposit : null
         },
       }),

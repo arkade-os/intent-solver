@@ -23,6 +23,7 @@ import { ref, SECRET, t, rate } from '../domain/support.js'
 import { HeldCall } from './heldCall.support.js'
 import { onchainSendQuote } from './support.js'
 import { Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
+import { Txid } from '@arkade-os/solver-next/domain/shared/txid.js'
 
 const QUOTED_AT = 1_800_000_000
 const QUOTE = onchainSendQuote('swap-1', Hashlock.ofPreimage(SECRET), QUOTED_AT)
@@ -55,12 +56,12 @@ const advanceAt = (at: number) => {
 const htlc = async (): Promise<PayoutHtlc> => {
   const held = await row()
   return {
-    id: held.id,
+    id: SwapId.of(held.id),
     payoutSats: held.payoutSats,
     refundLocktime: t(held.htlcLocktime),
     refundCsvDelay: null,
     minConfirmations: held.minConfirmations,
-    funding: held.fundingTxid === null ? null : { txid: held.fundingTxid, vout: held.fundingVout },
+    funding: held.fundingTxid === null ? null : { txid: Txid.of(held.fundingTxid), vout: held.fundingVout },
     isFundingSigned: held.fundingTx !== null,
     fundingStartedAt: Timestamp.ofUnixSecondsOrNull(held.fundStartedAt),
     fundingConfirmedAt: null,
@@ -77,7 +78,7 @@ const chain: PayoutChain = {
   fundingOutcome: async () => TxOutcome.Mempool,
   refundOutcome: async () => {
     const { onchainRefundTxid: txid } = await row()
-    return { outcome: await outcomeOf(txid), txid }
+    return { outcome: await outcomeOf(txid), txid: txid === null ? null : Txid.of(txid) }
   },
 }
 const wallet: PayoutWallet = {
@@ -87,12 +88,12 @@ const wallet: PayoutWallet = {
       isSigningDown = false
       throw new Error('wallet down')
     }
-    return { tx: 'fund', txid: 'fund', vout: 0 }
+    return { tx: 'fund', txid: Txid.of('fund'), vout: 0 }
   },
   refundVsize: async () => 100,
   signRefund: async () => {
     refundsSigned += 1
-    const txid = `refund-${refundsSigned}`
+    const txid = Txid.of(`refund-${refundsSigned}`)
     await signing.shift()?.wait()
     return { tx: txid, txid }
   },
@@ -111,12 +112,14 @@ const sends: PayoutSends = {
   releaseFundLease: () => store.releaseFundLease(ID),
   signedFunding: async () => {
     const { fundingTx } = await row()
-    return fundingTx === null ? null : { tx: fundingTx, txid: fundingTx, vout: 0 }
+    return fundingTx === null ? null : { tx: fundingTx, txid: Txid.of(fundingTx), vout: 0 }
   },
   saveSignedFunding: (_id, { tx }) => store.recordFundingTx(ID, tx),
   latestRefund: async () => {
     const { onchainRefundTxid: txid, onchainRefundFeeRate: feeRate, onchainRefundBroadcastAt: sentAt } = await row()
-    return txid === null ? null : { txid, feeRate: feeRate === null ? null : rate(feeRate), sentAt: t(sentAt!) }
+    return txid === null
+      ? null
+      : { txid: Txid.of(txid), feeRate: feeRate === null ? null : rate(feeRate), sentAt: t(sentAt!) }
   },
   saveRefund: async (_id, { txid, feeRate, sentAt }, replaced) => {
     const saved = await driver.run(

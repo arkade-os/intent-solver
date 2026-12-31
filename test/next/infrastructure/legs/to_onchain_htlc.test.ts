@@ -16,12 +16,14 @@ import {
   type SignedFunding,
 } from '@arkade-os/solver-next/ports/onchain.js'
 import { quoted, rate, ref, t } from '../../domain/support.js'
+import { Txid } from '@arkade-os/solver-next/domain/shared/txid.js'
+import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
 
 const MINUTE = 60
 const HOUR = 60 * MINUTE
 const NOW = 1_800_000_000
 const HTLC: PayoutHtlc = {
-  id: 'swap-1',
+  id: SwapId.of('swap-1'),
   payoutSats: 9_990,
   refundLocktime: t(NOW - 2 * HOUR),
   refundCsvDelay: null,
@@ -34,9 +36,9 @@ const HTLC: PayoutHtlc = {
   depositRefundOpensAt: t(NOW + 12 * HOUR),
   depositBatchExpiresAt: null,
 }
-const FUNDED: PayoutHtlc = { ...HTLC, funding: { txid: 'fund', vout: 1 }, fundingStartedAt: t(NOW - 3 * HOUR) }
-const SIGNED: SignedFunding = { tx: 'fund-hex', txid: 'fund', vout: 1 }
-const SENT: RefundSent = { txid: 'refund-2', feeRate: rate(2), sentAt: t(NOW - 20 * MINUTE) }
+const FUNDED: PayoutHtlc = { ...HTLC, funding: { txid: Txid.of('fund'), vout: 1 }, fundingStartedAt: t(NOW - 3 * HOUR) }
+const SIGNED: SignedFunding = { tx: 'fund-hex', txid: Txid.of('fund'), vout: 1 }
+const SENT: RefundSent = { txid: Txid.of('refund-2'), feeRate: rate(2), sentAt: t(NOW - 20 * MINUTE) }
 const IN_MEMPOOL = { refundOnChain: TxOutcome.Mempool, seenByWallet: ['refund-2'], refundOnRecord: SENT }
 
 interface World {
@@ -59,7 +61,8 @@ const legIn = (world: World = {}) => {
   const log: string[] = []
   const htlc = world.htlc ?? HTLC
   const chain: PayoutChain = {
-    outputsAt: async () => (world.atAddress ?? []).map((valueSats, vout) => ({ txid: 'seen', vout, valueSats })),
+    outputsAt: async () =>
+      (world.atAddress ?? []).map((valueSats, vout) => ({ txid: Txid.of('seen'), vout, valueSats })),
     spendOf: async () => null,
     fundingOutcome: async () => TxOutcome.Unknown,
     refundOutcome: async () => ({ outcome: world.refundOnChain ?? TxOutcome.Unknown, txid: null }),
@@ -74,7 +77,10 @@ const legIn = (world: World = {}) => {
       return SIGNED
     },
     refundVsize: async () => 100,
-    signRefund: async (_htlc, feeSats) => (log.push(`sign refund paying ${feeSats}`), { tx: 'hex', txid: 'refund' }),
+    signRefund: async (_htlc, feeSats) => (
+      log.push(`sign refund paying ${feeSats}`),
+      { tx: 'hex', txid: Txid.of('refund') }
+    ),
     outcome: async (txid) => ((world.seenByWallet ?? []).includes(txid) ? TxOutcome.Mempool : TxOutcome.Unknown),
     broadcast: async (tx) => void log.push(`send ${tx}`),
   }

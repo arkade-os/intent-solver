@@ -12,7 +12,11 @@ import type { ReceiveSwapRow } from '@arkade-os/solver-corridors/db/receiveSwaps
 import type { ReceiveReadsSeen } from '@arkade-os/solver-corridors/receive/readsSeen.js'
 import { FromLightningHold } from '@arkade-os/solver-next/infrastructure/legs/from_lightning_hold.js'
 import { ToArkadeLockup } from '@arkade-os/solver-next/infrastructure/legs/to_arkade_lockup.js'
+import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
+import { OutputScript } from '@arkade-os/solver-next/domain/shared/output_script.js'
 import { Duration, Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
+import { Txid } from '@arkade-os/solver-next/domain/shared/txid.js'
+import { Hashlock } from '@arkade-os/solver-next/domain/swap/hashlock.js'
 import { swapFromLightningReceiveRow } from '@arkade-os/solver-next/infrastructure/db/lightning_receive_row.js'
 import {
   collapseRefunds,
@@ -21,7 +25,7 @@ import {
 } from '@arkade-os/solver-next/infrastructure/db/lightning_receive_step.js'
 import type { FundedOutput, LockupContract, LockupOutpoint } from '@arkade-os/solver-next/ports/arkade.js'
 import type { ChainTipProvider } from '@arkade-os/solver-rails/onchain/chainTip.js'
-import { holdState } from './shadowReads.js'
+import { holdState, withTxid } from './shadowReads.js'
 import { shadowReport, type ShadowCounts } from './shadowReport.js'
 
 export type { ShadowCounts }
@@ -48,9 +52,9 @@ const readOnly = async (): Promise<never> => {
 }
 
 const contractOf = (row: ReceiveSwapRow): LockupContract => ({
-  id: row.id,
-  paymentHash: row.paymentHash,
-  pkScript: row.pkScript,
+  id: SwapId.of(row.id),
+  paymentHash: Hashlock.of(row.paymentHash),
+  outputScript: OutputScript.of(row.pkScript),
   lockupAddress: row.lockupAddress,
   payoutSats: row.payoutSats,
   payoutAddress: row.payoutAddress,
@@ -60,11 +64,11 @@ const contractOf = (row: ReceiveSwapRow): LockupContract => ({
   refundDelay: row.refundDelay,
   refundWithoutReceiverDelay: row.refundWithoutReceiverDelay,
   receiverPubkey: row.payoutPubkey,
-  receiverPkScript: row.payoutPkScript,
+  receiverScript: row.payoutPkScript === null ? null : OutputScript.of(row.payoutPkScript),
   operatorPubkey: row.serverPubkey,
   emulatorPubkey: row.emulatorPubkey,
   clientRefundPubkey: null,
-  refundPkScript: row.solverRefundPkScript,
+  refundScript: row.solverRefundPkScript === null ? null : OutputScript.of(row.solverRefundPkScript),
   nonInteractiveParameters: row.nonInteractiveParameters,
 })
 
@@ -91,9 +95,13 @@ export const createLightningReceiveShadow = (deps: ReceiveShadowDeps) => {
         {
           canRefundUnrolled: deps.arkade.refundUnrolled !== undefined,
           spendable: async () =>
-            (seen.spendable as FundedOutput[] | undefined) ?? deps.arkade.findLockups(row.pkScript),
+            ((seen.spendable as FundedOutput[] | undefined) ?? (await deps.arkade.findLockups(row.pkScript))).map(
+              (output) => withTxid(output),
+            ),
           history: async () =>
-            (seen.history as LockupOutpoint[] | undefined) ?? deps.arkade.findLockupOutpoints(row.pkScript),
+            (seen.history ?? ((await deps.arkade.findLockupOutpoints(row.pkScript)) as LockupOutpoint[])).map(
+              (output) => withTxid(output),
+            ),
           claimPreimage: async (_contract, outpoints) => {
             if (seen.claim === undefined) return preimages.find(row, outpoints)
             return seen.claim.preimage === null ? null : hex.decode(seen.claim.preimage)
@@ -101,7 +109,7 @@ export const createLightningReceiveShadow = (deps: ReceiveShadowDeps) => {
           fund: readOnly,
           refund: readOnly,
           // Asking the server to finish a refund is an action. Only its answer to today's planner is passed on.
-          finalizePendingRefund: async () => seen.ownRefund ?? null,
+          finalizePendingRefund: async () => (seen.ownRefund ? Txid.of(seen.ownRefund) : null),
           isRefundOpen: async () =>
             seen.refundOpen ?? refundDeadlineReached(row.refundLocktime, deps.now, deps.chainTip),
           refundOpensAt: async () =>

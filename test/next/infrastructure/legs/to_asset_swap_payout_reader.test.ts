@@ -4,19 +4,22 @@ import { ToAssetSwapPayoutReader } from '@arkade-os/solver-next/infrastructure/l
 import { swapFromAssetRfqRow } from '@arkade-os/solver-next/infrastructure/db/asset_rfq_row.js'
 import type { FillPhase, SwapContract } from '@arkade-os/solver-next/ports/arkade.js'
 import { t } from '../../domain/support.js'
+import { Txid } from '@arkade-os/solver-next/domain/shared/txid.js'
+import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
+import { OutputScript } from '@arkade-os/solver-next/domain/shared/output_script.js'
 
 const NOW = 1_800_000_000
 const ASSET = `${'aa'.repeat(32)}0100`
 const PAYOUT = 25_000n
 
 const OFFER: SwapContract = {
-  id: 'swap-1',
-  pkScript: '5120dd',
+  id: SwapId.of('swap-1'),
+  outputScript: OutputScript.of('5120dd'),
   depositAssetId: null,
   depositAmount: 10_000n,
   payoutAssetId: ASSET,
   payoutAmount: PAYOUT,
-  deposit: { txid: 'dep', vout: 1 },
+  deposit: { txid: Txid.of('dep'), vout: 1 },
   fillPhase: null,
 }
 

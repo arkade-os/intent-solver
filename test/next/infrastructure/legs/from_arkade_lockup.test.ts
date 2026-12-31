@@ -16,10 +16,13 @@ import type {
   DisplacedOutputs,
 } from '@arkade-os/solver-next/ports/arkade.js'
 import { btc, d, quoted, ref, SECRET, t } from '../../domain/support.js'
+import { Txid } from '@arkade-os/solver-next/domain/shared/txid.js'
+import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
+import { OutputScript } from '@arkade-os/solver-next/domain/shared/output_script.js'
 
 const NOW = 1_800_000_000
 const out = (txid: string, value: number, more: Partial<ClientLockupOutput> = {}): ClientLockupOutput => ({
-  txid,
+  txid: Txid.of(txid),
   vout: 0,
   value,
   ...more,
@@ -27,8 +30,8 @@ const out = (txid: string, value: number, more: Partial<ClientLockupOutput> = {}
 const A = out('a', 6_000)
 const B = out('b', 4_000)
 const CONTRACT: ClientLockupContract = {
-  id: 'swap-1',
-  pkScript: 'pk',
+  id: SwapId.of('swap-1'),
+  outputScript: OutputScript.of('pk'),
   amountSats: 10_000,
   lockedSats: 10_000,
   adopted: [A, B],
@@ -53,7 +56,7 @@ interface World {
   displaced?: Partial<DisplacedOutputs>
   canRefundNow?: boolean
   isRefundFailing?: boolean
-  pendingClaim?: string | null
+  pendingClaim?: Txid | null
   isClaimedByUs?: boolean
   left?: string[] | Error
   /** The outputs a spend leaves out, as a wallet does with one about to expire. */
@@ -65,7 +68,7 @@ const legOn = (world: World) => {
   const spend = (verb: string, outputs: readonly ClientLockupOutput[]) => {
     const spent = outputs.filter(({ txid }) => !world.trimmed?.includes(txid))
     calls.push(`${verb} ${outputs.map(({ txid }) => txid).join('+')}`)
-    return { txid: `${verb}-tx`, spent }
+    return { txid: Txid.of(`${verb}-tx`), spent }
   }
   const spends: ClientLockupSpends = {
     isRefundOpen: async () => world.isRefundOpen ?? false,
@@ -133,7 +136,12 @@ describe('a client lockup once the payment is out: what it shows', () => {
   })
 
   it('says nothing of a short read with no claim of ours on record, and finishes nothing by reading', async () => {
-    const { leg, calls } = legOn({ at: [], isSpendProven: true, isRefundOpen: true, pendingClaim: 'late-claim' })
+    const { leg, calls } = legOn({
+      at: [],
+      isSpendProven: true,
+      isRefundOpen: true,
+      pendingClaim: Txid.of('late-claim'),
+    })
     expect(await leg.observe(paid(), t(NOW))).toEqual({ state: 'unknown' })
     expect(calls).toEqual([])
   })
@@ -227,7 +235,7 @@ describe('claiming a client lockup that reads short', () => {
   })
 
   it('finishes a claim of ours the server took before its answer was lost', async () => {
-    const pending = { at: [], isSpendProven: true, pendingClaim: 'late-claim' }
+    const pending = { at: [], isSpendProven: true, pendingClaim: Txid.of('late-claim') }
     expect(await settle({ ...pending, left: [] })).toEqual(Transfer.final(Reference.of('late-claim')))
   })
 
@@ -240,13 +248,19 @@ describe('claiming a client lockup that reads short', () => {
   it('asks for that proof last: not while no spend is provable, nor of a claim the server still holds', async () => {
     const unproven = legOn({ at: [], isClaimedByUs: true })
     await expect(unproven.leg.settle(paid())).rejects.toThrow('no spend is provable')
-    const pending = legOn({ at: [], isSpendProven: true, pendingClaim: 'late-claim', left: [], isClaimedByUs: true })
+    const pending = legOn({
+      at: [],
+      isSpendProven: true,
+      pendingClaim: Txid.of('late-claim'),
+      left: [],
+      isClaimedByUs: true,
+    })
     await pending.leg.settle(paid())
     expect([unproven.calls, pending.calls]).toEqual([[], []])
   })
 
   it('keeps the transaction of a finished claim that left an adopted output out, or whose rest cannot be read', async () => {
-    const pending = { at: [], isSpendProven: true, pendingClaim: 'late-claim' }
+    const pending = { at: [], isSpendProven: true, pendingClaim: Txid.of('late-claim') }
     const open = Transfer.partial(Reference.of('late-claim'))
     expect(await settle({ ...pending, left: ['b:0'] })).toEqual(open)
     expect(await settle({ ...pending, left: new Error('indexer down') })).toEqual(open)

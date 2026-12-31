@@ -35,7 +35,10 @@ import type { ClientLockupContract } from '@arkade-os/solver-next/ports/arkade.j
 import type { HtlcSpend, PayoutHtlc, TxOutcome } from '@arkade-os/solver-next/ports/onchain.js'
 import { t, d } from '../domain/support.js'
 import { Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
-import { fromToday, type TodaysOutput } from './support.js'
+import { fromToday, type TodaysOutput, withTxid } from './support.js'
+import { Txid } from '@arkade-os/solver-next/domain/shared/txid.js'
+import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
+import { OutputScript } from '@arkade-os/solver-next/domain/shared/output_script.js'
 
 const MINUTE = 60
 const HOUR = 60 * MINUTE
@@ -140,7 +143,7 @@ const READS: OnchainSendReads = {
     s.spend && {
       preimage: s.spend.preimage,
       covenantRefund: s.spend.refundToUs,
-      registeredRefund: s.spend.refundedOffchain,
+      registeredRefund: s.spend.refundedOffchain && { pkScript: s.spend.refundedOffchain.outputScript },
     },
   fundingOutcome: async () => s.fundingOutcome,
   refundOutcome: async () => s.refundOutcome,
@@ -148,12 +151,12 @@ const READS: OnchainSendReads = {
 }
 
 const contractOf = (s: Situation): ClientLockupContract => ({
-  id: 'swap-1',
-  pkScript: 'pk',
+  id: SwapId.of('swap-1'),
+  outputScript: OutputScript.of('pk'),
   amountSats: AMOUNT,
   // A row adopted before the value was kept locked the amount: only that is ever adopted.
   lockedSats: funded(s) ? (s.lockedSats ?? AMOUNT) : null,
-  adopted: funded(s) ? s.adopted : null,
+  adopted: funded(s) ? (s.adopted?.map(withTxid) ?? null) : null,
   quotedAt: t(s.createdAt),
   quotedRefundOpensAt: t(s.refundLocktime),
   refundLocktime: s.refundLocktime,
@@ -161,12 +164,12 @@ const contractOf = (s: Situation): ClientLockupContract => ({
 })
 
 const htlcOf = (s: Situation): PayoutHtlc => ({
-  id: 'swap-1',
+  id: SwapId.of('swap-1'),
   payoutSats: PAYOUT,
   refundLocktime: t(s.htlcLocktime),
   refundCsvDelay: s.refundCsvDelay === null ? null : d(s.refundCsvDelay),
   minConfirmations: s.confirmations,
-  funding: s.funding,
+  funding: s.funding && withTxid(s.funding),
   isFundingSigned: s.fundingTx !== null,
   fundingStartedAt: Timestamp.ofUnixSecondsOrNull(s.fundStartedAt),
   fundingConfirmedAt: Timestamp.ofUnixSecondsOrNull(s.fundingConfirmedAt),
@@ -178,10 +181,13 @@ const htlcOf = (s: Situation): PayoutHtlc => ({
 const TO = new ToOnchainHtlcReader(
   { htlc: async () => htlcOf(s) },
   {
-    outputsAt: async () => s.payoutOutputs,
+    outputsAt: async () => s.payoutOutputs.map(withTxid),
     spendOf: async () => s.spend,
     fundingOutcome: async () => s.fundingOutcome,
-    refundOutcome: async () => s.refundOutcome,
+    refundOutcome: async () => {
+      const { outcome, txid } = s.refundOutcome
+      return { outcome, txid: txid === null ? null : Txid.of(txid) }
+    },
   },
   // The planner does not weigh it: the orchestrator does, after the planner chose to fund.
   { boardingExitDelay: async () => BoardingExitDelay.ofSeconds(512) },
@@ -353,15 +359,16 @@ const situations = function* (seed: number, count: number): Generator<Situation>
               rest,
               [{ ...first!, value: first!.value - 1 }, ...rest],
               [{ ...first!, assets: [{}] }, ...rest],
-              [...taken, { txid: 'dust', vout: 0, value: 330 }],
-              [{ ...first!, txid: 'other' }, ...rest],
+              [...taken, { txid: Txid.of('dust'), vout: 0, value: 330 }],
+              [{ ...first!, txid: Txid.of('other') }, ...rest],
             ])
     }
 
     const sent = !['quoted', 'funded', 'refused'].includes(state)
     const known = sent && (state !== 'funding_onchain' || next() < 0.3)
     const outpointLost = known && state !== 'funding_onchain' && next() < 0.04
-    const funding = !known || (outpointLost && next() < 0.5) ? null : { txid: 'fund', vout: outpointLost ? null : 0 }
+    const funding =
+      !known || (outpointLost && next() < 0.5) ? null : { txid: Txid.of('fund'), vout: outpointLost ? null : 0 }
     const confirmedOnRecord = refundCsvDelay !== null && funding !== null && !early && next() < 0.5
     const refunding = state === 'refunding_onchain' || state === 'refunded'
     const refundTxids = refunding && next() < 0.6 ? pick([['refund-2'], ['refund-2', 'refund-1']]) : []
@@ -369,10 +376,10 @@ const situations = function* (seed: number, count: number): Generator<Situation>
     const spends: (HtlcSpend | null)[] = [null, null, null, { preimage: P }, { preimage: P }, { preimage: null }]
     if (refundCsvDelay !== null) {
       spends.push(
-        { preimage: null, refundToUs: { txid: 'cov', confirmed: true } },
-        { preimage: null, refundToUs: { txid: 'cov', confirmed: false } },
-        { preimage: null, refundToUs: { txid: 'cov', confirmed: false } },
-        { preimage: new Uint8Array(32).fill(7), refundedOffchain: { pkScript: '5120ab' } },
+        { preimage: null, refundToUs: { txid: Txid.of('cov'), confirmed: true } },
+        { preimage: null, refundToUs: { txid: Txid.of('cov'), confirmed: false } },
+        { preimage: null, refundToUs: { txid: Txid.of('cov'), confirmed: false } },
+        { preimage: new Uint8Array(32).fill(7), refundedOffchain: { outputScript: OutputScript.of('5120ab') } },
       )
     }
     const preimage = hex.encode(P)
@@ -399,18 +406,18 @@ const situations = function* (seed: number, count: number): Generator<Situation>
       payoutOutputs: pick([
         [],
         [],
-        [{ txid: 'dust', vout: 0, valueSats: 330 }],
-        [{ txid: 'found', vout: 1, valueSats: PAYOUT }],
+        [{ txid: Txid.of('dust'), vout: 0, valueSats: 330 }],
+        [{ txid: Txid.of('found'), vout: 1, valueSats: PAYOUT }],
         [
-          { txid: 'dust', vout: 0, valueSats: 330 },
-          { txid: 'found', vout: 1, valueSats: PAYOUT },
+          { txid: Txid.of('dust'), vout: 0, valueSats: 330 },
+          { txid: Txid.of('found'), vout: 1, valueSats: PAYOUT },
         ],
       ]),
       spend: funding === null || funding.vout === null ? null : pick(spends),
       refundTxids,
       refundOutcome: pick([
         { outcome: 'unknown', txid: null },
-        { outcome: 'mempool', txid: 'refund-2' },
+        { outcome: 'mempool', txid: Txid.of('refund-2') },
         { outcome: 'confirmed', txid: pick(refundTxids.length > 0 ? refundTxids : ['refund-2']) },
       ] as const),
       preimageOnRow: ['claiming', 'claimed'].includes(state)
@@ -580,7 +587,7 @@ describe('the onchain send decision', () => {
     s = { ...any!, state: 'funded', keyStillOurs: true, approved: true, rawRefundAloneDelay: 4_194_304 - 512 }
     s.htlcLocktime = NOW + 5 * HOUR
     s.refundLocktime = s.htlcLocktime + (s.refundCsvDelay ?? 0) + 4 * HOUR
-    s.adopted = [{ txid: 'tx0', vout: 0, value: AMOUNT }]
+    s.adopted = [{ txid: Txid.of('tx0'), vout: 0, value: AMOUNT }]
     s.outputs = s.adopted
     const before = swapFromOnchainSendRow(rowOf(s))
     expect(await planOnchainSend(rowOf(s), READS)).toEqual({ do: 'enter_funding' })

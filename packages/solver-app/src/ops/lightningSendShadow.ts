@@ -7,6 +7,8 @@ import type { SendSwapRow } from '@arkade-os/solver-corridors/db/swaps.js'
 import { THREW, type SendReadsSeen, type SendStepSeen } from '@arkade-os/solver-corridors/send/readsSeen.js'
 import { Cover, FromArkadeLockupReader } from '@arkade-os/solver-next/infrastructure/legs/from_arkade_lockup_reader.js'
 import { ToLightningPayment } from '@arkade-os/solver-next/infrastructure/legs/to_lightning_payment.js'
+import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
+import { OutputScript } from '@arkade-os/solver-next/domain/shared/output_script.js'
 import { Duration, Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
 import { StepKind } from '@arkade-os/solver-next/domain/swap/next_step.js'
 import { LightningReceiveRowState } from '@arkade-os/solver-next/infrastructure/db/lightning_receive_row.js'
@@ -46,8 +48,8 @@ const notRead = (what: string) => (): never => {
 }
 
 const contractOf = (row: SendSwapRow): ClientLockupContract => ({
-  id: row.id,
-  pkScript: row.pkScript,
+  id: SwapId.of(row.id),
+  outputScript: OutputScript.of(row.pkScript),
   amountSats: row.amountSats,
   lockedSats: row.lockupValue,
   adopted: row.lockupOutpoints === null ? null : JSON.parse(row.lockupOutpoints),

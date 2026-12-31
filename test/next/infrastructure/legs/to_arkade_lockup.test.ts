@@ -10,15 +10,18 @@ import type { Swap } from '@arkade-os/solver-next/domain/swap/swap.js'
 import type { ArkadeLockups, LockupContract, LockupOutpoint } from '@arkade-os/solver-next/ports/arkade.js'
 import { Duration } from '@arkade-os/solver-next/domain/shared/time.js'
 import { btc, d, quoted, ref, SECRET, t } from '../../domain/support.js'
+import { Txid } from '@arkade-os/solver-next/domain/shared/txid.js'
+import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
+import { OutputScript } from '@arkade-os/solver-next/domain/shared/output_script.js'
 
 const PAYOUT = 4_950
 const HASH = Hashlock.ofPreimage(SECRET)
 const WRONG_PREIMAGE = '22'.repeat(32)
 
 const CONTRACT: LockupContract = {
-  id: 'swap-1',
+  id: SwapId.of('swap-1'),
   paymentHash: HASH,
-  pkScript: '5120aa',
+  outputScript: OutputScript.of('5120aa'),
   lockupAddress: 'tark1lockup',
   payoutAddress: 'tark1payout',
   payoutSats: PAYOUT,
@@ -28,11 +31,11 @@ const CONTRACT: LockupContract = {
   refundDelay: 1_024,
   refundWithoutReceiverDelay: 1_536,
   receiverPubkey: '02',
-  receiverPkScript: '51',
+  receiverScript: OutputScript.of('51'),
   operatorPubkey: '04',
   emulatorPubkey: '05',
   clientRefundPubkey: '03',
-  refundPkScript: '52',
+  refundScript: OutputScript.of('52'),
   nonInteractiveParameters: true,
 }
 
@@ -42,10 +45,10 @@ interface World {
   /** The outpoint whose claim reveals a preimage, and which one. */
   claimedOn: string | null
   revealed: string
-  lostRefund: string | null
+  lostRefund: Txid | null
   refundOpen: boolean
-  fund: () => Promise<string | null>
-  refund: () => Promise<string>
+  fund: () => Promise<Txid | null>
+  refund: () => Promise<Txid>
   /** Outputs a refund leaves where they are. */
   leftOut: string[]
   refunded: string[][]
@@ -57,7 +60,7 @@ let world: World
 let lockup: ToArkadeLockup
 
 const output = (txid: string, value = PAYOUT, flags: Partial<LockupOutpoint> = {}): LockupOutpoint => ({
-  txid,
+  txid: Txid.of(txid),
   vout: 0,
   value,
   spent: false,
@@ -117,8 +120,8 @@ beforeEach(() => {
     revealed: SECRET,
     lostRefund: null,
     refundOpen: false,
-    fund: async () => 'pay',
-    refund: async () => 'refund-tx',
+    fund: async () => Txid.of('pay'),
+    refund: async () => Txid.of('refund-tx'),
     leftOut: [],
     refunded: [],
     reads: [],
@@ -199,7 +202,7 @@ describe('our lockup on Arkade: its state', () => {
     world.history = [output('pay')]
     expect(await lockup.read(refunding('refund-tx'))).toEqual(at('funded'))
     world.history = [spentPayout()]
-    world.lostRefund = 'refund-tx'
+    world.lostRefund = Txid.of('refund-tx')
     expect(await lockup.read(refunding('refund-tx'))).toEqual(at('refunded', 'pay:0', { refundTx: 'refund-tx' }))
   })
 
@@ -229,13 +232,13 @@ describe('our lockup on Arkade: its state', () => {
 
   it('finishes a refund whose answer was lost, only while refunding', async () => {
     world.history = [spentPayout()]
-    world.lostRefund = 'refund-tx'
+    world.lostRefund = Txid.of('refund-tx')
     expect(await lockup.read(refunding())).toEqual(at('refunded', 'pay:0', { refundTx: 'refund-tx' }))
     expect(await lockup.read(toLocked())).toEqual(at('gone'))
   })
 
   it('finishes a lost refund while the indexer does not list our output yet, but not for one in an expired batch', async () => {
-    world.lostRefund = 'refund-tx'
+    world.lostRefund = Txid.of('refund-tx')
     world.history = []
     expect(await lockup.read(refunding())).toEqual(at('refunded', 'pay:0', { refundTx: 'refund-tx' }))
     const expiredBatch = new ToArkadeLockup(
@@ -286,7 +289,7 @@ describe('our lockup on Arkade: its state', () => {
     const cannot = new ToArkadeLockup({ contract: async () => CONTRACT }, { ...arkade(), canRefundUnrolled: false })
     world.history = [spentAndUnrolledPayout()]
     expect(await cannot.read(refunding())).toEqual(at('gone'))
-    world.lostRefund = 'refund-tx'
+    world.lostRefund = Txid.of('refund-tx')
     expect(await cannot.read(refunding())).toEqual(at('refunded', 'pay:0', { refundTx: 'refund-tx' }))
   })
 
@@ -491,7 +494,7 @@ describe('our lockup on Arkade: what it shows the swap', () => {
   it('is refunded only for a refund we started and the wallet proves', async () => {
     world.history = spent()
     expect(await lockup.observe(refunding('refund-tx'), t(1_100))).toEqual({ state: 'unknown' })
-    world.lostRefund = 'refund-tx'
+    world.lostRefund = Txid.of('refund-tx')
     expect(await lockup.observe(refunding('refund-tx'), t(2_000))).toEqual({
       state: 'refunded',
       reference: 'refund-tx',

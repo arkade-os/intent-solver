@@ -19,6 +19,8 @@ import { FromAssetSwap } from '@arkade-os/solver-next/infrastructure/legs/from_a
 import { ToAssetSwapPayout } from '@arkade-os/solver-next/infrastructure/legs/to_asset_swap_payout.js'
 import type { SwapContractFills } from '@arkade-os/solver-next/ports/arkade.js'
 import { Side, seeded, sideAt, type Drive, type Tick, type Trace } from './advanceDifference.support.js'
+import { Txid } from '@arkade-os/solver-next/domain/shared/txid.js'
+import { withTxid } from './support.js'
 
 export interface AssetRfqTrace extends Trace {
   readonly quoted: boolean
@@ -174,7 +176,7 @@ export const runScenario = async (seed: number, drive: Drive): Promise<AssetRfqT
   const fills: SwapContractFills = {
     fill: async (offer, beforeSending) => {
       try {
-        return await deps.settle(await store.get(offer.id), { markSubmitting: beforeSending })
+        return Txid.of(await deps.settle(await store.get(offer.id), { markSubmitting: beforeSending }))
       } catch (error) {
         if (error instanceof OfferSubmitRejectedError && error.depositSpent) {
           throw new SwapContractDepositGone(error.message)
@@ -191,7 +193,11 @@ export const runScenario = async (seed: number, drive: Drive): Promise<AssetRfqT
   const offers = new AssetRfqOffers(sql, time)
   const legs = {
     from: new FromAssetSwap(offers, {
-      at: (offer, accept) => deps.depositAt(offer.pkScript, offer.depositAssetId, accept),
+      at: async (offer, accept) => {
+        const isAccepted = (deposit: ObservedDeposit) => accept(withTxid(deposit))
+        const deposit = await deps.depositAt(offer.outputScript, offer.depositAssetId, isAccepted)
+        return deposit && withTxid(deposit)
+      },
     }),
     to: new ToAssetSwapPayout(offers, { available: () => deps.balance() }, fills, offers, time),
   }

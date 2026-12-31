@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import { AdoptedOutputs } from '@arkade-os/solver-next/domain/contract/adopted_outputs.js'
 import { ref, t } from '../support.js'
+import { Txid } from '@arkade-os/solver-next/domain/shared/txid.js'
 
-const A = { txid: 'a', vout: 0, value: 6_000, expiresAt: t(1_800_000_000) }
-const B = { txid: 'b', vout: 1, value: 4_000 }
+const A = { txid: Txid.of('a'), vout: 0, value: 6_000, expiresAt: t(1_800_000_000) }
+const B = { txid: Txid.of('b'), vout: 1, value: 4_000 }
 
 describe('the outputs of a lockup, carried in one reference', () => {
   it('keeps the batch expiry of each output that has one, and nothing else an output carries', () => {

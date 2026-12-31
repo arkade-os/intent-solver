@@ -1,6 +1,8 @@
 import type { HtlcBlocks } from '../domain/contract/lightning_payment.js'
 import type { ValueOf } from '../domain/shared/brand.js'
 import type { Timestamp } from '../domain/shared/time.js'
+import type { Hashlock, Preimage } from '../domain/swap/hashlock.js'
+import type { Reference } from '../domain/swap/leg.js'
 import type { Swap } from '../domain/swap/swap.js'
 
 export const HoldStatus = {
@@ -21,10 +23,10 @@ export interface HoldState {
 
 // The method names are the ones the node adapters already have.
 export interface HoldInvoiceNode {
-  getHoldState(paymentHash: string): Promise<HoldState>
-  settleHold(preimage: string): Promise<void>
+  getHoldState(paymentHash: Hashlock): Promise<HoldState>
+  settleHold(preimage: Preimage): Promise<void>
   /** Only for an invoice nobody paid. A node cannot promise to hand a held payment back. */
-  cancelHold(paymentHash: string): Promise<void>
+  cancelHold(paymentHash: Hashlock): Promise<void>
 }
 
 export const PaymentResultStatus = {
@@ -48,7 +50,7 @@ export interface PaymentResult {
   readonly id: string
   readonly status: PaymentResultStatus
   readonly evidence?: PaymentEvidence
-  /** Often missing on the first answer, even for a payment that succeeds. */
+  /** Often missing on the first answer, even for a payment that succeeds, and not checked against the hash. */
   readonly preimage?: string
   readonly feePaidSats?: number
 }
@@ -63,6 +65,7 @@ export type SendHtlcStatus = ValueOf<typeof SendHtlcStatus>
 
 export interface SendHtlcState {
   readonly status: SendHtlcStatus
+  /** Not checked against the hash. */
   readonly preimage?: string
 }
 
@@ -94,13 +97,13 @@ export class PaymentHashRegistered extends Error {
 export interface PayingNode {
   payInvoice(params: PayInvoiceParams): Promise<PaymentResult>
   /** Failed only for a cause the node names as final. Any other error is a payment still on its way. */
-  getPayment(id: string): Promise<PaymentResult>
+  getPayment(id: Reference): Promise<PaymentResult>
   // A node that cannot answer one of these throws. It never answers null for "cannot say".
   /** Null when nothing is committed against the hash. */
-  getSendHtlcState(paymentHash: string): Promise<SendHtlcState | null>
+  getSendHtlcState(paymentHash: Hashlock): Promise<SendHtlcState | null>
   walletFingerprint(): Promise<string>
   /** The invoice on this hash when this node issued it, else null. */
-  getOwnInvoiceState(paymentHash: string): Promise<HoldState | null>
+  getOwnInvoiceState(paymentHash: Hashlock): Promise<HoldState | null>
 }
 
 export interface InvoiceToPay {

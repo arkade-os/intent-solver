@@ -13,6 +13,7 @@ import { ToAssetSwapPayout } from '@arkade-os/solver-next/infrastructure/legs/to
 import type { SwapContracts } from '@arkade-os/solver-next/ports/arkade.js'
 import { t } from '../domain/support.js'
 import { HeldCall } from './heldCall.support.js'
+import { Txid } from '@arkade-os/solver-next/domain/shared/txid.js'
 
 const NOW = 1_800_000_000
 const ASSET = `${'aa'.repeat(32)}0100`
@@ -66,10 +67,10 @@ beforeEach(async () => {
       }
       sent.push('fill-tx')
       await answering.shift()?.wait()
-      return 'fill-tx'
+      return Txid.of('fill-tx')
     },
   }
-  const deposits = { at: async () => ({ txid: 'dep', vout: 1, sats: 10_000n, assets: [] }) }
+  const deposits = { at: async () => ({ txid: Txid.of('dep'), vout: 1, sats: 10_000n, assets: [] }) }
   const inventory = { available: async () => new Map([[ASSET, 25_000n]]) }
   const legs = {
     from: new FromAssetSwap(offers, deposits),

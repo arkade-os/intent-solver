@@ -1,8 +1,9 @@
 import { Timestamp } from '../shared/time.js'
+import { Txid } from '../shared/txid.js'
 
 /** An output as it stood when it was taken on. */
 export interface AdoptedOutput {
-  readonly txid: string
+  readonly txid: Txid
   readonly vout: number
   readonly value: number
   /** When the batch it sat in expires, where that is known. */
@@ -14,7 +15,7 @@ const PACKED = new RegExp(`^${OUTPUT}(,${OUTPUT})*$`)
 
 const unpack = (packed: string): AdoptedOutput => {
   const [txid = '', vout, value, expiresAt] = packed.split(':')
-  const output = { txid, vout: Number(vout), value: Number(value) }
+  const output = { txid: Txid.of(txid), vout: Number(vout), value: Number(value) }
   return expiresAt === undefined ? output : { ...output, expiresAt: Timestamp.ofUnixSeconds(Number(expiresAt)) }
 }
 
