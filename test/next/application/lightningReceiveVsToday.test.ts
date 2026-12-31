@@ -1,26 +1,27 @@
+import { LIGHTNING_RECEIVE } from '@arkade-os/solver-next/domain/swap/routes.js'
+import { NO_GATES, RouteLegs } from '@arkade-os/solver-next/application/route_legs.js'
 import { hex } from '@scure/base'
 import { describe, expect, it } from 'vitest'
 import { planReceive, type ReceivePlanRow, type ReceiveReads } from '@arkade-os/solver-core/core/receivePlan.js'
 import { rawDelaySeconds } from '@arkade-os/solver-core/core/timelocks.js'
 import { adoptFunding } from '@arkade-os/solver-corridors/legs/arkadeLockup.js'
-import { FromLightning } from '@arkade-os/solver-next/infrastructure/legs/from_lightning.js'
-import { ToArkade } from '@arkade-os/solver-next/infrastructure/legs/to_arkade.js'
-import { RECEIVE_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
-import { SwapService } from '@arkade-os/solver-next/application/swap_service.js'
+import { FromLightningHold } from '@arkade-os/solver-next/infrastructure/legs/from_lightning_hold.js'
+import { ToArkadeLockup } from '@arkade-os/solver-next/infrastructure/legs/to_arkade_lockup.js'
 import { Hashlock } from '@arkade-os/solver-next/domain/swap/hashlock.js'
 import {
-  swapFromReceiveRow,
-  type ReceiveSwapRecord,
-} from '@arkade-os/solver-next/infrastructure/db/receive_swap_row.js'
+  swapFromLightningReceiveRow,
+  type LightningReceiveRecord,
+} from '@arkade-os/solver-next/infrastructure/db/lightning_receive_row.js'
 import {
   collapseRefunds,
-  receiveStep,
-  type ReceiveStep,
-} from '@arkade-os/solver-next/infrastructure/db/receive_swap_step.js'
+  lightningReceiveStep,
+  type LightningReceiveStep,
+} from '@arkade-os/solver-next/infrastructure/db/lightning_receive_step.js'
 import type { LockupOutpoint } from '@arkade-os/solver-next/ports/arkade.js'
-import type { HoldState } from '@arkade-os/solver-next/ports/lightning.js'
-import { SECRET, t } from '../domain/support.js'
-import { lockupContract } from './support.js'
+import type { HoldState } from '@arkade-os/solver-core/ports/lightning.js'
+import { SECRET, t, d } from '../domain/support.js'
+import { lockupContract, holdFromToday } from './support.js'
+import { Txid } from '@arkade-os/solver-next/domain/shared/txid.js'
 
 const MINUTE = 60
 const PAYOUT = 4_950
@@ -66,14 +67,14 @@ interface Situation {
   /** The row says it was filled and names no output: it should never happen, and both sides must say the same. */
   outpointMissing: 'no' | 'txid' | 'vout'
   canRefundUnrolled: boolean
-  /** An operator refunded by hand: the transaction is on the row, and the row is still refunding. */
+  /** An admin refunded by hand: the transaction is on the row, and the row is still refunding. */
   refundOnRecord: boolean
   rawRefundAloneDelay: number
   isUnilateralRefundIgnored: boolean
   enteredStateAt: number
 }
 
-const RECORDED = { txid: 'pay', vout: 0 }
+const RECORDED = { txid: Txid.of('pay'), vout: 0 }
 const isRecorded = (o: { txid: string; vout: number }) => o.txid === RECORDED.txid && o.vout === RECORDED.vout
 const spendableOf = (s: Situation) =>
   s.history.filter((o) => !o.spent && !o.unrolled && !(s.batchExpired && isRecorded(o)))
@@ -81,7 +82,7 @@ const preimageOn = (s: Situation, outpoints: readonly { txid: string; vout: numb
   outpoints.some((o) => `${o.txid}:${o.vout}` === s.claimedOn)
 
 /** The row as `receive_swap` holds it. Both sides read this one. */
-const rowOf = (s: Situation): ReceiveSwapRecord & ReceivePlanRow => {
+const rowOf = (s: Situation): LightningReceiveRecord & ReceivePlanRow => {
   const fillStarted = s.state === 'armed_fill_started'
   const lockupRecorded = !['quoted', 'armed', 'armed_fill_started', 'refused'].includes(s.state)
   const claimed = s.state === 'claimed' || s.state === 'settled'
@@ -133,8 +134,12 @@ const READS: ReceiveReads = {
 }
 
 const legsWith = (isUnilateralRefundIgnored: boolean, canRefundUnrolled: boolean) => ({
-  from: new FromLightning({ getHoldState: async () => s.hold, settleHold: async () => undefined }),
-  to: new ToArkade(
+  from: new FromLightningHold({
+    getHoldState: async () => holdFromToday(s.hold),
+    settleHold: async () => undefined,
+    cancelHold: async () => undefined,
+  }),
+  to: new ToArkadeLockup(
     { contract: async () => CONTRACT },
     {
       canRefundUnrolled,
@@ -142,11 +147,11 @@ const legsWith = (isUnilateralRefundIgnored: boolean, canRefundUnrolled: boolean
       history: async () => s.history,
       claimPreimage: async (_contract, outpoints) => (preimageOn(s, outpoints) ? SECRET_BYTES : null),
       fund: async () => null,
-      refund: async () => 'refund-tx',
-      finalizePendingRefund: async () => s.pendingRefund,
+      refund: async (_contract, outputs) => ({ txid: Txid.of('refund-tx'), spent: outputs }),
+      finalizePendingRefund: async () => (s.pendingRefund === null ? null : Txid.of(s.pendingRefund)),
       isRefundOpen: async () => s.now >= REFUND_OPENS_AT,
-      refundOpensAt: async () => REFUND_OPENS_AT,
-      unilateralRefundDelay: () => rawDelaySeconds(s.rawRefundAloneDelay),
+      refundOpensAt: async () => t(REFUND_OPENS_AT),
+      unilateralRefundDelay: () => d(rawDelaySeconds(s.rawRefundAloneDelay)),
     },
     { isUnilateralRefundIgnored },
   ),
@@ -157,10 +162,13 @@ const legs = () => LEGS[Number(s.isUnilateralRefundIgnored)]![Number(s.canRefund
 const today = (row: ReceivePlanRow): Promise<{ do: string; reason?: string }> => planReceive(row, READS)
 
 // Where the new decision differs from today's on purpose. Each is safer, and takes one tick less.
-const intended = (s: Situation, old: { do: string }, step: ReceiveStep): string | null => {
+const intended = (s: Situation, old: { do: string }, step: LightningReceiveStep): string | null => {
   const claimReadable = preimageOn(s, s.history.some(isRecorded) ? s.history : [...s.history, RECORDED])
   if (s.state === 'funded' && old.do === 'start_refund' && step.kind === 'record_claim' && claimReadable) {
     return 'refund open and our output still there: today starts the refund and reads the claim a tick later'
+  }
+  if (s.state === 'refused' && s.handEdited === 'preimage' && step.kind === 'stuck') {
+    return 'a refused row that holds the preimage: the client took our lockup, so a person looks at it'
   }
   const ourOutput = s.history.find(isRecorded)
   const neitherSpentNorSpendable = ourOutput?.spent === false && !spendableOf(s).some(isRecorded)
@@ -170,7 +178,7 @@ const intended = (s: Situation, old: { do: string }, step: ReceiveStep): string 
   return null
 }
 
-const rows = function* (seed: number, count: number): Generator<ReceiveSwapRecord & ReceivePlanRow> {
+const rows = function* (seed: number, count: number): Generator<LightningReceiveRecord & ReceivePlanRow> {
   const next = random(seed)
   const pick = <T>(of: readonly T[]): T => of[Math.floor(next() * of.length)]!
   const TIMES = [-1, 0, 1].flatMap((d) => [INVOICE_EXPIRES_AT + d, REFUND_OPENS_AT + d, REFUND_OPENS_AT + 120 + d])
@@ -178,13 +186,13 @@ const rows = function* (seed: number, count: number): Generator<ReceiveSwapRecor
   const lockup = (): LockupOutpoint[] => {
     const outputs: LockupOutpoint[] = []
     if (next() < 0.7) {
-      outputs.push({ txid: 'pay', vout: 0, value: PAYOUT, spent: next() < 0.5, unrolled: next() < 0.15 })
+      outputs.push({ txid: Txid.of('pay'), vout: 0, value: PAYOUT, spent: next() < 0.5, unrolled: next() < 0.15 })
     }
     if (next() < 0.3) {
-      outputs.push({ txid: 'dust', vout: 0, value: 330, spent: next() < 0.3, unrolled: false })
+      outputs.push({ txid: Txid.of('dust'), vout: 0, value: 330, spent: next() < 0.3, unrolled: false })
     }
     if (next() < 0.15) {
-      outputs.push({ txid: 'twin', vout: 1, value: PAYOUT, spent: next() < 0.5, unrolled: false })
+      outputs.push({ txid: Txid.of('twin'), vout: 1, value: PAYOUT, spent: next() < 0.5, unrolled: false })
     }
     return outputs
   }
@@ -236,8 +244,11 @@ describe('the Lightning receive decision', () => {
     for (const row of rows(20261127, 10_000)) {
       const said = await today(row)
       const old = collapseRefunds(said)
-      const before = swapFromReceiveRow(row)
-      const ours = receiveStep(before, await new SwapService(legs(), RECEIVE_WINDOWS).decide(before, t(s.now)))
+      const before = swapFromLightningReceiveRow(row)
+      const ours = lightningReceiveStep(
+        before,
+        await new RouteLegs(LIGHTNING_RECEIVE, legs(), NO_GATES).decide(before, t(s.now)),
+      )
       counts[old.kind] = (counts[old.kind] ?? 0) + 1
       const same = old.kind === ours.kind && (old.reason ?? null) === (ours.reason ?? null)
       const why = same ? null : intended(s, said, ours)
@@ -248,7 +259,7 @@ describe('the Lightning receive decision', () => {
         throw new Error(`differs on ${JSON.stringify(s)}: today ${JSON.stringify(old)}, ours ${JSON.stringify(ours)}`)
       }
     }
-    expect(onPurpose.size).toBe(2)
+    expect(onPurpose.size).toBe(3)
     expect(Object.keys(counts).sort()).toEqual(
       ['adopt', 'arm', 'fail', 'fund', 'record_claim', 'record_refund', 'refund', 'settle', 'stuck', 'wait'].sort(),
     )

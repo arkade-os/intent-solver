@@ -1,4 +1,9 @@
+import { BoardingExitDelay } from '@arkade-os/solver-next/domain/contract/onchain_boarding_delay.js'
+import { ONCHAIN_SEND } from '@arkade-os/solver-next/domain/swap/routes.js'
+import { RouteLegs } from '@arkade-os/solver-next/application/route_legs.js'
 import { readFileSync } from 'node:fs'
+import { ReasonCode } from '@arkade-os/solver-next/domain/shared/reason.js'
+import { MODEL_WORDS } from '@arkade-os/solver-next/infrastructure/db/reason_words.js'
 import { describe, expect, it } from 'vitest'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { hex } from '@scure/base'
@@ -13,10 +18,8 @@ import {
 } from '@arkade-os/solver-core/core/onchainSendPlan.js'
 import { COLLATERAL_ALREADY_ASSIGNED } from '@arkade-os/solver-core/core/sendCollateral.js'
 import { rawDelaySeconds } from '@arkade-os/solver-core/core/timelocks.js'
-import { FromArkade, LockupUnusable } from '@arkade-os/solver-next/infrastructure/legs/from_arkade.js'
-import { ToOnchain } from '@arkade-os/solver-next/infrastructure/legs/to_onchain.js'
-import { SwapService } from '@arkade-os/solver-next/application/swap_service.js'
-import { ONCHAIN_SEND_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
+import { FromArkadeLockupReader } from '@arkade-os/solver-next/infrastructure/legs/from_arkade_lockup_reader.js'
+import { ToOnchainHtlcReader } from '@arkade-os/solver-next/infrastructure/legs/to_onchain_htlc_reader.js'
 import {
   swapFromOnchainSendRow,
   type OnchainSendSwapRecord,
@@ -28,9 +31,14 @@ import {
   onchainSendStep,
   type OnchainSendStep,
 } from '@arkade-os/solver-next/infrastructure/db/onchain_send_step.js'
-import type { ClientLockupContract, ClientLockupOutput } from '@arkade-os/solver-next/ports/arkade.js'
+import type { ClientLockupContract } from '@arkade-os/solver-next/ports/arkade.js'
 import type { HtlcSpend, PayoutHtlc, TxOutcome } from '@arkade-os/solver-next/ports/onchain.js'
-import { t } from '../domain/support.js'
+import { t, d } from '../domain/support.js'
+import { Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
+import { fromToday, type TodaysOutput, withTxid } from './support.js'
+import { Txid } from '@arkade-os/solver-next/domain/shared/txid.js'
+import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
+import { OutputScript } from '@arkade-os/solver-next/domain/shared/output_script.js'
 
 const MINUTE = 60
 const HOUR = 60 * MINUTE
@@ -53,7 +61,7 @@ interface Situation {
   htlcLocktime: number
   refundCsvDelay: number | null
   refundLocktime: number
-  outputs: ClientLockupOutput[]
+  outputs: TodaysOutput[]
   /** Null on a row adopted before the outputs were kept. */
   adopted: Adopted[] | null
   lockedSats: number | null
@@ -77,7 +85,7 @@ interface Situation {
 let s: Situation
 
 const total = (outputs: readonly { value: number }[]): number => outputs.reduce((sum, o) => sum + o.value, 0)
-const plain = (outputs: readonly ClientLockupOutput[]) => outputs.filter((o) => !o.assets?.length)
+const plain = (outputs: readonly TodaysOutput[]) => outputs.filter((o) => !o.assets?.length)
 const funded = (s: Situation): boolean => s.state !== 'quoted' && s.state !== 'refused'
 
 const batchExpiry = (s: Situation): number | undefined => {
@@ -116,6 +124,7 @@ const rowOf = (s: Situation) => {
     preimage: s.preimageOnRow,
     claimArkTxid: s.state === 'claimed' ? 'claim' : null,
     refundArkTxid: null,
+    refundOutcome: null,
     failureReason: s.state === 'refused' || s.state === 'stuck' ? 'gave up' : null,
     rfqId: null,
   } satisfies OnchainSendSwapRecord & OnchainSendPlanRow & Record<string, unknown>
@@ -134,7 +143,7 @@ const READS: OnchainSendReads = {
     s.spend && {
       preimage: s.spend.preimage,
       covenantRefund: s.spend.refundToUs,
-      registeredRefund: s.spend.refundedOffchain,
+      registeredRefund: s.spend.refundedOffchain && { pkScript: s.spend.refundedOffchain.outputScript },
     },
   fundingOutcome: async () => s.fundingOutcome,
   refundOutcome: async () => s.refundOutcome,
@@ -142,54 +151,59 @@ const READS: OnchainSendReads = {
 }
 
 const contractOf = (s: Situation): ClientLockupContract => ({
-  id: 'swap-1',
-  pkScript: 'pk',
+  id: SwapId.of('swap-1'),
+  outputScript: OutputScript.of('pk'),
   amountSats: AMOUNT,
   // A row adopted before the value was kept locked the amount: only that is ever adopted.
   lockedSats: funded(s) ? (s.lockedSats ?? AMOUNT) : null,
-  adopted: funded(s) ? s.adopted : null,
-  quotedAt: s.createdAt,
-  quotedRefundOpensAt: s.refundLocktime,
+  adopted: funded(s) ? (s.adopted?.map(withTxid) ?? null) : null,
+  quotedAt: t(s.createdAt),
+  quotedRefundOpensAt: t(s.refundLocktime),
   refundLocktime: s.refundLocktime,
   refundWithoutReceiverDelay: s.rawRefundAloneDelay,
 })
 
 const htlcOf = (s: Situation): PayoutHtlc => ({
-  id: 'swap-1',
+  id: SwapId.of('swap-1'),
   payoutSats: PAYOUT,
-  refundLocktime: s.htlcLocktime,
-  refundCsvDelay: s.refundCsvDelay,
+  refundLocktime: t(s.htlcLocktime),
+  refundCsvDelay: s.refundCsvDelay === null ? null : d(s.refundCsvDelay),
   minConfirmations: s.confirmations,
-  funding: s.funding,
+  funding: s.funding && withTxid(s.funding),
   isFundingSigned: s.fundingTx !== null,
-  fundingStartedAt: s.fundStartedAt,
-  fundingConfirmedAt: s.fundingConfirmedAt,
+  fundingStartedAt: Timestamp.ofUnixSecondsOrNull(s.fundStartedAt),
+  fundingConfirmedAt: Timestamp.ofUnixSecondsOrNull(s.fundingConfirmedAt),
   isRefundSent: s.refundTxids.length > 0,
-  depositRefundOpensAt: s.refundLocktime,
-  depositBatchExpiresAt: batchExpiry(s) ?? null,
+  depositRefundOpensAt: t(s.refundLocktime),
+  depositBatchExpiresAt: Timestamp.ofUnixSecondsOrNull(batchExpiry(s) ?? null),
 })
 
-const TO = new ToOnchain(
+const TO = new ToOnchainHtlcReader(
   { htlc: async () => htlcOf(s) },
   {
-    outputsAt: async () => s.payoutOutputs,
+    outputsAt: async () => s.payoutOutputs.map(withTxid),
     spendOf: async () => s.spend,
     fundingOutcome: async () => s.fundingOutcome,
-    refundOutcome: async () => s.refundOutcome,
+    refundOutcome: async () => {
+      const { outcome, txid } = s.refundOutcome
+      return { outcome, txid: txid === null ? null : Txid.of(txid) }
+    },
   },
+  // The planner does not weigh it: the orchestrator does, after the planner chose to fund.
+  { boardingExitDelay: async () => BoardingExitDelay.ofSeconds(512) },
 )
-const FROM = new FromArkade(
+const FROM = new FromArkadeLockupReader(
   { contract: async () => contractOf(s) },
   {
-    available: async () => s.outputs,
+    available: async () => s.outputs.map(fromToday),
     isClaimKeyCurrent: () => s.keyStillOurs,
     canClaimExpiredBatch: () => s.network === 'regtest',
-    refundOpensAt: async () => s.refundLocktime,
-    unilateralRefundDelay: () => rawDelaySeconds(s.rawRefundAloneDelay),
+    refundOpensAt: async () => t(s.refundLocktime),
+    unilateralRefundDelay: () => d(rawDelaySeconds(s.rawRefundAloneDelay)),
   },
   {
     maxLockupOutputs: 4,
-    maxLockupWait: 15 * MINUTE,
+    maxLockupWait: d(15 * MINUTE),
     isExpiryRequired: false,
     cover: 'plain_outputs_still_there',
     neededUntil: (swap) => TO.depositNeededUntil(swap),
@@ -217,7 +231,7 @@ const intended = async (s: Situation, old: Old, ours: OnchainSendStep): Promise<
   const fillOrHeld = isFill(old) || (s.state === 'funded' && old.do === 'wait' && !s.approved)
   const fundingAsked = s.state === 'funded' || s.state === 'funding_onchain'
 
-  if (fundingAsked && why === LockupUnusable.UnilateralRefundTooEarly) {
+  if (fundingAsked && why === MODEL_WORDS[ReasonCode.UnilateralRefundTooEarly]) {
     const early = rawDelaySeconds(s.rawRefundAloneDelay) < s.refundLocktime - s.createdAt
     if (early) {
       return 'the client could refund alone before the quoted refund: refused as a Lightning send is'
@@ -251,6 +265,10 @@ const intended = async (s: Situation, old: Old, ours: OnchainSendStep): Promise<
     }
   }
   if (s.state === 'funding_onchain' && isFill(old)) {
+    const isLeased = s.fundingTx === null && s.fundStartedAt !== null && NOW < s.fundStartedAt + 10 * MINUTE
+    if (ours.kind === 'wait' && old.do === 'submit_funding' && isLeased) {
+      return 'a funding another pass may be signing waits out its lease: the orchestrator yields there after the planner'
+    }
     if (ours.kind === 'wait' && !s.approved) {
       return 'a held swap is not sent again either'
     }
@@ -313,7 +331,7 @@ const situations = function* (seed: number, count: number): Generator<Situation>
     const expiry = () =>
       next() < 0.3 ? { expiresAt: pick([neededUntil - 1, neededUntil, NOW + 80 * MINUTE, NOW + 500 * HOUR]) } : {}
 
-    let outputs: ClientLockupOutput[]
+    let outputs: TodaysOutput[]
     let adopted: Adopted[] | null = null
     if (state === 'quoted' || state === 'refused') {
       const inFifths = next() < 0.05
@@ -336,20 +354,21 @@ const situations = function* (seed: number, count: number): Generator<Situation>
       outputs =
         next() < 0.75
           ? taken
-          : pick<ClientLockupOutput[]>([
+          : pick<TodaysOutput[]>([
               [],
               rest,
               [{ ...first!, value: first!.value - 1 }, ...rest],
               [{ ...first!, assets: [{}] }, ...rest],
-              [...taken, { txid: 'dust', vout: 0, value: 330 }],
-              [{ ...first!, txid: 'other' }, ...rest],
+              [...taken, { txid: Txid.of('dust'), vout: 0, value: 330 }],
+              [{ ...first!, txid: Txid.of('other') }, ...rest],
             ])
     }
 
     const sent = !['quoted', 'funded', 'refused'].includes(state)
     const known = sent && (state !== 'funding_onchain' || next() < 0.3)
     const outpointLost = known && state !== 'funding_onchain' && next() < 0.04
-    const funding = !known || (outpointLost && next() < 0.5) ? null : { txid: 'fund', vout: outpointLost ? null : 0 }
+    const funding =
+      !known || (outpointLost && next() < 0.5) ? null : { txid: Txid.of('fund'), vout: outpointLost ? null : 0 }
     const confirmedOnRecord = refundCsvDelay !== null && funding !== null && !early && next() < 0.5
     const refunding = state === 'refunding_onchain' || state === 'refunded'
     const refundTxids = refunding && next() < 0.6 ? pick([['refund-2'], ['refund-2', 'refund-1']]) : []
@@ -357,10 +376,10 @@ const situations = function* (seed: number, count: number): Generator<Situation>
     const spends: (HtlcSpend | null)[] = [null, null, null, { preimage: P }, { preimage: P }, { preimage: null }]
     if (refundCsvDelay !== null) {
       spends.push(
-        { preimage: null, refundToUs: { txid: 'cov', confirmed: true } },
-        { preimage: null, refundToUs: { txid: 'cov', confirmed: false } },
-        { preimage: null, refundToUs: { txid: 'cov', confirmed: false } },
-        { preimage: new Uint8Array(32).fill(7), refundedOffchain: { pkScript: '5120ab' } },
+        { preimage: null, refundToUs: { txid: Txid.of('cov'), confirmed: true } },
+        { preimage: null, refundToUs: { txid: Txid.of('cov'), confirmed: false } },
+        { preimage: null, refundToUs: { txid: Txid.of('cov'), confirmed: false } },
+        { preimage: new Uint8Array(32).fill(7), refundedOffchain: { outputScript: OutputScript.of('5120ab') } },
       )
     }
     const preimage = hex.encode(P)
@@ -387,18 +406,18 @@ const situations = function* (seed: number, count: number): Generator<Situation>
       payoutOutputs: pick([
         [],
         [],
-        [{ txid: 'dust', vout: 0, valueSats: 330 }],
-        [{ txid: 'found', vout: 1, valueSats: PAYOUT }],
+        [{ txid: Txid.of('dust'), vout: 0, valueSats: 330 }],
+        [{ txid: Txid.of('found'), vout: 1, valueSats: PAYOUT }],
         [
-          { txid: 'dust', vout: 0, valueSats: 330 },
-          { txid: 'found', vout: 1, valueSats: PAYOUT },
+          { txid: Txid.of('dust'), vout: 0, valueSats: 330 },
+          { txid: Txid.of('found'), vout: 1, valueSats: PAYOUT },
         ],
       ]),
       spend: funding === null || funding.vout === null ? null : pick(spends),
       refundTxids,
       refundOutcome: pick([
         { outcome: 'unknown', txid: null },
-        { outcome: 'mempool', txid: 'refund-2' },
+        { outcome: 'mempool', txid: Txid.of('refund-2') },
         { outcome: 'confirmed', txid: pick(refundTxids.length > 0 ? refundTxids : ['refund-2']) },
       ] as const),
       preimageOnRow: ['claiming', 'claimed'].includes(state)
@@ -432,7 +451,7 @@ describe('the onchain send decision', () => {
       const gates = { isApproved: async () => s.approved, takeDeposit: async () => true }
       const ours = onchainSendStep(
         before,
-        await new SwapService(LEGS, ONCHAIN_SEND_WINDOWS, gates).decide(before, t(NOW)),
+        await new RouteLegs(ONCHAIN_SEND, LEGS, gates).decide(before, t(NOW)),
         t(NOW),
       )
 
@@ -545,8 +564,9 @@ describe('the onchain send decision', () => {
     expect(onPurpose).toMatchInlineSnapshot(`
       {
         "a confirmed refund that anyone may send is recorded at once, not a pass later": 59,
-        "a funding sent again after the gates closed is parked: the orchestrator does that after the planner": 396,
-        "a held swap is not sent again either": 31,
+        "a funding another pass may be signing waits out its lease: the orchestrator yields there after the planner": 72,
+        "a funding sent again after the gates closed is parked: the orchestrator does that after the planner": 361,
+        "a held swap is not sent again either": 29,
         "a late claim found while refunding is warned too": 41,
         "a refund not open yet is not sent: it is not final": 122,
         "an unconfirmed refund that anyone may send, before ours is due: waits as today does one pass later": 101,
@@ -554,10 +574,10 @@ describe('the onchain send decision', () => {
         "claiming without a preimage fails, as the orchestrator fails it": 105,
         "short lockup on a held swap: refused without waiting for the approval": 16,
         "short lockup with the refund window closed: named by the lockup": 17,
-        "the batch of the lockup expires too soon: weighed at funding too, not only at adoption": 69,
-        "the client could refund alone before the quoted refund: refused as a Lightning send is": 159,
-        "the client refund opens under 4h after ours: the order of the timelocks is checked at funding too": 125,
-        "the lockup is no longer the outputs adopted: nothing is funded against it": 56,
+        "the batch of the lockup expires too soon: weighed at funding too, not only at adoption": 67,
+        "the client could refund alone before the quoted refund: refused as a Lightning send is": 156,
+        "the client refund opens under 4h after ours: the order of the timelocks is checked at funding too": 124,
+        "the lockup is no longer the outputs adopted: nothing is funded against it": 54,
       }
     `)
   }, 120_000)
@@ -567,12 +587,12 @@ describe('the onchain send decision', () => {
     s = { ...any!, state: 'funded', keyStillOurs: true, approved: true, rawRefundAloneDelay: 4_194_304 - 512 }
     s.htlcLocktime = NOW + 5 * HOUR
     s.refundLocktime = s.htlcLocktime + (s.refundCsvDelay ?? 0) + 4 * HOUR
-    s.adopted = [{ txid: 'tx0', vout: 0, value: AMOUNT }]
+    s.adopted = [{ txid: Txid.of('tx0'), vout: 0, value: AMOUNT }]
     s.outputs = s.adopted
     const before = swapFromOnchainSendRow(rowOf(s))
     expect(await planOnchainSend(rowOf(s), READS)).toEqual({ do: 'enter_funding' })
     const gates = { isApproved: async () => true, takeDeposit: async () => false }
-    const decision = await new SwapService(LEGS, ONCHAIN_SEND_WINDOWS, gates).decide(before, t(NOW))
+    const decision = await new RouteLegs(ONCHAIN_SEND, LEGS, gates).decide(before, t(NOW))
     expect(onchainSendStep(before, decision, t(NOW))).toEqual({ kind: 'fail', reason: COLLATERAL_ALREADY_ASSIGNED })
   })
 })

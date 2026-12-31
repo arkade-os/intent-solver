@@ -1,16 +1,19 @@
+import { ASSET_RFQ } from '@arkade-os/solver-next/domain/swap/routes.js'
+import { RouteLegs } from '@arkade-os/solver-next/application/route_legs.js'
 import { readFileSync } from 'node:fs'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { betterSqliteDriver, type SqlDriver } from '@arkade-os/solver-corridors/db/driver.js'
 import { AssetRfqSwapStore, type AssetRfqSwapRow } from '@arkade-os/solver-corridors/db/assetRfqSwaps.js'
 import { AssetRfqSwapService } from '@arkade-os/solver-corridors/asset/assetRfqOrchestrator.js'
-import { SwapService } from '@arkade-os/solver-next/application/swap_service.js'
-import { ASSET_RFQ_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
 import { swapFromAssetRfqRow } from '@arkade-os/solver-next/infrastructure/db/asset_rfq_row.js'
 import { assetRfqStep, type AssetRfqStep } from '@arkade-os/solver-next/infrastructure/db/asset_rfq_step.js'
-import { FromOffer } from '@arkade-os/solver-next/infrastructure/legs/from_offer.js'
-import { ToPayment } from '@arkade-os/solver-next/infrastructure/legs/to_payment.js'
-import type { Offer, OfferDeposit } from '@arkade-os/solver-next/ports/arkade.js'
+import { FromAssetSwapReader } from '@arkade-os/solver-next/infrastructure/legs/from_asset_swap_reader.js'
+import { ToAssetSwapPayoutReader } from '@arkade-os/solver-next/infrastructure/legs/to_asset_swap_payout_reader.js'
+import type { SwapContract, SwapContractDeposit } from '@arkade-os/solver-next/ports/arkade.js'
 import { t } from '../domain/support.js'
+import { Txid } from '@arkade-os/solver-next/domain/shared/txid.js'
+import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
+import { OutputScript } from '@arkade-os/solver-next/domain/shared/output_script.js'
 
 const NOW = 1_800_000_000
 const ASSET_A = `${'aa'.repeat(32)}0100`
@@ -19,8 +22,8 @@ const ASSET_C = `${'ac'.repeat(32)}0100`
 const FROM_AMOUNT = 100_000n
 const TO_AMOUNT = 250_000n
 const CARRIER = 330n
-const SEEN = { txid: 'ff'.repeat(32), vout: 0 }
-const ELSEWHERE = { txid: 'ee'.repeat(32), vout: 1 }
+const SEEN = { txid: Txid.of('ff'.repeat(32)), vout: 0 }
+const ELSEWHERE = { txid: Txid.of('ee'.repeat(32)), vout: 1 }
 const FILL = 'fa'.repeat(32)
 
 const STATES = ['quoted', 'funded', 'filling', 'filled', 'refused', 'stuck'] as const
@@ -79,7 +82,7 @@ const held = (s: Situation): bigint =>
   ({ absent: 0n, exact: FROM_AMOUNT, short: FROM_AMOUNT - 1n, over: FROM_AMOUNT + 1n })[s.deposit as 'exact'] ??
   (s.deposit === 'with_another_asset' ? FROM_AMOUNT : s.pair.from === null ? CARRIER : 0n)
 
-const depositOf = (s: Situation): OfferDeposit | null => {
+const depositOf = (s: Situation): SwapContractDeposit | null => {
   if (s.deposit === 'absent') {
     return null
   }
@@ -94,15 +97,17 @@ const depositOf = (s: Situation): OfferDeposit | null => {
 
 const inventoryOf = (s: Situation) => new Map([[s.pair.to, s.inventory === 'enough' ? TO_AMOUNT : TO_AMOUNT - 1n]])
 
-const offerOf = (row: AssetRfqSwapRow): Offer => ({
-  id: row.id,
-  pkScript: row.offerPkScript,
+const offerOf = (row: AssetRfqSwapRow): SwapContract => ({
+  id: SwapId.of(row.id),
+  outputScript: OutputScript.of(row.offerPkScript),
   depositAssetId: row.fromAssetId,
   depositAmount: row.fromAmount,
   payoutAssetId: row.toAssetId,
   payoutAmount: row.toAmount,
   deposit:
-    row.depositTxid === null || row.depositVout === null ? null : { txid: row.depositTxid, vout: row.depositVout },
+    row.depositTxid === null || row.depositVout === null
+      ? null
+      : { txid: Txid.of(row.depositTxid), vout: row.depositVout },
   fillPhase: row.fillPhase,
 })
 
@@ -188,8 +193,8 @@ const today = async (before: AssetRfqSwapRow): Promise<AssetRfqStep> => {
 }
 
 const LEGS = {
-  from: new FromOffer(
-    { offer: async (id) => offerOf(await store.get(id)) },
+  from: new FromAssetSwapReader(
+    { of: async (id) => offerOf(await store.get(id)) },
     {
       at: async (_offer, accept) => {
         const deposit = depositOf(s)
@@ -197,7 +202,10 @@ const LEGS = {
       },
     },
   ),
-  to: new ToPayment({ offer: async (id) => offerOf(await store.get(id)) }, { available: async () => inventoryOf(s) }),
+  to: new ToAssetSwapPayoutReader(
+    { of: async (id) => offerOf(await store.get(id)) },
+    { available: async () => inventoryOf(s) },
+  ),
 }
 
 /**
@@ -241,7 +249,7 @@ describe('the asset swap decision', () => {
       const before = swapFromAssetRfqRow(row)
       const gates = { isApproved: async () => s.approval !== 'withheld', takeDeposit: async () => true }
       // Ours first: it changes nothing, and today's tick writes the row both read.
-      const ours = assetRfqStep(before, await new SwapService(LEGS, ASSET_RFQ_WINDOWS, gates).decide(before, t(NOW)))
+      const ours = assetRfqStep(before, await new RouteLegs(ASSET_RFQ, LEGS, gates).decide(before, t(NOW)))
       const old = await today(row)
 
       said.add(`${s.state} -> ${old.state ?? 'nothing written'}${old.reason === undefined ? '' : `: ${old.reason}`}`)

@@ -1,5 +1,7 @@
 import { Duration, Timestamp } from '../shared/time.js'
+import type { BoardingExitDelay } from './onchain_boarding_delay.js'
 import { blocksToDuration } from './timing.js'
+import { assertUnreachable } from '../shared/unreachable.js'
 
 // Shared with the client SDK by name and value.
 export const CLIENT_CLAIM_TIME = Duration.minutes(90)
@@ -14,6 +16,8 @@ export const MIN_FUNDING_WINDOW = Duration.minutes(90)
 // Twice the client SDK's ordering margin; the client checks the same.
 export const DEPOSIT_REFUND_MARGIN = Duration.hours(4)
 export const MAX_UNCONFIRMED_FUNDING_TIME = Duration.minutes(20)
+/** How long one pass keeps the right to sign the funding. Past it the pass is taken for dead and another signs. */
+export const FUND_LEASE_TIME = Duration.minutes(10)
 /** What a funding that confirms late must still leave for our refund to confirm in. */
 export const MIN_REFUND_CONFIRM_TIME = blocksToDuration(3)
 
@@ -29,7 +33,6 @@ export type RefundTerms =
 
 export const minClaimTime = (confirmations: number): Duration => blocksToDuration(confirmations).plus(CLIENT_CLAIM_TIME)
 
-/** Our HTLC on Bitcoin, by the terms its refund opens under. */
 export class OnchainHtlc {
   private constructor(readonly terms: RefundTerms) {}
 
@@ -49,6 +52,8 @@ export class OnchainHtlc {
         return terms.refundLocktime
       case RefundKind.Delayed:
         return terms.refundLocktime.plus(terms.refundCsvDelay)
+      default:
+        return assertUnreachable(terms)
     }
   }
 
@@ -62,6 +67,21 @@ export class OnchainHtlc {
           return null
         }
         return fundingConfirmedAt.plus(terms.refundCsvDelay).plus(CSV_MARGIN)
+      default:
+        return assertUnreachable(terms)
+    }
+  }
+
+  /** The operator cosigns the spends of an HTLC whose refund waits a delay, so that delay must be one it still accepts. */
+  meetsBoardingExitDelay(asked: BoardingExitDelay): boolean {
+    const { terms } = this
+    switch (terms.kind) {
+      case RefundKind.Fixed:
+        return true
+      case RefundKind.Delayed:
+        return asked.isMetBy(terms.refundCsvDelay)
+      default:
+        return assertUnreachable(terms)
     }
   }
 

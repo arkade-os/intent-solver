@@ -1,8 +1,19 @@
 import { describe, expect, it } from 'vitest'
-import { swapFromAssetRfqRow, type AssetRfqSwapRecord } from '@arkade-os/solver-next/infrastructure/db/asset_rfq_row.js'
+import type { FillPhase as ProductionFillPhase } from '@arkade-os/solver-corridors/db/baseSwapStore.js'
+import { AssetRfqMachine } from '@arkade-os/solver-corridors/machines/assetRfq.js'
+import { Unhandled } from '@arkade-os/solver-next/domain/shared/error.js'
+import { Reason, ReasonCode } from '@arkade-os/solver-next/domain/shared/reason.js'
+import {
+  AssetRfqRowState,
+  swapFromAssetRfqRow,
+  type AssetRfqSwapRecord,
+} from '@arkade-os/solver-next/infrastructure/db/asset_rfq_row.js'
+import { FillPhase } from '@arkade-os/solver-next/ports/arkade.js'
 import { ref, t } from '../../domain/support.js'
 
 const ASSET = `${'aa'.repeat(32)}0100`
+const NEVER_WRITTEN = 'words nobody wrote'
+const UNMAPPED = Reason.legacyUnmapped(NEVER_WRITTEN)
 
 const row = (override: Partial<AssetRfqSwapRecord> = {}): AssetRfqSwapRecord => ({
   id: 'swap-1',
@@ -44,7 +55,9 @@ describe('an asset swap row read as a swap', () => {
     expect(read({ state: 'refused', ...DEPOSITED })).toEqual(['refused', 'locked', 'pending'])
     expect(read({ state: 'stuck', ...DEPOSITED })).toEqual(['stuck', 'locked', 'locking'])
     const stuck = swapFromAssetRfqRow(row({ state: 'stuck', failureReason: 'unknown' }))
-    expect(stuck.outcomeReason).toBe('unknown')
+    expect(stuck.outcomeReason).toEqual(Reason.legacyUnmapped('unknown'))
+    const refused = swapFromAssetRfqRow(row({ state: 'refused', failureReason: 'not filled: deposit_short' }))
+    expect(refused.outcomeReason).toEqual(Reason.of(ReasonCode.DepositShort))
     expect(stuck.isExposed).toBe(false)
   })
 
@@ -52,7 +65,7 @@ describe('an asset swap row read as a swap', () => {
     const swap = swapFromAssetRfqRow(row())
     expect(swap.binding).toEqual({ kind: 'atomic' })
     expect(swap.preimage).toBeNull()
-    expect([swap.from.contract, swap.to.contract]).toEqual(['offer', 'payment'])
+    expect([swap.from.contract, swap.to.contract]).toEqual(['asset_swap', 'asset_swap_payout'])
     expect([swap.from.rail, swap.to.rail]).toEqual(['arkade', 'arkade'])
   })
 
@@ -94,5 +107,33 @@ describe('an asset swap row read as a swap', () => {
     const paid = filling.record('to', { state: 'claimed', reference: ref('fill') }, t(1_001))
     expect(paid.state).toBe('filled')
     expect(paid.record('from', { state: 'claimed', reference: ref('fill') }, t(1_001)).state).toBe('settled')
+  })
+})
+
+// A word production adds does not compile here until it is given its own.
+const FILL_PHASES: Record<ProductionFillPhase, FillPhase> = {
+  selecting: FillPhase.Selecting,
+  submitting: FillPhase.Submitting,
+}
+
+describe('every asset_rfq_swap row production can write', () => {
+  it('has a state and a fill phase the reader knows, and the reader knows no other', () => {
+    expect(Object.values(AssetRfqRowState).sort()).toEqual([...AssetRfqMachine.states].sort())
+    expect(Object.values(FillPhase).sort()).toEqual(Object.keys(FILL_PHASES).sort())
+  })
+
+  it.each(AssetRfqMachine.states)('loads in %s with nothing else on the row', (state) => {
+    expect(swapFromAssetRfqRow(row({ state })).id).toBe('swap-1')
+  })
+
+  it.each(AssetRfqMachine.states)('loads in %s in either fill phase, with words no code wrote', (state) => {
+    for (const fillPhase of Object.values(FILL_PHASES)) {
+      const swap = swapFromAssetRfqRow(row({ state, fillPhase, failureReason: NEVER_WRITTEN }))
+      expect(swap.outcomeReason ?? UNMAPPED).toEqual(UNMAPPED)
+    }
+  })
+
+  it('throws on a state production never wrote', () => {
+    expect(() => swapFromAssetRfqRow(row({ state: NEVER_WRITTEN as never }))).toThrow(Unhandled)
   })
 })

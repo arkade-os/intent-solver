@@ -3,11 +3,24 @@ import { Amount } from '@arkade-os/solver-next/domain/shared/amount.js'
 import { Asset } from '@arkade-os/solver-next/domain/shared/asset.js'
 import { checkBps } from '@arkade-os/solver-next/domain/shared/bps.js'
 import { Endpoint, Rail } from '@arkade-os/solver-next/domain/shared/endpoint.js'
-import { DomainError, ErrorCode, InvalidValue } from '@arkade-os/solver-next/domain/shared/error.js'
-import { RfqId, RouteId, SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
+import {
+  DomainError,
+  EmptyValue,
+  ErrorCode,
+  ErrorKind,
+  InvalidDuration,
+  InvalidFeeRate,
+  InvalidTimestamp,
+  InvalidValue,
+  NegativeAmount,
+} from '@arkade-os/solver-next/domain/shared/error.js'
+import { FeeRate } from '@arkade-os/solver-next/domain/shared/fee_rate.js'
+import { RfqId, SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
+import { OutputScript } from '@arkade-os/solver-next/domain/shared/output_script.js'
+import { Txid } from '@arkade-os/solver-next/domain/shared/txid.js'
 import { Duration, Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
 
-const BTC = Asset.of('BTC')
+const BTC = Asset.BTC
 const USDT = Asset.of('usdt')
 const sats = (units: bigint) => Amount.of(BTC, units)
 
@@ -22,8 +35,8 @@ describe('Amount', () => {
   })
 
   it('is never negative, by construction or by subtraction', () => {
-    expect(() => sats(-1n)).toThrow(InvalidValue)
-    expect(() => sats(5n).minus(sats(6n))).toThrow(InvalidValue)
+    expect(() => sats(-1n)).toThrow(NegativeAmount)
+    expect(() => sats(5n).minus(sats(6n))).toThrow(NegativeAmount)
   })
 
   it('refuses to combine two assets, and does not call them equal', () => {
@@ -42,8 +55,8 @@ describe('Amount', () => {
 
 describe('Asset and ids', () => {
   it('refuse an empty string and keep the spelling they were given', () => {
-    for (const make of [Asset.of, SwapId.of, RfqId.of, RouteId.of]) {
-      expect(() => make('')).toThrow(InvalidValue)
+    for (const make of [Asset.of, SwapId.of, RfqId.of, Txid.of, OutputScript.of]) {
+      expect(() => make('')).toThrow(EmptyValue)
     }
     expect(Asset.of('BTC')).not.toBe(Asset.of('btc'))
   })
@@ -68,12 +81,33 @@ describe('checkBps', () => {
   })
 })
 
+describe('FeeRate', () => {
+  it('is any finite number of sats per vbyte that is not negative', () => {
+    expect([0, 0.1, 96.6].map((value) => FeeRate.satsPerVbyte(value).toSatsPerVbyte())).toEqual([0, 0.1, 96.6])
+    for (const bad of [-0.1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() => FeeRate.satsPerVbyte(bad)).toThrow(InvalidFeeRate)
+    }
+  })
+
+  it('pays whole sats, rounded up', () => {
+    expect(FeeRate.satsPerVbyte(1.01).feeSats(100)).toBe(101)
+    expect(FeeRate.satsPerVbyte(1.001).feeSats(100)).toBe(101)
+  })
+})
+
 describe('Timestamp and Duration', () => {
   it('are whole, non-negative, safe numbers of seconds', () => {
     expect(Timestamp.ofUnixSeconds(1_800_000_000).toUnixSeconds()).toBe(1_800_000_000)
     for (const bad of [-1, 1.5, Number.NaN, Number.MAX_SAFE_INTEGER + 1]) {
-      expect(() => Timestamp.ofUnixSeconds(bad)).toThrow(InvalidValue)
-      expect(() => Duration.seconds(bad)).toThrow(InvalidValue)
+      expect(() => Timestamp.ofUnixSeconds(bad)).toThrow(InvalidTimestamp)
+      expect(() => Duration.seconds(bad)).toThrow(InvalidDuration)
+    }
+  })
+
+  it('cut a moment from outside to whole seconds, and take none that is unusable', () => {
+    expect(Timestamp.ofUntrustedSeconds(9_000.9)).toEqual(Timestamp.ofUnixSeconds(9_000))
+    for (const bad of [null, -1, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1, 1e300]) {
+      expect(Timestamp.ofUntrustedSeconds(bad)).toBeNull()
     }
   })
 
@@ -84,12 +118,12 @@ describe('Timestamp and Duration', () => {
     expect(late.since(late)).toEqual(Duration.ZERO)
     expect(hour.minus(minute)).toEqual(Duration.minutes(59))
     expect(minute.times(60)).toEqual(hour)
-    expect(() => early.since(late)).toThrow(InvalidValue)
-    expect(() => late.until(early)).toThrow(InvalidValue)
-    expect(() => minute.minus(hour)).toThrow(InvalidValue)
-    expect(() => early.minus(hour)).toThrow(InvalidValue)
+    expect(() => early.since(late)).toThrow(InvalidDuration)
+    expect(() => late.until(early)).toThrow(InvalidDuration)
+    expect(() => minute.minus(hour)).toThrow(InvalidDuration)
+    expect(() => early.minus(hour)).toThrow(InvalidTimestamp)
     for (const bad of [-1, 0.01, Number.NaN]) {
-      expect(() => minute.times(bad)).toThrow(InvalidValue)
+      expect(() => minute.times(bad)).toThrow(InvalidDuration)
     }
   })
 
@@ -144,6 +178,7 @@ describe('DomainError', () => {
       }
     })()
     expect(error).toBeInstanceOf(DomainError)
-    expect(error).toMatchObject({ code: ErrorCode.Invalid, name: 'InvalidValue' })
+    expect(error).toBeInstanceOf(InvalidValue)
+    expect(error).toMatchObject({ code: ErrorCode.NegativeAmount, kind: ErrorKind.Invalid, name: 'NegativeAmount' })
   })
 })

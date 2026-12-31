@@ -1,3 +1,4 @@
+import { feeSats } from './column.js'
 import { OnchainHtlc } from '../../domain/contract/onchain_htlc.js'
 import type { ValueOf } from '../../domain/shared/brand.js'
 import { Rail } from '../../domain/shared/endpoint.js'
@@ -11,10 +12,9 @@ import { ContractKind, ContractVersion, Leg, LegState, Reference, Side } from '.
 import { Quote } from '../../domain/swap/quote.js'
 import { Swap } from '../../domain/swap/swap.js'
 import { SwapOutcome } from '../../domain/swap/swap_state.js'
+import { onchainSendReasonOf } from './onchain_send_reasons.js'
+import { assertUnreachable } from '../../domain/shared/unreachable.js'
 
-const BTC = Asset.of('BTC')
-
-/** The states of the legacy table, as its rows spell them. */
 export const OnchainSendRowState = {
   Quoted: 'quoted',
   Funded: 'funded',
@@ -59,6 +59,8 @@ export interface OnchainSendSwapRecord {
   /** The refunds `onchainRefundTxid` replaced, newest first. */
   readonly onchainRefundPriorTxids: readonly string[]
   readonly refundArkTxid: string | null
+  /** Set once the lockup is back with the client, and never taken back. */
+  readonly refundOutcome: string | null
   readonly failureReason: string | null
   readonly rfqId: string | null
   /** Absent on rows written before contracts had versions. */
@@ -82,13 +84,15 @@ const legsAt = (row: OnchainSendSwapRecord, state: Lived): readonly [from: LegSt
     case OnchainSendRowState.RefundingOnchain:
       return [LegState.Locked, LegState.Refunding]
     case OnchainSendRowState.Refunded: {
-      const isLockupRefunded = row.refundArkTxid !== null
+      // As the refund sweep reads it: a lockup handed back in part is still owed back.
+      const isLockupRefunded = row.refundOutcome !== null
       return [isLockupRefunded ? LegState.Refunded : LegState.Locked, LegState.Refunded]
     }
+    default:
+      return assertUnreachable(state)
   }
 }
 
-// A failed row does not keep the state it failed from.
 const lastProvenState = (row: OnchainSendSwapRecord): Lived => {
   if (row.onchainRefundTxid !== null || row.onchainRefundPriorTxids.length > 0) {
     return OnchainSendRowState.RefundingOnchain
@@ -105,18 +109,43 @@ const lastProvenState = (row: OnchainSendSwapRecord): Lived => {
 const isFailed = (state: Lived | Failed): state is Failed =>
   state === OnchainSendRowState.Refused || state === OnchainSendRowState.Stuck
 
+const STATES_WITH_NOTHING_OUT: readonly string[] = [
+  OnchainSendRowState.Quoted,
+  OnchainSendRowState.Funded,
+  OnchainSendRowState.Refused,
+]
+
+// A funding on the row is out, or may be, whatever state the row was since put in. Refused, it would be over
+// with our HTLC neither claimed nor refunded: it is read as still running instead.
+const isFundedBehindState = (row: OnchainSendSwapRecord): boolean =>
+  STATES_WITH_NOTHING_OUT.includes(row.state) && (row.fundingTxid !== null || row.fundingTx !== null)
+
+const legsOf = (row: OnchainSendSwapRecord): readonly [from: LegState, to: LegState] => {
+  if (isFundedBehindState(row)) {
+    return legsAt(row, lastProvenState(row))
+  }
+  if (!isFailed(row.state)) {
+    return legsAt(row, row.state)
+  }
+  const [held, sent] = legsAt(row, lastProvenState(row))
+  if (row.state !== OnchainSendRowState.Refused) {
+    return [held, sent]
+  }
+  // As the refund sweep reads it: whatever stands at the lockup of a refused row is owed back, adopted or not.
+  const from = row.refundOutcome === null ? LegState.Locked : LegState.Refunded
+  // A row is refused over a started funding only while none is signed, so the start alone names nothing sent.
+  return [from, sent === LegState.Locking ? LegState.Pending : sent]
+}
+
 const references = (...values: (string | null)[]): Reference[] =>
   values.filter((value): value is string => value !== null).map(Reference.of)
 
 const outpoint = (txid: string | null, vout: number | null): string | null =>
   txid === null || vout === null ? txid : `${txid}:${vout}`
 
-/** The row has no revision column. Every write moves `updated_at` forward. */
 const revisionOf = (row: { readonly updatedAt: number }): number => row.updatedAt
 
-const time = (seconds: number | null): Timestamp | null => (seconds === null ? null : Timestamp.ofUnixSeconds(seconds))
-
-// A row can hold any text: an operator may have typed it.
+// A row can hold any text: an admin may have typed it.
 const validPreimage = (hashlock: Hashlock, text: string | null): Preimage | null => {
   const hex = text?.toLowerCase() ?? ''
   if (!/^[0-9a-f]{64}$/.test(hex)) {
@@ -127,17 +156,15 @@ const validPreimage = (hashlock: Hashlock, text: string | null): Preimage | null
 }
 
 export const swapFromOnchainSendRow = (row: OnchainSendSwapRecord): Swap => {
-  const hasFailed = isFailed(row.state)
+  const hasFailed = isFailed(row.state) && !isFundedBehindState(row)
   const hashlock = Hashlock.of(row.paymentHash)
   const preimage = validPreimage(hashlock, row.preimage)
   // The preimage is the client's own secret, so on the row it proves nothing was paid: only a funded HTLC that a
   // failed row still names makes it a claim.
   const wasClaimed = hasFailed && preimage !== null && row.fundingTxid !== null
-  const [from, to] = wasClaimed
-    ? ([LegState.Locked, LegState.Claimed] as const)
-    : legsAt(row, hasFailed ? lastProvenState(row) : row.state)
+  const [from, to] = wasClaimed ? ([LegState.Locked, LegState.Claimed] as const) : legsOf(row)
   const updatedAt = Timestamp.ofUnixSeconds(row.updatedAt)
-  const startedAt = to === LegState.Locking ? time(row.fundStartedAt) : null
+  const startedAt = to === LegState.Locking ? Timestamp.ofUnixSecondsOrNull(row.fundStartedAt) : null
   const isFunded = to === LegState.Locked || to === LegState.Refunding
   const refundOpens = isFunded
     ? OnchainHtlc.of(
@@ -151,7 +178,7 @@ export const swapFromOnchainSendRow = (row: OnchainSendSwapRecord): Swap => {
       rfqId: row.rfqId === null ? null : RfqId.of(row.rfqId),
       // No quote expiry: the deposit leg limits how long the lockup may take to arrive.
       quote: Quote.of(null, {
-        fee: Amount.of(BTC, BigInt(Math.max(0, row.amountSats - row.payoutSats))),
+        fee: Amount.of(Asset.BTC, BigInt(feeSats(row.amountSats, row.payoutSats))),
         spreadBps: 0,
       }),
       binding: Binding.hashlock(hashlock, to === LegState.Claimed ? preimage : null),
@@ -159,7 +186,7 @@ export const swapFromOnchainSendRow = (row: OnchainSendSwapRecord): Swap => {
         Side.From,
         {
           rail: Rail.Arkade,
-          amount: Amount.of(BTC, BigInt(row.amountSats)),
+          amount: Amount.of(Asset.BTC, BigInt(row.amountSats)),
           contract: ContractKind.Vhtlc,
           version: row.contractVersion ? ContractVersion.of(row.contractVersion) : null,
         },
@@ -176,7 +203,7 @@ export const swapFromOnchainSendRow = (row: OnchainSendSwapRecord): Swap => {
         Side.To,
         {
           rail: Rail.Onchain,
-          amount: Amount.of(BTC, BigInt(row.payoutSats)),
+          amount: Amount.of(Asset.BTC, BigInt(row.payoutSats)),
           contract: ContractKind.OnchainHtlc,
           version: null,
         },
@@ -190,7 +217,7 @@ export const swapFromOnchainSendRow = (row: OnchainSendSwapRecord): Swap => {
         refundOpens,
       ),
       outcome: hasFailed ? (row.state === OnchainSendRowState.Refused ? SwapOutcome.Refused : SwapOutcome.Stuck) : null,
-      outcomeReason: hasFailed ? row.failureReason : null,
+      outcomeReason: hasFailed && row.failureReason !== null ? onchainSendReasonOf(row.failureReason) : null,
     },
     revisionOf(row),
   )

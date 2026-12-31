@@ -1,4 +1,4 @@
-import { createSendShadow } from '@arkade-os/solver-app/ops/sendShadow.js'
+import { createLightningSendShadow } from '@arkade-os/solver-app/ops/lightningSendShadow.js'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { copyFileSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -5155,8 +5155,9 @@ describe('SendSwapService.tick — onPlanned', () => {
       onPlanned,
     })
   const lines: string[] = []
-  const shadow = (override: Partial<Parameters<typeof createSendShadow>[0]> = {}) =>
-    createSendShadow({
+  const shadow = (override: Partial<Parameters<typeof createLightningSendShadow>[0]> = {}) =>
+    createLightningSendShadow({
+      alert: () => {},
       providerPubkey: () => arkade.providerPubkey,
       ln,
       hintDenylist: new Set(),

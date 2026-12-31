@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { IllegalTransition } from '@arkade-os/solver-next/domain/shared/error.js'
+import { LegCannotMove } from '@arkade-os/solver-next/domain/swap/error.js'
 import { ContractKind, LEG_MOVES, Leg, Side, type LegState } from '@arkade-os/solver-next/domain/swap/leg.js'
 import { btc, ref, t } from '../support.js'
 
@@ -43,15 +43,20 @@ describe('leg moves', () => {
   })
 
   it('never locks or refunds a payment we send, on Lightning or inside an offer', () => {
-    for (const contract of [ContractKind.Lightning, ContractKind.Payment]) {
+    for (const contract of [ContractKind.Lightning, ContractKind.AssetSwapPayout]) {
       expect([...reachable({ side: Side.To, contract })].sort()).toEqual(['claimed', 'claiming', 'locking', 'pending'])
     }
     expect(reachable({ side: Side.From, contract: ContractKind.Lightning }).has('refunded')).toBe(true)
   })
 
+  it('never hands a held Lightning payment back: it can only expire', () => {
+    const held = reachable({ side: Side.From, contract: ContractKind.Lightning })
+    expect([held.has('refunding'), held.has('refunded')]).toEqual([false, true])
+  })
+
   it('never refunds an offer, on either side', () => {
     for (const side of Object.values(Side)) {
-      const states = reachable({ side, contract: ContractKind.Offer })
+      const states = reachable({ side, contract: ContractKind.AssetSwap })
       expect([states.has('refunding'), states.has('refunded'), states.has('locked')]).toEqual([false, false, true])
     }
   })
@@ -84,7 +89,7 @@ describe('Leg', () => {
       'txid',
       t(900),
     ])
-    expect(() => leg.moveTo('refunded', t(2))).toThrow(IllegalTransition)
+    expect(() => leg.moveTo('refunded', t(2))).toThrow(LegCannotMove)
     expect(() => leg.moveTo('refunded', t(2))).toThrow('from leg cannot go pending -> refunded')
   })
 

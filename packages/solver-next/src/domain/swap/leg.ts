@@ -1,8 +1,9 @@
 import type { Amount } from '../shared/amount.js'
 import { nonEmpty, type Brand, type ValueOf } from '../shared/brand.js'
 import type { Rail } from '../shared/endpoint.js'
-import { IllegalTransition, InvalidValue } from '../shared/error.js'
+import type { Reason } from '../shared/reason.js'
 import type { Duration, Timestamp } from '../shared/time.js'
+import { LegAmountNotPositive, LegCannotMove } from './error.js'
 import type { Preimage } from './hashlock.js'
 
 export const Side = {
@@ -17,9 +18,9 @@ export const ContractKind = {
   Lightning: 'lightning',
   OnchainHtlc: 'onchain-htlc',
   EvmHtlc: 'evm-htlc',
-  Offer: 'offer',
+  AssetSwap: 'asset_swap',
   /** A plain output paid inside the transaction that takes an offer: no contract of its own. */
-  Payment: 'payment',
+  AssetSwapPayout: 'asset_swap_payout',
 } as const
 
 export type ContractKind = ValueOf<typeof ContractKind>
@@ -49,7 +50,6 @@ export const LEG_MOVES: Readonly<Record<LegState, readonly LegState[]>> = {
   [Refunded]: [],
 }
 
-/** The states a rail can show a leg in. */
 export const ObservedState = {
   Unknown: 'unknown',
   Unusable: 'unusable',
@@ -88,7 +88,6 @@ export type FactHistory = Readonly<Record<FactKind, readonly Reference[]>>
 
 export type LegFacts = Partial<Record<FactKind, Reference>>
 
-/** Value that is there, or on its way. */
 interface Held<S> {
   readonly state: S
   readonly units?: bigint
@@ -98,13 +97,19 @@ interface Held<S> {
   readonly warning?: Warning
 }
 
+/** `never`: the rail is certain nothing of ours left on this leg, whatever the swap has on record. */
+export const Sent = { Never: 'never', Maybe: 'maybe' } as const
+export type Sent = ValueOf<typeof Sent>
+
+/** `safe`: sending the fill we started again cannot pay twice. */
+export const Resend = { Safe: 'safe', Unsafe: 'unsafe' } as const
+export type Resend = ValueOf<typeof Resend>
+
 interface Pending extends Held<typeof ObservedState.Pending> {
   /** From funding until they can take it back with nobody's help. Absent when that is not asked for. */
   readonly unilateralRefundAfter?: Duration
-  /** The rail is certain a fill we started never left. */
-  readonly wasNotSent: boolean
-  /** The rail cannot say whether a fill we started left, and sending it again is safe. */
-  readonly canResend: boolean
+  readonly sent: Sent
+  readonly resend: Resend
 }
 
 /** What a fill sent now would be held to. A null `unilateralRefundAfter` says the rail has no such refund to wait out. */
@@ -125,18 +130,18 @@ type HeldDetails = Omit<Held<never>, 'state'>
 
 /**
  * What a rail says about a leg. `locked`: it cannot be undone before `refundOpensAt`. `claimed` and `refunded` only
- * once final. `unknown` whenever the rail cannot say for sure. `unusable`: the leg cannot be used as agreed, in
- * the rail's own words; `units` is what sits there for its owner to take back.
+ * once final. `unknown` whenever the rail cannot say for sure. `unusable`: the leg cannot be used as agreed;
+ * `units` is what sits there for its owner to take back.
  */
 export type Observation =
   | { readonly state: typeof ObservedState.Unknown }
   | {
       readonly state: typeof ObservedState.Unusable
-      readonly reason: string
-      readonly figures?: Figures
+      readonly reason: Reason
       readonly units?: bigint
-      /** The rail is certain that nothing of ours is out on this leg, whatever the swap has on record. */
-      readonly wasNotSent: boolean
+      /** Names what sits there. With it the swap keeps the value as held, so that it can be handed back. */
+      readonly reference?: Reference
+      readonly sent: Sent
     }
   | Pending
   | Held<typeof ObservedState.Locked>
@@ -153,19 +158,38 @@ type Seen<S extends keyof typeof ObservedState> = Extract<Observation, { readonl
 
 export const Observation = {
   unknown: (): Seen<'Unknown'> => ({ state: ObservedState.Unknown }),
-  unusable: (
-    reason: string,
-    details: { readonly figures?: Figures; readonly units?: bigint } = {},
-  ): Seen<'Unusable'> => ({ state: ObservedState.Unusable, reason, ...details, wasNotSent: false }),
-  unusableNotSent: (reason: string): Seen<'Unusable'> => ({ state: ObservedState.Unusable, reason, wasNotSent: true }),
+  unusable: (reason: Reason, details: { readonly units?: bigint } = {}): Seen<'Unusable'> => ({
+    state: ObservedState.Unusable,
+    reason,
+    ...details,
+    sent: Sent.Maybe,
+  }),
+  /** Unusable with value at it. A reference names what sits there, so that it can be handed back. */
+  unusableHolding: (
+    reason: Reason,
+    held: { readonly units: bigint; readonly reference: Reference | null },
+  ): Seen<'Unusable'> => ({
+    state: ObservedState.Unusable,
+    reason,
+    units: held.units,
+    ...(held.reference === null ? {} : { reference: held.reference }),
+    sent: Sent.Maybe,
+  }),
+  unusableNotSent: (reason: Reason): Seen<'Unusable'> => ({ state: ObservedState.Unusable, reason, sent: Sent.Never }),
   pending: (fill?: FillTerms): Seen<'Pending'> => ({
     state: ObservedState.Pending,
     ...termsOf(fill),
-    wasNotSent: false,
-    canResend: false,
+    sent: Sent.Maybe,
+    resend: Resend.Unsafe,
   }),
-  pendingNotSent: (): Seen<'Pending'> => ({ state: ObservedState.Pending, wasNotSent: true, canResend: false }),
-  pendingResendable: (pending: Seen<'Pending'>): Seen<'Pending'> => ({ ...pending, canResend: true }),
+  pendingNotSent: (): Seen<'Pending'> => ({ state: ObservedState.Pending, sent: Sent.Never, resend: Resend.Unsafe }),
+  pendingNotSentResendable: (fill: FillTerms): Seen<'Pending'> => ({
+    state: ObservedState.Pending,
+    ...termsOf(fill),
+    sent: Sent.Never,
+    resend: Resend.Safe,
+  }),
+  pendingResendable: (pending: Seen<'Pending'>): Seen<'Pending'> => ({ ...pending, resend: Resend.Safe }),
   locked: (held: HeldDetails = {}): Seen<'Locked'> => ({ state: ObservedState.Locked, ...held }),
   refundable: (held: HeldDetails = {}): Seen<'Refundable'> => ({ state: ObservedState.Refundable, ...held }),
   claimed: (details: Omit<Seen<'Claimed'>, 'state'> = {}): Seen<'Claimed'> => ({
@@ -184,10 +208,11 @@ export interface LegTerms {
 }
 
 // A payment we send is `locking` while in flight: it never waits locked, and never refunds.
+// A payment held for us is never handed back by us: it goes back to its payer when it expires.
 const UNREACHABLE_STATES: Partial<Record<ContractKind, Partial<Record<Side, readonly LegState[]>>>> = {
-  [ContractKind.Lightning]: { [Side.To]: [Locked, Refunding, Refunded] },
-  [ContractKind.Offer]: { [Side.From]: [Refunding, Refunded], [Side.To]: [Refunding, Refunded] },
-  [ContractKind.Payment]: { [Side.To]: [Locked, Refunding, Refunded] },
+  [ContractKind.Lightning]: { [Side.From]: [Refunding], [Side.To]: [Locked, Refunding, Refunded] },
+  [ContractKind.AssetSwap]: { [Side.From]: [Refunding, Refunded], [Side.To]: [Refunding, Refunded] },
+  [ContractKind.AssetSwapPayout]: { [Side.To]: [Locked, Refunding, Refunded] },
 }
 
 const NO_FACTS: FactHistory = { funding: [], claim: [], refund: [] }
@@ -211,13 +236,15 @@ export class Leg {
     readonly facts: FactHistory,
     readonly since: Timestamp,
     readonly refundOpensAt: Timestamp | null,
+    /** When this move was last tried: `since`, until it is tried again. */
+    readonly lastTriedAt: Timestamp,
   ) {}
 
   static open(side: Side, terms: LegTerms, at: Timestamp): Leg {
     if (terms.amount.isZero) {
-      throw new InvalidValue(`${side} leg amount must be positive`)
+      throw new LegAmountNotPositive(side)
     }
-    return new Leg(side, terms, Pending, NO_FACTS, at, null)
+    return new Leg(side, terms, Pending, NO_FACTS, at, null, at)
   }
 
   static restore(
@@ -227,8 +254,9 @@ export class Leg {
     facts: FactHistory,
     since: Timestamp,
     refundOpensAt: Timestamp | null = null,
+    lastTriedAt: Timestamp = since,
   ): Leg {
-    return new Leg(side, terms, state, facts, since, refundOpensAt)
+    return new Leg(side, terms, state, facts, since, refundOpensAt, lastTriedAt)
   }
 
   get rail(): Rail {
@@ -256,19 +284,32 @@ export class Leg {
     )
   }
 
+  static hasNothingOutIn(state: LegState): boolean {
+    return state === LegState.Pending || state === LegState.Refunded
+  }
+
+  get hasNothingOut(): boolean {
+    return Leg.hasNothingOutIn(this.state)
+  }
+
   canMoveTo(state: LegState): boolean {
     return Leg.canTransition(this, this.state, state)
   }
 
   moveTo(state: LegState, at: Timestamp, facts: LegFacts = {}, refundOpensAt: Timestamp | null = null): Leg {
     if (!this.canMoveTo(state)) {
-      throw new IllegalTransition(`${this.side} leg cannot go ${this.state} -> ${state}`)
+      throw new LegCannotMove(this.side, this.state, state)
     }
     const opensAt = refundOpensAt ?? this.refundOpensAt
-    return new Leg(this.side, this.terms, state, withFacts(this.facts, facts), at, opensAt)
+    return new Leg(this.side, this.terms, state, withFacts(this.facts, facts), at, opensAt, at)
+  }
+
+  tryAgain(at: Timestamp): Leg {
+    return new Leg(this.side, this.terms, this.state, this.facts, this.since, this.refundOpensAt, at)
   }
 
   record(facts: LegFacts, refundOpensAt: Timestamp | null = this.refundOpensAt): Leg {
-    return new Leg(this.side, this.terms, this.state, withFacts(this.facts, facts), this.since, refundOpensAt)
+    const known = withFacts(this.facts, facts)
+    return new Leg(this.side, this.terms, this.state, known, this.since, refundOpensAt, this.lastTriedAt)
   }
 }

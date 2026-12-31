@@ -1,5 +1,5 @@
 import type { Asset } from './asset.js'
-import { InvalidValue } from './error.js'
+import { AssetMismatch, NegativeAmount } from './error.js'
 
 export class Amount {
   private constructor(
@@ -9,7 +9,7 @@ export class Amount {
 
   static of(asset: Asset, units: bigint): Amount {
     if (units < 0n) {
-      throw new InvalidValue(`amount of ${asset} cannot be negative: ${units}`)
+      throw new NegativeAmount(asset, units)
     }
     return new Amount(asset, units)
   }
@@ -44,7 +44,7 @@ export class Amount {
 
   private sameAsset(other: Amount): Amount {
     if (other.asset !== this.asset) {
-      throw new InvalidValue(`cannot combine ${this.asset} with ${other.asset}`)
+      throw new AssetMismatch(this.asset, other.asset)
     }
     return other
   }

@@ -36,7 +36,11 @@ beforeEach(async () => {
   told = []
   driver = betterSqliteDriver(':memory:')
   store = await AssetRfqSwapStore.open(driver, () => clock)
-  shadow = createAssetRfqShadow({ nowWhereTheTickReadNoClock: () => clock, log: (line) => lines.push(line) })
+  shadow = createAssetRfqShadow({
+    nowWhereTheTickReadNoClock: () => clock,
+    log: (line) => lines.push(line),
+    alert: () => {},
+  })
   service = new AssetRfqSwapService({
     store,
     markets: [],

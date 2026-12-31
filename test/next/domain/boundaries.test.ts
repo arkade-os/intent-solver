@@ -19,16 +19,22 @@ const contextOf = (file: string): string => file.split('/')[0]!
 /** The context a relative import lands in; `..` when it leaves the domain. */
 const targetOf = (file: string, specifier: string): string => contextOf(posix.join(posix.dirname(file), specifier))
 
+// The rules of each contract are asked by what holds one. A contract knows nothing of who asks.
+const USES: Record<string, readonly string[]> = { swap: ['contract'] }
+
 describe('domain boundaries', () => {
   it('has sources to look at', () => {
     expect(sources().length).toBeGreaterThan(0)
   })
 
-  it('lets a context import only itself and shared: the application wires contexts together', () => {
+  it('lets a context import only itself, shared, and what it is said to use', () => {
     const offenders = sources().flatMap((file) =>
       [...read(file).matchAll(RELATIVE)]
         .map(([, specifier]) => specifier!)
-        .filter((specifier) => ![contextOf(file), 'shared'].includes(targetOf(file, specifier)))
+        .filter(
+          (specifier) =>
+            ![contextOf(file), 'shared', ...(USES[contextOf(file)] ?? [])].includes(targetOf(file, specifier)),
+        )
         .map((specifier) => `${file} imports ${specifier}`),
     )
     expect(offenders).toEqual([])
@@ -58,13 +64,6 @@ const MAY_IMPORT: Record<string, readonly string[]> = {
   application: ['domain', 'ports', 'application'],
   infrastructure: ['domain', 'ports', 'infrastructure'],
 }
-// The wording files put a decision in the legacy planners' words, for the comparison with today's code only.
-const KNOWN = [
-  'infrastructure/db/asset_rfq_step.ts imports application',
-  'infrastructure/db/onchain_send_step.ts imports application',
-  'infrastructure/db/receive_swap_step.ts imports application',
-  'infrastructure/db/send_swap_step.ts imports application',
-]
 
 describe('layer boundaries', () => {
   it('lets a layer import only the layers inside it', () => {
@@ -77,6 +76,6 @@ describe('layer boundaries', () => {
         .filter((layer) => !MAY_IMPORT[contextOf(file)]!.includes(layer))
         .map((layer) => `${file} imports ${layer}`),
     )
-    expect([...new Set(offenders)].sort()).toEqual(KNOWN)
+    expect(offenders).toEqual([])
   })
 })

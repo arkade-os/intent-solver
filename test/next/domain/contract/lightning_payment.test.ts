@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { modelWords } from '@arkade-os/solver-next/infrastructure/db/reason_words.js'
 import { maxRoutingFeeSats } from '@arkade-os/solver-core/core/limits.js'
 import {
   hintCltvBlocks,
@@ -143,8 +144,9 @@ describe('the Lightning send rules against production', () => {
           old.do === 'fail'
             ? { kind: 'refuse', reason: old.reason, heldSats: old.lockupValue ?? null }
             : { kind: old.do === 'adopt_lockup' ? 'adopt' : 'wait' }
-        same(step, expected, `lockup ${i}`)
-        reached.add(step.kind === 'refuse' ? step.reason.replace(/\d+/g, 'N') : step.kind)
+        const said = step.kind === 'refuse' ? { ...step, reason: modelWords(step.reason) } : step
+        same(said, expected, `lockup ${i}`)
+        reached.add(said.kind === 'refuse' ? said.reason.replace(/\d+/g, 'N') : said.kind)
       }
 
       const sentAt = pick([null, after(-59), after(-60), after(-1), after(-HOUR)])

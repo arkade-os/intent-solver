@@ -117,8 +117,8 @@ import { driveCoupledPeers } from '@arkade-os/solver-corridors/coupledHandoff.js
 import { receiveArkadeOpsFromContext } from '@arkade-os/solver-corridors/receive/arkadeOps.js'
 import { createAssetRfqShadow } from './assetRfqShadow.js'
 import { createOnchainSendShadow } from './onchainSendShadow.js'
-import { createReceiveShadow } from './receiveShadow.js'
-import { createSendShadow } from './sendShadow.js'
+import { createLightningReceiveShadow } from './lightningReceiveShadow.js'
+import { createLightningSendShadow } from './lightningSendShadow.js'
 import { json, log, messageOf, nowSeconds } from '@arkade-os/solver-core/util/poll.js'
 import { watchRail, type RailWatch } from './railWatch.js'
 import { createSerialiser } from '@arkade-os/solver-core/util/serialise.js'
@@ -549,6 +549,7 @@ export const createServices = async (
     onDeliveryFailed: (sinkName, error) =>
       log(`notification to ${sinkName} failed:`, error instanceof Error ? error.message : String(error)),
   })
+  const shadowAlert = (line: string): void => notifier.post(line)
 
   // Sampled on a timer, never on the event path: `getBalance()` awaits the same
   // unfiltered `contractSnapshot()` as `getSpendableVtxos()` (~951ms measured)
@@ -994,7 +995,7 @@ export const createServices = async (
     }),
     approvalGate: gateFor('arkade asset RFQ'),
     onDriven: config.assetRfqShadow
-      ? createAssetRfqShadow({ nowWhereTheTickReadNoClock: nowSeconds, log }).compare
+      ? createAssetRfqShadow({ nowWhereTheTickReadNoClock: nowSeconds, log, alert: shadowAlert }).compare
       : undefined,
     onError: (id, error) => log(`asset rfq ${id} failed:`, error instanceof Error ? error.message : String(error)),
     onDeferred: (id, error) => log(`asset rfq ${id} deferred:`, error instanceof Error ? error.message : String(error)),
@@ -1094,9 +1095,9 @@ export const createServices = async (
    */
   const chainTip = esploraChainTip(createEsploraClient(resolveOnchainEsploraUrl(config, config.chainTipEsploraUrl)))
 
-  const sendShadow =
-    config.sendShadow && enabled('arkade:BTC->lightning:BTC')
-      ? createSendShadow({
+  const lightningSendShadow =
+    config.lightningSendShadow && enabled('arkade:BTC->lightning:BTC')
+      ? createLightningSendShadow({
           providerPubkey: () => arkadeOps.providerPubkey,
           ln: rail!.ln,
           backendName: config.lnBackend ?? undefined,
@@ -1105,6 +1106,7 @@ export const createServices = async (
           maxLockupOutputs: MAX_LOCKUP_SPEND_INPUTS,
           now: nowSeconds,
           log,
+          alert: shadowAlert,
         })
       : undefined
   const service = enabled('arkade:BTC->lightning:BTC')
@@ -1127,8 +1129,8 @@ export const createServices = async (
         sendHintScidDenylist: config.sendHintScidDenylist,
         network: config.network,
         approvalGate: gateFor('arkade:BTC->lightning:BTC'),
-        onPlanned: sendShadow?.compare,
-        onStepped: sendShadow?.compareStep,
+        onPlanned: lightningSendShadow?.compare,
+        onStepped: lightningSendShadow?.compareStep,
         // Every other corridor's store, so a hash that is live anywhere is
         // spoken for here too.
         //
@@ -1225,6 +1227,7 @@ export const createServices = async (
             maxLockupOutputs: MAX_LOCKUP_SPEND_INPUTS,
             now: nowSeconds,
             log,
+            alert: shadowAlert,
           }).compare
         : undefined,
       peerStores: [store, receiveStore, ...evmSendPeers],
@@ -1288,8 +1291,8 @@ export const createServices = async (
         // Gated on the SAME value the send corridor's `coupling` is, so the
         // pay half can never be wired without the collect half.
         coupledSendStore: selfPaymentCoupling ? store : undefined,
-        onPlanned: config.receiveShadow
-          ? createReceiveShadow({
+        onPlanned: config.lightningReceiveShadow
+          ? createLightningReceiveShadow({
               ln: rail!.ln,
               arkade: receiveOps,
               onchain: rail!.onchain,
@@ -1299,6 +1302,7 @@ export const createServices = async (
               now: nowSeconds,
               acceptUnilateralGap: config.lnReceiveAcceptUnilateralGap,
               log,
+              alert: shadowAlert,
             }).compare
           : undefined,
         claimCoupledCollateral: selfPaymentCoupling ? claimCollateral('lightning') : undefined,

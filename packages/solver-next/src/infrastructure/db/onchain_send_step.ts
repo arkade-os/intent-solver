@@ -1,19 +1,17 @@
-import type { Decision } from '../../application/swap_service.js'
-import { LockupUnusable } from '../legs/from_arkade.js'
-import { LockupRefusal } from '../../domain/contract/arkade_lockup.js'
-import { HtlcUnusable, HtlcWarning } from '../legs/to_onchain.js'
+import type { Decision } from '../../domain/swap/route.js'
+import { HtlcWarning } from '../legs/to_onchain_htlc_reader.js'
+import type { Reason } from '../../domain/shared/reason.js'
 import type { Timestamp } from '../../domain/shared/time.js'
-import {
-  FactKind,
-  LegState,
-  ObservedState,
-  type Figures,
-  type Observation,
-  type Warning,
-} from '../../domain/swap/leg.js'
-import { StepKind, HaltReason, FillRefusal, warningOf } from '../../domain/swap/next_step.js'
+import { FactKind, LegState, ObservedState, type Warning } from '../../domain/swap/leg.js'
+import { StepKind, warningOf } from '../../domain/swap/next_step.js'
+import { NoWordForLegState } from '../../domain/swap/error.js'
 import type { Swap } from '../../domain/swap/swap.js'
+import { ONCHAIN_SEND_STEP_WORDS } from './onchain_send_reasons.js'
 import { OnchainSendRowState } from './onchain_send_row.js'
+import { wordsOf } from './reason_words.js'
+import { assertUnreachable } from '../../domain/shared/unreachable.js'
+
+export { OnchainSendFailure } from './onchain_send_reasons.js'
 
 /** The steps of the `send_onchain_swap` planner, as it names them. A fill and a refund each have one step name here. */
 export const OnchainSendStepKind = {
@@ -65,12 +63,6 @@ export interface OnchainSendStep {
   readonly at?: number
 }
 
-export const OnchainSendFailure = {
-  RefundWindowClosing: 'refused to fund: refund window closing',
-  LockupEndsTooSoon: 'refused to fund: the lockup ends too soon after the HTLC refund opens',
-  ClaimingNoPreimage: 'claiming state with no preimage',
-} as const
-
 const alertOf = ({ code, figures: f = {} }: Warning): string => {
   const unconfirmed = `funding ${f.txid} unconfirmed ${f.unconfirmedFor}s after broadcast`
   switch (code) {
@@ -101,67 +93,18 @@ const alertOf = ({ code, figures: f = {} }: Warning): string => {
   }
 }
 
-const figuresOf = (seen: Observation): Figures => (seen.state === ObservedState.Unusable ? (seen.figures ?? {}) : {})
-
-const unusableReason = (before: Swap, reason: string | null, observed: Decision['observed']): string | null => {
-  const from = figuresOf(observed.from)
-  const to = figuresOf(observed.to)
-  switch (reason) {
-    case LockupUnusable.KeyRotated:
-      return 'provider key rotated since quote; refusing to fund an unclaimable lockup'
-    case LockupRefusal.ArrivedLate:
-      return `lockup timeout with partial ${before.from.amount.units} sats`
-    case LockupUnusable.ExpiresTooSoon:
-      return (
-        `lockup expires at ${from.expiresAt}, before ${from.neededUntil} — the last moment ` +
-        'a claim answering this swap could still need it'
-      )
-    case HtlcUnusable.ClaimWindowTooShort:
-      return (
-        `refused to fund: ${to.secondsLeft}s to htlc_locktime ${to.refundNotBefore} is inside ` +
-        `the ${to.secondsNeeded}s a ${to.confirmationsToClaim}-confirmation claim needs — the client's arkade ` +
-        `lockup is untouched and refunds at ${to.depositRefundOpensAt}`
-      )
-    case HtlcUnusable.NoFundingOutpoint: {
-      const isRefunding = before.to.state === LegState.Refunding
-      const state = isRefunding ? OnchainSendRowState.RefundingOnchain : OnchainSendRowState.AwaitingClaim
-      return `${state} state with no funding txid/vout`
-    }
-    case HtlcUnusable.SpentByAnother:
-      return 'onchain HTLC spent by something other than a matching claim'
-    case HtlcUnusable.RefundedOffchain:
-      return (
-        `onchain HTLC refunded through a batch registration: the refund is an offchain VTXO at ${to.pkScript}, ` +
-        'which a human must recover before its batch expires'
-      )
-    default:
-      return reason
-  }
-}
-
-const refusalReason = (before: Swap, reason: string, observed: Decision['observed']): string => {
-  switch (reason) {
-    case FillRefusal.SettleWindowTooShort:
-      return OnchainSendFailure.RefundWindowClosing
-    case FillRefusal.RefundOpensTooLate:
-      return OnchainSendFailure.LockupEndsTooSoon
-    case FillRefusal.DepositTakenElsewhere:
-      return 'lockup already assigned to another swap'
-    case FillRefusal.DepositNotLocked: {
-      const held = 'units' in observed.from ? (observed.from.units ?? 0n) : 0n
-      return `lockup holds ${held} of ${before.from.amount.units} sats at funding: unrolled, swept or spent`
-    }
-    case HaltReason.ClaimedWithoutPreimage:
-      return OnchainSendFailure.ClaimingNoPreimage
-    default:
-      return reason
-  }
+const wordsFor = (before: Swap, reason: Reason): string => {
+  const isRefunding = before.to.state === LegState.Refunding
+  const rowState = isRefunding ? OnchainSendRowState.RefundingOnchain : OnchainSendRowState.AwaitingClaim
+  return wordsOf(ONCHAIN_SEND_STEP_WORDS, reason, { amountUnits: before.from.amount.units, rowState })
 }
 
 const recordedStep = (before: Swap, { swap, observed }: Decision, now: Timestamp): OnchainSendStep | null => {
   if (swap.outcome !== before.outcome) {
     const held = observed.from.state === ObservedState.Unusable ? observed.from.units : undefined
-    const fail = { kind: OnchainSendStepKind.Fail, reason: unusableReason(before, swap.outcomeReason, observed) }
+    const { outcomeReason } = swap
+    const reason = outcomeReason === null ? null : wordsFor(before, outcomeReason)
+    const fail = { kind: OnchainSendStepKind.Fail, reason }
     return held === undefined ? fail : { ...fail, lockupValue: Number(held) }
   }
   if (swap.from.state !== before.from.state) {
@@ -193,13 +136,13 @@ const recordedStep = (before: Swap, { swap, observed }: Decision, now: Timestamp
         txid: (observed.to.state === ObservedState.Refunded && observed.to.reference) || null,
       }
     default:
-      throw new Error(`no word for a to leg recorded as ${to.state}`)
+      throw new NoWordForLegState(to.state)
   }
 }
 
 /** One pass in the words of the `send_onchain_swap` planner: what the pass recorded, or else the step it chose. */
 export const onchainSendStep = (before: Swap, decision: Decision, now: Timestamp): OnchainSendStep => {
-  const { step, observed } = decision
+  const { step } = decision
   const fromRecord = recordedStep(before, decision, now)
   if (fromRecord !== null) {
     return fromRecord
@@ -217,7 +160,9 @@ export const onchainSendStep = (before: Swap, decision: Decision, now: Timestamp
       return { kind: OnchainSendStepKind.Refund }
     case StepKind.Refuse:
     case StepKind.Halt:
-      return { kind: OnchainSendStepKind.Fail, reason: refusalReason(before, step.reason, observed) }
+      return { kind: OnchainSendStepKind.Fail, reason: wordsFor(before, step.reason) }
+    default:
+      return assertUnreachable(step)
   }
 }
 

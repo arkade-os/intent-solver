@@ -1,20 +1,27 @@
+import { LIGHTNING_SEND } from '@arkade-os/solver-next/domain/swap/routes.js'
+import { RouteLegs } from '@arkade-os/solver-next/application/route_legs.js'
 import { describe, expect, it } from 'vitest'
 import { decodeInvoice } from '@arkade-os/solver-core/invoice/decode.js'
 import { planPayment, planSend, type SendReads } from '@arkade-os/solver-core/core/sendPlan.js'
 import { rawDelaySeconds } from '@arkade-os/solver-core/core/timelocks.js'
 import { SendSwapService } from '@arkade-os/solver-corridors/send/orchestrator.js'
-import { FromArkade } from '@arkade-os/solver-next/infrastructure/legs/from_arkade.js'
-import { ToLightning } from '@arkade-os/solver-next/infrastructure/legs/to_lightning.js'
-import { SEND_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
-import { sendStep } from '@arkade-os/solver-next/infrastructure/db/send_swap_step.js'
-import { SwapService } from '@arkade-os/solver-next/application/swap_service.js'
-import { swapFromSendRow, type SendSwapRecord } from '@arkade-os/solver-next/infrastructure/db/send_swap_row.js'
-import type { ClientLockupContract, ClientLockupOutput } from '@arkade-os/solver-next/ports/arkade.js'
+import { FromArkadeLockupReader } from '@arkade-os/solver-next/infrastructure/legs/from_arkade_lockup_reader.js'
+import { ToLightningPayment } from '@arkade-os/solver-next/infrastructure/legs/to_lightning_payment.js'
+import { lightningSendStep } from '@arkade-os/solver-next/infrastructure/db/lightning_send_step.js'
+import {
+  swapFromLightningSendRow,
+  type LightningSendRecord,
+} from '@arkade-os/solver-next/infrastructure/db/lightning_send_row.js'
+import type { ClientLockupContract } from '@arkade-os/solver-next/ports/arkade.js'
 import { forgeInvoiceWithPreimage } from '@arkade-os/solver-rails-fake/ln/fake/bolt11.js'
 import { hex } from '@scure/base'
 import type { HtlcBlocks } from '@arkade-os/solver-next/domain/contract/lightning_payment.js'
 import type { PayInvoiceParams } from '@arkade-os/solver-next/ports/lightning.js'
-import { t } from '../domain/support.js'
+import { t, d } from '../domain/support.js'
+import { Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
+import { fromToday, toToday, type TodaysOutput, withTxid } from './support.js'
+import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
+import { OutputScript } from '@arkade-os/solver-next/domain/shared/output_script.js'
 
 const MINUTE = 60
 const HOUR = 60 * MINUTE
@@ -43,7 +50,7 @@ interface Situation {
   refundOpensAt: number
   quotedRefundDeadline: number | null
   rawRefundAloneDelay: number
-  outputs: ClientLockupOutput[]
+  outputs: TodaysOutput[]
   lockedSats: number | null
   adopted: { txid: string; vout: number; value: number }[] | null
   keyStillOurs: boolean
@@ -57,6 +64,9 @@ interface Situation {
 
 // Built once and pointed at one situation at a time.
 let s: Situation
+const cannotSay = async (): Promise<never> => Promise.reject(new Error('the node cannot say'))
+const SILENT = { getSendHtlcState: cannotSay, walletFingerprint: cannotSay, getOwnInvoiceState: cannotSay }
+
 const notCalled = async (): Promise<never> => {
   throw new Error('the decision must not pay')
 }
@@ -106,9 +116,10 @@ const rowOf = (s: Situation) => {
           : null,
     claimArkTxid: s.state === 'claimed' ? 'claim' : null,
     refundArkTxid: null,
+    refundOutcome: null,
     failureReason: ['refused', 'stuck'].includes(s.state) ? 'gave up' : null,
     rfqId: null,
-  } satisfies SendSwapRecord & Record<string, unknown>
+  } satisfies LightningSendRecord & Record<string, unknown>
 }
 
 const READS = {
@@ -136,13 +147,13 @@ const READS = {
 const contractOf = (s: Situation): ClientLockupContract => {
   const row = rowOf(s)
   return {
-    id: row.id,
-    pkScript: row.pkScript,
+    id: SwapId.of(row.id),
+    outputScript: OutputScript.of(row.pkScript),
     amountSats: AMOUNT,
     lockedSats: row.lockupValue,
-    adopted: row.lockupOutpoints === null ? null : s.adopted,
-    quotedAt: s.quotedAt,
-    quotedRefundOpensAt: s.quotedRefundDeadline,
+    adopted: row.lockupOutpoints === null ? null : (s.adopted?.map(withTxid) ?? null),
+    quotedAt: t(s.quotedAt),
+    quotedRefundOpensAt: Timestamp.ofUnixSecondsOrNull(s.quotedRefundDeadline),
     refundLocktime: s.refundOpensAt,
     refundWithoutReceiverDelay: s.rawRefundAloneDelay,
   }
@@ -156,26 +167,33 @@ const blocksOf = (s: Situation): HtlcBlocks => ({
 })
 
 const LEGS = {
-  from: new FromArkade(
+  from: new FromArkadeLockupReader(
     { contract: async () => contractOf(s) },
     {
-      available: async () => s.outputs,
+      available: async () => s.outputs.map(fromToday),
       isClaimKeyCurrent: () => s.keyStillOurs,
       canClaimExpiredBatch: (contract) => s.network === 'regtest' || (s.batchReady && contract.adopted !== null),
-      refundOpensAt: async () => s.refundOpensAt,
-      unilateralRefundDelay: () => rawDelaySeconds(s.rawRefundAloneDelay),
+      refundOpensAt: async () => t(s.refundOpensAt),
+      unilateralRefundDelay: () => d(rawDelaySeconds(s.rawRefundAloneDelay)),
     },
     {
       maxLockupOutputs: 4,
-      maxLockupWait: 15 * MINUTE,
+      maxLockupWait: d(15 * MINUTE),
       isExpiryRequired: true,
       cover: 'all_at_the_address',
       neededUntil: null,
     },
   ),
-  to: new ToLightning(
-    { payInvoice: notCalled, getPayment: async (id) => ({ id, status: 'pending' }) },
-    { of: async () => ({ invoice: s.invoice.invoice, blocks: blocksOf(s), quotedRoutingFeeSats: null }) },
+  to: new ToLightningPayment(
+    { ...SILENT, payInvoice: notCalled, getPayment: async (id) => ({ id, status: 'pending' }) },
+    {
+      of: async () => ({
+        invoice: s.invoice.invoice,
+        blocks: blocksOf(s),
+        quotedRoutingFeeSats: null,
+        idempotencyKey: null,
+      }),
+    },
   ),
 }
 
@@ -235,10 +253,10 @@ describe('the Lightning send decision', () => {
       }
       const row = rowOf(s)
       const old = await planSend(row as never, READS)
-      const before = swapFromSendRow(row)
+      const before = swapFromLightningSendRow(row)
       const gates = { isApproved: async () => s.approved, takeDeposit: async () => true }
-      const decision = await new SwapService(LEGS, SEND_WINDOWS, gates).decide(before, t(NOW))
-      const step = HANDED_OVER.includes(s.state) ? { kind: 'hand_over' } : sendStep(before, decision)
+      const decision = await new RouteLegs(LIGHTNING_SEND, LEGS, gates).decide(before, t(NOW))
+      const step = HANDED_OVER.includes(s.state) ? { kind: 'hand_over' } : lightningSendStep(before, decision)
       // On purpose: a funded row holding its preimage is claimed, where today's planner goes by the state.
       if (s.state === 'funded' && s.handEdited === 'preimage') {
         expect(step).toEqual({ kind: 'settle' })
@@ -247,7 +265,7 @@ describe('the Lightning send decision', () => {
       const { do: kind, ...details } = old
       expect(step, JSON.stringify({ ...s, invoice: s.invoice.minFinalCltvBlocks })).toEqual({ kind, ...details })
       if (step.kind === 'adopt_lockup') {
-        expect((await LEGS.from.read(before)).spendable).toEqual(outputs.filter((o) => !('assets' in o)))
+        expect((await LEGS.from.read(before)).spendable.map(toToday)).toEqual(outputs.filter((o) => !('assets' in o)))
       }
       reached.add(
         step.kind === 'fail'
@@ -320,8 +338,9 @@ describe('the Lightning send decision', () => {
       paid += 1
 
       const orders: PayInvoiceParams[] = []
-      const leg = new ToLightning(
+      const leg = new ToLightningPayment(
         {
+          ...SILENT,
           payInvoice: async (order) => (orders.push(order), { id: 'pay-1', status: 'pending' }),
           getPayment: notCalled,
         },
@@ -329,6 +348,7 @@ describe('the Lightning send decision', () => {
           of: async () => ({
             invoice: invoice.invoice,
             quotedRoutingFeeSats,
+            idempotencyKey: null,
             blocks: {
               finalCltvDelta: invoice.minFinalCltvBlocks,
               maxRouteHintCltvDelta: invoice.worstRouteHintCltvBlocks,
@@ -340,7 +360,7 @@ describe('the Lightning send decision', () => {
         },
       )
       s = { ...s, state: 'funded', invoice, handEdited: 'no' }
-      const funded = swapFromSendRow(rowOf(s)).record(
+      const funded = swapFromLightningSendRow(rowOf(s)).record(
         'from',
         { state: 'locked', units: BigInt(AMOUNT), refundOpensAt: t(payDeadline) },
         t(NOW),

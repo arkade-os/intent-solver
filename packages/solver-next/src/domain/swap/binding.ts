@@ -15,10 +15,7 @@ export interface Atomic {
   readonly kind: typeof BindingKind.Atomic
 }
 
-/** What makes the two legs one swap. */
 export type Binding = Hashlocked | Atomic
-
-const ATOMIC: Atomic = { kind: BindingKind.Atomic }
 
 export const Binding = {
   hashlock: (hash: Hashlock, preimage: Preimage | null = null): Hashlocked => ({
@@ -26,5 +23,5 @@ export const Binding = {
     hash,
     preimage,
   }),
-  atomic: (): Atomic => ATOMIC,
+  atomic: (): Atomic => ({ kind: BindingKind.Atomic }),
 }

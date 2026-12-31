@@ -22,12 +22,28 @@ interface Said {
 
 const SUMMARY_EVERY = 500
 const DIFFS_REMEMBERED = 10_000
+const MAX_ALERTS = 50
 
-/** Counts what a shadow compared and logs where the new model differed, under `name`. */
-export const shadowReport = (name: string, log: (line: string) => void) => {
+type Say = (line: string) => void
+
+/**
+ * Counts what a shadow compared, under `name`. Where the new model differed or threw goes to `log` and, once
+ * for each row and state, to `alert`.
+ */
+export const shadowReport = (name: string, log: Say, alert: Say) => {
   const counts: ShadowCounts = { compared: 0, same: 0, different: 0, skipped: 0, failed: 0, onPurpose: 0 }
   const logged = new Set<string>()
   const onPurposeBy: Record<string, number> = {}
+  let alerts = 0
+
+  // The alarms of live swaps share the queue behind `alert`, so a shadow may not fill it.
+  const alerted = (line: string): void => {
+    if (alerts > MAX_ALERTS) {
+      return
+    }
+    alerts += 1
+    alert(alerts > MAX_ALERTS ? `${name}: over ${MAX_ALERTS} differences, the rest are in the log only` : line)
+  }
 
   const counted = (outcome: keyof ShadowCounts): void => {
     counts[outcome] += 1
@@ -59,23 +75,29 @@ export const shadowReport = (name: string, log: (line: string) => void) => {
       if (logged.has(difference)) return counted('compared')
       if (logged.size >= DIFFS_REMEMBERED) logged.clear()
       logged.add(difference)
-      log(
-        `${name}_diff ${json({
-          swapId: row.id,
-          state: row.state,
-          old: old.kind,
-          next: next.kind,
-          ...(oldReason === undefined ? {} : { oldReason }),
-          ...(nextReason === undefined ? {} : { nextReason }),
-          ...(note ? { note } : {}),
-        })}`,
-      )
+      const line = `${name}_diff ${json({
+        swapId: row.id,
+        state: row.state,
+        old: old.kind,
+        next: next.kind,
+        ...(oldReason === undefined ? {} : { oldReason }),
+        ...(nextReason === undefined ? {} : { nextReason }),
+        ...(note ? { note } : {}),
+      })}`
+      log(line)
+      alerted(line)
       counted('compared')
     },
 
     failed(row: Row, error: unknown): void {
       const message = error instanceof Error ? error.message : String(error)
-      log(`${name}_failed ${json({ swapId: row.id, state: row.state, error: message })}`)
+      const line = `${name}_failed ${json({ swapId: row.id, state: row.state, error: message })}`
+      log(line)
+      const failure = `${row.id} ${row.state} failed`
+      if (!logged.has(failure)) {
+        logged.add(failure)
+        alerted(line)
+      }
       counted('failed')
     },
   }

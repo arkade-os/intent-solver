@@ -1,3 +1,5 @@
+import { ASSET_RFQ } from '@arkade-os/solver-next/domain/swap/routes.js'
+import { RouteLegs } from '@arkade-os/solver-next/application/route_legs.js'
 import { heldOf } from '@arkade-os/solver-arkade/arkade/offerFill.js'
 import { json } from '@arkade-os/solver-core/util/poll.js'
 import {
@@ -6,19 +8,24 @@ import {
   type AssetRfqReadsSeen,
 } from '@arkade-os/solver-corridors/asset/assetRfqReadsSeen.js'
 import type { AssetRfqSwapRow } from '@arkade-os/solver-corridors/db/assetRfqSwaps.js'
-import { SwapService } from '@arkade-os/solver-next/application/swap_service.js'
-import { ASSET_RFQ_WINDOWS } from '@arkade-os/solver-next/application/routes.js'
+import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
+import { OutputScript } from '@arkade-os/solver-next/domain/shared/output_script.js'
 import { Timestamp } from '@arkade-os/solver-next/domain/shared/time.js'
+import { Txid } from '@arkade-os/solver-next/domain/shared/txid.js'
 import { AssetRfqRowState, swapFromAssetRfqRow } from '@arkade-os/solver-next/infrastructure/db/asset_rfq_row.js'
+import { AssetRfqFailure } from '@arkade-os/solver-next/infrastructure/db/asset_rfq_reasons.js'
 import { assetRfqStep, type AssetRfqStep } from '@arkade-os/solver-next/infrastructure/db/asset_rfq_step.js'
-import { DepositUnusable, FromOffer } from '@arkade-os/solver-next/infrastructure/legs/from_offer.js'
-import { PayoutUnusable, ToPayment } from '@arkade-os/solver-next/infrastructure/legs/to_payment.js'
-import { FillPhase, type Offer, type Outpoint } from '@arkade-os/solver-next/ports/arkade.js'
+import { FromAssetSwapReader } from '@arkade-os/solver-next/infrastructure/legs/from_asset_swap_reader.js'
+import { ToAssetSwapPayoutReader } from '@arkade-os/solver-next/infrastructure/legs/to_asset_swap_payout_reader.js'
+import { FillPhase, type SwapContract, type Outpoint } from '@arkade-os/solver-next/ports/arkade.js'
+import { withTxid } from './shadowReads.js'
 import { shadowReport } from './shadowReport.js'
 
 export interface AssetRfqShadowDeps {
   readonly nowWhereTheTickReadNoClock: () => number
   readonly log: (line: string) => void
+  /** Differences and failures, once each: they reach a person. */
+  readonly alert: (line: string) => void
 }
 
 class NotRead extends Error {}
@@ -41,18 +48,20 @@ export const OnPurpose = {
 const NAME = 'asset_rfq_shadow'
 const LEFT_ALONE = 'nothing written'
 const FILL_UNLESS_HELD = 'filling, unless the approval holds it'
-const SHORT_DEPOSIT = `not filled: ${DepositUnusable.Short}`
-const SHORT_INVENTORY = `not filled: ${PayoutUnusable.InsufficientInventory}`
+const SHORT_DEPOSIT = AssetRfqFailure.ShortDeposit
+const SHORT_INVENTORY = AssetRfqFailure.ShortInventory
 const SHORT_REMEMBERED = 10_000
 
 const depositIsAtTheSwapsOwnScript = async (): Promise<boolean> => true
 
 const recordedDeposit = (row: AssetRfqSwapRow): Outpoint | null =>
-  row.depositTxid === null || row.depositVout === null ? null : { txid: row.depositTxid, vout: row.depositVout }
+  row.depositTxid === null || row.depositVout === null
+    ? null
+    : { txid: Txid.of(row.depositTxid), vout: row.depositVout }
 
-const offerOf = (row: AssetRfqSwapRow): Offer => ({
-  id: row.id,
-  pkScript: row.offerPkScript,
+const offerOf = (row: AssetRfqSwapRow): SwapContract => ({
+  id: SwapId.of(row.id),
+  outputScript: OutputScript.of(row.offerPkScript),
   depositAssetId: row.fromAssetId,
   depositAmount: row.fromAmount,
   payoutAssetId: row.toAssetId,
@@ -73,22 +82,23 @@ const todayInTheWordsOfTheRow = (row: AssetRfqSwapRow, old: AssetRfqDecided, see
 
 /** Answers the new model only from what today's tick read: it reads nothing and can neither fill nor write. */
 export const createAssetRfqShadow = (deps: AssetRfqShadowDeps) => {
-  const report = shadowReport(NAME, deps.log)
+  const report = shadowReport(NAME, deps.log, deps.alert)
   // In memory only: a restart forgets them, so `filledAfterShort` is a floor.
   const shortWhenFirstSeen = new Set<string>()
   let filledAfterShort = 0
 
   const legsOver = (row: AssetRfqSwapRow, seen: AssetRfqReadsSeen) => {
-    const offers = { offer: async () => offerOf(row) }
+    const offers = { of: async () => offerOf(row) }
     return {
-      from: new FromOffer(offers, {
+      from: new FromAssetSwapReader(offers, {
         // Only what today's tick was handed: an output its own filter turned away cannot be offered here.
         at: async (_offer, accept) => {
-          const deposit = seen.deposit === undefined ? notRead('the deposit') : seen.deposit
+          const read = seen.deposit === undefined ? notRead('the deposit') : seen.deposit
+          const deposit = read && withTxid(read)
           return deposit !== null && accept(deposit) ? deposit : null
         },
       }),
-      to: new ToPayment(offers, { available: async () => seen.available ?? notRead('the inventory') }),
+      to: new ToAssetSwapPayoutReader(offers, { available: async () => seen.available ?? notRead('the inventory') }),
     }
   }
 
@@ -151,7 +161,7 @@ export const createAssetRfqShadow = (deps: AssetRfqShadowDeps) => {
           },
           takeDeposit: depositIsAtTheSwapsOwnScript,
         }
-        const decision = await new SwapService(legsOver(row, seen), ASSET_RFQ_WINDOWS, gates).decide(
+        const decision = await new RouteLegs(ASSET_RFQ, legsOver(row, seen), gates).decide(
           before,
           Timestamp.ofUnixSeconds(now),
         )

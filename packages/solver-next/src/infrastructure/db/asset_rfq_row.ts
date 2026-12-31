@@ -10,8 +10,8 @@ import { Quote } from '../../domain/swap/quote.js'
 import { Swap } from '../../domain/swap/swap.js'
 import { SwapOutcome } from '../../domain/swap/swap_state.js'
 import type { FillPhase } from '../../ports/arkade.js'
-
-const BTC = Asset.of('BTC')
+import { assetRfqReasonOf } from './asset_rfq_reasons.js'
+import { assertUnreachable } from '../../domain/shared/unreachable.js'
 
 export const AssetRfqRowState = {
   Quoted: 'quoted',
@@ -60,6 +60,8 @@ const legsAt = (row: AssetRfqSwapRecord): readonly [from: LegState, to: LegState
       return [LegState.Claimed, LegState.Claimed]
     case AssetRfqRowState.Refused:
       return [row.depositTxid === null ? LegState.Pending : LegState.Locked, LegState.Pending]
+    default:
+      return assertUnreachable(row.state)
   }
 }
 
@@ -72,12 +74,11 @@ const references = (...values: (string | null)[]): Reference[] =>
   values.filter((value): value is string => value !== null).map(Reference.of)
 
 const amount = (assetId: string | null, units: bigint): Amount =>
-  Amount.of(assetId === null ? BTC : Asset.of(assetId), units)
+  Amount.of(assetId === null ? Asset.BTC : Asset.of(assetId), units)
 
 /** Today's quote is still filled at `validUntil` itself; the model's no longer is. */
 const quoteExpiry = (validUntil: number): number => validUntil + 1
 
-/** The row has no revision column. Every write moves `updated_at` forward. */
 const revisionOf = (row: { readonly updatedAt: number }): number => row.updatedAt
 
 export const swapFromAssetRfqRow = (row: AssetRfqSwapRecord): Swap => {
@@ -98,7 +99,12 @@ export const swapFromAssetRfqRow = (row: AssetRfqSwapRecord): Swap => {
       binding: Binding.atomic(),
       from: Leg.restore(
         Side.From,
-        { rail: Rail.Arkade, amount: amount(row.fromAssetId, row.fromAmount), contract: ContractKind.Offer, version },
+        {
+          rail: Rail.Arkade,
+          amount: amount(row.fromAssetId, row.fromAmount),
+          contract: ContractKind.AssetSwap,
+          version,
+        },
         from,
         // The fill is one transaction: it is the claim of the deposit and the payment at once.
         { funding: references(deposit), claim: references(row.fillTxid), refund: [] },
@@ -109,7 +115,7 @@ export const swapFromAssetRfqRow = (row: AssetRfqSwapRecord): Swap => {
         {
           rail: Rail.Arkade,
           amount: amount(row.toAssetId, row.toAmount),
-          contract: ContractKind.Payment,
+          contract: ContractKind.AssetSwapPayout,
           version: null,
         },
         to,
@@ -119,7 +125,7 @@ export const swapFromAssetRfqRow = (row: AssetRfqSwapRecord): Swap => {
         to === LegState.Locking ? updatedAt : null,
       ),
       outcome,
-      outcomeReason: outcome === null ? null : row.failureReason,
+      outcomeReason: outcome === null || row.failureReason === null ? null : assetRfqReasonOf(row.failureReason),
     },
     revisionOf(row),
   )

@@ -88,6 +88,7 @@ let asked: string[]
 
 const shadow = (override: Partial<OnchainSendShadowDeps> = {}) =>
   createOnchainSendShadow({
+    alert: () => {},
     providerPubkey: () => '02',
     network: 'bitcoin',
     maxLockupOutputs: 16,
@@ -230,6 +231,17 @@ describe('the onchain send shadow', () => {
     expect(lines).toEqual([])
     expect(it.counts()).toEqual({ compared: 0, same: 0, different: 0, skipped: 0, failed: 0, onPurpose: 2 })
     expect(it.onPurposeBy()).toEqual({ [OnPurpose.RefundNotOpen]: 1, [OnPurpose.LockupChanged]: 1 })
+  })
+
+  it("counts a funding the planner would submit under another pass's lease as on purpose", async () => {
+    const it = shadow()
+    const leased = adopted({ state: 'funding_onchain', fundStartedAt: NOW - MINUTE })
+    const { old, seen } = await planned(leased)
+    expect(old).toEqual({ do: 'submit_funding' })
+    await it.compare(leased, old, seen)
+    expect(it.onPurposeBy()).toEqual({ [OnPurpose.FundingLeased]: 1 })
+
+    expect([lines, it.counts().different]).toEqual([[], 0])
   })
 
   it('leaves a difference it cannot name as different', async () => {

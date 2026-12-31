@@ -1,4 +1,4 @@
-import { InvalidValue } from './error.js'
+import { InvalidDuration, InvalidTimestamp } from './error.js'
 
 const isValidSeconds = (value: number): boolean => Number.isSafeInteger(value) && value >= 0
 
@@ -10,7 +10,7 @@ export class Duration {
 
   static seconds(value: number): Duration {
     if (!isValidSeconds(value)) {
-      throw new InvalidValue(`not a duration in seconds: ${value}`)
+      throw new InvalidDuration(value)
     }
     return new Duration(value)
   }
@@ -31,7 +31,6 @@ export class Duration {
     return Duration.seconds(this.value + other.value)
   }
 
-  /** Throws when `other` is longer: ask `isAtLeast` first. */
   minus(other: Duration): Duration {
     return Duration.seconds(this.value - other.value)
   }
@@ -71,9 +70,19 @@ export class Timestamp {
 
   static ofUnixSeconds(value: number): Timestamp {
     if (!isValidSeconds(value)) {
-      throw new InvalidValue(`not a unix timestamp in seconds: ${value}`)
+      throw new InvalidTimestamp(value)
     }
     return new Timestamp(value)
+  }
+
+  static ofUnixSecondsOrNull(value: number | null): Timestamp | null {
+    return value === null ? null : Timestamp.ofUnixSeconds(value)
+  }
+
+  /** A figure from outside: a fraction is cut off, and null where it names no moment. */
+  static ofUntrustedSeconds(value: number | null): Timestamp | null {
+    const whole = value === null ? null : Math.floor(value)
+    return whole !== null && isValidSeconds(whole) ? new Timestamp(whole) : null
   }
 
   static earliest(...moments: Timestamp[]): Timestamp {
@@ -88,7 +97,6 @@ export class Timestamp {
     return Timestamp.ofUnixSeconds(this.value - duration.toSeconds())
   }
 
-  /** Throws when `earlier` is the later one: ask `isBefore` first. */
   since(earlier: Timestamp): Duration {
     return Duration.seconds(this.value - earlier.value)
   }
