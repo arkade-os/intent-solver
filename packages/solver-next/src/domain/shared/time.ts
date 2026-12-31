@@ -31,7 +31,6 @@ export class Duration {
     return Duration.seconds(this.value + other.value)
   }
 
-  /** Throws when `other` is longer: ask `isAtLeast` first. */
   minus(other: Duration): Duration {
     return Duration.seconds(this.value - other.value)
   }
@@ -92,7 +91,6 @@ export class Timestamp {
     return Timestamp.ofUnixSeconds(this.value - duration.toSeconds())
   }
 
-  /** Throws when `earlier` is the later one: ask `isBefore` first. */
   since(earlier: Timestamp): Duration {
     return Duration.seconds(this.value - earlier.value)
   }

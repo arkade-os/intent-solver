@@ -45,7 +45,6 @@ export interface RefundSize {
   readonly depositBatchExpiresAt: Timestamp | null
 }
 
-/** Our refund of an HTLC on Bitcoin, by what it can pay and when it must have confirmed. */
 export class OnchainRefund {
   private constructor(
     private readonly vsize: number,

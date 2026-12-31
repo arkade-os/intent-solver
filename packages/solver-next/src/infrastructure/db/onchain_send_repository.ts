@@ -134,7 +134,6 @@ const STATE_OF_LEGS: Partial<Record<string, string>> = {
 }
 
 const stateOf = (swap: Swap): string => {
-  // The table has no state for a loss: it is left to a person, as every exposed failure is.
   if (swap.outcome !== null) {
     return swap.outcome === SwapOutcome.Refused ? OnchainSendRowState.Refused : OnchainSendRowState.Stuck
   }
@@ -190,7 +189,6 @@ const confirmedAt = (swap: Swap, held: Stored): number | null => {
   return opensAt.minus(Duration.seconds(delay)).minus(CSV_MARGIN).toUnixSeconds()
 }
 
-// One-way in the table: once set it is never taken back.
 const refundOutcomeOf = (swap: Swap, held: Written): string | null => {
   if (held.refund_outcome !== null || swap.from.state !== LegState.Refunded) {
     return held.refund_outcome
@@ -198,10 +196,6 @@ const refundOutcomeOf = (swap: Swap, held: Written): string | null => {
   return swap.from.fact(FactKind.Refund) === null ? RefundOutcome.External : RefundOutcome.Pushed
 }
 
-/**
- * The row after the swap is saved over it. A column the swap has nothing to say about keeps what it holds:
- * a swap restored from a row forgets what its state does not vouch for, and saving must not erase that.
- */
 const written = (swap: Swap, held: Stored, at: number): Written => {
   const state = stateOf(swap)
   // While it is out the payout leg keeps the refund's txid; the one that confirmed is written here.
@@ -232,7 +226,6 @@ const INSERT_EVENT =
 
 const restamped = (swap: Swap, row: Written): Swap => Swap.restore(swap.snapshot, revisionOf(row))
 
-/** Swaps of the onchain send route, kept in the `send_onchain_swap` table production already has. */
 export class OnchainSendRepository implements SwapRepository {
   constructor(
     private readonly sql: SqlConnection,
@@ -264,7 +257,6 @@ export class OnchainSendRepository implements SwapRepository {
       return swap
     }
     await this.sql.transaction(async () => {
-      // The row read above is what the update is conditional on, so a write in between is still a lost race.
       const values = [...WRITTEN.map((column) => next[column]), swap.id, ...HELD.map((column) => held[column])]
       const { changes } = await this.sql.run(UPDATE, values)
       if (changes !== 1) {

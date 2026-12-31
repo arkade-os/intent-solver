@@ -78,7 +78,6 @@ const revisionOf = (row: Written): number => {
 
 const restamped = (swap: Swap, row: Written): Swap => Swap.restore(swap.snapshot, revisionOf(row))
 
-/** Swaps of the asset route, kept in the `asset_rfq_swap` table production already has. */
 export class AssetRfqRepository implements SwapRepository {
   constructor(
     private readonly sql: SqlConnection,
@@ -130,7 +129,6 @@ export class AssetRfqRepository implements SwapRepository {
       return swap
     }
     await this.sql.transaction(async () => {
-      // The row read above is what the update is conditional on, so a write in between is still a lost race.
       const { changes } = await this.sql.run(UPDATE, [...valuesOf(next), swap.id, ...valuesOf(held)])
       if (changes !== 1) {
         throw new SwapChangedDuringSave(SwapStore.AssetRfq, swap.id)
@@ -142,13 +140,8 @@ export class AssetRfqRepository implements SwapRepository {
     return restamped(swap, next)
   }
 
-  /**
-   * The row after the swap is saved over it. A column the swap has nothing to say about keeps what it holds:
-   * a swap restored from a row forgets what its state does not vouch for, and saving must not erase that.
-   */
   private written(swap: Swap, held: Written): Written {
     let state: string | undefined = STATE_OF_LEGS[`${swap.from.state}/${swap.to.state}`]
-    // The table has no state for a loss: it is left to a person, as every exposed failure is.
     if (swap.outcome !== null) {
       state = swap.outcome === SwapOutcome.Refused ? AssetRfqRowState.Refused : AssetRfqRowState.Stuck
     }
@@ -178,7 +171,6 @@ export class AssetRfqRepository implements SwapRepository {
     let failureReason = held.failure_reason
     const { outcomeReason } = swap
     if (swap.outcome !== null && outcomeReason !== null) {
-      // A reason read from the row is worded again only when the swap moved since: saving must not rewrite history.
       const isFromRow = held.failure_reason !== null && outcomeReason.equals(assetRfqReasonOf(held.failure_reason))
       if (!isFromRow || state !== held.state) {
         failureReason = assetRfqWords(outcomeReason, { isDeposited: swap.from.state !== LegState.Pending })

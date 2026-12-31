@@ -16,7 +16,6 @@ const REFUSED_TO_FUND: Partial<Record<ReasonCode, string>> = {
   [ReasonCode.UnilateralRefundTooLate]: 'unilateral_recourse_after_htlc',
 }
 
-/** The steps of the `receive_swap` planner, as it names them. */
 export const LightningReceiveStepKind = {
   Wait: 'wait',
   Arm: 'arm',

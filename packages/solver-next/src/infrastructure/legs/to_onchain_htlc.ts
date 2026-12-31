@@ -35,7 +35,6 @@ const fundingReference = ({ txid, vout }: SignedFunding): Reference => Reference
 export const unaffordableRefund = (payoutSats: number, vsize: number): string =>
   RefundUnaffordable.words(payoutSats, vsize, DUST_SATS)
 
-/** `ToOnchainHtlcReader` as a leg that acts: it funds the HTLC from our wallet, and refunds it once the refund has opened. */
 export class ToOnchainHtlc implements ToLeg {
   private readonly reader: ToOnchainHtlcReader
 

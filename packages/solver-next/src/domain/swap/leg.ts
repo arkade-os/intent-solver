@@ -50,7 +50,6 @@ export const LEG_MOVES: Readonly<Record<LegState, readonly LegState[]>> = {
   [Refunded]: [],
 }
 
-/** The states a rail can show a leg in. */
 export const ObservedState = {
   Unknown: 'unknown',
   Unusable: 'unusable',
@@ -89,7 +88,6 @@ export type FactHistory = Readonly<Record<FactKind, readonly Reference[]>>
 
 export type LegFacts = Partial<Record<FactKind, Reference>>
 
-/** Value that is there, or on its way. */
 interface Held<S> {
   readonly state: S
   readonly units?: bigint
@@ -284,6 +282,14 @@ export class Leg {
     return (Object.keys(facts) as FactKind[]).every(
       (kind) => facts[kind] === undefined || facts[kind] === this.fact(kind),
     )
+  }
+
+  static hasNothingOutIn(state: LegState): boolean {
+    return state === LegState.Pending || state === LegState.Refunded
+  }
+
+  get hasNothingOut(): boolean {
+    return Leg.hasNothingOutIn(this.state)
   }
 
   canMoveTo(state: LegState): boolean {

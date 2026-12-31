@@ -15,7 +15,6 @@ import { SwapOutcome } from '../../domain/swap/swap_state.js'
 import { onchainSendReasonOf } from './onchain_send_reasons.js'
 import { assertUnreachable } from '../../domain/shared/unreachable.js'
 
-/** The states of the legacy table, as its rows spell them. */
 export const OnchainSendRowState = {
   Quoted: 'quoted',
   Funded: 'funded',
@@ -94,7 +93,6 @@ const legsAt = (row: OnchainSendSwapRecord, state: Lived): readonly [from: LegSt
   }
 }
 
-// A failed row does not keep the state it failed from.
 const lastProvenState = (row: OnchainSendSwapRecord): Lived => {
   if (row.onchainRefundTxid !== null || row.onchainRefundPriorTxids.length > 0) {
     return OnchainSendRowState.RefundingOnchain
@@ -145,7 +143,6 @@ const references = (...values: (string | null)[]): Reference[] =>
 const outpoint = (txid: string | null, vout: number | null): string | null =>
   txid === null || vout === null ? txid : `${txid}:${vout}`
 
-/** The row has no revision column. Every write moves `updated_at` forward. */
 const revisionOf = (row: { readonly updatedAt: number }): number => row.updatedAt
 
 // A row can hold any text: an admin may have typed it.

@@ -97,7 +97,6 @@ export interface PayingNode {
   // A node that cannot answer one of these throws. It never answers null for "cannot say".
   /** Null when nothing is committed against the hash. */
   getSendHtlcState(paymentHash: string): Promise<SendHtlcState | null>
-  /** Which wallet is answering. */
   walletFingerprint(): Promise<string>
   /** The invoice on this hash when this node issued it, else null. */
   getOwnInvoiceState(paymentHash: string): Promise<HoldState | null>

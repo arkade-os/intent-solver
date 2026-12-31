@@ -46,7 +46,7 @@ export class FromAssetSwapReader implements LegReader {
     if (hasNoDeposit && held < amount) {
       return Observation.unusableHolding(Reason.of(ReasonCode.DepositShort), { units: held, reference })
     }
-    // The client can refund a deposit at an contract at any moment.
+    // The client can refund a deposit at a contract at any moment.
     return Observation.locked({ units: held, refundOpensAt: now, reference })
   }
 }

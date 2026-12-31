@@ -100,7 +100,6 @@ export interface PayoutSends {
   saveRefund(swapId: string, refund: SignedRefundSent, replaced: RefundSent | null): Promise<boolean>
 }
 
-/** The wallet the payout is funded from and refunded to. */
 export interface PayoutWallet {
   /** Sats per vbyte, as estimated now. */
   feeRate(): Promise<number>

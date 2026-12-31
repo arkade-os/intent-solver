@@ -31,7 +31,6 @@ export type LockupStep =
   /** `heldSats` is what the client has to take back. Null when nothing is there. */
   | { readonly kind: typeof LockupStepKind.Refuse; readonly reason: Reason; readonly heldSats: number | null }
 
-/** The client's lockup within Arkade, by the terms it was quoted under. */
 export class ArkadeLockup {
   private constructor(private readonly rules: LockupRules) {}
 
@@ -39,7 +38,6 @@ export class ArkadeLockup {
     return new ArkadeLockup(rules)
   }
 
-  /** The last moment the lockup may arrive. */
   get deadline(): Timestamp {
     const { quotedAt, invoiceExpiresAt, maxWait } = this.rules
     const waitEnds = quotedAt.plus(maxWait)

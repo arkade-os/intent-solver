@@ -74,7 +74,6 @@ const recordOf = (row: Stored): LightningReceiveRecord => ({
   contractVersion: textOrNull(row.contract_version),
 })
 
-/** The table has no revision column: the revision is a digest of every written column. */
 const revisionOf = (row: Written): number => {
   const columns = JSON.stringify(WRITTEN.map((column) => row[column]))
   return sha256(new TextEncoder().encode(columns))
@@ -95,7 +94,6 @@ const STATE_OF_LEGS: Partial<Record<string, string>> = {
 }
 
 const stateOf = (swap: Swap): string => {
-  // The table has no state for a loss: it is left to a person, as every exposed failure is.
   if (swap.outcome !== null) {
     return swap.outcome === SwapOutcome.Refused ? LightningReceiveRowState.Refused : LightningReceiveRowState.Stuck
   }
@@ -143,7 +141,6 @@ const failureReasonOf = (swap: Swap, held: Written, state: string): string | nul
   if (swap.outcome === null || outcomeReason === null) {
     return held.failure_reason
   }
-  // A reason read from the row is worded again only when the swap moved since: saving must not rewrite history.
   const isFromRow = held.failure_reason !== null && outcomeReason.equals(lightningReceiveReasonOf(held.failure_reason))
   if (isFromRow && state === held.state) {
     return held.failure_reason
@@ -151,10 +148,6 @@ const failureReasonOf = (swap: Swap, held: Written, state: string): string | nul
   return lightningReceiveWords(outcomeReason, { isArmed: swap.from.state !== LegState.Pending })
 }
 
-/**
- * The row after the swap is saved over it. A column the swap has nothing to say about keeps what it holds:
- * a swap restored from a row forgets what its state does not vouch for, and saving must not erase that.
- */
 const written = (swap: Swap, held: Written, at: number): Written => {
   const state = stateOf(swap)
   // The expiry the hold was armed under is what a failing settle is later judged by, so it is written once.
@@ -185,7 +178,6 @@ const valuesOf = (row: Written): Column[] => WRITTEN.map((column) => row[column]
 
 const restamped = (swap: Swap, row: Written): Swap => Swap.restore(swap.snapshot, revisionOf(row))
 
-/** Swaps of the Lightning receive route, kept in the `receive_swap` table production already has. */
 export class LightningReceiveRepository implements SwapRepository {
   constructor(
     private readonly sql: SqlConnection,
@@ -217,7 +209,6 @@ export class LightningReceiveRepository implements SwapRepository {
       return swap
     }
     await this.sql.transaction(async () => {
-      // The row read above is what the update is conditional on, so a write in between is still a lost race.
       const { changes } = await this.sql.run(UPDATE, [...valuesOf(next), swap.id, ...valuesOf(held)])
       if (changes !== 1) {
         throw new SwapChangedDuringSave(SwapStore.LightningReceive, swap.id)

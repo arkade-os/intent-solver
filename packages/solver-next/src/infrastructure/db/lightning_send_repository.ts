@@ -199,7 +199,6 @@ const valuesOf = (row: Written): Column[] => WRITTEN.map((column) => row[column]
 
 const restamped = (swap: Swap, row: Written): Swap => Swap.restore(swap.snapshot, revisionOf(row))
 
-/** Swaps of the Lightning send route, kept in the `send_swap` table production already has. */
 export class LightningSendRepository implements SwapRepository {
   constructor(
     private readonly sql: SqlConnection,

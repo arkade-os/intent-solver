@@ -6,7 +6,6 @@ import { ObservedState } from '../../domain/swap/leg.js'
 import { modelWords } from './reason_words.js'
 import { LOCKUP_TAKEN, refusedToPay } from './lightning_send_reasons.js'
 
-/** The steps of the `swap` planner, as it names them. */
 export const LightningSendStepKind = {
   AdoptLockup: 'adopt_lockup',
   StartPaying: 'start_paying',

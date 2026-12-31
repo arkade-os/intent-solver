@@ -31,7 +31,6 @@ export const PaymentStatus = {
   NotSent: 'not_sent',
   InFlight: 'in_flight',
   Paid: 'paid',
-  /** Over, and nothing was delivered. */
   Failed: 'failed',
   /** No payment id is on record and the node cannot be asked by hash. */
   Unknown: 'unknown',
@@ -89,7 +88,6 @@ interface OtherNode {
   readonly answeringOn: string
 }
 
-/** The `to` leg of a Lightning send: our node pays the client's invoice and learns the preimage. */
 export class ToLightningPayment implements ToLeg {
   constructor(
     private readonly node: PayingNode,

@@ -61,7 +61,6 @@ export type DepositReturn =
   | { readonly kind: typeof DepositReturnKind.ByExpiry }
   | { readonly kind: typeof DepositReturnKind.ByClient }
 
-/** The client's side. */
 export interface FromLeg extends LegReader {
   readonly settlement: Settlement
   readonly depositReturn: DepositReturn
@@ -101,7 +100,6 @@ export const Fill = {
   blocked: (reason: Reason): Fill => ({ kind: FillKind.Blocked, reason }),
 }
 
-/** Our side. */
 export interface ToLeg extends LegReader {
   fill(swap: Swap, now: Timestamp): Promise<Fill>
   refund(swap: Swap, now: Timestamp): Promise<Transfer>

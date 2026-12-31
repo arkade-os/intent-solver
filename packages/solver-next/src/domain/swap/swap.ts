@@ -322,17 +322,14 @@ export class Swap {
   }
 
   private endedOn(reason: Reason): Swap {
-    const hasNothingOut = this.to.state === LegState.Pending || this.to.state === LegState.Refunded
-    return hasNothingOut && this.outcome === null && !SwapState.isTerminal(this.state)
+    return this.to.hasNothingOut && this.outcome === null && !SwapState.isTerminal(this.state)
       ? this.refuse(reason)
       : this.stuckOn(reason)
   }
 
-  /** Nothing of ours went out. Asked of the leg: a stuck swap can hold legs that name no swap state. */
   refuse(reason: Reason): Swap {
     const refused = this.fail(SwapOutcome.Refused, reason)
-    const hasNothingOut = this.to.state === LegState.Pending || this.to.state === LegState.Refunded
-    if (refused !== this && !hasNothingOut) {
+    if (refused !== this && !this.to.hasNothingOut) {
       throw new PayoutMayBeOut(this.id)
     }
     return refused
@@ -346,11 +343,9 @@ export class Swap {
     return this.fail(SwapOutcome.Stuck, reason)
   }
 
-  /** Refused with the deposit still locked: nothing of ours is out, so it goes back to the client. */
   get hasDepositToReturn(): boolean {
-    const hasNothingOut = this.to.state === LegState.Pending || this.to.state === LegState.Refunded
     const isOursToReturn = this.from.state === LegState.Locked && this.from.canMoveTo(LegState.Refunding)
-    return this.outcome === SwapOutcome.Refused && hasNothingOut && isOursToReturn
+    return this.outcome === SwapOutcome.Refused && this.to.hasNothingOut && isOursToReturn
   }
 
   /** Our payout came back to us with the deposit still locked: it goes back once that refund is final. */
@@ -584,9 +579,8 @@ export class Swap {
     if (to === LegState.Claimed && from === LegState.Refunded) {
       return end(SwapOutcome.Lost, Reason.of(ReasonCode.ClientTookBoth))
     }
-    const hasNothingOut = to === LegState.Pending || to === LegState.Refunded
     const hasTheirDeposit = from === LegState.Claiming || from === LegState.Claimed
-    return hasNothingOut && !hasTheirDeposit
+    return Leg.hasNothingOutIn(to) && !hasTheirDeposit
       ? end(SwapOutcome.Refused, Reason.of(ReasonCode.DepositReturnedBeforeFill))
       : end(SwapOutcome.Stuck, Reason.legsMakeNoSense(from, to))
   }

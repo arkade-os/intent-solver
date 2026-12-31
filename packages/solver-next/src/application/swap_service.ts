@@ -41,7 +41,6 @@ export class SwapService {
     return this.routeOf(swap).decide(swap, now)
   }
 
-  /** Throws `UnknownRoute`. */
   private routeOf(swap: Swap): ActingRoute {
     const found = this.routes.find(({ route }) => route.serves(swap))
     if (found === undefined) {

@@ -18,7 +18,6 @@ export interface HtlcBlocks {
   readonly enforcesRouteCltv: boolean
 }
 
-/** Our payment of the client's invoice, by the CLTV deltas its HTLC can take. */
 export class LightningPayment {
   private constructor(private readonly blocks: HtlcBlocks) {}
 

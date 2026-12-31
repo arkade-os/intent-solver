@@ -58,5 +58,4 @@ export class RouteLegs<From extends LegReader = LegReader, To extends LegReader 
   }
 }
 
-/** A route whose legs can act, so a swap on it can be advanced. */
 export type ActingRoute = RouteLegs<FromLeg, ToLeg>

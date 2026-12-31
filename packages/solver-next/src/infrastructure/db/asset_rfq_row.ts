@@ -79,7 +79,6 @@ const amount = (assetId: string | null, units: bigint): Amount =>
 /** Today's quote is still filled at `validUntil` itself; the model's no longer is. */
 const quoteExpiry = (validUntil: number): number => validUntil + 1
 
-/** The row has no revision column. Every write moves `updated_at` forward. */
 const revisionOf = (row: { readonly updatedAt: number }): number => row.updatedAt
 
 export const swapFromAssetRfqRow = (row: AssetRfqSwapRecord): Swap => {

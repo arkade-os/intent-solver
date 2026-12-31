@@ -7,7 +7,7 @@ import { FromAssetSwapReader } from './from_asset_swap_reader.js'
 
 /**
  * `FromAssetSwapReader` as the leg of a swap that is advanced. It has nothing to send of its own: the fill takes the
- * deposit in the transaction that pays, and only the client can take a deposit back from an contract.
+ * deposit in the transaction that pays, and only the client can take a deposit back from a contract.
  */
 export class FromAssetSwap implements FromLeg {
   private readonly reader: FromAssetSwapReader
@@ -23,6 +23,6 @@ export class FromAssetSwap implements FromLeg {
   readonly settlement = { kind: SettlementKind.ByFill } as const
   readonly depositReturn = { kind: DepositReturnKind.ByClient } as const
 
-  /** An contract's address cannot be closed: a deposit that comes late is the client's to take back. */
+  /** A contract's address cannot be closed: a deposit that comes late is the client's to take back. */
   async closeDeposit(): Promise<void> {}
 }

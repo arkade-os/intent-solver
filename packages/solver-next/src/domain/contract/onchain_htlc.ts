@@ -33,7 +33,6 @@ export type RefundTerms =
 
 export const minClaimTime = (confirmations: number): Duration => blocksToDuration(confirmations).plus(CLIENT_CLAIM_TIME)
 
-/** Our HTLC on Bitcoin, by the terms its refund opens under. */
 export class OnchainHtlc {
   private constructor(readonly terms: RefundTerms) {}
 

@@ -13,7 +13,6 @@ import {
 import { Fill, Transfer, type ToLeg } from '../../ports/leg.js'
 import { ToAssetSwapPayoutReader } from './to_asset_swap_payout_reader.js'
 
-/** `ToAssetSwapPayoutReader` as a leg that acts: one transaction pays the client and takes their deposit. */
 export class ToAssetSwapPayout implements ToLeg {
   private readonly reader: ToAssetSwapPayoutReader
 

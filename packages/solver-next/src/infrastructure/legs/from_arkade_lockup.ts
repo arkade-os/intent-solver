@@ -21,7 +21,6 @@ import {
 } from '../../ports/leg.js'
 import { FromArkadeLockupReader, key, total, type ClientLockupSettings } from './from_arkade_lockup_reader.js'
 
-/** `FromArkadeLockupReader` as a leg that acts: it claims the lockup with the preimage, or hands it back to the client. */
 export class FromArkadeLockup implements FromLeg {
   readonly settlement: Settlement = { kind: SettlementKind.ByClaim, settle: (swap) => this.settle(swap) }
   readonly depositReturn: DepositReturn = { kind: DepositReturnKind.ByUs, refund: (swap) => this.refund(swap) }

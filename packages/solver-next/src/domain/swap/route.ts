@@ -45,7 +45,6 @@ export class Route {
     return new Route(id, ends, windows)
   }
 
-  /** The same route with other windows. */
   with(windows: FillWindows): Route {
     return new Route(this.id, this.ends, windows)
   }

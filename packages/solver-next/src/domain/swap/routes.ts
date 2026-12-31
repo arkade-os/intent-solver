@@ -6,7 +6,6 @@ import { Route, RouteId } from './route.js'
 
 const ARKADE_LOCKUP = { rail: Rail.Arkade, contract: ContractKind.Vhtlc }
 
-/** The client's hold invoice (`FromLightningHold`) against our lockup within Arkade (`ToArkadeLockup`). */
 export const LIGHTNING_RECEIVE = Route.of(
   RouteId.LightningReceive,
   {
@@ -20,7 +19,6 @@ export const LIGHTNING_RECEIVE = Route.of(
   },
 )
 
-/** The client's lockup within Arkade (`FromArkadeLockupReader`) against our payment of their invoice (`ToLightningPayment`). */
 export const LIGHTNING_SEND = Route.of(
   RouteId.LightningSend,
   {
@@ -34,7 +32,6 @@ export const LIGHTNING_SEND = Route.of(
   },
 )
 
-/** The client's lockup within Arkade (`FromArkadeLockupReader`) against our HTLC on Bitcoin (`ToOnchainHtlc`). */
 export const ONCHAIN_SEND = Route.of(
   RouteId.OnchainSend,
   {
@@ -49,7 +46,6 @@ export const ONCHAIN_SEND = Route.of(
   },
 )
 
-/** The client's deposit at an offer (`FromAssetSwap`) against our payment in the transaction that takes it (`ToAssetSwapPayout`). */
 export const ASSET_RFQ = Route.of(
   RouteId.AssetRfq,
   {
