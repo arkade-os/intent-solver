@@ -23,6 +23,16 @@ const CLAIMED_NO_PREIMAGE = 'claimed state with no preimage'
 const HOLD_COLLECTED_NO_PREIMAGE = 'the from leg was collected and no preimage is known'
 const CLASSES: readonly DifferenceClass[] = [
   {
+    name: 'a row put back before its funding by hand, and a stray output at its lockup: the one on record stays the funding',
+    leans: Leans.Bolder,
+    isInRegister: true,
+    explains: ({ today, model }) =>
+      BEFORE_FUNDING.includes(String(today.loaded.state)) &&
+      today.loaded.arkadeLockupTxid !== null &&
+      today.row.arkadeLockupTxid !== today.loaded.arkadeLockupTxid &&
+      model.row.arkadeLockupTxid === model.loaded.arkadeLockupTxid,
+  },
+  {
     name: 'an invoice that expired unpaid: cancelled only while the node calls it pending',
     leans: Leans.Safer,
     isInRegister: true,

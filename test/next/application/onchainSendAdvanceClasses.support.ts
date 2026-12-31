@@ -323,6 +323,18 @@ const CLASSES: readonly DifferenceClass[] = [
       isUntouched(parting.model),
   },
   {
+    name: 'short lockup on a held swap: refused without waiting for the approval',
+    leans: Leans.Safer,
+    isInRegister: true,
+    explains: ({ today, model }) =>
+      today.loaded.state === 'funded' &&
+      today.row.state === 'funded' &&
+      today.calls.length === 0 &&
+      model.row.state === REFUSED &&
+      reasonOf(model.row) === 'deposit_not_locked' &&
+      !makes(model.calls, 'chain.'),
+  },
+  {
     name: 'a held swap past a window: refused without waiting for the approval',
     leans: Leans.Safer,
     isInRegister: false,
@@ -399,18 +411,6 @@ const CLASSES: readonly DifferenceClass[] = [
   },
   KEPT_OUT_CLAIMED_AGAIN,
   KEPT_OUT_HALTS_AT_DEADLINE,
-  {
-    name: 'short lockup on a held swap: refused without waiting for the approval',
-    leans: Leans.Safer,
-    isInRegister: true,
-    explains: ({ today, model }) =>
-      today.loaded.state === 'funded' &&
-      today.row.state === 'funded' &&
-      today.calls.length === 0 &&
-      model.row.state === REFUSED &&
-      reasonOf(model.row) === 'deposit_not_locked' &&
-      !makes(model.calls, 'chain.'),
-  },
   {
     name: 'a claim recognised as ours keeps the claim txid the row already had, where production clears it',
     leans: Leans.Same,

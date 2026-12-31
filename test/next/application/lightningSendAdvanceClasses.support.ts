@@ -142,28 +142,6 @@ const CLASSES: readonly DifferenceClass[] = [
     },
   },
   {
-    name: 'a probe of our own invoices that fails once, on a lockup of more outputs than one refund takes: the model, refused, hands back the rest in the same tick',
-    leans: Leans.Same,
-    isInRegister: false,
-    explains: (parting) => {
-      const { today, model } = parting
-      const [first, rest] = model.calls
-      return (
-        hadFailOnce(parting, OWN_INVOICE_PROBE) &&
-        reasonOf(today.row) === REFUNDED_PROBE_NOT_ASKED &&
-        today.row.refundOutcome === null &&
-        today.calls.length === 1 &&
-        refunds(today.calls) &&
-        model.row.state === 'refused' &&
-        PROBE_ANSWERED.includes(reasonOf(model.row)) &&
-        model.calls.length === 2 &&
-        first === today.calls[0] &&
-        refunds([rest!]) &&
-        outputsOf(rest!).every((output) => outputsOf(first!).includes(output))
-      )
-    },
-  },
-  {
     name: 'a probe of our own invoices that fails once, on a hash our node holds an unrecorded payment for: production refunds unasked, the model had its answer and hands nothing back',
     leans: Leans.Safer,
     isInRegister: false,
@@ -180,18 +158,6 @@ const CLASSES: readonly DifferenceClass[] = [
         withoutRefund(today.calls) === verbs(model.calls)
       )
     },
-  },
-  {
-    name: 'a probe of our own invoices that fails once, where no refund can go out: production halts on the refund, the model on the invoice its probe found',
-    leans: Leans.Same,
-    isInRegister: false,
-    explains: (parting) =>
-      hadFailOnce(parting, OWN_INVOICE_PROBE) &&
-      differsOnlyIn(parting, 'failureReason') &&
-      parting.today.row.state === 'stuck' &&
-      reasonOf(parting.today.row) === `${FAILED}; ${NOT_LANDED}${SEE_ATTEMPT}` &&
-      reasonOf(parting.model.row) === MAY_COLLECT &&
-      parting.today.calls.length + parting.model.calls.length === 0,
   },
   {
     name: 'a wallet read that fails once as a payment already named is sent again: production reads it again with the id, the model only for a new id',
@@ -249,18 +215,6 @@ const CLASSES: readonly DifferenceClass[] = [
         withoutRefund(today.calls) === verbs(model.calls)
       )
     },
-  },
-  {
-    name: 'a row handed back, then set to quoted by hand: each side refuses on the lockup its own hand-back left',
-    leans: Leans.Same,
-    isInRegister: false,
-    explains: (parting) =>
-      parting.today.loaded.refundOutcome !== null &&
-      parting.today.loaded.state === 'quoted' &&
-      parting.today.row.state === 'refused' &&
-      parting.model.row.state === 'refused' &&
-      parting.today.calls.length + parting.model.calls.length === 0 &&
-      differsOnlyIn(parting, 'failureReason', 'lockupValue'),
   },
   {
     name: 'a row that denies the preimage it holds is claimed, not paid or refused again',

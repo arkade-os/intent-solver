@@ -1,6 +1,6 @@
 import type { Bounds } from './advanceDifference.support.js'
 
-/** What each class of this route may explain: what 100,000 random scenarios showed, read through by hand. */
+/** What each class of this route may explain: what 600,000 random scenarios showed, read through by hand. */
 export const BOUNDS: Readonly<Record<string, Bounds>> = {
   'a claim failing past the deadline is left to a person without the words on the recourse': {
     columns: ['failureReason'],
@@ -53,7 +53,7 @@ export const BOUNDS: Readonly<Record<string, Bounds>> = {
   },
   'a held swap that began to fund a lockup another swap took: waits for the approval, where production leaves it to a person at once':
     {
-      columns: ['failureReason', 'fundingTxid', 'fundingVout', 'state'],
+      columns: ['failureReason', 'fundStartedAt', 'fundingTxid', 'fundingVout', 'state'],
       ends: { stuck: ['funding_onchain'] },
       onlyModelSends: [],
       onlyTodaySends: [],
@@ -92,7 +92,7 @@ export const BOUNDS: Readonly<Record<string, Bounds>> = {
   },
   'a lockup we handed back in part that then left by itself: called pushed, where production calls it external': {
     columns: ['failureReason', 'refundOutcome'],
-    ends: { refused: ['refused'] },
+    ends: { refunded: ['refunded'], refused: ['refused'] },
     onlyModelSends: [],
     onlyTodaySends: [],
   },
@@ -115,9 +115,9 @@ export const BOUNDS: Readonly<Record<string, Bounds>> = {
       'state',
     ],
     ends: {
-      awaiting_claim: ['awaiting_claim', 'stuck'],
-      funded: ['awaiting_claim'],
-      funding_onchain: ['awaiting_claim'],
+      awaiting_claim: ['awaiting_claim', 'claimed', 'claiming', 'stuck'],
+      funded: ['awaiting_claim', 'claiming', 'stuck'],
+      funding_onchain: ['awaiting_claim', 'claimed', 'stuck'],
       refused: ['awaiting_claim', 'claimed', 'claiming', 'refunded', 'refunding_onchain', 'stuck'],
     },
     onlyModelSends: ['ark.claim', 'chain.broadcastRefund'],
@@ -153,14 +153,14 @@ export const BOUNDS: Readonly<Record<string, Bounds>> = {
       refused: ['funded', 'refused'],
       stuck: ['funding_onchain'],
     },
-    onlyModelSends: [],
+    onlyModelSends: ['chain.broadcastRefund'],
     onlyTodaySends: ['ark.refund', 'chain.broadcastFunding', 'chain.broadcastRefund', 'chain.signFunding'],
   },
   'a refund anyone sent that ours outbids is not kept on the row: the chain names it once it confirms': {
-    columns: ['onchainRefundPriorTxids'],
+    columns: ['onchainRefundPriorTxids', 'onchainRefundTxid'],
     ends: { refunding_onchain: ['refunding_onchain'] },
-    onlyModelSends: [],
-    onlyTodaySends: [],
+    onlyModelSends: ['chain.broadcastRefund'],
+    onlyTodaySends: ['chain.broadcastRefund'],
   },
   'a refund anyone sent that ours outbids, and the node does not show ours right after: both differences at once': {
     columns: ['onchainRefundPriorTxids'],
@@ -187,10 +187,10 @@ export const BOUNDS: Readonly<Record<string, Bounds>> = {
     onlyTodaySends: [],
   },
   'a refund the node does not show right after it was sent: sent again a pass later, where production waits a tick': {
-    columns: [],
+    columns: ['onchainRefundTxid'],
     ends: { refunding_onchain: ['refunding_onchain'] },
     onlyModelSends: ['chain.broadcastRefund'],
-    onlyTodaySends: [],
+    onlyTodaySends: ['chain.broadcastRefund'],
   },
   'a refunded row a hand took the refund off: the lockup is kept': {
     columns: ['refundArkTxid', 'refundOutcome'],
@@ -257,7 +257,7 @@ export const BOUNDS: Readonly<Record<string, Bounds>> = {
   },
   'a row not yet funding that carries a fresh lease: the lease is waited out, where production takes it with the entry':
     {
-      columns: ['fundStartedAt', 'fundingTx', 'fundingTxid', 'fundingVout', 'state'],
+      columns: ['fundStartedAt', 'fundingConfirmedAt', 'fundingTx', 'fundingTxid', 'fundingVout', 'state'],
       ends: { awaiting_claim: ['funding_onchain'], funding_onchain: ['funding_onchain'] },
       onlyModelSends: [],
       onlyTodaySends: ['chain.broadcastFunding', 'chain.signFunding'],
@@ -292,15 +292,21 @@ export const BOUNDS: Readonly<Record<string, Bounds>> = {
   },
   'a row refused over a short lockup we began to hand back, put by hand at or past funded: refused again or left to a person, where production funds against it':
     {
-      columns: ['failureReason', 'fundStartedAt', 'fundingTx', 'fundingTxid', 'fundingVout', 'state'],
-      ends: { awaiting_claim: ['refused'] },
+      columns: ['failureReason', 'fundStartedAt', 'fundingTx', 'fundingTxid', 'fundingVout', 'refundOutcome', 'state'],
+      ends: { awaiting_claim: ['refused', 'stuck'], funding_onchain: ['stuck'] },
       onlyModelSends: ['ark.refund'],
       onlyTodaySends: ['chain.broadcastFunding', 'chain.signFunding'],
     },
   'a row refused over a short lockup we handed back, put by hand at or past funded: refused again or left to a person, where production funds against what came after':
     {
       columns: ['failureReason', 'fundStartedAt', 'fundingTx', 'fundingTxid', 'fundingVout', 'state'],
-      ends: { awaiting_claim: ['refused', 'stuck'], funded: ['refused'], refused: ['refused'], stuck: ['stuck'] },
+      ends: {
+        awaiting_claim: ['refused', 'stuck'],
+        funded: ['refused'],
+        funding_onchain: ['refused'],
+        refused: ['refused'],
+        stuck: ['stuck'],
+      },
       onlyModelSends: [],
       onlyTodaySends: ['chain.broadcastFunding', 'chain.signFunding'],
     },
@@ -311,6 +317,7 @@ export const BOUNDS: Readonly<Record<string, Bounds>> = {
         'failureReason',
         'fundStartedAt',
         'fundingConfirmedAt',
+        'fundingTx',
         'fundingTxid',
         'fundingVout',
         'onchainRefundBroadcastAt',
@@ -323,16 +330,17 @@ export const BOUNDS: Readonly<Record<string, Bounds>> = {
         'state',
       ],
       ends: {
+        awaiting_claim: ['claimed', 'claiming', 'funded', 'stuck'],
         funded: ['awaiting_claim', 'claimed', 'claiming', 'refunded', 'stuck'],
         funding_onchain: ['awaiting_claim', 'claimed', 'claiming', 'funded', 'refunded', 'stuck'],
         refused: ['awaiting_claim', 'claimed', 'claiming', 'funded', 'refunded', 'refunding_onchain', 'stuck'],
       },
       onlyModelSends: ['ark.claim', 'chain.broadcastRefund'],
-      onlyTodaySends: ['ark.refund', 'chain.signFunding'],
+      onlyTodaySends: ['ark.refund', 'chain.broadcastFunding', 'chain.signFunding'],
     },
   'a row set back to before its funding that keeps a signed funding: that one is sent, a tick sooner': {
-    columns: ['claimArkTxid', 'fundStartedAt', 'fundingTxid', 'fundingVout', 'preimage', 'state'],
-    ends: { funding_onchain: ['awaiting_claim', 'claimed'] },
+    columns: ['claimArkTxid', 'failureReason', 'fundStartedAt', 'fundingTxid', 'fundingVout', 'preimage', 'state'],
+    ends: { funding_onchain: ['awaiting_claim', 'claimed', 'claiming', 'stuck'] },
     onlyModelSends: ['ark.claim', 'chain.broadcastFunding'],
     onlyTodaySends: ['chain.signFunding'],
   },
@@ -423,6 +431,7 @@ export const BOUNDS: Readonly<Record<string, Bounds>> = {
     columns: [
       'failureReason',
       'fundStartedAt',
+      'fundingConfirmedAt',
       'fundingTx',
       'fundingTxid',
       'fundingVout',
@@ -442,7 +451,7 @@ export const BOUNDS: Readonly<Record<string, Bounds>> = {
   },
   'the same value under two names: one side had met one more transaction before it': {
     columns: ['onchainRefundTxid', 'preimage'],
-    ends: { refunding_onchain: ['refunding_onchain'], stuck: ['stuck'] },
+    ends: { claimed: ['claimed'], claiming: ['claiming'], refunding_onchain: ['refunding_onchain'], stuck: ['stuck'] },
     onlyModelSends: ['chain.broadcastRefund'],
     onlyTodaySends: ['chain.broadcastRefund'],
   },

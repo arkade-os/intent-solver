@@ -1,6 +1,6 @@
 import type { Bounds } from './advanceDifference.support.js'
 
-/** What each class of this route may explain: what 100,000 random scenarios showed, read through by hand. */
+/** What each class of this route may explain: what 600,000 random scenarios showed, read through by hand. */
 export const BOUNDS: Readonly<Record<string, Bounds>> = {
   'a claim that cannot finish past the deadline: the halt does not name the way out': {
     columns: ['failureReason'],
@@ -21,7 +21,7 @@ export const BOUNDS: Readonly<Record<string, Bounds>> = {
     onlyTodaySends: ['ark.refund'],
   },
   'a deposit is not handed back while our node holds a payment on its hash that the row has no record of': {
-    columns: ['failureReason', 'refundArkTxid', 'refundOutcome', 'state'],
+    columns: ['failureReason', 'paymentWallet', 'refundArkTxid', 'refundOutcome', 'state'],
     ends: { funded: ['refused'], refused: ['refused', 'stuck'] },
     onlyModelSends: [],
     onlyTodaySends: ['ark.refund'],
@@ -81,7 +81,14 @@ export const BOUNDS: Readonly<Record<string, Bounds>> = {
       'refundOutcome',
       'state',
     ],
-    ends: { claimed: ['paying'], paid: ['paying'], paying: ['paying'], refused: ['paying'], stuck: ['paying'] },
+    ends: {
+      claimed: ['paying'],
+      claiming: ['paying'],
+      paid: ['paying'],
+      paying: ['paying'],
+      refused: ['paying'],
+      stuck: ['paying'],
+    },
     onlyModelSends: [],
     onlyTodaySends: ['ark.claim', 'ark.refund', 'ln.payInvoice'],
   },
@@ -92,16 +99,35 @@ export const BOUNDS: Readonly<Record<string, Bounds>> = {
     onlyTodaySends: ['ark.refund'],
   },
   'a payment sent again is put to the approval gate again': {
-    columns: ['failureReason', 'payAttemptedAt', 'paymentId', 'state'],
-    ends: { paid: ['paying'], paying: ['paying'], stuck: ['paying'] },
+    columns: [
+      'claimArkTxid',
+      'failureReason',
+      'payAttemptedAt',
+      'paymentId',
+      'paymentWallet',
+      'preimage',
+      'refundArkTxid',
+      'refundOutcome',
+      'state',
+    ],
+    ends: { claimed: ['paying'], paid: ['paying'], paying: ['paying'], refused: ['paying'], stuck: ['paying'] },
     onlyModelSends: [],
-    onlyTodaySends: ['ln.payInvoice'],
+    onlyTodaySends: ['ark.claim', 'ark.refund', 'ln.payInvoice'],
   },
   'a payment sent again though the lockup no longer covers it: the model halts instead': {
-    columns: ['failureReason', 'state'],
-    ends: { paying: ['stuck'] },
+    columns: [
+      'claimArkTxid',
+      'failureReason',
+      'payAttemptedAt',
+      'paymentId',
+      'preimage',
+      'refundArkTxid',
+      'refundOutcome',
+      'state',
+    ],
+    ends: { claimed: ['stuck'], paid: ['stuck'], paying: ['stuck'], refused: ['stuck'], stuck: ['stuck'] },
     onlyModelSends: [],
-    onlyTodaySends: ['ln.payInvoice'],
+    onlyTodaySends: ['ark.claim', 'ark.refund', 'ln.payInvoice'],
   },
   'a payment that failed as it was sent, on a node whose wallet cannot be read: not believed': {
     columns: ['failureReason', 'refundArkTxid', 'refundOutcome', 'state'],
@@ -163,7 +189,10 @@ export const BOUNDS: Readonly<Record<string, Bounds>> = {
     columns: [
       'claimArkTxid',
       'failureReason',
+      'idempotencyKey',
       'payAttemptedAt',
+      'paymentBackend',
+      'paymentId',
       'paymentWallet',
       'refundArkTxid',
       'refundOutcome',
@@ -172,7 +201,7 @@ export const BOUNDS: Readonly<Record<string, Bounds>> = {
     ends: {
       claimed: ['claimed', 'claiming', 'stuck'],
       claiming: ['claiming', 'paying'],
-      funded: ['claimed', 'claiming'],
+      funded: ['claimed', 'claiming', 'stuck'],
       paid: ['claimed', 'claiming', 'paying', 'stuck'],
       paying: ['claimed', 'claiming', 'paying', 'stuck'],
       refused: ['claimed', 'claiming', 'funded', 'stuck'],
@@ -185,17 +214,20 @@ export const BOUNDS: Readonly<Record<string, Bounds>> = {
     columns: [
       'claimArkTxid',
       'failureReason',
+      'idempotencyKey',
       'payAttemptedAt',
+      'paymentBackend',
+      'paymentId',
       'paymentWallet',
       'refundArkTxid',
       'refundOutcome',
       'state',
     ],
     ends: {
-      claimed: ['claiming'],
+      claimed: ['claimed', 'claiming'],
       claiming: ['claiming', 'paying'],
-      funded: ['claimed'],
-      paid: ['claimed', 'claiming', 'stuck'],
+      funded: ['claimed', 'claiming'],
+      paid: ['claimed', 'claiming', 'paying', 'stuck'],
       paying: ['claimed', 'claiming', 'paying', 'stuck'],
       refused: ['claimed', 'claiming', 'funded', 'stuck'],
       stuck: ['claimed', 'claiming', 'paying', 'stuck'],
@@ -218,7 +250,7 @@ export const BOUNDS: Readonly<Record<string, Bounds>> = {
   'a wallet read that fails once as a payment already named is sent again: production reads it again with the id, the model only for a new id':
     {
       columns: ['paymentWallet'],
-      ends: { paid: ['paid'] },
+      ends: { claimed: ['claimed'], paid: ['paid'] },
       onlyModelSends: [],
       onlyTodaySends: [],
     },
@@ -296,13 +328,6 @@ export const BOUNDS: Readonly<Record<string, Bounds>> = {
     onlyModelSends: [],
     onlyTodaySends: [],
   },
-  'a probe of our own invoices that fails once, on a lockup of more outputs than one refund takes: the model, refused, hands back the rest in the same tick':
-    {
-      columns: ['failureReason', 'refundArkTxid', 'refundOutcome', 'state'],
-      ends: { refused: ['refused'], stuck: ['refused'] },
-      onlyModelSends: ['ark.refund'],
-      onlyTodaySends: [],
-    },
   'a probe of our own invoices that fails once, on a hash our node holds an unrecorded payment for: production refunds unasked, the model had its answer and hands nothing back':
     {
       columns: ['failureReason', 'refundArkTxid', 'refundOutcome'],
@@ -310,8 +335,6 @@ export const BOUNDS: Readonly<Record<string, Bounds>> = {
       onlyModelSends: [],
       onlyTodaySends: ['ark.refund'],
     },
-  'a probe of our own invoices that fails once, where no refund can go out: production halts on the refund, the model on the invoice its probe found':
-    { columns: ['failureReason'], ends: { stuck: ['stuck'] }, onlyModelSends: [], onlyTodaySends: [] },
   'a wallet read that fails once as a payment already named is sent again from another wallet: the model holds the failure to the wallet on record':
     {
       columns: ['failureReason', 'payAttemptedAt', 'paymentWallet', 'refundArkTxid', 'refundOutcome', 'state'],
@@ -326,12 +349,6 @@ export const BOUNDS: Readonly<Record<string, Bounds>> = {
       onlyModelSends: [],
       onlyTodaySends: ['ark.refund'],
     },
-  'a row handed back, then set to quoted by hand: each side refuses on the lockup its own hand-back left': {
-    columns: ['failureReason', 'lockupValue'],
-    ends: { refused: ['refused'] },
-    onlyModelSends: [],
-    onlyTodaySends: [],
-  },
   'a refund found finished after a part of it was sent, on a payment refused for another of the reasons that hold': {
     columns: ['failureReason', 'refundOutcome'],
     ends: { refused: ['refused'] },

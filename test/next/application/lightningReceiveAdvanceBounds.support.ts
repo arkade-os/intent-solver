@@ -1,6 +1,6 @@
 import type { Bounds } from './advanceDifference.support.js'
 
-/** What each class of this route may explain: what 100,000 random scenarios showed, read through by hand. */
+/** What each class of this route may explain: what 600,000 random scenarios showed, read through by hand. */
 export const BOUNDS: Readonly<Record<string, Bounds>> = {
   'a claimed row whose preimage a hand took off, on a hold that reads settled: halted in words that name the hold': {
     columns: ['failureReason'],
@@ -53,6 +53,28 @@ export const BOUNDS: Readonly<Record<string, Bounds>> = {
     ends: { stuck: ['stuck'] },
     onlyModelSends: [],
     onlyTodaySends: [],
+  },
+  'a row put back before its funding by hand, and a stray output at its lockup: the one on record stays the funding': {
+    columns: [
+      'arkadeLockupTxid',
+      'arkadeLockupVout',
+      'failureReason',
+      'preimage',
+      'refundArkTxid',
+      'settleAttemptedAt',
+      'state',
+      'updatedAt',
+    ],
+    ends: {
+      claimed: ['claimed', 'settled'],
+      funded: ['armed', 'claimed', 'funded', 'settled', 'stuck'],
+      refunded: ['refunded', 'refunding'],
+      refunding: ['armed', 'refunded', 'refunding'],
+      settled: ['settled'],
+      stuck: ['stuck'],
+    },
+    onlyModelSends: ['ark.refund', 'ln.settleHold'],
+    onlyTodaySends: ['ark.refund'],
   },
   'a row put back before its funding by hand that still names its lockup: the one on record stays the funding': {
     columns: [

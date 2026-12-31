@@ -1,6 +1,6 @@
 import type { Bounds } from './advanceDifference.support.js'
 
-/** What each class of this route may explain: what 100,000 random scenarios showed, read through by hand. */
+/** What each class of this route may explain: what 600,000 random scenarios showed, read through by hand. */
 export const BOUNDS: Readonly<Record<string, Bounds>> = {
   'a fill not yet submitted on a row that names a fill transaction is parked, not walked back': {
     columns: ['failureReason', 'fillPhase', 'state', 'updatedAt'],
