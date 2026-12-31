@@ -24,7 +24,7 @@ export {
   type SendSwapState,
   type QuoteRecord,
 } from '@arkade-os/solver-corridors/db/swaps.js'
-export { betterSqliteDriver, d1Driver, type SqlDriver, type D1Like } from '@arkade-os/solver-corridors/db/driver.js'
+export { betterSqliteDriver, type SqlDriver } from '@arkade-os/solver-corridors/db/driver.js'
 export {
   createArkadeContext,
   findLockups,
@@ -119,16 +119,6 @@ export {
   type RelaySubscription,
 } from '@arkade-os/solver-transport/relay/connection.js'
 export { multiRelayConnection } from '@arkade-os/solver-transport/relay/multi.js'
-export {
-  buildWorker,
-  makeWorkerEntry,
-  type DriveJob,
-  type MessageBatchLike,
-  type QueueLike,
-  type QueueMessageLike,
-  type Worker,
-  type WorkerDeps,
-} from './worker.js'
 export type {
   LightningBackend,
   SendBackend,

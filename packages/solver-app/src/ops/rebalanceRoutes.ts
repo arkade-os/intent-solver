@@ -36,6 +36,7 @@ import { checkRebalanceFees } from '@arkade-os/solver-core/core/rebalancePolicy.
 import { decodeInvoice } from '@arkade-os/solver-core/invoice/decode.js'
 import type { RebalanceDeposit, RebalancePolicy, RebalanceTransfer } from '@arkade-os/solver-core/ports/rebalance.js'
 import { outpointKey } from '@arkade-os/solver-arkade/arkade/lockupFunding.js'
+import { unclaimedSpendableVtxos } from '@arkade-os/solver-arkade/arkade/reservations.js'
 import { OffboardRejectedBeforeForfeits } from '@arkade-os/solver-arkade/arkade/offboardSubmission.js'
 import { ONCHAIN_NETWORKS } from '@arkade-os/solver-rails/onchain/htlc.js'
 import { arkadeFundingOwed } from './pool.js'
@@ -132,8 +133,14 @@ export const createArkadeRebalanceSource = async (
   const held = new Map<string, NormalizedExtendedVirtualCoin[]>()
   const indexer = wallet.indexerProvider
   const owed = (): Promise<number> => arkadeFundingOwed(services.readers)
-  const snapshot = async (): Promise<NormalizedExtendedVirtualCoin[]> =>
-    (await wallet.getSpendableVtxos({ withRecoverable: false })).filter((coin) => !coin.assets?.length)
+  const snapshot = async (purpose: 'funding' | 'presence' = 'funding'): Promise<NormalizedExtendedVirtualCoin[]> => {
+    const filter = { withRecoverable: false }
+    const coins =
+      purpose === 'funding'
+        ? await unclaimedSpendableVtxos(services.arkade, filter)
+        : await wallet.getSpendableVtxos(filter)
+    return coins.filter((coin) => !coin.assets?.length)
+  }
   const lockupCoins = async (record: RfqSwapRecord) =>
     (await indexer.getVtxos({ scripts: [hex.encode(ArkAddress.decode(record.lockupAddress).pkScript)] })).vtxos
   const managerRepository: RfqSwapRecordStore = {
@@ -515,7 +522,7 @@ export const createArkadeRebalanceSource = async (
     },
 
     async inputsAbsent(rows) {
-      const available = new Set((await snapshot()).map((coin) => outpointKey(coin.txid, coin.vout)))
+      const available = new Set((await snapshot('presence')).map((coin) => outpointKey(coin.txid, coin.vout)))
       return new Set(
         rows
           .filter(

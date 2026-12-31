@@ -39,6 +39,7 @@ const {
   toExpiresAt,
   toGetPaymentRejection,
   toHoldStatus,
+  toSendHtlcState,
   toPaymentResult,
   FAILED_PAYMENT_REASONS,
   MIN_ROUTE_FEE_PROBE_MS,
@@ -214,6 +215,33 @@ describe('toGetPaymentRejection', () => {
   it('re-throws any other rejection', () => {
     expect(() => toGetPaymentRejection('deadbeef', [503, 'UnknownStatusOfPayment'])).toThrow()
     expect(() => toGetPaymentRejection('deadbeef', new Error('network error'))).toThrow('network error')
+  })
+})
+
+describe('toSendHtlcState', () => {
+  it('reads a payment found by its hash as what is committed against that hash', () => {
+    expect(toSendHtlcState({ id: 'h', status: 'pending', evidence: 'in_flight' })).toEqual({ status: 'committed' })
+    expect(toSendHtlcState({ id: 'h', status: 'succeeded', preimage: 'cafe', evidence: 'terminal' })).toEqual({
+      status: 'settled',
+      preimage: 'cafe',
+    })
+    expect(toSendHtlcState({ id: 'h', status: 'failed', evidence: 'terminal' })).toEqual({ status: 'returned' })
+  })
+
+  it('answers null only when LND has no record of the hash', () => {
+    expect(toSendHtlcState({ id: 'h', status: 'failed', evidence: 'no_record' })).toBeNull()
+    expect(toSendHtlcState({ id: 'h', status: 'failed' })).toEqual({ status: 'returned' })
+  })
+
+  it('answers for the hash through the same lookup that polls a payment, and lets a failed lookup through', async () => {
+    const adapter = await LndLightningBackendAdapter.create({ socket: 's', cert: 'c', macaroon: 'm' })
+    const hash = 'ab'.repeat(32)
+    const lookup = vi.spyOn(adapter, 'getPayment')
+    lookup.mockResolvedValueOnce({ id: hash, status: 'failed', evidence: 'no_record' })
+    await expect(adapter.getSendHtlcState(hash)).resolves.toBeNull()
+    expect(lookup).toHaveBeenCalledWith(hash)
+    lookup.mockRejectedValueOnce(new Error('network error'))
+    await expect(adapter.getSendHtlcState(hash)).rejects.toThrow('network error')
   })
 })
 

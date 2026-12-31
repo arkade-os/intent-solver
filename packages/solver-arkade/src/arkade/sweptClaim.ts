@@ -23,6 +23,7 @@ import type { CovenantSwapScript } from './covenant.js'
 import { sweptRefundBatchHandler, SWEPT_REFUND_BATCH_TIMEOUT_MS } from './sweptRefund.js'
 import { offchainInputFeeParams } from './vtxoLifecycle.js'
 import { MAX_LOCKUP_SPEND_INPUTS, type ArkadeContext, type FundedOutput } from './wallet.js'
+import { unclaimedSpendableVtxos } from './reservations.js'
 
 const FEE_COIN_FILTER = { withRecoverable: true, genericallySpendableOnly: true } as const
 const DELETE_MESSAGE: Intent.DeleteMessage = { type: 'delete', expire_at: 0 }
@@ -83,7 +84,7 @@ const planFee = async (
   changePkScript: Uint8Array,
 ): Promise<{ coin?: ExtendedVirtualCoin; change: bigint; release: () => void }> => {
   if (priceIntent(estimator, swept, payoutPkScript, changePkScript) === 0n) return { change: 0n, release: () => {} }
-  const candidates = await ctx.wallet.getSpendableVtxos(FEE_COIN_FILTER)
+  const candidates = await unclaimedSpendableVtxos(ctx, FEE_COIN_FILTER)
   const reserved = ctx.reservations.reserved()
   for (const coin of candidates
     .filter(

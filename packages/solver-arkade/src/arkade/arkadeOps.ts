@@ -33,6 +33,7 @@ export interface ArkadeOps {
    */
   receiverPkScript: string
   delays: UnilateralDelays
+  boardingExitDelay?: number
   /** bech32 prefix for Arkade addresses. */
   hrp: string
   findLockups(pkScriptHex: string): Promise<FundedOutput[]>

@@ -8,7 +8,15 @@
  * delta and no routing budget to add.
  */
 
-import { HOUR, MINUTE, SEQUENCE_GRANULARITY_SECONDS, ceilToGranularity, rawDelaySeconds } from './timelocks.js'
+import {
+  HOUR,
+  MAX_BIP68_SECONDS,
+  MINUTE,
+  SEQUENCE_GRANULARITY_SECONDS,
+  ceilToGranularity,
+  isEncodableRelativeDelay,
+  rawDelaySeconds,
+} from './timelocks.js'
 import type { Limits } from './limits.js'
 
 /** How long a quoted swap stays fundable before it is considered abandoned. */
@@ -136,12 +144,13 @@ export const latestClaimArrival = (htlcLocktime: number): number => htlcLocktime
  */
 export const arkadeClaimTimeLeft = (refundLocktime: number, now: number): number => refundLocktime - now
 
-export type OnchainSendAcceptanceRefusal = 'amount_out_of_range'
+export type OnchainSendAcceptanceRefusal = 'amount_out_of_range' | 'contract_version_unsupported'
 
 export interface OnchainSendAcceptanceParams {
   amountSats: number
   limits: Limits
   unilateralClaimDelay: number
+  boardingExitDelay?: number
   now: number
   minConfirmations?: number
   /** Quote the L1 leg as `UnifiedHTLC`, whose solver refund is a CSV from the fill's confirmation. */
@@ -150,6 +159,9 @@ export interface OnchainSendAcceptanceParams {
 
 /** The solver's solo refund must open first, with room to confirm before the client's solo claim. */
 export const UNIFIED_HTLC_CLAIM_HEADROOM_SECONDS = ceilToGranularity(ONCHAIN_ORDER_MARGIN_SECONDS)
+
+export const isValidBoardingDelay = (delay: number | undefined): delay is number =>
+  delay !== undefined && isEncodableRelativeDelay(delay) && delay <= MAX_BIP68_SECONDS
 
 /**
  * When the solo refund opens for a fill that confirmed by `htlc_locktime`: the quote's terms are sized
@@ -203,17 +215,34 @@ export const evaluateOnchainSendAcceptance = (params: OnchainSendAcceptanceParam
   }
   const minConfirmations = clampMinConfirmations(params.minConfirmations)
   const htlcLocktime = htlcLocktimeFor(minConfirmations, params.now)
-  // The client refuses a solo refund that could open within its claim margin of htlc_locktime.
-  const htlcRefundDelay = params.unifiedHtlc
-    ? ceilToGranularity(htlcLocktime - params.now + ONCHAIN_CLAIM_MARGIN_SECONDS) + SEQUENCE_GRANULARITY_SECONDS
-    : undefined
+  let htlcRefundDelay: number | undefined
+  if (params.unifiedHtlc) {
+    // arkd cosigns a fresh Bitcoin fill under its boarding policy. Only unrolled VTXOs use the exit delay.
+    const { boardingExitDelay } = params
+    if (!isValidBoardingDelay(boardingExitDelay)) {
+      return { accept: false, reason: 'contract_version_unsupported' }
+    }
+    htlcRefundDelay = Math.max(
+      boardingExitDelay,
+      ceilToGranularity(htlcLocktime - params.now + ONCHAIN_CLAIM_MARGIN_SECONDS) + SEQUENCE_GRANULARITY_SECONDS,
+    )
+  }
+  const refundLocktime = onchainRefundLocktimeFor(
+    htlcRefundOpensAt({ htlcLocktime, htlcRefundDelay }),
+    params.unilateralClaimDelay,
+    params.now,
+  )
+  if (
+    htlcRefundDelay !== undefined &&
+    (htlcRefundDelay + UNIFIED_HTLC_CLAIM_HEADROOM_SECONDS > MAX_BIP68_SECONDS ||
+      refundLocktime - params.now > MAX_BIP68_SECONDS ||
+      refundLocktime > 0xffffffff)
+  ) {
+    return { accept: false, reason: 'contract_version_unsupported' }
+  }
   return {
     accept: true,
-    refundLocktime: onchainRefundLocktimeFor(
-      htlcRefundOpensAt({ htlcLocktime, htlcRefundDelay }),
-      params.unilateralClaimDelay,
-      params.now,
-    ),
+    refundLocktime,
     htlcLocktime,
     minConfirmations,
     lockupDeadline: params.now + DEFAULT_ONCHAIN_LOCKUP_TIMEOUT,

@@ -100,7 +100,6 @@ const ROOT_FILE_LAYER: Record<string, Layer> = {
   'cli.ts': 'node',
   'config.ts': 'node',
   'index.ts': 'node',
-  'worker.ts': 'node',
 }
 
 /**

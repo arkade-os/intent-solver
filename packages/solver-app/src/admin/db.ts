@@ -86,6 +86,9 @@ export interface OperatorWithdrawal {
   source: string
   address: string
   amountSats: number
+  asset?: { assetId: string; amount: string }
+  assetInput?: string
+  btcInput?: string
   feeSats: number | null
   reference: string | null
   state: OperatorWithdrawalState
@@ -93,18 +96,25 @@ export interface OperatorWithdrawal {
   updatedAt: number
 }
 
-const operatorWithdrawalFrom = (row: Record<string, string | number | null>): OperatorWithdrawal => ({
-  id: String(row.id),
-  scope: String(row.scope),
-  source: String(row.source),
-  address: String(row.address),
-  amountSats: Number(row.amount_sats),
-  feeSats: row.fee_sats === null ? null : Number(row.fee_sats),
-  reference: row.reference === null ? null : String(row.reference),
-  state: String(row.state) as OperatorWithdrawalState,
-  createdAt: Number(row.created_at),
-  updatedAt: Number(row.updated_at),
-})
+const operatorWithdrawalFrom = (row: Record<string, string | number | null>): OperatorWithdrawal => {
+  if ((row.asset_id == null) !== (row.asset_amount == null))
+    throw new Error(`operator withdrawal ${row.id} has incomplete asset fields`)
+  return {
+    id: String(row.id),
+    scope: String(row.scope),
+    source: String(row.source),
+    address: String(row.address),
+    amountSats: Number(row.amount_sats),
+    ...(row.asset_id != null && { asset: { assetId: String(row.asset_id), amount: String(row.asset_amount) } }),
+    ...(row.asset_input != null && { assetInput: String(row.asset_input) }),
+    ...(row.btc_input != null && { btcInput: String(row.btc_input) }),
+    feeSats: row.fee_sats === null ? null : Number(row.fee_sats),
+    reference: row.reference === null ? null : String(row.reference),
+    state: row.state === 'asset_sent' && row.asset_id != null ? 'sent' : (String(row.state) as OperatorWithdrawalState),
+    createdAt: Number(row.created_at),
+    updatedAt: Number(row.updated_at),
+  }
+}
 
 const nonnegativeSats = (value: number, label: string): void => {
   if (!Number.isSafeInteger(value) || value < 0) throw new Error(`${label} must be non-negative safe integer sats`)
@@ -223,7 +233,7 @@ const dropLegacyApprovals = async (driver: SqlDriver): Promise<void> => {
     columns = await driver.all<{ name: string }>(sql.approvalColumns)
   } catch {
     // A driver that cannot answer the pragma leaves the table alone rather than
-    // failing the boot: `d1Driver` is a SqlDriver too, and this runs at startup.
+    // failing the boot: this runs at startup.
     return
   }
   if (columns.some((column) => column.name === 'amount_sats')) {
@@ -336,7 +346,20 @@ export class AdminStore {
   }
 
   private async migrate(): Promise<void> {
-    for (const [table, columns] of sql.MIGRATIONS) await addColumns(this.driver, table, columns)
+    const raced = new Set<string>()
+    for (;;) {
+      try {
+        for (const [table, columns] of sql.MIGRATIONS) await addColumns(this.driver, table, columns)
+        const columns = await this.driver.all<{ name: string }>(sql.withdrawalColumns)
+        if (!columns.some(({ name }) => name === 'asset_amount')) await this.driver.exec(sql.addWithdrawalAssetAmount)
+        return
+      } catch (error) {
+        // Another opener can win between PRAGMA and ALTER. Recheck the schema once per contested column.
+        const column = error instanceof Error && /^duplicate column name: (\w+)$/.exec(error.message)?.[1]
+        if (!column || raced.has(column)) throw error
+        raced.add(column)
+      }
+    }
   }
 
   /**
@@ -531,19 +554,43 @@ export class AdminStore {
     return true
   }
 
-  async recordBalanceCheckpoint(entry: Omit<BalanceCheckpoint, 'id'>): Promise<BalanceCheckpoint> {
+  async recordBalanceCheckpoint(entry: Omit<BalanceCheckpoint, 'id'>): Promise<BalanceCheckpoint | undefined> {
     const row = await this.driver.get<{ id: number }>(sql.insertBalanceCheckpoint, [
       entry.scope,
       entry.totalSats === null ? 0 : 1,
       JSON.stringify(entry),
+      // A null total lets a failed read be logged even if a newer complete sample won the race.
+      entry.totalSats,
+      entry.scope,
+      entry.previousId,
     ])
-    if (!row) throw new Error('balance checkpoint insert returned no id')
-    return { ...entry, id: row.id }
+    return row && { ...entry, id: row.id }
   }
 
   async latestCompleteBalanceCheckpoint(scope: string): Promise<BalanceCheckpoint | undefined> {
     const row = await this.driver.get<{ id: number; snapshot: string }>(sql.latestCompleteBalanceCheckpoint, [scope])
     return row ? { ...JSON.parse(row.snapshot), id: row.id } : undefined
+  }
+
+  async *completeBalanceCheckpointsBetween(
+    scope: string,
+    after: number,
+    before: number,
+  ): AsyncGenerator<BalanceCheckpoint> {
+    const limit = 64
+    while (after < before) {
+      const rows = await this.driver.all<{ id: number; snapshot: string }>(sql.completeBalanceCheckpointsBetween, [
+        scope,
+        after,
+        before,
+        limit,
+      ])
+      for (const row of rows) {
+        yield { ...JSON.parse(row.snapshot), id: row.id }
+        after = row.id
+      }
+      if (rows.length < limit) return
+    }
   }
 
   async latestBalanceCheckpoint(scope: string): Promise<BalanceCheckpoint | undefined> {
@@ -583,6 +630,7 @@ export class AdminStore {
     source: string
     address: string
     amountSats: number
+    asset?: OperatorWithdrawal['asset']
   }): Promise<OperatorWithdrawal> {
     for (const field of ['id', 'scope', 'source', 'address'] as const) {
       if (!input[field]) throw new Error(`operator withdrawal ${field} is required`)
@@ -596,6 +644,8 @@ export class AdminStore {
       input.source,
       input.address,
       String(input.amountSats),
+      input.asset?.assetId ?? null,
+      input.asset?.amount ?? null,
       'preparing',
       at,
       at,
@@ -610,43 +660,79 @@ export class AdminStore {
     return row ? operatorWithdrawalFrom(row) : undefined
   }
 
+  async pendingWithdrawalInputs(scope: string): Promise<Set<string>> {
+    const rows = await this.driver.all<{ outpoint: string }>(sql.pendingWithdrawalInputs, [scope])
+    return new Set(rows.map((row) => row.outpoint))
+  }
+
   async transitionOperatorWithdrawal(
     id: string,
     from: OperatorWithdrawalState,
     to: OperatorWithdrawalState,
-    data: { feeSats?: number; reference?: string } = {},
+    data: {
+      feeSats?: number
+      reference?: string
+      assetInput?: string
+      btcInput?: string
+      additionalInputs?: readonly string[]
+    } = {},
   ): Promise<OperatorWithdrawal> {
     if (!operatorWithdrawalTransitions[from].includes(to))
       throw new Error(`invalid operator withdrawal transition ${from} -> ${to}`)
     if (data.feeSats !== undefined) nonnegativeSats(data.feeSats, 'operator withdrawal fee')
     const previous = await this.getOperatorWithdrawal(id)
     if (!previous || previous.state !== from) throw new Error(`operator withdrawal ${id} is not ${from}`)
+    if (data.assetInput !== undefined && (!previous.asset || to !== 'sending' || !data.assetInput))
+      throw new Error('an input can only be recorded when sending an asset withdrawal')
+    if (data.btcInput !== undefined && (previous.asset || to !== 'sending' || !data.btcInput))
+      throw new Error('a BTC input can only be recorded when sending a BTC withdrawal')
+    const input = data.assetInput ?? data.btcInput
+    if (data.additionalInputs?.length && !input) throw new Error('additional withdrawal inputs require a primary input')
+    // On completion json_each(NULL) is empty, so the withdrawal cannot conflict with its own claim.
+    const inputs = input ? JSON.stringify([input, ...(data.additionalInputs ?? [])]) : null
     const feeSats = data.feeSats ?? previous.feeSats
     const reference = data.reference ?? previous.reference
     if (to === 'sent' && (feeSats === null || !reference))
       throw new Error('sent operator withdrawal requires fee and transaction reference')
-    const result = await this.driver.run(sql.transitionOperatorWithdrawal, [
-      to,
-      feeSats === null ? null : String(feeSats),
-      reference,
-      this.now(),
-      id,
-      from,
-    ])
-    if (result.changes !== 1) throw new Error(`operator withdrawal ${id} changed before transition`)
-    const row = await this.getOperatorWithdrawal(id)
-    if (!row) throw new Error(`operator withdrawal ${id} vanished after transition`)
-    return row
+    // A failed readback must roll back 'sending' before the payment callback can reject.
+    return this.driver.transaction(async () => {
+      const result = await this.driver.run(sql.transitionOperatorWithdrawal, [
+        // Older checkpoint writers retire 'sent' on BTC evidence alone. Keep asset payments pending for them.
+        to === 'sent' && previous.asset ? 'asset_sent' : to,
+        feeSats === null ? null : String(feeSats),
+        reference,
+        data.assetInput ?? previous.assetInput ?? null,
+        data.btcInput ?? previous.btcInput ?? null,
+        inputs,
+        this.now(),
+        id,
+        from,
+        previous.scope,
+        inputs,
+      ])
+      const row = await this.getOperatorWithdrawal(id)
+      if (!row) throw new Error(`operator withdrawal ${id} vanished during transition`)
+      if (result.changes !== 1) {
+        if (row.state !== from) throw new Error(`operator withdrawal ${id} changed from ${from} to ${row.state}`)
+        throw new Error(`an input for operator withdrawal ${id} is already reserved`)
+      }
+      return row
+    })
   }
 
   /** Keeps sending/uncertain rows reachable even when they predate `since`. */
-  async listOperatorWithdrawals(scope: string, since: number): Promise<OperatorWithdrawal[]> {
+  async listOperatorWithdrawals(
+    scope: string,
+    since: number,
+    view: 'checkpoint' | 'reconciliation' = 'checkpoint',
+  ): Promise<OperatorWithdrawal[]> {
     if (!scope) throw new Error('operator withdrawal scope is required')
     if (!Number.isSafeInteger(since) || since < 0) throw new Error('operator withdrawal cursor must be non-negative')
-    const rows = await this.driver.all<Record<string, string | number | null>>(sql.listOperatorWithdrawals, [
-      scope,
-      since,
-    ])
+    const showWalletPending = view === 'reconciliation'
+    const rows = await this.driver.all<Record<string, string | number | null>>(
+      showWalletPending ? sql.reconciliationWithdrawals : sql.listOperatorWithdrawals,
+      showWalletPending ? [scope, since, scope] : [scope, since],
+    )
     return rows.map(operatorWithdrawalFrom)
   }
 

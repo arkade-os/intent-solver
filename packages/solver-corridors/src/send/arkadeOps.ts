@@ -95,6 +95,7 @@ export const arkadeOpsFromContext = async (ctx: ArkadeContext, emulator: Emulato
     cosignerKeyFor: async (requested) => operatorCosignerKey(requested, await ctx.wallet.arkProvider.getInfo()),
     receiverPkScript,
     delays: ctx.unilateralDelays,
+    boardingExitDelay: ctx.boardingExitDelay,
     hrp: ctx.hrp,
     findLockups: (pkScriptHex) => findLockups(ctx, pkScriptHex),
     lockupProvablySpent: (pkScriptHex) => lockupProvablySpent(ctx, pkScriptHex),
