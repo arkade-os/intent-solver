@@ -254,6 +254,7 @@ export const trackRoute = async (deps: TrackDeps, routeId: string): Promise<Rout
   if (!record) throw new Error(`unknown route ${routeId}`)
   if (record.state === 'settled' || record.state === 'cancelled') return record
 
+  if (!('wrapped_asset_id' in record.quote)) throw new Error('route is not an NIS bridge composition')
   const nis = nisHopOf(record.quote)
   const hop = bridgeHopOf(record.quote)
   const fill = await deps.nisFilled(nis.rfq_id)

@@ -88,6 +88,7 @@ export interface NisHop {
 export interface ComposedQuote {
   v: 1
   type: 'composed_bridge_quote'
+  composition?: 'nis_bridge'
   route_id: string
   amount_side: AmountSide
   public_from: string
@@ -100,12 +101,102 @@ export interface ComposedQuote {
   hops: [NisHop, BridgeHop]
 }
 
+export type AnyComposedQuote = ComposedQuote | LightningComposedQuote
+
+export type OutputGuarantee = 'exact' | 'minimum' | 'estimated'
+
+export type BridgeFunding =
+  | {
+      kind: 'arkade'
+      address: string
+      assetId: string
+      amount: bigint
+    }
+  | {
+      kind: 'lightning'
+      invoice: string
+      paymentHash: string
+      amountSats: bigint
+      expiresAt: number
+    }
+
+export interface LightningHtlcHop {
+  kind: 'lightning_htlc'
+  swap_id: string
+  rfq_id: string
+  invoice: string
+  payment_hash: string
+  amount_sats: string
+  invoice_expires_at: number
+  lockup_address: string
+  lockup_pk_script: string
+  refund_address: string
+  refund_locktime: number
+  client_refund_pubkey: string
+  receiver_pubkey: string
+  receiver_pk_script: string
+  refund_without_receiver_delay: number
+  valid_until: number
+}
+
+export interface LightningFundedBridgeHop {
+  kind: 'bridge'
+  funding_kind: 'lightning'
+  bridge_id: string
+  execution_provider: string
+  order_id: string
+  invoice: string
+  payment_hash: string
+  amount_sats: string
+  invoice_expires_at: number
+  price_expires_at: number
+  chain: string
+  token: string
+  recipient: string
+  expected_out: string
+  min_out: string
+  output_guarantee: OutputGuarantee
+  service_fee_amount: string
+  refund_destination: string
+  identity_pubkey: string
+  signature: string
+}
+
+export interface LightningComposedQuote {
+  v: 1
+  type: 'composed_bridge_quote'
+  composition: 'lightning_bridge'
+  route_id: string
+  amount_side: AmountSide
+  public_from: string
+  public_to: string
+  from_amount: string
+  to_amount: string
+  expected_out: string
+  min_out: string
+  output_guarantee: OutputGuarantee
+  recipient: string
+  valid_until: number
+  hops: [LightningHtlcHop, LightningFundedBridgeHop]
+}
+
 export type RouteState =
-  'quoted' | 'funded' | 'nis_filled' | 'settled' | 'cancelled' | 'expired' | 'unresolved' | 'unknown'
+  | 'quoted'
+  | 'funded'
+  | 'nis_filled'
+  | 'htlc_claimed'
+  | 'settled'
+  | 'cancelled'
+  | 'expired'
+  | 'unresolved'
+  | 'unknown'
+  | 'refunded'
 
 export interface RouteRecord {
   routeId: string
-  quote: ComposedQuote
+  quote: AnyComposedQuote
+  paymentAttempted?: boolean
+  lightningSwapId?: string
   state: RouteState
   offerHex?: string
   offerAddress?: string

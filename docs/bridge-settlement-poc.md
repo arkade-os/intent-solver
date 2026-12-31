@@ -8,6 +8,14 @@ HTLC profiles are unchanged.
 
 This is not the production RFC implementation.
 
+The same public pair can be served by two compositions:
+
+1. Arkade BTC → NIS → USDC-CX → Typhoon unwrap → external USDC
+2. Arkade BTC → Lightning HTLC → Breez bridge → external USDC
+
+The second route needs the solver's existing Lightning liquidity. It needs
+no wrapped asset, no stablecoin inventory, and no EVM wallet on the solver.
+
 ## Architecture
 
 ```mermaid
@@ -162,6 +170,111 @@ It is stronger, or simply different, in these ways:
 Integer fee math matches the documented Typhoon payout:
 `deposit − floor(deposit × bps / 10_000) − network_fee`.
 
+## Lightning-funded composition
+
+```mermaid
+sequenceDiagram
+    participant User
+    participant Client
+    participant Solver
+    participant Breez
+    participant Lightning
+    participant Anvil
+
+    User->>Client: quote BTC to external USDC, exact in
+    Client->>Solver: composed quote request
+    Solver->>Breez: getRoutes, createBridge
+    Breez-->>Solver: BOLT11 invoice, order id, expected and minimum output
+    Solver->>Solver: existing Lightning-send RFQ for that invoice
+    Solver-->>Client: composed quote
+    Client->>Client: verify pinned payout binding and decode the invoice
+    User->>Client: fund the Arkade HTLC
+    Solver->>Lightning: pay the bridge invoice
+    Lightning-->>Solver: preimage
+    Solver->>Solver: claim the Arkade HTLC
+    Breez->>Anvil: deliver USDC
+    Client->>Anvil: verify token, sender, recipient, amount
+    Client-->>User: settled
+```
+
+Example Lightning-funded quote:
+
+```json
+{
+  "composition": "lightning_bridge",
+  "public_from": "arkade:BTC",
+  "public_to": "eip155:8453/erc20:0x5a67…",
+  "amount_side": "from",
+  "from_amount": "5000",
+  "to_amount": "49500",
+  "expected_out": "49500",
+  "min_out": "49252",
+  "output_guarantee": "minimum",
+  "hops": [
+    { "kind": "lightning_htlc", "payment_hash": "…", "amount_sats": "5000" },
+    {
+      "kind": "bridge",
+      "funding_kind": "lightning",
+      "bridge_id": "breez",
+      "execution_provider": "orchestra",
+      "order_id": "…",
+      "recipient": "0x90F7…"
+    }
+  ]
+}
+```
+
+Breez SDK 0.32 does not guarantee exact output. A destination amount is
+converted to sats, given an overpayment buffer, and quoted exact-in. The
+adapter rejects `amountSide: "to"` instead of advertising an exact payout.
+The quote exposes input sats, expected output, minimum output, fees, the
+price expiry, and the invoice expiry.
+
+A Lightning preimage proves the bridge invoice was paid. It does not prove
+USDC delivery. After the HTLC is claimed, a missing receipt stays `unknown`
+and a failed bridge delivery stays `unresolved`. A bridge refund is
+`refunded`. None of those outcomes reports an Arkade BTC refund.
+
+The mock signs the payout binding with a pinned key. A BOLT11 signature
+alone does not authenticate the recipient, token, chain, or refund
+destination. Production Breez needs an equivalent independent binding, or
+the client must read those fields from an authenticated status response
+before treating delivery as approved.
+
+|                                       | NIS + Typhoon                  | Lightning + Breez                 |
+| ------------------------------------- | ------------------------------ | --------------------------------- |
+| Solver liquidity                      | Arkade BTC and wrapped USDC-CX | Arkade BTC and Lightning outbound |
+| Solver EVM wallet                     | No                             | No                                |
+| User external claim                   | No                             | No                                |
+| Funding instruction                   | Arkade treasury address        | BOLT11 invoice                    |
+| Output guarantee in this PoC          | Exact, after integer fees      | Minimum, not exact                |
+| Failure before the first hop fills    | User cancels and recovers BTC  | Send corridor refunds the HTLC    |
+| Failure after the first hop completes | Route stays unresolved         | Route stays unresolved            |
+
+Another bridge plugs in by implementing `BridgePreparation`: return a
+funding instruction, persist any private status token, and expose delivery
+status. The composition layer does not name Flashnet or Orchestra.
+
+The mock follows `getRoutes`, `createBridge`, and `getBridgeStatus`. It
+differs from Breez in these ways:
+
+| Mock                                      | Breez                                |
+| ----------------------------------------- | ------------------------------------ |
+| Regtest BOLT11 from the counterparty node | Mainnet Lightning invoice            |
+| Signs the payout binding                  | Status token authorizes status reads |
+| Anvil ERC-20                              | Base or another supported chain      |
+| Fixed mock rate and minimum               | Provider quote, fees, and slippage   |
+
+## Recommended RFC #55 amendments
+
+- Let a composed quote name either an NIS hop or a Lightning HTLC hop
+  before the bridge hop.
+- Bind a Lightning-funded bridge to the invoice payment hash, amount,
+  recipient, asset, chain, provider, both expiries, and refund destination.
+- Keep wrapped-asset equivalence only on routes that use a wrapped asset.
+- Distinguish exact, minimum, and estimated output guarantees.
+- Treat preimage receipt and external delivery as separate evidence.
+
 ## Production changes RFC #55 still needs
 
 - A composed quote on the RFQ wire: hop list or equivalent, binding
@@ -200,5 +313,10 @@ node --experimental-eventsource --env-file=.env.regtest scripts/regtest-settle.m
 E2E_ENV_FILE=.env.regtest node scripts/bridge-settlement-demo.mjs
 ```
 
-The e2e file is the integration test: real Arkade NIS fills and real
-Anvil ERC-20 transfers.
+The NIS e2e file is the integration test for the wrapped-asset route.
+The Lightning route needs the `lightning` profile and `.env.regtest.lnd`:
+
+```bash
+(cd ../arkade-regtest && node regtest.mjs start --profile emulator --profile lightning)
+E2E_ENV_FILE=.env.regtest.lnd pnpm test:e2e bridgeLightning.e2e.test.ts
+```

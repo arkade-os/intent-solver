@@ -1,6 +1,25 @@
 import { EquivalenceMap } from './mapping.js'
 import { verifyBinding, type BridgeIdentity } from './identity.js'
-import type { BridgeHop, BridgeQuote, Equivalence } from './types.js'
+import type { BridgeFunding, BridgeHop, BridgeQuote, Equivalence, OutputGuarantee } from './types.js'
+
+export interface BridgePrepareRequest {
+  recipient: string
+  chain: string
+  token: string
+  amount: bigint
+  amountSide: 'from' | 'to'
+  refundDestination?: string
+}
+
+export interface PreparedBridge {
+  funding: BridgeFunding
+  guarantee: OutputGuarantee
+  expectedOut: bigint
+  minOut: bigint
+  inputAmount: bigint
+  priceExpiresAt: number
+  orderId: string
+}
 
 export interface BridgeAdapter {
   prepareUnwrap(input: {
@@ -11,6 +30,15 @@ export interface BridgeAdapter {
     netOut?: bigint
   }): Promise<{ hop: BridgeHop; quote: BridgeQuote; mapping: Equivalence }>
   progress(quoteId: string): Promise<BridgeQuote>
+}
+
+export interface BridgePreparation {
+  prepare(input: BridgePrepareRequest): Promise<PreparedBridge>
+  progress(orderId: string): Promise<{
+    status: string
+    payoutTxHash: string | null
+    amountOut: string | null
+  }>
 }
 
 const json = async (url: string, init?: RequestInit): Promise<unknown> => {
@@ -80,6 +108,52 @@ export class TyphoonBridgeAdapter implements BridgeAdapter {
         identity_pubkey: quote.identity_pubkey,
         signature: quote.signature,
       },
+    }
+  }
+
+  async prepare(input: BridgePrepareRequest): Promise<PreparedBridge> {
+    if (input.amountSide === 'to') {
+      const prepared = await this.prepareUnwrap({
+        recipient: input.recipient,
+        chain: input.chain,
+        token: input.token,
+        netOut: input.amount,
+      })
+      const amount = BigInt(prepared.hop.wrapped_amount)
+      return {
+        funding: {
+          kind: 'arkade',
+          address: prepared.hop.deposit_target,
+          assetId: prepared.hop.wrapped_asset_id,
+          amount,
+        },
+        guarantee: 'exact',
+        expectedOut: input.amount,
+        minOut: input.amount,
+        inputAmount: amount,
+        priceExpiresAt: Math.floor(prepared.hop.expiry_ms / 1000),
+        orderId: prepared.hop.quote_id,
+      }
+    }
+    const prepared = await this.prepareUnwrap({
+      recipient: input.recipient,
+      chain: input.chain,
+      token: input.token,
+      wrappedAmount: input.amount,
+    })
+    return {
+      funding: {
+        kind: 'arkade',
+        address: prepared.hop.deposit_target,
+        assetId: prepared.hop.wrapped_asset_id,
+        amount: input.amount,
+      },
+      guarantee: 'exact',
+      expectedOut: input.amount,
+      minOut: input.amount,
+      inputAmount: input.amount,
+      priceExpiresAt: Math.floor(prepared.hop.expiry_ms / 1000),
+      orderId: prepared.hop.quote_id,
     }
   }
 

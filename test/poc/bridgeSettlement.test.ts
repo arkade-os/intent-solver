@@ -6,6 +6,9 @@ import { RouteStore } from '../../poc/bridge-settlement/persist.js'
 import { observeExternalReceipt } from '../../poc/bridge-settlement/evm.js'
 import { bridgeHopOf, nisHopOf } from '../../poc/bridge-settlement/solver.js'
 import type { ComposedQuote } from '../../poc/bridge-settlement/types.js'
+import { BreezBridgeAdapter } from '../../poc/bridge-settlement/breezAdapter.js'
+import { BridgeOrderStore } from '../../poc/bridge-settlement/orderStore.js'
+import type { BreezBridgingClient } from '../../poc/bridge-settlement/breezTypes.js'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -143,7 +146,8 @@ describe('bridge settlement binding', () => {
       },
     })
     expect(store.get(routeId)?.fundingTxid).toBeUndefined()
-    expect(store.get(routeId)?.quote.hops[1].deposit_target).toBe('tark1')
+    const stored = store.get(routeId)?.quote
+    expect(stored && 'wrapped_asset_id' in stored ? stored.hops[1].deposit_target : undefined).toBe('tark1')
     expect(() => store.get('__proto__')).toThrow(/route id/)
   })
 
@@ -188,5 +192,30 @@ describe('bridge settlement binding', () => {
       minConfirmations: 1,
     })
     expect(observation.kind).toBe('mismatch')
+  })
+
+  it('refuses a Breez exact-out request', async () => {
+    const client: BreezBridgingClient = {
+      getRoutes: async () => ({ routes: [] }),
+      createBridge: async () => {
+        throw new Error('createBridge should not run')
+      },
+      getBridgeStatus: async () => ({ status: 'created', amountOut: null, payoutTxHash: null }),
+    }
+    const adapter = new BreezBridgeAdapter({
+      client,
+      orders: new BridgeOrderStore(join(mkdtempSync(join(tmpdir(), 'bridge-poc-')), 'orders.json')),
+      identitySecret: randomBytes(32),
+    })
+    await expect(
+      adapter.prepare({
+        recipient: '0x' + '11'.repeat(20),
+        chain: 'base',
+        token: '0x' + '22'.repeat(20),
+        amount: 1000n,
+        amountSide: 'to',
+        refundDestination: 'tark1refund',
+      }),
+    ).rejects.toThrow(/exact output/)
   })
 })
