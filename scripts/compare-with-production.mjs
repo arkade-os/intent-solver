@@ -48,7 +48,7 @@ const shards = routes.flatMap((route) =>
 const run = (shard) =>
   new Promise((resolve) => {
     const { env, file } = ROUTES[shard.route]
-    const child = spawn('pnpm', ['exec', 'vitest', 'run', `test/next/application/${file}.test.ts`], {
+    const child = spawn('node_modules/.bin/vitest', ['run', `test/next/application/${file}.test.ts`], {
       env: {
         ...process.env,
         [`${env}_SEEDS`]: String(shard.seeds),
