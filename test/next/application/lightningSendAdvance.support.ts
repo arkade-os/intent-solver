@@ -30,6 +30,11 @@ import { PaymentHashRegistered, PaymentNotStarted, type PayingNode } from '@arka
 import { forgeInvoice } from '@arkade-os/solver-rails-fake/ln/fake/bolt11.js'
 import { Side, seeded, sideAt, type Drive, type Tick, type Trace } from './advanceDifference.support.js'
 
+export interface LightningTick extends Tick {
+  /** The first send is over a minute old and the row was written since: the payment was sent again just now. */
+  readonly isJustSentAgain: boolean
+}
+
 export interface LightningTrace extends Trace {
   readonly quoted: boolean
   /** A receive swap of our own on the same hash was met: out of scope. */
@@ -117,7 +122,7 @@ export const runScenario = async (seed: number, drive: Drive): Promise<Lightning
   const pick = <T>(items: readonly T[]): T => items[Math.floor(rand() * items.length)]!
   const chance = (p: number) => rand() < p
   const events: string[] = []
-  const ticks: Tick[] = []
+  const ticks: LightningTick[] = []
   let calls: string[] = []
   let now = START + 100
   const clock = () => now
@@ -627,7 +632,10 @@ export const runScenario = async (seed: number, drive: Drive): Promise<Lightning
       continue
     }
     calls = []
-    const loaded = viewOf(await store.get(id))
+    const started = await store.get(id)
+    const loaded = viewOf(started)
+    const isJustSentAgain =
+      started.payAttemptedAt !== null && now - started.payAttemptedAt >= 60 && now - started.updatedAt < 60
     const faults = [...w.throwOnce].sort().join()
     const world = [w.lockups, w.gone, w.unrolled].map(outpoints).join('|')
     const threw = await tickOf[sideAt(drive, ticks.length)]().then(
@@ -635,7 +643,16 @@ export const runScenario = async (seed: number, drive: Drive): Promise<Lightning
       (error: unknown) => String(error instanceof Error ? error.message : error).replaceAll(id, 'ID'),
     )
     const moving = calls.filter((call) => MOVES_MONEY.test(call))
-    ticks.push({ at: now - START, calls: moving, threw, loaded, row: viewOf(await store.get(id)), world, faults })
+    ticks.push({
+      at: now - START,
+      calls: moving,
+      threw,
+      loaded,
+      row: viewOf(await store.get(id)),
+      world,
+      faults,
+      isJustSentAgain,
+    })
   }
   return closed({ quoted: true, coupled: w.metAReceiveOfOurOwn })
 }

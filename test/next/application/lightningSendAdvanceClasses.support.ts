@@ -7,6 +7,7 @@ import {
   type DifferenceClass,
   type Parting,
 } from './advanceDifference.support.js'
+import type { LightningTick } from './lightningSendAdvance.support.js'
 
 const PROBE_NOT_ASKED = 'lightning payment failed terminally; the self-payment probe could not be asked'
 const REFUNDED_PROBE_NOT_ASKED =
@@ -281,6 +282,19 @@ export const KNOWN: readonly DifferenceClass[] = [
       today.loaded.preimage !== null &&
       (refunds(today.calls) || today.row.refundOutcome !== today.loaded.refundOutcome) &&
       model.calls.length === 0,
+  },
+  {
+    name: 'a payment just sent again is given its minute to show on the node before anything more is done',
+    leans: Leans.Safer,
+    isInRegister: true,
+    explains: ({ today, model }) =>
+      today.loaded.state === 'paying' &&
+      today.loaded.paymentId === null &&
+      (today.calls[0] === PAY || reasonOf(today.row).startsWith(REFUSED_TO_PAY)) &&
+      model.calls.length === 0 &&
+      model.threw === null &&
+      JSON.stringify(model.row) === JSON.stringify(model.loaded) &&
+      (model as LightningTick).isJustSentAgain,
   },
   {
     name: 'a payment sent again is put to the approval gate again',

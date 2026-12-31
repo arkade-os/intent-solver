@@ -231,9 +231,9 @@ describe('a fill the rail did not take', () => {
 
   it('is not refused on a resend: that says nothing of the send before it', async () => {
     const again = { from: DEPOSIT, to: Observation.pendingResendable(PAYOUT), fill: fillNotSent }
-    const { service, swaps, calls } = world(filling(), again)
-    const pass = await service.advance(ID, t(1_200))
-    expect([pass.swap.state, swaps.saved, calls]).toEqual(['filling', [], ['fill after 0 saves']])
+    const { service, states, calls } = world(filling(), again)
+    await service.advance(ID, t(1_200))
+    expect([states(), calls]).toEqual([['filling locked/locking'], ['fill after 1 saves']])
   })
 
   it('stays started when the fill throws, and is sent once by the pass that finds it never left', async () => {
@@ -260,20 +260,24 @@ describe('a fill the rail did not take', () => {
 describe('a fill that never left and is sent again as it stands', () => {
   const neverLeft = Observation.pendingNotSentResendable(TERMS)
 
-  it('keeps the moment it started, and is not started a second time', async () => {
+  it('is saved as sent again before it is sent, and keeps the moment it started', async () => {
     const { service, states, calls } = world(filling(), { from: DEPOSIT, to: neverLeft })
     const pass = await service.advance(ID, t(1_300))
-    expect([calls, states()]).toEqual([['fill after 0 saves'], ['filling locked/locking']])
-    expect([pass.swap.to.since, pass.swap.to.fact('funding')]).toEqual([t(1_150), 'pay-1'])
+    expect([calls, states()]).toEqual([['fill after 1 saves'], ['filling locked/locking', 'filling locked/locking']])
+    expect([pass.swap.to.since, pass.swap.to.lastTriedAt, pass.swap.to.fact('funding')]).toEqual([
+      t(1_150),
+      t(1_300),
+      'pay-1',
+    ])
   })
 
   it('is refused and the deposit handed back when the rail says this send did not start either', async () => {
     const { service, states, calls } = world(filling(), { from: DEPOSIT, to: neverLeft, fill: fillNotSent })
     const pass = await service.advance(ID, t(1_300))
-    expect(states()).toEqual(['refused locked/pending', 'refused refunded/pending'])
+    expect(states()).toEqual(['filling locked/locking', 'refused locked/pending', 'refused refunded/pending'])
     expect([pass.swap.outcomeReason, calls]).toEqual([
       Reason.of(ReasonCode.FillNotSent),
-      ['fill after 0 saves', 'return after 1 saves'],
+      ['fill after 1 saves', 'return after 2 saves'],
     ])
   })
 
@@ -307,8 +311,8 @@ describe('a fill that never left and is sent again as it stands', () => {
     await service.advance(ID, t(2_600))
     expect([pass.swap.outcomeReason, states(), calls]).toEqual([
       Reason.orphanedRegistration('left to a person'),
-      ['stuck locked/locking'],
-      ['fill after 0 saves'],
+      ['filling locked/locking', 'stuck locked/locking'],
+      ['fill after 1 saves'],
     ])
   })
 })

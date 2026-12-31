@@ -157,7 +157,7 @@ export class ToLightningPayment implements ToLeg {
       return Observation.unusable(Reason.of(ReasonCode.SettledWithoutPreimage))
     }
 
-    const isWithinGrace = isWithinLookupGrace(swap.to.since, now)
+    const isWithinGrace = isWithinLookupGrace(swap.to.lastTriedAt, now)
     if (status === PaymentStatus.NotSent && isWithinGrace) {
       // Never waited on: a row without its key was not written by a send of ours, so no answer is on its way.
       const { idempotencyKey } = await this.invoices.of(swap)

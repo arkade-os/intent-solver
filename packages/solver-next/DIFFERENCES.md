@@ -75,6 +75,7 @@ by `packages/solver-app/src/ops/lightningSendShadow.ts`.
 | a lockup unrolled to Bitcoin is left to a person at once, in words of its own                         | Taking it is a spend on Bitcoin, which the model does not make yet. Today waits, or halts later in other words. Met on the onchain send too.                                                      | safer  | open   |
 | a swept lockup of a refused swap is left to a person                                                  | Handing it back takes a claim from the operator, which the model does not make yet. Today hands it back in a later pass of its own. No comparison meets it: the rails of the tests sweep nothing. | safer  | open   |
 | a deposit handed back on a row that already says someone else took one: the first outcome stays       | The outcome of a refund is written once and not taken back, and the refund's transaction is on record beside it. Only a hand edit makes such a row hand back a second time.                       | same   | open   |
+| a payment just sent again is given its minute to show on the node before anything more is done        | Each send is saved before it leaves, and the minute counts from the last one. Today it counts from the first.                                                                                     | safer  | open   |
 
 ## Onchain send
 

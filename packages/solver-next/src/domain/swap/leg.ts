@@ -238,13 +238,15 @@ export class Leg {
     readonly facts: FactHistory,
     readonly since: Timestamp,
     readonly refundOpensAt: Timestamp | null,
+    /** When this move was last tried: `since`, until it is tried again. */
+    readonly lastTriedAt: Timestamp,
   ) {}
 
   static open(side: Side, terms: LegTerms, at: Timestamp): Leg {
     if (terms.amount.isZero) {
       throw new LegAmountNotPositive(side)
     }
-    return new Leg(side, terms, Pending, NO_FACTS, at, null)
+    return new Leg(side, terms, Pending, NO_FACTS, at, null, at)
   }
 
   static restore(
@@ -254,8 +256,9 @@ export class Leg {
     facts: FactHistory,
     since: Timestamp,
     refundOpensAt: Timestamp | null = null,
+    lastTriedAt: Timestamp = since,
   ): Leg {
-    return new Leg(side, terms, state, facts, since, refundOpensAt)
+    return new Leg(side, terms, state, facts, since, refundOpensAt, lastTriedAt)
   }
 
   get rail(): Rail {
@@ -292,10 +295,15 @@ export class Leg {
       throw new LegCannotMove(this.side, this.state, state)
     }
     const opensAt = refundOpensAt ?? this.refundOpensAt
-    return new Leg(this.side, this.terms, state, withFacts(this.facts, facts), at, opensAt)
+    return new Leg(this.side, this.terms, state, withFacts(this.facts, facts), at, opensAt, at)
+  }
+
+  tryAgain(at: Timestamp): Leg {
+    return new Leg(this.side, this.terms, this.state, this.facts, this.since, this.refundOpensAt, at)
   }
 
   record(facts: LegFacts, refundOpensAt: Timestamp | null = this.refundOpensAt): Leg {
-    return new Leg(this.side, this.terms, this.state, withFacts(this.facts, facts), this.since, refundOpensAt)
+    const known = withFacts(this.facts, facts)
+    return new Leg(this.side, this.terms, this.state, known, this.since, refundOpensAt, this.lastTriedAt)
   }
 }

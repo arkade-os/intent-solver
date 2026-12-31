@@ -193,6 +193,14 @@ export class Swap {
     return this.move(Side.To, LegState.Locking, at, factOf(FactKind.Funding, funding))
   }
 
+  /** Call this before sending a started fill again, so a pass that read the swap before it can end nothing. */
+  resendFill(at: Timestamp): Swap {
+    if (!this.isFilling) {
+      throw new FillNotStarted(this.id, this.to.state)
+    }
+    return this.with({ to: this.to.tryAgain(at) })
+  }
+
   get canAbortFill(): boolean {
     const { to } = this
     const canFailForGood = to.contract === ContractKind.Lightning

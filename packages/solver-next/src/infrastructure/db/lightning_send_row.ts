@@ -130,6 +130,8 @@ export const swapFromLightningSendRow = (row: LightningSendRecord): Swap => {
   // The row keeps one timestamp for both legs; only the payment attempt has its own.
   const updatedAt = Timestamp.ofUnixSeconds(row.updatedAt)
   const sentAt = to === LegState.Locking ? Timestamp.ofUnixSecondsOrNull(row.payAttemptedAt) : null
+  // The row has no time of its own for a send made again. Until a payment is named, only a send writes the row.
+  const lastTriedAt = to === LegState.Locking && row.paymentId === null ? updatedAt : (sentAt ?? updatedAt)
   const lockup =
     row.lockupTxid === null || row.lockupVout === null ? row.lockupTxid : `${row.lockupTxid}:${row.lockupVout}`
   return Swap.restore(
@@ -165,6 +167,8 @@ export const swapFromLightningSendRow = (row: LightningSendRecord): Swap => {
         to,
         { funding: references(row.paymentId), claim: [], refund: [] },
         sentAt ?? updatedAt,
+        null,
+        lastTriedAt,
       ),
       outcome: hasFailed ? (isRefused ? SwapOutcome.Refused : SwapOutcome.Stuck) : null,
       outcomeReason: hasFailed && row.failureReason !== null ? lightningSendReasonOf(row.failureReason) : null,

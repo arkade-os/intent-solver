@@ -10,7 +10,7 @@ import {
 } from '../../domain/shared/error.js'
 import { NoRowState, RowStateUnknown } from '../../domain/swap/error.js'
 import type { SwapId } from '../../domain/shared/ids.js'
-import type { Timestamp } from '../../domain/shared/time.js'
+import { Timestamp } from '../../domain/shared/time.js'
 import { FactKind, LegState } from '../../domain/swap/leg.js'
 import { Swap } from '../../domain/swap/swap.js'
 import { SwapOutcome } from '../../domain/swap/swap_state.js'
@@ -183,7 +183,9 @@ const written = (swap: Swap, held: Written, at: number, node: PayingNodeNow | nu
     failure_reason: isReasonKept ? held.failure_reason : reworded,
   }
   const isUnchanged = WRITTEN.every((column) => next[column] === held[column])
-  return isUnchanged ? held : { ...next, updated_at: at }
+  const isSentAgain =
+    swap.to.state === LegState.Locking && swap.to.lastTriedAt.isAfter(Timestamp.ofUnixSeconds(held.updated_at))
+  return isUnchanged && !isSentAgain ? held : { ...next, updated_at: at }
 }
 
 const SELECT = 'SELECT * FROM send_swap WHERE id = ?'

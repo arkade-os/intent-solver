@@ -166,7 +166,7 @@ export class SwapService {
 
   private async fill(route: ActingRoute, { swap, observed }: Decision, now: Timestamp): Promise<Swap> {
     const isResend = swap.isFilling
-    const started = isResend ? swap : await this.swaps.save(swap.startFill(now))
+    const started = await this.swaps.save(isResend ? swap.resendFill(now) : swap.startFill(now))
     const fill = await route.legs.to.fill(started, now)
     switch (fill.kind) {
       case FillKind.Sent:
