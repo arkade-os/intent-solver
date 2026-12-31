@@ -33,6 +33,8 @@ const UNROLLED = /^lockup output\(s\) .* unrolled to Bitcoin; /
 const INJECTED = /^(ark|ln|coupled)\.\w+ failed$|^approval failed$/
 const MAY_COLLECT = `${FAILED}; refund withheld — our own node may still collect against this hash`
 const UNREAD_NODE = 'not believing that the payment failed: cannot read which Lightning node is answering'
+const OTHER_NODE = /not believing that the payment failed: payment attempted on .+; a payment there is invisible here$/
+const FINALIZE_REFUSED = 'finalize refused'
 const PAY = 'ln.payInvoice'
 const OWN_INVOICE_PROBE = 'ln.getOwnInvoiceState'
 const WALLET_READ = 'ln.walletFingerprint'
@@ -56,6 +58,13 @@ const isBy = ({ index }: Parting, event: string, name: string): boolean =>
   event.startsWith(`${name}@`) && Number(event.split('@')[1]) <= index
 const hadFailOnce = (parting: Parting, read: string): boolean =>
   parting.events.some((event) => isBy(parting, event, `throwOnce(${read})`))
+const keepsExternal = ({ today, model }: Parting): boolean =>
+  refunds(model.calls) &&
+  today.loaded.refundOutcome === 'external' &&
+  today.row.refundOutcome === 'pushed' &&
+  model.row.refundOutcome === 'external' &&
+  today.row.refundArkTxid !== null &&
+  today.row.refundArkTxid === model.row.refundArkTxid
 const isHeld = (parting: Parting): boolean =>
   parting.events.filter((event) => isBy(parting, event, 'approve')).length % 2 === 1
 const outputsOf = (refund: string): string[] => refund.replace(/^ark\.refund\(|\)$/g, '').split(',')
@@ -199,6 +208,46 @@ export const KNOWN: readonly DifferenceClass[] = [
     },
   },
   {
+    // The fake node gives every payment one id. With an id of its own from the other wallet the two sides agree.
+    name: 'a wallet read that fails once as a payment already named is sent again from another wallet: the model holds the failure to the wallet on record',
+    leans: Leans.Safer,
+    isInRegister: false,
+    explains: (parting) => {
+      const { today, model } = parting
+      return (
+        hadFailOnce(parting, WALLET_READ) &&
+        OTHER_NODE.test(model.threw ?? '') &&
+        today.threw === null &&
+        today.calls[0] === PAY &&
+        withoutRefund(today.calls) === verbs(model.calls) &&
+        reasonOf(today.row).startsWith(`${FAILED}; `) &&
+        today.loaded.paymentId !== null &&
+        today.row.paymentId === today.loaded.paymentId &&
+        today.row.paymentWallet !== today.loaded.paymentWallet &&
+        model.row.paymentWallet === model.loaded.paymentWallet &&
+        model.row.state === 'paid'
+      )
+    },
+  },
+  {
+    name: 'a probe of our own invoices that fails once, on an invoice our node may still collect: the model had its answer and withholds the refund',
+    leans: Leans.Safer,
+    isInRegister: false,
+    explains: (parting) => {
+      const { today, model, events } = parting
+      return (
+        hadFailOnce(parting, OWN_INVOICE_PROBE) &&
+        events.some((event) => isBy(parting, event, 'ownInvoice')) &&
+        reasonOf(today.row) === REFUNDED_PROBE_NOT_ASKED &&
+        refunds(today.calls) &&
+        model.row.state === 'stuck' &&
+        reasonOf(model.row) === MAY_COLLECT &&
+        !refunds(model.calls) &&
+        withoutRefund(today.calls) === verbs(model.calls)
+      )
+    },
+  },
+  {
     name: 'a row handed back, then set to quoted by hand: each side refuses on the lockup its own hand-back left',
     leans: Leans.Same,
     isInRegister: false,
@@ -252,6 +301,7 @@ export const KNOWN: readonly DifferenceClass[] = [
     isInRegister: true,
     explains: (parting) => {
       const { today, model } = parting
+      const writtenApart = keepsExternal(parting) ? ['refundOutcome'] : []
       // Refused, the model's tick also hands back what one refund could not take; production, halted, leaves it.
       const [first, ...rest] = model.calls
       const handsBackTheRest =
@@ -263,7 +313,7 @@ export const KNOWN: readonly DifferenceClass[] = [
         model.row.state === 'refused' &&
         PROBE_ANSWERED.includes(reasonOf(model.row)) &&
         today.calls.join() === (first ?? '') &&
-        differsOnlyIn(parting, 'state', 'failureReason', ...(handsBackTheRest ? ['refundOutcome'] : [])) &&
+        differsOnlyIn(parting, 'state', 'failureReason', ...(handsBackTheRest ? ['refundOutcome'] : writtenApart)) &&
         (rest.length === 0 || handsBackTheRest) &&
         today.threw === model.threw
       )
@@ -440,6 +490,42 @@ export const KNOWN: readonly DifferenceClass[] = [
       parting.model.row.refundOutcome === 'pushed' &&
       parting.today.loaded.refundArkTxid !== null &&
       actsAlike(parting),
+  },
+  {
+    name: 'a refund found finished after a part of it was sent, on a payment refused for another of the reasons that hold',
+    leans: Leans.Same,
+    isInRegister: false,
+    explains: (parting) =>
+      differsOnlyIn(parting, 'refundOutcome', 'failureReason') &&
+      parting.today.row.state === 'refused' &&
+      parting.today.row.refundOutcome === 'external' &&
+      parting.model.row.refundOutcome === 'pushed' &&
+      parting.today.loaded.refundArkTxid !== null &&
+      reasonOf(parting.today.row).startsWith(REFUSED_TO_PAY) &&
+      reasonOf(parting.model.row).startsWith(REFUSED_TO_PAY) &&
+      parting.today.calls.length === 0 &&
+      actsAlike(parting),
+  },
+  {
+    name: 'a deposit handed back on a row that already says someone else took one: the first outcome stays',
+    leans: Leans.Same,
+    isInRegister: true,
+    explains: (parting) => keepsExternal(parting) && differsOnlyIn(parting, 'refundOutcome') && actsAlike(parting),
+  },
+  {
+    name: 'a lockup with no adopted set claimed in part, where the server refuses to finish the claim: the model asks and throws, production is done',
+    leans: Leans.Safer,
+    isInRegister: false,
+    explains: (parting) =>
+      parting.today.loaded.lockupOutpoints === null &&
+      differsOnlyIn(parting, 'state') &&
+      parting.today.row.state === 'claimed' &&
+      parting.model.row.state === 'claiming' &&
+      parting.model.row.claimArkTxid !== null &&
+      parting.today.calls.at(-1)?.startsWith('ark.claim') === true &&
+      parting.today.calls.join() === parting.model.calls.join() &&
+      parting.today.threw === null &&
+      parting.model.threw === FINALIZE_REFUSED,
   },
   {
     name: 'a short lockup with no provable spend: the same error in other words',
