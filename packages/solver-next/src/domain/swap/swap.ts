@@ -375,6 +375,12 @@ export class Swap {
     })
   }
 
+  /** Halted over a question answered since: with both legs claimed nothing is left to a person. */
+  liftHaltOnceSettled(): Swap {
+    const isSettled = this.from.state === LegState.Claimed && this.to.state === LegState.Claimed
+    return this.outcome === SwapOutcome.Stuck && isSettled ? this.with({ outcome: null, outcomeReason: null }) : this
+  }
+
   get canRearm(): boolean {
     return this.outcome === SwapOutcome.Stuck && this.isResolved && this.legsState !== null
   }

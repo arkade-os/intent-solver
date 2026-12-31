@@ -5,6 +5,7 @@ import {
   causeOf,
   DepositSettledByFill,
   RouteRegisteredTwice,
+  StaleSwap,
   UnknownRoute,
   FillDeferred,
   UnrecordedFill,
@@ -170,11 +171,15 @@ export class SwapService {
     const fill = await route.legs.to.fill(started, now)
     switch (fill.kind) {
       case FillKind.Sent:
-        return this.swaps.save(started.recordFact(Side.To, FactKind.Funding, fill.reference))
+        return this.saveSent(started, (it) => it.recordFact(Side.To, FactKind.Funding, fill.reference))
       case FillKind.Final: {
         const taken = Observation.claimed({ reference: fill.reference })
-        const sent = started.recordFact(Side.To, FactKind.Funding, fill.reference)
-        return this.swaps.save(sent.record(Side.To, taken, now).record(Side.From, taken, now))
+        return this.saveSent(started, (it) =>
+          it
+            .recordFact(Side.To, FactKind.Funding, fill.reference)
+            .record(Side.To, taken, now)
+            .record(Side.From, taken, now),
+        )
       }
       case FillKind.Prepared:
         return started
@@ -273,6 +278,21 @@ export class SwapService {
     }
     const transfer = await this.handBack(route.legs.from, swap)
     return this.saveIfChanged(swap, this.withRefund(swap, Side.From, transfer, now))
+  }
+
+  /**
+   * Saves what a send came to. Another pass may have saved the swap while this one was sending: what was sent then
+   * goes on record over what that pass wrote, and the lost race is thrown all the same.
+   */
+  private async saveSent(swap: Swap, withResult: (swap: Swap) => Swap): Promise<Swap> {
+    try {
+      return await this.swaps.save(withResult(swap).liftHaltOnceSettled())
+    } catch (error) {
+      if (error instanceof StaleSwap) {
+        await this.saveSent(await this.swaps.load(swap.id), withResult)
+      }
+      throw error
+    }
   }
 
   private saveIfChanged(before: Swap, after: Swap): Promise<Swap> {

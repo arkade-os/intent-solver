@@ -134,4 +134,18 @@ describe('a fill one pass is sending while another looks at the swap', () => {
     expect(lost).toMatchObject({ status: 'rejected', reason: expect.any(StaleSwap) })
     expect(sent).toEqual(['fill-tx'])
   })
+
+  it('ends filled, though a pass that could not tell how it went left it to a person', async () => {
+    const answer = held(answering)
+    const first = advance()
+    await answer.reached
+    await advance()
+    expect((await row()).state).toBe('stuck')
+
+    answer.release()
+    const [lost] = await Promise.allSettled([first])
+
+    expect(await row()).toMatchObject(FILLED)
+    expect(lost).toMatchObject({ status: 'rejected', reason: expect.any(StaleSwap) })
+  })
 })
