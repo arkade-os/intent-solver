@@ -74,6 +74,66 @@ export interface DifferenceClass {
   readonly explains: (parting: Parting) => boolean
 }
 
+export type Send =
+  | 'ark.claim'
+  | 'ark.fund'
+  | 'ark.refund'
+  | 'chain.broadcastFunding'
+  | 'chain.broadcastRefund'
+  | 'chain.signFunding'
+  | 'ln.cancelHold'
+  | 'ln.payInvoice'
+  | 'ln.settleHold'
+
+/** All that may differ under a class. Every list is closed: a parting with anything more is not of that class. */
+export interface Bounds {
+  readonly columns: readonly string[]
+  /** By the state production leaves the row in, the states the model may leave it in. */
+  readonly ends: Readonly<Record<string, readonly string[]>>
+  readonly onlyModelSends: readonly Send[]
+  readonly onlyTodaySends: readonly Send[]
+}
+
+const without = (calls: readonly string[], others: readonly string[]): string[] => {
+  const left = [...others]
+  return calls.filter((call) => {
+    const at = left.indexOf(call)
+    if (at >= 0) {
+      left.splice(at, 1)
+    }
+    return at < 0
+  })
+}
+
+const isWithin = ({ today, model }: Parting, bounds: Bounds): boolean => {
+  const columns = Object.keys(today.row).filter((name) => today.row[name] !== model.row[name])
+  const sends = (calls: readonly string[], allowed: readonly string[]) =>
+    calls.every((call) => allowed.includes(call.replace(/\(.*/, '')))
+  return (
+    columns.every((name) => bounds.columns.includes(name)) &&
+    bounds.ends[String(today.row.state)]?.includes(String(model.row.state)) === true &&
+    sends(without(model.calls, today.calls), bounds.onlyModelSends) &&
+    sends(without(today.calls, model.calls), bounds.onlyTodaySends)
+  )
+}
+
+export const bounded = (
+  classes: readonly DifferenceClass[],
+  boundsOf: Readonly<Record<string, Bounds>>,
+): readonly DifferenceClass[] => {
+  const unknown = Object.keys(boundsOf).filter((name) => !classes.some((known) => known.name === name))
+  if (unknown.length > 0) {
+    throw new Error(`bounds of no class: ${unknown.join('; ')}`)
+  }
+  return classes.map((known) => {
+    const bounds = boundsOf[known.name]
+    if (bounds === undefined) {
+      throw new Error(`a class without bounds: ${known.name}`)
+    }
+    return { ...known, explains: (parting) => known.explains(parting) && isWithin(parting, bounds) }
+  })
+}
+
 const NOT_YET_COLLECTED = /not yet collected$/
 const sameRow = ({ today, model }: Parting): boolean => JSON.stringify(today.row) === JSON.stringify(model.row)
 const verbsOf = (calls: readonly string[]): string => calls.map((call) => call.replace(/\(.*/, '')).join(' ')

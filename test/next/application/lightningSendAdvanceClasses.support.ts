@@ -4,9 +4,11 @@ import {
   KEPT_OUT_HALTS_AT_DEADLINE,
   LEFT_OUT_WAITED_FOR,
   Leans,
+  bounded,
   type DifferenceClass,
   type Parting,
 } from './advanceDifference.support.js'
+import { BOUNDS } from './lightningSendAdvanceBounds.support.js'
 import type { LightningTick } from './lightningSendAdvance.support.js'
 
 const PROBE_NOT_ASKED = 'lightning payment failed terminally; the self-payment probe could not be asked'
@@ -87,12 +89,12 @@ const claimsOrHalts = (model: Parting['model']): boolean => {
 }
 
 /** Narrow on purpose: one cause each. A tick none of these explains is counted as unexplained, not guessed at. */
-export const KNOWN: readonly DifferenceClass[] = [
+const CLASSES: readonly DifferenceClass[] = [
   {
     name: 'a lockup unrolled to Bitcoin is left to a person at once, in words of its own',
     leans: Leans.Safer,
     isInRegister: true,
-    explains: ({ model }) => UNROLLED.test(reasonOf(model.row)),
+    explains: ({ model }) => model.row.state === 'stuck' && UNROLLED.test(reasonOf(model.row)),
   },
   {
     name: 'an invoice our own node issued is refused, not paid',
@@ -597,3 +599,5 @@ export const KNOWN: readonly DifferenceClass[] = [
       today.threw !== model.threw && (INJECTED.test(today.threw ?? '') || INJECTED.test(model.threw ?? '')),
   },
 ]
+
+export const KNOWN = bounded(CLASSES, BOUNDS)

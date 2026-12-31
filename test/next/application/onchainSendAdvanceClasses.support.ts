@@ -4,9 +4,11 @@ import {
   KEPT_OUT_HALTS_AT_DEADLINE,
   LEFT_OUT_WAITED_FOR,
   Leans,
+  bounded,
   type DifferenceClass,
   type Parting,
 } from './advanceDifference.support.js'
+import { BOUNDS } from './onchainSendAdvanceBounds.support.js'
 import type { OnchainTick } from './onchainSendAdvance.support.js'
 
 /** The model's word for a reason, and how production words the same one. */
@@ -189,12 +191,12 @@ const isSentAgainOrHalted = ({ today, model }: Parting): boolean => {
 }
 
 /** Narrow on purpose: one cause each. A tick none of these explains is counted as unexplained, not guessed at. */
-export const KNOWN: readonly DifferenceClass[] = [
+const CLASSES: readonly DifferenceClass[] = [
   {
     name: 'a lockup unrolled to Bitcoin is left to a person at once, in words of its own',
     leans: Leans.Safer,
     isInRegister: true,
-    explains: ({ model }) => UNROLLED.test(reasonOf(model.row)),
+    explains: ({ model }) => model.row.state === 'stuck' && UNROLLED.test(reasonOf(model.row)),
   },
   {
     name: 'a refused row that names a funding is still running: its HTLC is refunded, or its claim answered',
@@ -799,3 +801,5 @@ export const KNOWN: readonly DifferenceClass[] = [
     },
   },
 ]
+
+export const KNOWN = bounded(CLASSES, BOUNDS)

@@ -1,0 +1,112 @@
+import type { Bounds } from './advanceDifference.support.js'
+
+/** What each class of this route may explain: what 100,000 random scenarios showed, read through by hand. */
+export const BOUNDS: Readonly<Record<string, Bounds>> = {
+  'a claimed row whose preimage a hand took off, on a hold that reads settled: halted in words that name the hold': {
+    columns: ['failureReason'],
+    ends: { stuck: ['stuck'] },
+    onlyModelSends: [],
+    onlyTodaySends: [],
+  },
+  'a funding the wallet did not submit: the lease is given back and the pass throws, in other words': {
+    columns: [],
+    ends: { armed: ['armed'] },
+    onlyModelSends: [],
+    onlyTodaySends: [],
+  },
+  'a hold that already reads settled: recorded settled without settling it again': {
+    columns: ['arkadeLockupTxid', 'arkadeLockupVout'],
+    ends: { settled: ['settled'] },
+    onlyModelSends: [],
+    onlyTodaySends: ['ln.settleHold'],
+  },
+  'a hold the node calls settled after a settle that failed: recorded settled, where production halts': {
+    columns: ['arkadeLockupTxid', 'arkadeLockupVout', 'failureReason', 'state'],
+    ends: { stuck: ['settled'] },
+    onlyModelSends: [],
+    onlyTodaySends: [],
+  },
+  'a read failed on one side only: that side keeps what it wrote before the read': {
+    columns: [
+      'arkadeLockupTxid',
+      'arkadeLockupValue',
+      'arkadeLockupVout',
+      'failureReason',
+      'fundStartedAt',
+      'refundArkTxid',
+      'state',
+      'updatedAt',
+    ],
+    ends: {
+      armed: ['armed', 'funded', 'refunded', 'refunding', 'settled', 'stuck'],
+      funded: ['armed', 'stuck'],
+      refunded: ['refunding'],
+      refunding: ['refunded', 'refunding', 'stuck'],
+      refused: ['armed', 'funded', 'refunding'],
+      stuck: ['armed', 'funded', 'refunding'],
+    },
+    onlyModelSends: ['ln.settleHold'],
+    onlyTodaySends: ['ark.fund', 'ark.refund'],
+  },
+  'a refund failing past the deadline is left to a person without the words on the recourse': {
+    columns: ['failureReason'],
+    ends: { stuck: ['stuck'] },
+    onlyModelSends: [],
+    onlyTodaySends: [],
+  },
+  'a row put back before its funding by hand that still names its lockup: the one on record stays the funding': {
+    columns: [
+      'arkadeLockupTxid',
+      'arkadeLockupVout',
+      'failureReason',
+      'fundStartedAt',
+      'preimage',
+      'refundArkTxid',
+      'settleAttemptedAt',
+      'state',
+      'updatedAt',
+    ],
+    ends: {
+      armed: ['claimed', 'funded', 'settled', 'stuck'],
+      claimed: ['claimed'],
+      funded: ['claimed', 'funded', 'settled'],
+      refunded: ['refunded', 'refunding'],
+      refunding: ['refunded', 'refunding'],
+      refused: ['claimed', 'funded', 'refunded', 'refunding', 'settled', 'stuck'],
+      settled: ['settled'],
+      stuck: ['claimed', 'refunded', 'refunding', 'settled', 'stuck'],
+    },
+    onlyModelSends: ['ln.settleHold'],
+    onlyTodaySends: ['ark.fund', 'ark.refund'],
+  },
+  'a row with the preimage put back before its funding by hand: refused as today, then left to a person': {
+    columns: ['failureReason', 'state'],
+    ends: { refused: ['stuck'] },
+    onlyModelSends: [],
+    onlyTodaySends: ['ln.cancelHold'],
+  },
+  'a settle whose answer was lost: read off the node at once, where production reads on its second try': {
+    columns: ['state', 'updatedAt'],
+    ends: { claimed: ['settled'] },
+    onlyModelSends: [],
+    onlyTodaySends: [],
+  },
+  'an invoice that expired unpaid: cancelled only while the node calls it pending': {
+    columns: [],
+    ends: { refused: ['refused'] },
+    onlyModelSends: [],
+    onlyTodaySends: ['ln.cancelHold'],
+  },
+  'our output is neither spent nor spendable: a refund the server finished cannot have spent it': {
+    columns: ['failureReason', 'refundArkTxid', 'state', 'updatedAt'],
+    ends: { refunded: ['refunding', 'stuck'] },
+    onlyModelSends: [],
+    onlyTodaySends: [],
+  },
+  'the same read fails on both sides: production has already written the step it came after': {
+    columns: ['arkadeLockupTxid', 'arkadeLockupValue', 'arkadeLockupVout', 'state', 'updatedAt'],
+    ends: { funded: ['armed', 'funded'], refunding: ['armed', 'funded', 'refunding'] },
+    onlyModelSends: [],
+    onlyTodaySends: [],
+  },
+}

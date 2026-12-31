@@ -1,5 +1,6 @@
 import { AssetRfqFailure } from '@arkade-os/solver-next/infrastructure/db/asset_rfq_reasons.js'
-import { Leans, type DifferenceClass, type Parting, type Tick } from './advanceDifference.support.js'
+import { Leans, bounded, type DifferenceClass, type Parting, type Tick } from './advanceDifference.support.js'
+import { BOUNDS } from './assetRfqAdvanceBounds.support.js'
 
 const INJECTED = /^ark\.\w+ failed$/
 const SETTLE = 'ark.settle'
@@ -14,7 +15,7 @@ const differsOnlyIn = ({ today, model }: Parting, columns: readonly string[]): b
   Object.keys(today.row).every((column) => columns.includes(column) || today.row[column] === model.row[column])
 
 /** Every way the model parts from production on an asset swap. The first that explains a tick names it. */
-export const KNOWN: readonly DifferenceClass[] = [
+const CLASSES: readonly DifferenceClass[] = [
   {
     name: 'a short deposit is refused when it is first seen: today records it as funded and refuses it a pass later',
     leans: Leans.Safer,
@@ -66,10 +67,6 @@ export const KNOWN: readonly DifferenceClass[] = [
       made(parting.model) &&
       parting.today.threw === parting.model.threw,
   },
-  {
-    name: 'a read failed on one side only: that side keeps what it wrote before the read',
-    leans: Leans.Same,
-    isInRegister: false,
-    explains: ({ today, model }) => today.threw !== model.threw && (isInjected(today.threw) || isInjected(model.threw)),
-  },
 ]
+
+export const KNOWN = bounded(CLASSES, BOUNDS)

@@ -1,4 +1,5 @@
-import { Leans, type DifferenceClass, type Parting, type Tick } from './advanceDifference.support.js'
+import { Leans, bounded, type DifferenceClass, type Parting, type Tick } from './advanceDifference.support.js'
+import { BOUNDS } from './lightningReceiveAdvanceBounds.support.js'
 
 const INJECTED = /^(ark|ln|coupled)\.\w+ failed$|^finalize refused$/
 const NOT_FUNDED = /the lockup was not funded$/
@@ -20,7 +21,7 @@ const quiet = ({ today, model }: Parting): boolean => today.threw === null && mo
 const REFUSED_HOLDING_PREIMAGE = 'refused, and the preimage of the payment is known; needs review'
 const CLAIMED_NO_PREIMAGE = 'claimed state with no preimage'
 const HOLD_COLLECTED_NO_PREIMAGE = 'the from leg was collected and no preimage is known'
-export const KNOWN: readonly DifferenceClass[] = [
+const CLASSES: readonly DifferenceClass[] = [
   {
     name: 'an invoice that expired unpaid: cancelled only while the node calls it pending',
     leans: Leans.Safer,
@@ -140,3 +141,5 @@ export const KNOWN: readonly DifferenceClass[] = [
       BEFORE_FUNDING.includes(String(today.loaded.state)) && today.loaded.arkadeLockupTxid !== null,
   },
 ]
+
+export const KNOWN = bounded(CLASSES, BOUNDS)
