@@ -17,13 +17,11 @@ export interface Atomic {
 
 export type Binding = Hashlocked | Atomic
 
-const ATOMIC: Atomic = { kind: BindingKind.Atomic }
-
 export const Binding = {
   hashlock: (hash: Hashlock, preimage: Preimage | null = null): Hashlocked => ({
     kind: BindingKind.Hashlock,
     hash,
     preimage,
   }),
-  atomic: (): Atomic => ATOMIC,
+  atomic: (): Atomic => ({ kind: BindingKind.Atomic }),
 }
