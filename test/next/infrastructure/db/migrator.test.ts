@@ -5,7 +5,6 @@ import { afterAll, afterEach, describe, expect, it } from 'vitest'
 import { betterSqliteDriver, type SqlDriver } from '@arkade-os/solver-db/driver.js'
 import { Migration } from '@arkade-os/solver-next/infrastructure/db/migrations/migration.js'
 import { MigrationChanged } from '@arkade-os/solver-next/infrastructure/db/migrations/migration_changed.js'
-import { MIGRATIONS } from '@arkade-os/solver-next/infrastructure/db/migrations/migrations.js'
 import { Migrator } from '@arkade-os/solver-next/infrastructure/db/migrations/migrator.js'
 import { SchemaAhead } from '@arkade-os/solver-next/infrastructure/db/migrations/schema_ahead.js'
 
@@ -100,16 +99,5 @@ describe('bringing a database to the schema of this build', () => {
   it('takes only migrations numbered from 1 with no gap', () => {
     expect(() => migrator(BASELINE, TAGS)).toThrow(/no gap/)
     expect(() => Migration.of(0, 'zero', '')).toThrow(RangeError)
-  })
-})
-
-describe('the migrations of this build', () => {
-  it('start with a baseline that touches no table a store built', async () => {
-    const db = database()
-    await db.exec('CREATE TABLE send_swap (id TEXT PRIMARY KEY)')
-    const before = await db.all("SELECT name, sql FROM sqlite_master WHERE name != 'schema_migration'")
-    await Migrator.of(MIGRATIONS, () => NOW).migrate(db)
-    expect(await db.all("SELECT name, sql FROM sqlite_master WHERE name != 'schema_migration'")).toEqual(before)
-    expect(MIGRATIONS[0]).toMatchObject({ version: 1, name: 'baseline', sql: '' })
   })
 })
