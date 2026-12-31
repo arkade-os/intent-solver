@@ -1,0 +1,157 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { betterSqliteDriver, type SqlDriver } from '@arkade-os/solver-corridors/db/driver.js'
+import { OnchainSendSwapStore } from '@arkade-os/solver-corridors/db/onchainSwaps.js'
+import { NO_GATES, RouteLegs } from '@arkade-os/solver-next/application/route_legs.js'
+import { SwapService } from '@arkade-os/solver-next/application/swap_service.js'
+import { BoardingExitDelay } from '@arkade-os/solver-next/domain/contract/onchain_boarding_delay.js'
+import { StaleSwap } from '@arkade-os/solver-next/domain/shared/error.js'
+import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
+import { Hashlock } from '@arkade-os/solver-next/domain/swap/hashlock.js'
+import { Observation } from '@arkade-os/solver-next/domain/swap/leg.js'
+import { ONCHAIN_SEND } from '@arkade-os/solver-next/domain/swap/routes.js'
+import { OnchainSendRepository } from '@arkade-os/solver-next/infrastructure/db/onchain_send_repository.js'
+import { ToOnchainHtlc } from '@arkade-os/solver-next/infrastructure/legs/to_onchain_htlc.js'
+import { DepositReturnKind, SettlementKind, Transfer, type FromLeg } from '@arkade-os/solver-next/ports/leg.js'
+import {
+  TxOutcome,
+  type PayoutChain,
+  type PayoutHtlc,
+  type PayoutSends,
+  type PayoutWallet,
+} from '@arkade-os/solver-next/ports/onchain.js'
+import { ref, SECRET, t } from '../domain/support.js'
+import { HeldCall } from './heldCall.support.js'
+import { onchainSendQuote } from './support.js'
+
+const QUOTED_AT = 1_800_000_000
+const QUOTE = onchainSendQuote('swap-1', Hashlock.ofPreimage(SECRET), QUOTED_AT)
+/** One confirmation and the client's 90 minutes: from here on the HTLC is not funded any more. */
+const FUNDING_CLOSES_AT = QUOTE.htlcLocktime - 6_000
+const REFUND_OPENS_AT = QUOTE.htlcLocktime + 5_400
+const ID = SwapId.of('swap-1')
+
+let now: number
+let driver: SqlDriver
+let store: OnchainSendSwapStore
+let service: SwapService
+let mempool: string[]
+/** The next broadcast waits here before it is sent. */
+let sending: HeldCall[]
+let refundsSigned: number
+
+const row = () => store.get(ID)
+const advanceAt = (at: number) => {
+  now = at
+  return service.advance(ID, t(at))
+}
+
+const htlc = async (): Promise<PayoutHtlc> => {
+  const held = await row()
+  return {
+    id: held.id,
+    payoutSats: held.payoutSats,
+    refundLocktime: held.htlcLocktime,
+    refundCsvDelay: null,
+    minConfirmations: held.minConfirmations,
+    funding: held.fundingTxid === null ? null : { txid: held.fundingTxid, vout: held.fundingVout },
+    isFundingSigned: held.fundingTx !== null,
+    fundingStartedAt: held.fundStartedAt,
+    fundingConfirmedAt: null,
+    isRefundSent: held.onchainRefundTxid !== null,
+    depositRefundOpensAt: held.refundLocktime,
+    depositBatchExpiresAt: null,
+  }
+}
+const outcomeOf = async (txid: string | null) =>
+  txid !== null && mempool.includes(txid) ? TxOutcome.Mempool : TxOutcome.Unknown
+const chain: PayoutChain = {
+  outputsAt: async () => [],
+  spendOf: async () => null,
+  fundingOutcome: async () => TxOutcome.Mempool,
+  refundOutcome: async () => {
+    const { onchainRefundTxid: txid } = await row()
+    return { outcome: await outcomeOf(txid), txid }
+  },
+}
+const wallet: PayoutWallet = {
+  feeRate: async () => 2,
+  signFunding: async () => ({ tx: 'fund', txid: 'fund', vout: 0 }),
+  refundVsize: async () => 100,
+  signRefund: async () => {
+    refundsSigned += 1
+    return { tx: `refund-${refundsSigned}`, txid: `refund-${refundsSigned}` }
+  },
+  outcome: outcomeOf,
+  broadcast: async (tx) => {
+    await sending.shift()?.wait()
+    mempool.push(tx)
+  },
+}
+const sends: PayoutSends = {
+  takeFundLease: () => store.claimFundLease(ID, 'funding_onchain'),
+  releaseFundLease: () => store.releaseFundLease(ID),
+  signedFunding: async () => {
+    const { fundingTx } = await row()
+    return fundingTx === null ? null : { tx: fundingTx, txid: fundingTx, vout: 0 }
+  },
+  saveSignedFunding: (_id, { tx }) => store.recordFundingTx(ID, tx),
+  latestRefund: async () => {
+    const { onchainRefundTxid: txid, onchainRefundFeeRate: feeRate, onchainRefundBroadcastAt: sentAt } = await row()
+    return txid === null ? null : { txid, feeRate, sentAt: sentAt! }
+  },
+  saveRefund: async (_id, { txid, feeRate, sentAt }) =>
+    store.patch(ID, {
+      onchain_refund_txid: txid,
+      onchain_refund_fee_rate: feeRate,
+      onchain_refund_broadcast_at: sentAt,
+    }),
+}
+const deposit: FromLeg = {
+  observe: async () =>
+    Observation.locked({ units: 10_030n, refundOpensAt: t(QUOTE.refundLocktime), reference: ref('a:0:10030') }),
+  settlement: { kind: SettlementKind.ByClaim, settle: async () => Transfer.notSent('nothing to claim yet') },
+  depositReturn: { kind: DepositReturnKind.ByUs, refund: async () => Transfer.notSent('nothing to hand back') },
+  closeDeposit: async () => {},
+}
+
+beforeEach(async () => {
+  now = QUOTED_AT
+  mempool = []
+  sending = []
+  refundsSigned = 0
+  driver = betterSqliteDriver(':memory:')
+  store = await OnchainSendSwapStore.open(driver, () => now)
+  await store.insertQuote(QUOTE)
+  const operator = { boardingExitDelay: async () => BoardingExitDelay.unusable() }
+  const legs = { from: deposit, to: new ToOnchainHtlc({ htlc }, chain, wallet, sends, operator) }
+  const swaps = new OnchainSendRepository(driver, () => t(now))
+  service = new SwapService([new RouteLegs(ONCHAIN_SEND, legs, NO_GATES)], swaps)
+  await advanceAt(QUOTED_AT + 1)
+})
+
+afterEach(() => store.close())
+
+const held = (): HeldCall => {
+  const call = new HeldCall()
+  sending.push(call)
+  return call
+}
+const FUNDED = { fundingTxid: 'fund', fundingVout: 0 }
+
+describe('a funding one pass is sending while another looks at the swap', () => {
+  it('stays on record with its output when the other pass leaves the swap to a person', async () => {
+    await advanceAt(QUOTED_AT + 2)
+    const broadcast = held()
+    const first = advanceAt(FUNDING_CLOSES_AT - 1)
+    await broadcast.reached
+    await advanceAt(FUNDING_CLOSES_AT)
+    expect((await row()).state).toBe('stuck')
+
+    broadcast.release()
+    const [lost] = await Promise.allSettled([first])
+
+    expect(mempool).toEqual(['fund'])
+    expect(await row()).toMatchObject(FUNDED)
+    expect(lost).toMatchObject({ status: 'rejected', reason: expect.any(StaleSwap) })
+  })
+})
