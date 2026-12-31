@@ -123,5 +123,25 @@
     "lnd": false,
     "evmChain": true,
     "arkdTimelocks": "seconds"
+  },
+  {
+    "name": "bridge-settlement",
+    "why": "Needs a minted Arkade asset for the NIS hop and anvil for the mock bridge ERC-20 payout; no other group enables both flags.",
+    "profiles": "emulator",
+    "files": ["bridgeSettlement.e2e.test.ts"],
+    "mintAsset": true,
+    "lnd": false,
+    "evmChain": true,
+    "arkdTimelocks": "seconds"
+  },
+  {
+    "name": "bridge-lightning",
+    "why": "Needs the lightning profile so the mock Lightning bridge can issue a real counterparty invoice, and anvil for the ERC-20 delivery. No minted Arkade asset is involved.",
+    "profiles": "emulator,lightning",
+    "files": ["bridgeLightning.e2e.test.ts"],
+    "mintAsset": false,
+    "lnd": true,
+    "evmChain": true,
+    "arkdTimelocks": "seconds"
   }
 ]
