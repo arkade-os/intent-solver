@@ -138,12 +138,12 @@ comes, and a claim of it is answered.
 
 `decide` asks for the approval before every fill, a resend included.
 
-| Difference                                                                                                                               | Leans | Status |
-| ---------------------------------------------------------------------------------------------------------------------------------------- | ----- | ------ |
-| a held swap is not sent again either                                                                                                     | safer | open   |
-| short lockup on a held swap: refused without waiting for the approval                                                                    | safer | open   |
-| a held swap under the boarding exit delay: refused without waiting for the approval                                                      | safer | open   |
-| a held swap with a signed funding and a lockup another swap took: waits for the approval, where production leaves it to a person at once | same  | open   |
+| Difference                                                                                                                        | Leans | Status |
+| --------------------------------------------------------------------------------------------------------------------------------- | ----- | ------ |
+| a held swap is not sent again either                                                                                              | safer | open   |
+| short lockup on a held swap: refused without waiting for the approval                                                             | safer | open   |
+| a held swap under the boarding exit delay: refused without waiting for the approval                                               | safer | open   |
+| a held swap that began to fund a lockup another swap took: waits for the approval, where production leaves it to a person at once | same  | open   |
 
 ### The words differ, the decision does not
 

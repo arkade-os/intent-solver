@@ -87,20 +87,35 @@ const AWAITING_CLAIM = 'awaiting_claim'
 const FUNDING_GOES_ON = ['chain.broadcastFunding', 'chain.signFunding chain.broadcastFunding', 'chain.signFunding']
 const LOCKUP_UNREADABLE = 'indexer down'
 const CLOCK_REFUSAL = /^refused to fund: (refund window closing$|-?\d+s to htlc_locktime \d+ is inside )/
-const NAMED = /H(\d+)/
-const nameIndex = (text: unknown): number => Number(NAMED.exec(String(text))?.[1] ?? Number.NaN)
-// A long value is named by the order a run first met it: one more met earlier shifts every later name alike.
-const isNamedApart = ({ today, model }: Parting, columns: readonly string[]): boolean => {
-  const inCalls = today.calls.map((call, at) => nameIndex(call) - nameIndex(model.calls[at]))
-  const shifts = [
-    ...columns.map((column) => nameIndex(today.row[column]) - nameIndex(model.row[column])),
-    ...inCalls.filter((shift) => !Number.isNaN(shift)),
-  ]
-  return shifts.length > 0 && shifts[0] !== 0 && shifts.every((shift) => shift === shifts[0])
+// A run names a long value by when it first met it. Named by where the tick first shows it, both sides use one name.
+const inOwnNames = <T extends Parting['today']>(tick: T): T => {
+  const names = new Map<string, string>()
+  const { loaded, calls, row } = tick
+  const renamed = JSON.stringify({ loaded, calls, row }).replace(/\bH\d+\b/g, (name) => {
+    names.set(name, names.get(name) ?? `H${names.size}`)
+    return names.get(name)!
+  })
+  return { ...tick, ...JSON.parse(renamed) }
 }
+const named = (parting: Parting): Parting => ({
+  ...parting,
+  today: inOwnNames(parting.today),
+  model: inOwnNames(parting.model),
+})
 const LOCKUP_RETURN = ['refundArkTxid', 'refundOutcome']
 // What the row and the calls of a tick do not show: read by the harness when the tick began.
 const factsOf = (tick: Parting['today']): OnchainTick => tick as OnchainTick
+// Neither side writes a second return under the transaction id the row already has: then only the call tells them apart.
+const differsInLockupReturn = (parting: Parting, returning: Parting['today']): boolean =>
+  differing(parting).every((column) => LOCKUP_RETURN.includes(column)) &&
+  (differing(parting).length > 0 || verbs(returning.calls) === 'ark.refund')
+const refundsBefore = (row: Row): string[] => String(row.onchainRefundPriorTxids).split(' ').filter(Boolean)
+// Production's list ends with the refund anyone sent, and is the model's otherwise.
+const keepsOneMoreRefund = ({ today, model }: Parting): boolean => {
+  const kept = refundsBefore(today.row)
+  const known = [today.loaded.onchainRefundTxid, ...refundsBefore(today.loaded)]
+  return kept.slice(0, -1).join() === refundsBefore(model.row).join() && !known.includes(kept.at(-1) ?? null)
+}
 const namesRefund = (row: Row): boolean => row.onchainRefundTxid !== null || row.onchainRefundPriorTxids !== ''
 const SHORT_UNPROVEN = /^lockup holds \d+ < amount \d+ while claiming; no claim txid recorded; needs review$/
 const UNROLLED = /^lockup output\(s\) .* unrolled to Bitcoin; /
@@ -166,7 +181,7 @@ const isReadAsRunning = (model: Parting['model']): boolean => {
   )
 }
 const KEY_ROTATED = 'provider key rotated since quote; refusing to fund an unclaimable lockup'
-const RESEND_GATES = [...GATES, ...REFUND_RULES, KEY_ROTATED]
+const RESEND_GATES = [...GATES, ...REFUND_RULES, KEY_ROTATED, BOARDING_DELAY_NOT_MET, LOCKUP_TAKEN]
 const isSentAgainOrHalted = ({ today, model }: Parting): boolean => {
   const isSentAgain = model.calls.join() === `chain.broadcastFunding(${today.loaded.fundingTx})`
   const isHalted = model.row.state === STUCK && model.calls.length === 0 && RESEND_GATES.includes(reasonOf(model.row))
@@ -201,11 +216,15 @@ export const KNOWN: readonly DifferenceClass[] = [
     name: 'a read failed on one side only: that side keeps what it wrote before the read',
     leans: Leans.Same,
     isInRegister: false,
-    explains: (parting) =>
-      parting.today.threw !== parting.model.threw &&
-      (stoppedShort(parting, parting.model, parting.today) ||
-        (stoppedShort(parting, parting.today, parting.model) &&
-          parting.model.calls.length === parting.today.calls.length)),
+    explains: (asRun) => {
+      const parting = named(asRun)
+      const { today, model } = parting
+      return (
+        today.threw !== model.threw &&
+        (stoppedShort(parting, model, today) ||
+          (stoppedShort(parting, today, model) && model.calls.length === today.calls.length))
+      )
+    },
   },
   {
     name: 'a read failed in production before it sent anything, and the model sent: the tick cannot be compared',
@@ -238,7 +257,7 @@ export const KNOWN: readonly DifferenceClass[] = [
       !makes(model.calls, 'chain.'),
   },
   {
-    name: 'a row whose lockup we handed back, put by hand at or past funded: refused, where production funds against what came after',
+    name: 'a row refused over a short lockup we handed back, put by hand at or past funded: refused again or left to a person, where production funds against what came after',
     leans: Leans.Safer,
     isInRegister: false,
     explains: ({ today, model }) =>
@@ -298,7 +317,7 @@ export const KNOWN: readonly DifferenceClass[] = [
     explains: (parting) =>
       isHeld(parting) &&
       parting.today.loaded.state === FUNDING &&
-      makes(parting.today.calls, 'chain.broadcastFunding') &&
+      (makes(parting.today.calls, 'chain.signFunding') || makes(parting.today.calls, 'chain.broadcastFunding')) &&
       isUntouched(parting.model),
   },
   {
@@ -462,8 +481,9 @@ export const KNOWN: readonly DifferenceClass[] = [
       parting.today.row.refundOutcome === null &&
       !makes(parting.today.calls, 'ark.refund') &&
       parting.today.threw === parting.model.threw &&
-      (differsOnlyIn(parting, 'refundArkTxid', 'refundOutcome') ||
-        (differing(parting).length === 0 && makes(parting.model.calls, 'ark.refund'))) &&
+      (makes(parting.model.calls, 'ark.refund') || parting.model.row.refundOutcome !== null) &&
+      differing(parting).every((column) => [...LOCKUP_RETURN, 'failureReason'].includes(column)) &&
+      isReasonAlike(parting) &&
       verbs(parting.model.calls.filter((call) => !call.startsWith('ark.refund'))) === verbs(parting.today.calls),
   },
   {
@@ -482,7 +502,7 @@ export const KNOWN: readonly DifferenceClass[] = [
     leans: Leans.Same,
     isInRegister: false,
     explains: (parting) =>
-      differing(parting).length === 0 &&
+      differing(named(parting)).length === 0 &&
       verbs(parting.today.calls) === 'chain.broadcastRefund' &&
       verbs(parting.model.calls) === 'chain.broadcastRefund chain.broadcastRefund',
   },
@@ -560,10 +580,10 @@ export const KNOWN: readonly DifferenceClass[] = [
     isInRegister: false,
     explains: (parting) =>
       wasRefundedByAnyone(parting) &&
-      differsOnlyIn(parting, 'onchainRefundPriorTxids') &&
+      differsOnlyIn(named(parting), 'onchainRefundPriorTxids') &&
       actsAlike(parting) &&
       makes(parting.today.calls, 'chain.broadcastRefund') &&
-      parting.model.row.onchainRefundPriorTxids === parting.model.loaded.onchainRefundPriorTxids,
+      keepsOneMoreRefund(named(parting)),
   },
   {
     name: 'a refund anyone sent that ours outbids, and the node does not show ours right after: both differences at once',
@@ -571,10 +591,23 @@ export const KNOWN: readonly DifferenceClass[] = [
     isInRegister: false,
     explains: (parting) =>
       wasRefundedByAnyone(parting) &&
-      differsOnlyIn(parting, 'onchainRefundPriorTxids') &&
+      differsOnlyIn(named(parting), 'onchainRefundPriorTxids') &&
       verbs(parting.today.calls) === 'chain.broadcastRefund' &&
       verbs(parting.model.calls) === 'chain.broadcastRefund chain.broadcastRefund' &&
-      parting.model.row.onchainRefundPriorTxids === parting.model.loaded.onchainRefundPriorTxids,
+      keepsOneMoreRefund(named(parting)),
+  },
+  {
+    name: 'a refund anyone sent that ours outbids, and ours is shown confirmed right after: both differences at once',
+    leans: Leans.Same,
+    isInRegister: false,
+    explains: (parting) =>
+      wasRefundedByAnyone(parting) &&
+      differsOnlyIn(named(parting), 'onchainRefundPriorTxids', 'state') &&
+      actsAlike(parting) &&
+      verbs(parting.today.calls) === 'chain.broadcastRefund' &&
+      parting.today.row.state === REFUNDING &&
+      parting.model.row.state === REFUNDED &&
+      keepsOneMoreRefund(named(parting)),
   },
   {
     name: 'our refund and one anyone sent both shown confirmed, as no chain shows: named by the spend, where production names ours',
@@ -622,7 +655,7 @@ export const KNOWN: readonly DifferenceClass[] = [
       isUntouched(parting.today) &&
       parting.model.row.state === REFUNDED &&
       parting.model.threw === null &&
-      differsOnlyIn(parting, ...LOCKUP_RETURN) &&
+      differsInLockupReturn(parting, parting.model) &&
       ['ark.refund', ''].includes(verbs(parting.model.calls)),
   },
   {
@@ -633,7 +666,7 @@ export const KNOWN: readonly DifferenceClass[] = [
       parting.today.loaded.state === REFUNDED &&
       namesRefund(parting.today.loaded) &&
       !factsOf(parting.today).isRefundConfirmedToNode &&
-      differsOnlyIn(parting, ...LOCKUP_RETURN) &&
+      differsInLockupReturn(parting, parting.today) &&
       isUntouched(parting.model),
   },
   {
@@ -644,7 +677,7 @@ export const KNOWN: readonly DifferenceClass[] = [
       parting.today.loaded.state === REFUNDED &&
       !namesRefund(parting.today.loaded) &&
       !factsOf(parting.today).isRefundConfirmedToNode &&
-      differsOnlyIn(parting, ...LOCKUP_RETURN) &&
+      differsInLockupReturn(parting, parting.today) &&
       isUntouched(parting.model),
   },
   {
@@ -658,7 +691,7 @@ export const KNOWN: readonly DifferenceClass[] = [
       factsOf(parting.today).isFreshlyWritten &&
       !factsOf(parting.model).isFreshlyWritten &&
       isUntouched(parting.today) &&
-      verbs(parting.model.calls) === 'ark.refund' &&
+      ['ark.refund', ''].includes(verbs(parting.model.calls)) &&
       parting.model.threw === null &&
       parting.model.row.refundArkTxid === parting.model.loaded.refundArkTxid &&
       differing(parting).every((column) => column === 'refundOutcome'),
@@ -712,11 +745,17 @@ export const KNOWN: readonly DifferenceClass[] = [
       const columns = differing(parting)
       const isOnlyNames =
         columns.length > 0 && columns.every((column) => ['onchainRefundTxid', 'preimage'].includes(column))
-      return isOnlyNames && actsAlike(parting) && isNamedApart(parting, columns)
+      const { today, model } = named(parting)
+      return (
+        isOnlyNames &&
+        actsAlike(parting) &&
+        today.calls.join() === model.calls.join() &&
+        differing({ ...parting, today, model }).length === 0
+      )
     },
   },
   {
-    name: 'a row whose lockup we began to hand back, put by hand at or past funded: refused, where production funds against it',
+    name: 'a row refused over a short lockup we began to hand back, put by hand at or past funded: refused again or left to a person, where production funds against it',
     leans: Leans.Safer,
     isInRegister: false,
     explains: ({ today, model }) =>
@@ -724,20 +763,39 @@ export const KNOWN: readonly DifferenceClass[] = [
       today.loaded.refundOutcome === null &&
       FUNDED_OR_FUNDING.includes(String(today.loaded.state)) &&
       reasonOf(model.row) === UNADOPTED &&
-      model.row.state === REFUSED &&
+      [REFUSED, STUCK].includes(String(model.row.state)) &&
       !makes(model.calls, 'chain.'),
   },
   {
-    name: 'a held swap with a signed funding and a lockup another swap took: waits for the approval, where production leaves it to a person at once',
+    name: 'a held swap that began to fund a lockup another swap took: waits for the approval, where production leaves it to a person at once',
     leans: Leans.Same,
     isInRegister: true,
     explains: (parting) =>
       isHeld(parting) &&
       parting.today.loaded.state === FUNDING &&
-      parting.today.loaded.fundingTx !== null &&
       parting.today.row.state === STUCK &&
       reasonOf(parting.today.row).startsWith(LOCKUP_TAKEN) &&
       parting.today.calls.length === 0 &&
       isUntouched(parting.model),
+  },
+  {
+    name: 'a funding begun and not signed, stopped by a failed read: production gives its lease back, the model took none and keeps the stale one',
+    leans: Leans.Same,
+    isInRegister: false,
+    explains: ({ today, model }) => {
+      const isStoppedToo = model.threw === today.threw && isUnchanged(model)
+      const isHalted = model.threw === null && model.row.state === STUCK && RESEND_GATES.includes(reasonOf(model.row))
+      return (
+        today.loaded.state === FUNDING &&
+        today.loaded.fundingTx === null &&
+        isInjected(today.threw) &&
+        today.calls.length + model.calls.length === 0 &&
+        today.row.fundStartedAt === null &&
+        model.row.fundStartedAt !== null &&
+        keeps(today, ...Object.keys(today.row).filter((column) => column !== 'fundStartedAt')) &&
+        keeps(model, 'fundStartedAt') &&
+        (isStoppedToo || isHalted)
+      )
+    },
   },
 ]
