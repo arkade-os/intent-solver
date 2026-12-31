@@ -117,7 +117,7 @@ export class SwapService {
     switch (transfer.kind) {
       case TransferKind.Final:
       case TransferKind.Partial:
-        return this.swaps.save(this.withRefund(refused, Side.From, transfer, now))
+        return this.saveRefund(refused, Side.From, transfer, now)
       case TransferKind.NothingLeft:
       case TransferKind.NotSent:
       case TransferKind.Blocked:
@@ -140,21 +140,23 @@ export class SwapService {
     }
   }
 
-  /** The swap with a transfer on `side` recorded as a refund. Unchanged where nothing was sent. */
-  private withRefund(swap: Swap, side: Side, transfer: Transfer, now: Timestamp): Swap {
+  /** Saves a transfer on `side` as a refund. Nothing is saved where nothing was sent. */
+  private async saveRefund(swap: Swap, side: Side, transfer: Transfer, now: Timestamp): Promise<Swap> {
     switch (transfer.kind) {
       case TransferKind.Final:
-        return swap.record(side, Observation.refunded(transfer.reference), now)
+        return this.saveSent(swap, (it) => it.record(side, Observation.refunded(transfer.reference), now))
       case TransferKind.NothingLeft:
-        return swap.record(side, Observation.refunded(), now)
+        return this.saveIfChanged(swap, swap.record(side, Observation.refunded(), now))
       case TransferKind.Partial:
-        return swap.recordFact(side, FactKind.Refund, transfer.reference)
+        return this.saveSent(swap, (it) => it.recordFact(side, FactKind.Refund, transfer.reference))
       case TransferKind.NotSent:
         return swap
       case TransferKind.Blocked:
-        return swap.halt(transfer.reason)
-      case TransferKind.BlockedAfterPartial:
-        return swap.recordFact(side, FactKind.Refund, transfer.reference).halt(transfer.reason)
+        return this.swaps.save(swap.halt(transfer.reason))
+      case TransferKind.BlockedAfterPartial: {
+        const sent = await this.saveSent(swap, (it) => it.recordFact(side, FactKind.Refund, transfer.reference))
+        return this.swaps.save(sent.halt(transfer.reason))
+      }
       default:
         return assertUnreachable(transfer)
     }
@@ -224,17 +226,21 @@ export class SwapService {
     }
     switch (transfer.kind) {
       case TransferKind.Final:
-        return this.swaps.save(started.record(Side.From, Observation.claimed({ reference: transfer.reference }), now))
+        return this.saveSent(started, (it) =>
+          it.record(Side.From, Observation.claimed({ reference: transfer.reference }), now),
+        )
       case TransferKind.NothingLeft:
         return this.swaps.save(started.record(Side.From, Observation.claimed(), now))
       case TransferKind.Partial:
-        return this.swaps.save(started.recordFact(Side.From, FactKind.Claim, transfer.reference))
+        return this.saveSent(started, (it) => it.recordFact(Side.From, FactKind.Claim, transfer.reference))
       case TransferKind.NotSent:
         return started
       case TransferKind.Blocked:
         return this.swaps.save(started.halt(transfer.reason))
-      case TransferKind.BlockedAfterPartial:
-        return this.swaps.save(started.recordFact(Side.From, FactKind.Claim, transfer.reference).halt(transfer.reason))
+      case TransferKind.BlockedAfterPartial: {
+        const sent = await this.saveSent(started, (it) => it.recordFact(Side.From, FactKind.Claim, transfer.reference))
+        return this.swaps.save(sent.halt(transfer.reason))
+      }
       default:
         return assertUnreachable(transfer)
     }
@@ -243,7 +249,7 @@ export class SwapService {
   private async refund(route: ActingRoute, swap: Swap, now: Timestamp): Promise<Swap> {
     const started = swap.isRefunding ? swap : await this.swaps.save(swap.startRefund(now))
     const transfer = await route.legs.to.refund(started, now)
-    return this.saveIfChanged(started, this.withRefund(started, Side.To, transfer, now))
+    return this.saveRefund(started, Side.To, transfer, now)
   }
 
   /** The deposit backs one swap alone: it is handed back only by the swap that holds it. */
@@ -255,7 +261,7 @@ export class SwapService {
       throw new UnrecordedFill(swap.id)
     }
     const transfer = await this.handBack(route.legs.from, swap)
-    return this.saveIfChanged(swap, this.withRefund(swap, Side.From, transfer, now))
+    return this.saveRefund(swap, Side.From, transfer, now)
   }
 
   /**
@@ -277,7 +283,7 @@ export class SwapService {
       return swap
     }
     const transfer = await this.handBack(route.legs.from, swap)
-    return this.saveIfChanged(swap, this.withRefund(swap, Side.From, transfer, now))
+    return this.saveRefund(swap, Side.From, transfer, now)
   }
 
   /**

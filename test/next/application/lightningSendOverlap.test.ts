@@ -5,6 +5,7 @@ import { NO_GATES, RouteLegs } from '@arkade-os/solver-next/application/route_le
 import { SwapService } from '@arkade-os/solver-next/application/swap_service.js'
 import { StaleSwap } from '@arkade-os/solver-next/domain/shared/error.js'
 import { SwapId } from '@arkade-os/solver-next/domain/shared/ids.js'
+import { Reason } from '@arkade-os/solver-next/domain/shared/reason.js'
 import { Hashlock } from '@arkade-os/solver-next/domain/swap/hashlock.js'
 import { Observation } from '@arkade-os/solver-next/domain/swap/leg.js'
 import { LIGHTNING_SEND } from '@arkade-os/solver-next/domain/swap/routes.js'
@@ -12,11 +13,13 @@ import { LightningSendRepository } from '@arkade-os/solver-next/infrastructure/d
 import { ToLightningPayment } from '@arkade-os/solver-next/infrastructure/legs/to_lightning_payment.js'
 import { DepositReturnKind, SettlementKind, Transfer, type FromLeg } from '@arkade-os/solver-next/ports/leg.js'
 import {
+  PaymentEvidence,
   PaymentHashRegistered,
   PaymentNotStarted,
   PaymentResultStatus,
   SendHtlcStatus,
   type PayingNode,
+  type PaymentResult,
 } from '@arkade-os/solver-next/ports/lightning.js'
 import { ref, SECRET, t } from '../domain/support.js'
 import { HeldCall } from './heldCall.support.js'
@@ -38,6 +41,7 @@ const BLOCKS = {
 }
 
 type Send = PayingNode['payInvoice']
+type Move = () => Promise<Transfer>
 
 let now: number
 let store: SwapStore
@@ -45,8 +49,12 @@ let service: SwapService
 /** How each call of `payInvoice` goes, in order. */
 let sends: Send[]
 let lookUp: () => Promise<void>
+let htlcStatus: SendHtlcStatus
 let keysPaid: Set<string>
 let calls: string[]
+let payment: () => Promise<PaymentResult>
+/** How each move of the deposit goes, in order. */
+let moves: Move[]
 
 const lands: Send = async ({ idempotencyKey }) => {
   keysPaid.add(idempotencyKey)
@@ -67,9 +75,9 @@ const node: PayingNode = {
     calls.push('pay')
     return sends.shift()!(order)
   },
-  getPayment: async (id) => ({ id, status: PaymentResultStatus.Pending }),
+  getPayment: () => payment(),
   getSendHtlcState: async () => {
-    const found = keysPaid.size > 0 ? { status: SendHtlcStatus.Committed } : null
+    const found = keysPaid.size > 0 ? { status: htlcStatus } : null
     await lookUp()
     return found
   },
@@ -79,10 +87,10 @@ const node: PayingNode = {
 
 const deposit: FromLeg = {
   observe: async () => Observation.locked({ units: 10_030n, refundOpensAt: t(REFUND_OPENS_AT), reference: ref('a:0') }),
-  settlement: { kind: SettlementKind.ByClaim, settle: async () => Transfer.notSent('nothing to claim yet') },
+  settlement: { kind: SettlementKind.ByClaim, settle: () => moves.shift()!() },
   depositReturn: {
     kind: DepositReturnKind.ByUs,
-    refund: async () => (calls.push('hand back'), Transfer.final(ref('refund-tx'))),
+    refund: async () => (calls.push('hand back'), moves.shift()!()),
   },
   closeDeposit: async () => {},
 }
@@ -112,6 +120,9 @@ beforeEach(async () => {
   now = QUOTED_AT
   keysPaid = new Set()
   calls = []
+  moves = []
+  htlcStatus = SendHtlcStatus.Committed
+  payment = async () => ({ id: 'payment', status: PaymentResultStatus.Pending })
   lookUp = async () => {}
   const driver = betterSqliteDriver(':memory:')
   store = await SwapStore.open(driver, () => now)
@@ -240,5 +251,47 @@ describe('a Lightning payment whose answer is lost every time', () => {
     expect(now - FIRST_SEND_AT).toBeGreaterThanOrEqual(3_600)
     expect(now - FIRST_SEND_AT).toBeLessThanOrEqual(3_670)
     expect(calls).not.toContain('hand back')
+  })
+})
+
+describe('a deposit two passes move at once', () => {
+  const isSpent: Move = async () => Transfer.blocked(Reason.unexpectedError('the outputs are spent'))
+  /** One pass moves the deposit and waits for the answer while another finds it spent. */
+  const moveTwice = async (txid: string) => {
+    const answer = new HeldCall()
+    const moved: Move = async () => {
+      await answer.wait()
+      return Transfer.final(ref(txid))
+    }
+    moves = [moved, isSpent]
+    const first = advanceAt(RESEND_AT)
+    await answer.reached
+    await advanceAt(RESEND_AT)
+    expect((await row()).state).toBe('stuck')
+    answer.release()
+    const [lost] = await Promise.allSettled([first])
+    return lost
+  }
+
+  beforeEach(async () => {
+    sends = [lands]
+    await advanceAt(FIRST_SEND_AT)
+    await advanceAt(FIRST_SEND_AT)
+  })
+
+  it('is on record as claimed by the pass that claimed it', async () => {
+    payment = async () => ({ id: 'payment', status: PaymentResultStatus.Succeeded, preimage: SECRET })
+    await advanceAt(FIRST_SEND_AT)
+    const lost = await moveTwice('claim-tx')
+    expect(await row()).toMatchObject({ state: 'claimed', claimArkTxid: 'claim-tx' })
+    expect(lost).toMatchObject({ status: 'rejected', reason: expect.any(StaleSwap) })
+  })
+
+  it('is on record as handed back by the pass that handed it back', async () => {
+    payment = async () => ({ id: 'payment', status: PaymentResultStatus.Failed, evidence: PaymentEvidence.Terminal })
+    htlcStatus = SendHtlcStatus.Returned
+    const lost = await moveTwice('refund-tx')
+    expect(await row()).toMatchObject({ refundOutcome: 'pushed', refundArkTxid: 'refund-tx' })
+    expect(lost).toMatchObject({ status: 'rejected', reason: expect.any(StaleSwap) })
   })
 })
